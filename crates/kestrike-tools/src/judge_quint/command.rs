@@ -25,7 +25,7 @@ use super::readers::{read_json, write_output};
 use super::registry::{Pinned, blocked_cases, declared_cases, runner_cases, shard_cases};
 use super::result::RunnerView;
 use super::roster::roster;
-use super::run::{CI_RUN, HOST_RUN, host_run_name, shard_name, shard_run};
+use super::run::{CI_RUN, HOST_RUN, SHARDS, host_run_name, shard_name, shard_run};
 use super::shards::shard_manifest;
 use super::sources::{head, sources};
 use super::view::NativeView;
@@ -59,16 +59,17 @@ const WORDS: [&str; 14] = [
 ];
 
 const HELP: &str = concat!(
-    "usage: judge-quint [-h] [--shard {0,1}] [--jdk JDK] [--java JAVA] [--node NODE]\n",
-    "                   [--apalache APALACHE] [--quint QUINT] [--modules MODULES]\n",
-    "                   [--evidence EVIDENCE] [--revision REVISION]\n",
+    "usage: judge-quint [-h] [--shard {0,1,2,3,4,5,6,7}] [--jdk JDK] [--java JAVA]\n",
+    "                   [--node NODE] [--apalache APALACHE] [--quint QUINT]\n",
+    "                   [--modules MODULES] [--evidence EVIDENCE]\n",
+    "                   [--revision REVISION]\n",
     "                   {trees,installed,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
     "Pin the Quint installation and judge the Quint models' cases.\n\n",
     "positional arguments:\n",
     "  {trees,installed,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
-    "  --shard {0,1}\n",
+    "  --shard {0,1,2,3,4,5,6,7}\n",
     "  --jdk JDK\n",
     "  --java JAVA\n",
     "  --node NODE\n",
@@ -115,13 +116,22 @@ const fn value(names: &'static [&'static str]) -> Opt {
     }
 }
 
+/// The index of [`SHARDS`] that `spelled` names as a decimal integer. Another integer is refused
+/// with the list's indices as its choices.
+fn shard_of(spelled: &Text) -> Result<usize, String> {
+    let index = integer(spelled)?.to_string();
+    let named = |shard: &&usize| shard.to_string() == index;
+    SHARDS.iter().find(named).copied().ok_or_else(|| {
+        let choices: Vec<String> = SHARDS.iter().map(usize::to_string).collect();
+        format!(
+            "invalid choice: {index} (choose from {})",
+            choices.join(", ")
+        )
+    })
+}
+
 fn shard_index(text: &Text) -> Result<(), String> {
-    let index = integer(text)?.to_string();
-    if index == "0" || index == "1" {
-        Ok(())
-    } else {
-        Err(format!("invalid choice: {index} (choose from 0, 1)"))
-    }
+    shard_of(text).map(drop)
 }
 
 fn usage(help: &str) -> &str {
@@ -209,8 +219,8 @@ pub fn run_declared(
     let index = || {
         values
             .get("--shard")
-            .and_then(|spelled| integer(&Text::from_os(spelled)).ok())
-            .map_or(0, |index| usize::from(index.to_string() == "1"))
+            .and_then(|spelled| shard_of(&Text::from_os(spelled)).ok())
+            .unwrap_or(0)
     };
     let done = match word.as_bytes() {
         b"host-run" => host_run(),

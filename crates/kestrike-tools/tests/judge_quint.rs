@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::judge_quint::{bound_files, minted};
+use kestrike_tools::judge_quint::{SHARDS, bound_files, minted};
 use kestrike_tools::text::Text;
 
 use crate::paths::tests::Scratch;
@@ -115,12 +115,17 @@ fn last_line(text: &str) -> &str {
     text.lines().last().unwrap_or_default()
 }
 
+/// The help offers `--shard` each index of the judge's list, in its usage line and among its
+/// options, so a list that gains an index is no choice the help leaves out.
 #[test]
 fn help_names_the_fourteen_words_with_nothing_on_standard_error() {
     let ended = ran(&["-h"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
     let listed = format!("{{{}}}", WORDS.join(","));
     assert!(ended.out.contains(&listed), "{}", ended.out);
+    let indices: Vec<String> = SHARDS.iter().map(usize::to_string).collect();
+    let choices = format!("--shard {{{}}}", indices.join(","));
+    assert_eq!(ended.out.matches(&choices).count(), 2, "{}", ended.out);
 }
 
 #[test]
@@ -172,8 +177,8 @@ fn a_word_outside_the_fourteen_and_a_word_without_its_arguments_exit_2() {
             "judge-quint: error: --shard selects a shard, names its artifact or records its producer identity",
         ),
         (
-            vec!["shard", "--shard", "2"],
-            "judge-quint: error: argument --shard: invalid choice: 2 (choose from 0, 1)",
+            vec!["shard", "--shard", "8"],
+            "judge-quint: error: argument --shard: invalid choice: 8 (choose from 0, 1, 2, 3, 4, 5, 6, 7)",
         ),
         (
             vec!["shard", "--shard", "x"],
@@ -317,7 +322,7 @@ fn artifact_names_the_shards_directory_for_the_one_run_of_its_environment() {
 }
 
 #[test]
-fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
+fn the_eight_shards_share_no_name_and_hold_each_name_of_the_registry() {
     let names = |index: &str| -> Vec<String> {
         let ended = ran(&["shard", "--shard", index], &[]);
         assert_eq!(
@@ -338,13 +343,10 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
         assert!(rising, "shard {index}'s names stand in strict name order");
         names
     };
-    let (first, second) = (names("0"), names("1"));
-    let both: BTreeSet<&String> = first.iter().chain(&second).collect();
-    assert_eq!(
-        both.len(),
-        first.len() + second.len(),
-        "the shards share a name"
-    );
+    let shards: Vec<Vec<String>> = (0..8).map(|index| names(&index.to_string())).collect();
+    let every: BTreeSet<&String> = shards.iter().flatten().collect();
+    let held: usize = shards.iter().map(Vec::len).sum();
+    assert_eq!(every.len(), held, "the shards share a name");
     let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
         .expect("the registry reads");
     let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
@@ -360,10 +362,13 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
             other => panic!("{other:?} is no name"),
         })
         .collect();
-    assert_eq!(both.into_iter().cloned().collect::<BTreeSet<_>>(), declared);
+    assert_eq!(
+        every.into_iter().cloned().collect::<BTreeSet<_>>(),
+        declared
+    );
 }
 
-/// `shard_names` returns the listing of `shard`: the registry's `tests` names of that parity in
+/// `shard_names` returns the listing of `shard`: the registry's `tests` names of that shard in
 /// name order, each followed by a line feed.
 fn shard_names(shard: usize) -> String {
     let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
@@ -561,23 +566,21 @@ fn properties_refuse_missing_and_unreadable_models() {
 fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_its_receipt() {
     let scratch = made();
     let run = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
-    let shards: Vec<String> = ["0", "1"]
-        .iter()
+    let shards: Vec<String> = (0..8)
         .map(|index| {
-            let named = ran(&["artifact", "--shard", index], &run);
+            let named = ran(&["artifact", "--shard", &index.to_string()], &run);
             assert_eq!((named.code, named.err.as_str()), (Some(0), ""));
             format!("joined/shards/{}", named.out.trim_end())
         })
         .collect();
-    for directory in [
+    let plain = [
         "quint",
         "verification/quint",
         "loads",
         "fails",
         "lacks/shards/other",
-        shards[0].as_str(),
-        shards[1].as_str(),
-    ] {
+    ];
+    for directory in plain.into_iter().chain(shards.iter().map(String::as_str)) {
         fs::create_dir_all(scratch.0.join(directory)).expect("the directory is made");
     }
     let mut models = 0;

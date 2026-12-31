@@ -1,4 +1,4 @@
-//! [`derive`] judges one evidence directory, a single run or a join of two shards, and returns the
+//! [`derive`] judges one evidence directory, a single run or a join of its shards, and returns the
 //! report and the receipt in memory; [`pins`] gives the `cases` entries of a run that `derive`
 //! credits independently of the registry's `cases` map.
 //!

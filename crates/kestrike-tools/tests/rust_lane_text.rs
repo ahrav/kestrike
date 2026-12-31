@@ -2143,10 +2143,17 @@ fn assert_usage(argument: &str, expected: &str) {
     assert!(step.stderr.contains(expected), "{step:?}");
 }
 
+/// The usage offers `quint` each index of the judge's list and the join, so a usage that leaves an
+/// index of the list out, or names one the list lacks, is not the text the case asks for.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_usage_names_the_quint_shards_and_the_join() {
-    assert_usage("no-such-lane", "|quinttools|quint [0|1|join]|");
+    let indices: Vec<String> = kestrike_tools::judge_quint::SHARDS
+        .iter()
+        .map(usize::to_string)
+        .collect();
+    let offered = format!("|quinttools|quint [{}|join]|", indices.join("|"));
+    assert_usage("no-such-lane", &offered);
 }
 
 #[cfg(target_os = "linux")]

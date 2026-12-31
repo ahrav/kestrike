@@ -22,7 +22,8 @@ use crate::paths;
 use crate::python;
 use crate::text::Text;
 
-pub const SHARDS: [usize; 2] = [0, 1];
+/// The index of each shard a run's cases are split into. A reader of the count reads this list.
+pub const SHARDS: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 pub const SHARD_INPUTS: [&str; 5] = [
     "identity.json",
     "quint.argv",

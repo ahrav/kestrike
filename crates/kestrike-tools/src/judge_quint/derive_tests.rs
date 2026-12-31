@@ -40,8 +40,11 @@ const NAMES: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN
 pub(super) const PRODUCER: &str = "/opt/quint/npm/node_modules/.bin/quint";
 const MODEL: &str = "module made { val x = 1 }\n";
 pub(super) const LOG: &str = "typechecked made\n";
-/// The registry of the made checkout. Its two shards hold `made-b`, and `made-a` with `made-t`.
-const EXPECTED: &str = r#"{"java": {"version": "21.0.1", "install": "aa"}, "node": {"version": "v24", "install": "bb"}, "apalache": {"version": "0.62.1", "install": "cc"}, "quint": {"version": "0.33.0", "install": "dd"}, "workers": 8, "tests": ["made-a", "made-b", "made-t"], "blocked": {}, "cases": {"made-a": {"outcome": "ok"}, "made-b": {"outcome": "ok"}, "made-t": {"outcome": "ok Safe", "distinct": 7}}}"#;
+/// The registry of the made checkout. Its eight shards hold `made-h`; `made-f` with `made-n`; and
+/// `made-g`, `made-e`, `made-c`, `made-d`, `made-k` and `made-u`, one each in index order: the last
+/// bytes of the names' SHA-256 are `d8`; `29` and `51`; and `ca`, `6b`, `54`, `ad`, `66` and `c7`,
+/// as `sha256sum` prints them, which modulo eight are 0; 1 and 1; and 2 to 7.
+const EXPECTED: &str = r#"{"java": {"version": "21.0.1", "install": "aa"}, "node": {"version": "v24", "install": "bb"}, "apalache": {"version": "0.62.1", "install": "cc"}, "quint": {"version": "0.33.0", "install": "dd"}, "workers": 8, "tests": ["made-c", "made-d", "made-e", "made-f", "made-g", "made-h", "made-k", "made-n", "made-u"], "blocked": {}, "cases": {"made-c": {"outcome": "ok"}, "made-d": {"outcome": "ok"}, "made-e": {"outcome": "ok"}, "made-f": {"outcome": "ok"}, "made-g": {"outcome": "ok"}, "made-h": {"outcome": "ok"}, "made-k": {"outcome": "ok"}, "made-n": {"outcome": "ok Safe", "distinct": 7}, "made-u": {"outcome": "ok"}}}"#;
 const TOOLS: &str = "java 21.0.1 tree sha256 aa; node v24 tree sha256 bb; apalache 0.62.1 tree sha256 \
                      cc; quint 0.33.0 tree sha256 dd";
 
@@ -109,9 +112,18 @@ pub(super) struct Built {
 /// The names of the cases that shard `index` holds, or of each case for a single run.
 pub(super) fn held(index: Option<usize>) -> &'static [&'static str] {
     match index {
-        None => &["made-a", "made-b", "made-t"],
-        Some(0) => &["made-b"],
-        Some(_) => &["made-a", "made-t"],
+        None => &[
+            "made-c", "made-d", "made-e", "made-f", "made-g", "made-h", "made-k", "made-n",
+            "made-u",
+        ],
+        Some(0) => &["made-h"],
+        Some(1) => &["made-f", "made-n"],
+        Some(2) => &["made-g"],
+        Some(3) => &["made-e"],
+        Some(4) => &["made-c"],
+        Some(5) => &["made-d"],
+        Some(6) => &["made-k"],
+        Some(_) => &["made-u"],
     }
 }
 
@@ -213,7 +225,7 @@ impl Built {
             self.write(&format!("{below}/quint/{name}/made.qnt"), MODEL);
             self.write(&format!("{below}/quint/{name}/quint.log"), LOG);
             let (word, facts) = match *name {
-                "made-t" => (
+                "made-n" => (
                     "tlc",
                     r#", "port": 40000, "states": [10, 7, 0], "depth": 4"#,
                 ),
@@ -262,7 +274,7 @@ pub(super) fn set(document: &mut Object, path: &[&str], value: &str) {
     }
 }
 
-/// A single run whose evidence credits its three cases.
+/// A single run whose evidence credits its nine cases.
 pub(super) fn single() -> Built {
     let mut built = Built::checkout();
     built.evidence("evidence", None);
@@ -278,10 +290,10 @@ pub(super) fn shard_of(index: usize, variables: Variables) -> String {
     format!("quint-shard-{index}-{run}")
 }
 
-/// A join of the run `variables` whose two shards credit their cases, with those variables set.
+/// A join of the run `variables` whose eight shards credit their cases, with those variables set.
 pub(super) fn joined(variables: Variables) -> Built {
     let mut built = Built::checkout();
-    for index in [0, 1] {
+    for index in 0..8 {
         let below = format!("evidence/shards/{}", shard_of(index, variables));
         built.evidence(&below, Some((index, variables)));
     }
@@ -372,7 +384,7 @@ pub(super) fn cases() -> Vec<Case> {
     let case = |name: &&str| {
         let mut fields = CaseFields::new(*name);
         match *name {
-            "made-t" => fields.invariant = Some("Safe".to_owned()),
+            "made-n" => fields.invariant = Some("Safe".to_owned()),
             _ => fields.command = Command::Typecheck,
         }
         Case::try_from(fields).expect("the case validates")
@@ -475,21 +487,26 @@ fn provenance(receipt: &Object) -> String {
     json::line(get(object(get(receipt, "tool")), "provenance"))
 }
 
-const PINS: &str = "    \"made-a\": {\"outcome\": \"ok\"},\n    \"made-b\": {\"outcome\": \"ok\"},\n    \
-                    \"made-t\": {\"outcome\": \"ok Safe\", \"distinct\": 7}";
-const BOUNDS: [(&str, &str); 3] = [
+const PINS: &str = "    \"made-c\": {\"outcome\": \"ok\"},\n    \"made-d\": {\"outcome\": \"ok\"},\n    \
+                    \"made-e\": {\"outcome\": \"ok\"},\n    \"made-f\": {\"outcome\": \"ok\"},\n    \
+                    \"made-g\": {\"outcome\": \"ok\"},\n    \"made-h\": {\"outcome\": \"ok\"},\n    \
+                    \"made-k\": {\"outcome\": \"ok\"},\n    \
+                    \"made-n\": {\"outcome\": \"ok Safe\", \"distinct\": 7},\n    \
+                    \"made-u\": {\"outcome\": \"ok\"}";
+const TYPECHECKED: &str = r#"{"command": "typecheck", "seconds": 1.5, "constants": {"N": 2}}"#;
+const BOUNDS: [(&str, &str); 9] = [
+    ("made-c", TYPECHECKED),
+    ("made-d", TYPECHECKED),
+    ("made-e", TYPECHECKED),
+    ("made-f", TYPECHECKED),
+    ("made-g", TYPECHECKED),
+    ("made-h", TYPECHECKED),
+    ("made-k", TYPECHECKED),
     (
-        "made-a",
-        r#"{"command": "typecheck", "seconds": 1.5, "constants": {"N": 2}}"#,
-    ),
-    (
-        "made-b",
-        r#"{"command": "typecheck", "seconds": 1.5, "constants": {"N": 2}}"#,
-    ),
-    (
-        "made-t",
+        "made-n",
         r#"{"command": "tlc", "seconds": 1.5, "constants": {"N": 2}, "distinct": 7, "depth": 4}"#,
     ),
+    ("made-u", TYPECHECKED),
 ];
 
 /// The receipt binds each evidence file, each record, the registry and each listed file by the digest
@@ -501,20 +518,19 @@ fn a_credited_single_run_binds_its_files_and_reports_each_case() {
     built.set(
         &format!("top/{REGISTRY}"),
         &["blocked"],
-        r#"{"made-b": "AQ-1"}"#,
+        r#"{"made-h": "AQ-1"}"#,
     );
     built.write("evidence/pins.txt", "\n- java \n\n- quint\n\n");
     built.environ.push(("GITHUB_RUN_ID".into(), "7".into()));
     built.environ.push(("GITHUB_JOB".into(), "quint".into()));
     let (report, receipt) = Call::plain().derived(&built);
-    let gated = BOUNDS[1]
-        .1
-        .replace("}}", r#"}, "blocked": "AQ-1", "credited": false}"#);
-    let cases = [BOUNDS[0].1, &gated, BOUNDS[2].1];
+    let gated = TYPECHECKED.replace("}}", r#"}, "blocked": "AQ-1", "credited": false}"#);
     let cases: Vec<String> = BOUNDS
         .iter()
-        .zip(cases)
-        .map(|((name, _), bounds)| format!("\"{name}\": {bounds}"))
+        .map(|(name, bounds)| {
+            let bounds = if *name == "made-h" { &gated } else { *bounds };
+            format!("\"{name}\": {bounds}")
+        })
         .collect();
     let cases = format!("{{{}}}", cases.join(", "));
     assert_eq!(
@@ -535,9 +551,12 @@ fn a_credited_single_run_binds_its_files_and_reports_each_case() {
     assert_eq!(bound(&receipt), wanted);
     assert_eq!(provenance(&receipt), r#"["- java ", "", "- quint"]"#);
     for (member, value) in [
-        ("executed", r#"["made-a", "made-t"]"#),
-        ("executions", "2"),
-        ("blocked", r#"{"made-b": "AQ-1"}"#),
+        (
+            "executed",
+            r#"["made-c", "made-d", "made-e", "made-f", "made-g", "made-k", "made-n", "made-u"]"#,
+        ),
+        ("executions", "8"),
+        ("blocked", r#"{"made-h": "AQ-1"}"#),
         ("completion", r#""completed""#),
         ("detail", "null"),
         ("selection", r#"{"credited": true, "reason": null}"#),
@@ -561,10 +580,10 @@ fn a_credited_single_run_binds_its_files_and_reports_each_case() {
 fn a_stale_cases_map_is_refused_by_the_pinned_mode_alone() {
     let mut built = single();
     let registry = format!("top/{REGISTRY}");
-    built.set(&registry, &["cases", "made-t", "distinct"], "8");
+    built.set(&registry, &["cases", "made-n", "distinct"], "8");
     let mut call = Call::plain();
     let (report, _) = call.derived(&built);
-    let reason = "made-t's quint.log records 7 distinct states, the registry pins 8";
+    let reason = "made-n's quint.log records 7 distinct states, the registry pins 8";
     assert_eq!(string(get(&report, "reason")), reason);
     assert_eq!(call.pinned(&built).expect("the run credits"), PINS);
     call.pinned = Pinned::Unchecked;
@@ -594,7 +613,7 @@ fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
         let (report, receipt) = Call::plain().derived(&built);
         assert_eq!(string(get(&report, "verdict")), "credited");
         let mut entries = Vec::new();
-        for index in [0, 1] {
+        for index in 0..8 {
             let name = shard_of(index, variables);
             let input = |file: &str| {
                 let bytes = &built.written[&format!("evidence/shards/{name}/{file}")];
@@ -617,7 +636,7 @@ fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
         }
         let manifest = parsed(&format!("{{{}}}", entries.join(", ")));
         assert_eq!(get(&report, "shards"), &Value::Object(manifest.clone()));
-        let lines = [0, 1].map(|index| format!("- Quint shard {index}: {TOOLS}"));
+        let lines = [0, 1, 2, 3, 4, 5, 6, 7].map(|index| format!("- Quint shard {index}: {TOOLS}"));
         assert_eq!(
             provenance(&receipt),
             format!("[\"{}\"]", lines.join("\", \""))
@@ -633,7 +652,7 @@ fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
         assert_eq!(named, host);
         assert_eq!(
             json::line(get(&receipt, "executed")),
-            r#"["made-a", "made-b", "made-t"]"#
+            r#"["made-c", "made-d", "made-e", "made-f", "made-g", "made-h", "made-k", "made-n", "made-u"]"#
         );
         assert_eq!(
             Call::plain().pinned(&built).expect("the join credits"),
@@ -690,7 +709,9 @@ fn a_join_judges_the_given_run_or_the_one_its_variables_name() {
     call.run = Some(run_of([Some("7"), Some("1"), None]));
     let reason = call.refusal(&built, 3, "exhausted");
     let precisely = "Quint needs precisely this attempt's shard artifacts: ['quint-shard-0-7-1', \
-                     'quint-shard-1-7-1']";
+                     'quint-shard-1-7-1', 'quint-shard-2-7-1', 'quint-shard-3-7-1', \
+                     'quint-shard-4-7-1', 'quint-shard-5-7-1', 'quint-shard-6-7-1', \
+                     'quint-shard-7-7-1']";
     assert_eq!(reason, precisely);
     built.environ.truncate(ours);
     call.run = None;
@@ -760,8 +781,11 @@ fn a_refused_single_run_gives_its_refusal_to_the_report_the_receipt_and_pins() {
             format!("unreadable {{top}}/{registry}: {absent}"),
         ),
         (
-            changed(&|built| built.set(&registry, &["tests"], r#"["made-a", "made-t"]"#)),
-            "the declaration names [] the runner lacks and omits ['made-b']".to_owned(),
+            changed(&|built| {
+                let rest = r#"["made-c", "made-d", "made-e", "made-f", "made-g", "made-k", "made-n", "made-u"]"#;
+                built.set(&registry, &["tests"], rest);
+            }),
+            "the declaration names [] the runner lacks and omits ['made-h']".to_owned(),
         ),
         (
             changed(&|built| built.set(&registry, &["workers"], "")),

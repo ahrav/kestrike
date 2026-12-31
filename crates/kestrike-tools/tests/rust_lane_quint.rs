@@ -1478,7 +1478,7 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
     assert_eq!(
         lane.read("evidence/failure.txt"),
         format!(
-            "the Quint join needs both shards' evidence under {}/shards\n",
+            "the Quint join needs each shard's evidence under {}/shards\n",
             evidence.display()
         )
     );
