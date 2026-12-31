@@ -1804,7 +1804,18 @@ fn unstated(error: io::Error) -> io::Error {
 /// or a sticky bit. The admission of a file the log loads, reloads or reads for its sweep holds the file to
 /// this rule, and so does the look behind a whole record (`written`); the record writer holds its own file
 /// to the same mode ahead of the file's link.
-fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
+///
+/// Three readers outside the log hold a file to the same rule. The soak store calls this function on each
+/// record file it opens (`LocalStore::admits`). The measurement cell's listing of a store ahead of the
+/// store's retirement states the same owner and the same mask itself, on the entry's metadata with no link
+/// followed: its file also builds in a checkout of the cell's start commit, whose crate does not export
+/// this function. The look of `kestrike-bind --move-kept` at a staged watermark (`log_sweeps` in
+/// `crates/kestrike/src/bind/aside.rs`) states the same mask itself, on the metadata of the stage's pin,
+/// and holds the stage's owner to the store directory's owner, the user the command must run as: it reads
+/// no mark of a stage of another owner or at another mode. A file that is not exactly mode 0600 is one the
+/// store did not write as it stands: the store refuses it and writes nothing through it, and the cell lists
+/// it for no removal.
+pub(crate) fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o7777 == 0o600 && meta.uid() == owner
 }
 
@@ -2084,3 +2095,5 @@ mod decode_tests;
 #[cfg(test)]
 #[path = "watermark_formats_tests.rs"]
 mod formats_tests;
+#[cfg(test)]
+pub(crate) use formats_tests::in_own_group;
