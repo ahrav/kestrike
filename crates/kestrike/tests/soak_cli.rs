@@ -1665,7 +1665,14 @@ fn the_clock_reading_word_prints_the_settings_a_probe_takes_and_one_reading_and_
         "{probed:?}"
     );
     let first = report.lines().next().unwrap_or_default();
-    assert!(first.ends_with(&format!(" {files}")), "{probed:?}");
+    let held = first
+        .split_once(" inputs=")
+        .and_then(|(_, behind)| behind.split_once(' '))
+        .map(|(_, held)| held);
+    assert!(
+        held.is_some_and(|held| held.starts_with(&files)),
+        "{probed:?}"
+    );
     let names: Vec<&str> = line
         .split_whitespace()
         .map(|field| field.split_once('=').map_or(field, |(name, _)| name))

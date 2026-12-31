@@ -66,5 +66,5 @@ pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, Prov
 pub(crate) use segment_v2::START_IDLE_NS;
 pub use segment_v2::{
     DEFAULT_MARKER, DEFAULT_SEGMENT, DEFAULT_WRITER_RECORD, MarkerRead, READ_ATTEMPTS_MAX,
-    START_WAIT, SegmentV2, SegmentV2Error, SegmentV2Inputs, StartClock,
+    START_WAIT, SegmentV2, SegmentV2Error, SegmentV2Inputs, StartClock, open_inputs,
 };

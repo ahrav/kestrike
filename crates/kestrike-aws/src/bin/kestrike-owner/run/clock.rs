@@ -156,29 +156,24 @@ pub(crate) fn clocks(
     })
 }
 
-/// The process's own invocation, whose words behind its name are `words`: the status of `clock-settings`, or
-/// `None` where the first word is another. The word prints through a duplicate of the standard output's
-/// descriptor, whose write returns the error that the process's own handle hides for a descriptor open for
-/// reading alone.
-pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
-    let (word, rest) = words.split_first()?;
-    if word != "clock-settings" {
-        return None;
-    }
+/// The process's own invocation of the word `clock-settings`, whose words behind the word are `rest`: its
+/// status. The word prints through a duplicate of the standard output's descriptor, whose write returns the
+/// error that the process's own handle hides for a descriptor open for reading alone.
+pub(crate) fn invoked(rest: &[OsString]) -> u8 {
     let mut err = io::stderr();
     let file = match rest {
         [flag, file] if flag == "--config" => Path::new(file),
         _ => {
             let _ = writeln!(err, "{USAGE}");
-            return Some(REFUSED);
+            return REFUSED;
         }
     };
     let source = match loaded("clock-settings", file, &mut err) {
         Ok(config) => config.clock,
-        Err(status) => return Some(status),
+        Err(status) => return status,
     };
     let out = io::stdout().as_fd().try_clone_to_owned().map(File::from);
-    Some(answered(source, &settings(), out, &mut err))
+    answered(source, &settings(), out, &mut err)
 }
 
 /// The answer of `clock-settings` for a configuration whose key `clock` names `source`, where a start's

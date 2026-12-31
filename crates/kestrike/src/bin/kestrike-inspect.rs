@@ -114,7 +114,10 @@ mod clock_probe {
     //!   `segment-ino`, then `marker-dev` and `marker-ino`, the device number and the inode number of each file in
     //!   decimal, as `clock-writer` prints the segment's two, and behind a marker that is a character device
     //!   `marker-rdev`, the number of the device that file stands for. An input that did not open prints the word
-    //!   `unopened` in the place of its two numbers, and one whose status cannot be read the word `unread`;
+    //!   `unopened` in the place of its two numbers, and one whose status cannot be read the word `unread`. Behind
+    //!   the files the line names the error of the open of each input that did not open, `segment-error` ahead of
+    //!   `marker-error`, each with the error's text in quotes, so a path that names no file, a file the word's user
+    //!   may not read and an entry of another kind read differently;
     //! - `read=1 readable` where the segment gave a snapshot, and `read=1 unreadable` where it gave none;
     //! - `read=2` with `equal` or `mismatch` for the marker device's marker beside the snapshot's, `unreadable` for a
     //!   device that gives no marker, and `unjudged` for a marker with no snapshot to compare it with;
@@ -134,6 +137,14 @@ mod clock_probe {
     //! reading and prints reads 1 and 2 as that reading observed them. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
     //! which stands and can end 0.
     //!
+    //! A run of one reading, of `--no-wait-bound` or of `--wait-ms 0`, prints `cause=NoWriterUpdate` on a host on
+    //! which every other check passes, unless the daemon published between the reader's construction and that
+    //! reading: the reader trusts no snapshot written ahead of its own construction and the run waits for none,
+    //! so the cause says nothing of the daemon there and reads the same beside a live daemon and beside a stopped
+    //! one, while each cause that stands ahead of that check reads as it does in a wait. A run that ends at its
+    //! first reading beside a writer that no wait admits, which prints `readings=1 waited-ms=0 writer=unaudited`,
+    //! prints that first reading's cause the same way.
+    //!
     //! Where
     //! `--wait-ms` is above zero, a reading that ends past it is counted and is no verdict inside the wait, the first
     //! included: a run that stands on such a first reading prints it, with a waited time above `--wait-ms`, and its
@@ -142,24 +153,23 @@ mod clock_probe {
     //! the whole run's. At `--wait-ms 0` the word takes one reading, which stands.
     //!
     //! Exit status: 0 where reads 1 and 2 pass and read 3 is a trusted reading inside the width that ended inside
-    //! the wait, in a run that was given a bound; 1 for every other reading; 2 for a refused command line, an input that opens as a pipe, a reader
+    //! the wait, in a run that was given a bound; 1 for every other reading; 2 for a refused command line, a reader
     //! that refuses its construction and
     //! a report that cannot be written.
     //!
     //! The word opens the two files for reading, reads the link `/proc/self/ns/time` and writes to its two standard
     //! streams alone: it creates no file and
     //! changes no byte, and it takes no gate. Its reading is its own reader's and says nothing of the reading an
-    //! owner's reader takes. The word opens the segment first with `O_NOATIME`, as the reader's own open does, and
-    //! without it where that open fails; an input whose open fails stays absent for the reader's life, and the
-    //! reader opens no path. A path that opens as a pipe is refused by the kind of the opened descriptor, ahead of
-    //! the first line: the word ends 2 at once with a sentence on standard error that names the input and with no
-    //! line on standard output. The reader reads no pipe.
+    //! owner's reader takes. The word opens its two inputs as an owner's reader opens them, by the reader's own
+    //! function (`open_inputs`): each without waiting for another process, the segment first with `O_NOATIME` and
+    //! without it where that open fails. That open admits a regular file at the segment's path and a regular file
+    //! or a character device at the marker's. An input whose open fails stays absent for the reader's life, and
+    //! the reader opens no path: a path that names no file, a file the word's user may not read and an entry of
+    //! another kind, a directory or a pipe among them, each read unopened on the first line, and the run takes
+    //! one reading and waits for nothing.
 
     use std::ffi::{OsStr, OsString};
-    use std::fs::{File, OpenOptions};
     use std::io::{self, Write};
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::str::FromStr;
@@ -167,7 +177,7 @@ mod clock_probe {
 
     use kestrike::storage::portable::{
         ClockWriter, DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, ReaderSettings, Reading,
-        SegmentV2Inputs, width_ns,
+        SegmentV2Inputs, open_inputs, width_ns,
     };
     use kestrike::storage::{ClockScale, PhysicalClock, SegmentV2, Trust};
 
@@ -504,73 +514,54 @@ mod clock_probe {
         (lines, u8::from(!passes))
     }
 
-    /// Opens one input of the word for reading and without waiting for another process. `flags` are the flags of
-    /// each open the function tries, in order, each beside `O_NONBLOCK`, under which the open of a FIFO with no
-    /// writer returns at once. The input is `None` where every open fails, as for an absent file.
-    ///
-    /// `admitted` returns an error naming `named` when the opened descriptor's metadata identifies a FIFO. It
-    /// admits a descriptor of every other kind and clears `O_NONBLOCK` on it.
-    fn admitted(path: &Path, named: &str, flags: &[libc::c_int]) -> Result<Option<File>, String> {
-        let open = |flags: &libc::c_int| {
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(flags | libc::O_NONBLOCK)
-                .open(path)
-                .ok()
-        };
-        let Some(file) = flags.iter().find_map(open) else {
-            return Ok(None);
-        };
-        let kind = match file.metadata() {
-            Ok(meta) => meta.file_type(),
-            Err(error) => {
-                return Err(format!(
-                    "the kind of the {named} {path:?} is not read: {error}"
-                ));
-            }
-        };
-        if kind.is_fifo() {
-            return Err(format!(
-                "the {named} {path:?} opens as a pipe, which the probe does not read"
-            ));
-        }
-        let fd = file.as_raw_fd();
-        // SAFETY: `file` owns `fd` for the calls' duration. `F_GETFL` reads no third argument, and `F_SETFL` reads
-        // one `int`, which `flags & !libc::O_NONBLOCK` is.
-        let waits = unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) >= 0
-        };
-        if !waits {
-            let error = io::Error::last_os_error();
-            return Err(format!("the {named} {path:?} is not set to wait: {error}"));
-        }
-        Ok(Some(file))
+    /// The error of the open of each input that did not open at the reader's construction, as its text.
+    #[derive(Debug, Default, Clone, PartialEq, Eq)]
+    pub(super) struct Unopened {
+        pub(super) segment: Option<String>,
+        pub(super) marker: Option<String>,
     }
 
-    /// The reader of a run with `words`, over the two inputs as [`admitted`] opens them, with the value of the
-    /// first line's word `inputs`, which says which of the two opened; or the sentence that
-    /// refuses the run: an input that opens as a pipe, the segment's ahead of the marker device's, or a reader
-    /// that refuses its construction. The segment's first open suppresses access-time updates, as the reader's
-    /// own open does; where that open fails, as for a caller that neither owns the file nor holds `CAP_FOWNER`,
-    /// the second opens without it.
-    pub(super) fn reader(words: &Words) -> Result<(SegmentV2, &'static str), String> {
-        let segment = admitted(&words.segment, "segment", &[libc::O_NOATIME, 0])?;
-        let marker = admitted(&words.marker, "marker device", &[0])?;
-        let inputs = match (segment.is_some(), marker.is_some()) {
-            (true, true) => "both-opened",
-            (false, true) => "segment-unopened",
-            (true, false) => "marker-unopened",
-            (false, false) => "both-unopened",
+    impl Unopened {
+        /// The value of the first line's word `inputs`, which says which of the two inputs opened.
+        pub(super) fn word(&self) -> &'static str {
+            match (self.segment.is_none(), self.marker.is_none()) {
+                (true, true) => "both-opened",
+                (false, true) => "segment-unopened",
+                (true, false) => "marker-unopened",
+                (false, false) => "both-unopened",
+            }
+        }
+
+        /// The members that end the first line behind the files: for each input that did not open, one space
+        /// and `segment-error` or `marker-error` with the text of the open's error in quotes, the segment's
+        /// ahead of the marker's, and nothing for an input that opened.
+        pub(super) fn members(&self) -> String {
+            [("segment", &self.segment), ("marker", &self.marker)]
+                .into_iter()
+                .filter_map(|(name, error)| Some(format!(" {name}-error={:?}", error.as_ref()?)))
+                .collect()
+        }
+    }
+
+    /// The reader of a run with `words`, over the two inputs as an owner's reader opens them (`open_inputs`),
+    /// with the error of the open of each input that did not open; or the sentence that refuses the run, for a
+    /// reader that refuses its construction. An input that did not open stays absent for the reader's life: a
+    /// path that names no file, a file the run's user may not read and an entry of another kind than the
+    /// reader admits, a directory or a pipe among them.
+    pub(super) fn reader(words: &Words) -> Result<(SegmentV2, Unopened), String> {
+        let (segment, marker) = open_inputs(&words.segment, &words.marker);
+        let unopened = Unopened {
+            segment: segment.as_ref().err().map(ToString::to_string),
+            marker: marker.as_ref().err().map(ToString::to_string),
         };
         SegmentV2::from_files(
-            segment,
-            marker,
+            segment.ok(),
+            marker.ok(),
             words.scale,
             words.read_attempts,
             words.bracket_limit_ns,
         )
-        .map(|reader| (reader, inputs))
+        .map(|reader| (reader, unopened))
         .map_err(|error| format!("the reader refuses its construction: {error:?}"))
     }
 
@@ -611,7 +602,7 @@ mod clock_probe {
         let standing = Standing {
             arch: std::env::consts::ARCH,
             time_ns: &time_ns,
-            inputs,
+            inputs: &inputs,
         };
         match reported(
             &words,
@@ -631,8 +622,8 @@ mod clock_probe {
         /// The target architecture.
         pub(super) arch: &'a str,
         pub(super) time_ns: &'a TimeNs,
-        /// Which of the two inputs opened, as [`reader`] words it.
-        pub(super) inputs: &'a str,
+        /// The error of the open of each input that did not open, as [`reader`] gives it.
+        pub(super) inputs: &'a Unopened,
     }
 
     /// Writes the report of one run that stands on `standing` to `out` and returns its exit status: the first line
@@ -656,7 +647,8 @@ mod clock_probe {
         };
         // `ReaderSettings` prints the six settings under the names of their words. It escapes the bytes a path
         // holds that are not UTF-8, so the line names each path exactly. The line ends with the two files the
-        // reader holds open, as their descriptors name them. It goes out in one write.
+        // reader holds open, as their descriptors name them, and with the error of each open that failed. It
+        // goes out in one write.
         let settings = ReaderSettings {
             segment: &words.segment,
             marker: &words.marker,
@@ -666,11 +658,12 @@ mod clock_probe {
             max_uncertainty_ns: words.max_uncertainty_ns,
         };
         let first = format!(
-            "clock-probe {settings} {bound} arch={} time-ns={} inputs={} {}\n",
+            "clock-probe {settings} {bound} arch={} time-ns={} inputs={} {}{}\n",
             standing.arch,
             standing.time_ns.word(),
-            standing.inputs,
+            standing.inputs.word(),
             reader.files(),
+            standing.inputs.members(),
         );
         out.write_all(first.as_bytes())?;
         out.flush()?;
@@ -2935,14 +2928,16 @@ mod clock_probe_tests {
     }
 
     /// A run over two inputs that opened and give nothing waits to its bound on x86-64 and takes one reading on
-    /// AArch64; over an input that did not open it takes one reading on x86-64 as well. `/dev/null` opens and gives
-    /// no byte, so every reading is `Missing`, and no path under it opens; the clock is the case's own and only the
+    /// AArch64; over an input that did not open it takes one reading on x86-64 as well. An empty file at the
+    /// segment's path and `/dev/null` at the marker's each open and give
+    /// no byte, so every reading is `Missing`, and no path under `/dev/null` opens; the clock is the case's own and only the
     /// pauses move it. The report holds the first line with the paths, the target's name and the inputs that opened, each read as the
     /// reader gave it, and the count of readings behind the pauses the run asked for. The first line is written
     /// ahead of the first reading and the three reads behind the last: at each sample of the run's clock, the first
     /// of which follows the first reading, the report holds the first line alone.
     #[test]
     fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_and_aarch64() {
+        let (_held, segment) = empty();
         let (waited, counts): (&[Duration], &str) =
             (&[PAUSE, PAUSE, PAUSE / 2], "readings=4 waited-ms=25");
         for (arch, marker, opened, expected, counts) in [
@@ -2964,7 +2959,7 @@ mod clock_probe_tests {
             ),
         ] {
             let settings = format!(
-                "--segment /dev/null --marker {marker} --scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 25"
+                "--segment {segment} --marker {marker} --scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 25"
             );
             let words = words(settings.split(' ').map(OsString::from))
                 .unwrap_or_else(|refusal| panic!("{refusal}"));
@@ -2979,7 +2974,7 @@ mod clock_probe_tests {
                 &Standing {
                     arch,
                     time_ns: &TimeNs::Link(TIME_NS.into()),
-                    inputs,
+                    inputs: &inputs,
                 },
                 &mut Shared(&out),
                 || {
@@ -2994,9 +2989,13 @@ mod clock_probe_tests {
             .unwrap();
             assert_eq!(status, 1, "{arch} {marker}");
             assert_eq!(pauses.into_inner(), expected, "{arch} {marker}");
+            let errors = match opened {
+                "marker-unopened" => " marker-error=\"Not a directory (os error 20)\"",
+                _ => "",
+            };
             let first = format!(
-                "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch} time-ns=\"{TIME_NS}\" inputs={opened} {}\n",
-                files(Path::new("/dev/null"), Path::new(marker)),
+                "clock-probe segment=\"{segment}\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch} time-ns=\"{TIME_NS}\" inputs={opened} {}{errors}\n",
+                files(Path::new(&segment), Path::new(marker)),
             );
             let held = held.into_inner();
             assert!(
@@ -3027,7 +3026,10 @@ mod clock_probe_tests {
     /// The first line of a run that is given `time_ns`, over two inputs that give nothing, on a target where the run
     /// takes one reading, up to the members of the files the reader holds.
     fn first_line(time_ns: &TimeNs) -> String {
-        let settings = "--segment /dev/null --marker /dev/null --scale utc-smeared --read-attempts 1 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 0";
+        let (_held, segment) = empty();
+        let settings = format!(
+            "--segment {segment} --marker /dev/null --scale utc-smeared --read-attempts 1 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 0"
+        );
         let words = words(settings.split(' ').map(OsString::from))
             .unwrap_or_else(|refusal| panic!("{refusal}"));
         let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
@@ -3038,7 +3040,7 @@ mod clock_probe_tests {
             &Standing {
                 arch: "aarch64",
                 time_ns,
-                inputs,
+                inputs: &inputs,
             },
             &mut out,
             || Duration::ZERO,
@@ -3050,24 +3052,59 @@ mod clock_probe_tests {
         line.to_owned()
     }
 
-    /// The members that end a first line for a reader over the files at `segment` and at `marker`: the device
+    /// The members that end a first line for a reader over the files at `segment` and at `marker`, up to the
+    /// errors of its opens: the device
     /// number and the inode number that each path's own status gives the case, behind a marker that is a
-    /// character device the number of that device, and the word `unopened` for a path that names no file.
+    /// character device the number of that device, and the word `unopened` for a path that names no file or an
+    /// entry of another kind than the reader admits there, a regular file at the segment's path and a regular
+    /// file or a character device at the marker's.
     fn files(segment: &Path, marker: &Path) -> String {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
-        let numbers = |name: &str, path: &Path| match std::fs::metadata(path) {
-            Ok(meta) => format!("{name}-dev={} {name}-ino={}", meta.dev(), meta.ino()),
-            Err(_) => format!("{name}-dev=unopened {name}-ino=unopened"),
+        let held = |name: &str, path: &Path, device: bool| {
+            let admitted = std::fs::metadata(path).ok().filter(|meta| {
+                let kind = meta.file_type();
+                kind.is_file() || (device && kind.is_char_device())
+            });
+            match admitted {
+                Some(meta) if meta.file_type().is_char_device() => format!(
+                    "{name}-dev={} {name}-ino={} {name}-rdev={}",
+                    meta.dev(),
+                    meta.ino(),
+                    meta.rdev()
+                ),
+                Some(meta) => format!("{name}-dev={} {name}-ino={}", meta.dev(), meta.ino()),
+                None => format!("{name}-dev=unopened {name}-ino=unopened"),
+            }
         };
-        let device = std::fs::metadata(marker)
-            .ok()
-            .filter(|meta| meta.file_type().is_char_device())
-            .map_or_else(String::new, |meta| format!(" marker-rdev={}", meta.rdev()));
         format!(
-            "{} {}{device}",
-            numbers("segment", segment),
-            numbers("marker", marker)
+            "{} {}",
+            held("segment", segment, false),
+            held("marker", marker, true)
         )
+    }
+
+    /// A file with no name in any directory, which no other account can reach by a path.
+    fn anonymous(name: &std::ffi::CStr) -> std::fs::File {
+        use std::os::fd::FromRawFd;
+        // SAFETY: `name` ends in a NUL byte, and the descriptor the call returns belongs to the file made of it alone.
+        let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(fd >= 0, "{}", io::Error::last_os_error());
+        // SAFETY: `fd` is an open descriptor that nothing else owns.
+        unsafe { std::fs::File::from_raw_fd(fd) }
+    }
+
+    /// The path under which this process opens `file`.
+    fn link(file: &std::fs::File) -> std::path::PathBuf {
+        use std::os::fd::AsRawFd;
+        std::path::PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+    }
+
+    /// An empty regular file, which a reader opens as its segment and which gives no byte, with the path under
+    /// which this process opens it. The file stands while the first member lives.
+    fn empty() -> (std::fs::File, String) {
+        let file = anonymous(c"empty");
+        let path = link(&file).to_str().expect("a path of text").to_owned();
+        (file, path)
     }
 
     /// The first line's last word names the time namespace of the process whose `ns` directory the word is given.
@@ -3295,19 +3332,26 @@ mod clock_probe_tests {
     }
 
     /// Two inputs that opened and gave nothing and two that did not open print the same three reads under a bound,
-    /// and differ in the first line's word `inputs`, which names each input that did not open. In a run with no
+    /// and differ in the first line's word `inputs`, which names each input that did not open, in the members of
+    /// its files and in the error of its open, which ends the line. In a run with no
     /// bound on x86-64 the pair that opened reads read 3 blocked, and a pair with an input unopened reads it
-    /// failed with its cause, as every pair does on AArch64 and under a bound of zero. `/dev/null` opens and gives
-    /// no byte, and no path under it opens.
+    /// failed with its cause, as every pair does on AArch64 and under a bound of zero. An empty file at the
+    /// segment's path and `/dev/null` at the marker's each open and give
+    /// no byte, and no path under `/dev/null` opens: the system names such a path as one under no directory.
     #[test]
     fn two_empty_inputs_and_two_absent_inputs_print_different_first_lines() {
+        const SEGMENT: &str = " segment-error=\"Not a directory (os error 20)\"";
+        const MARKER: &str = " marker-error=\"Not a directory (os error 20)\"";
+        const BOTH: &str = " segment-error=\"Not a directory (os error 20)\" marker-error=\"Not a directory (os error 20)\"";
+        let (_held, empty) = empty();
+        let empty = empty.as_str();
         let absent = "/dev/null/absent";
         let third = "trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged width-ns=unjudged readings=1 waited-ms=0\n";
-        for (segment, marker, opened) in [
-            ("/dev/null", "/dev/null", "both-opened"),
-            (absent, "/dev/null", "segment-unopened"),
-            ("/dev/null", absent, "marker-unopened"),
-            (absent, absent, "both-unopened"),
+        for (segment, marker, opened, errors) in [
+            (empty, "/dev/null", "both-opened", ""),
+            (absent, "/dev/null", "segment-unopened", SEGMENT),
+            (empty, absent, "marker-unopened", MARKER),
+            (absent, absent, "both-unopened", BOTH),
         ] {
             for (arch, mode, bound) in [
                 ("x86_64", "--no-wait-bound", "no-wait-bound"),
@@ -3327,7 +3371,7 @@ mod clock_probe_tests {
                     &Standing {
                         arch,
                         time_ns: &TimeNs::Link(TIME_NS.into()),
-                        inputs,
+                        inputs: &inputs,
                     },
                     &mut out,
                     || Duration::ZERO,
@@ -3339,13 +3383,52 @@ mod clock_probe_tests {
                 assert_eq!(
                     writerless(&String::from_utf8(out).unwrap()),
                     format!(
-                        "clock-probe segment=\"{segment}\" marker=\"{marker}\" scale=utc-smeared read-attempts=1 bracket-limit-ns=1000000 max-uncertainty-ns=6 {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs={opened} {}\nread=1 unreadable\nread=2 unreadable\nread=3 {verdict}{third}",
+                        "clock-probe segment=\"{segment}\" marker=\"{marker}\" scale=utc-smeared read-attempts=1 bracket-limit-ns=1000000 max-uncertainty-ns=6 {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs={opened} {}{errors}\nread=1 unreadable\nread=2 unreadable\nread=3 {verdict}{third}",
                         files(Path::new(segment), Path::new(marker)),
                     ),
                     "{settings} on {arch}"
                 );
                 assert_eq!(status, 1, "{settings} on {arch}");
             }
+        }
+    }
+
+    /// A directory at the segment's path reads unopened, as an owner's reader leaves that input absent, and the
+    /// run waits for nothing: under a bound of 25 ms, on x86-64 and on AArch64, it takes one reading and asks
+    /// for no pause. Its first line names the input as unopened in the word `inputs`, in the place of the
+    /// file's two numbers and by the error of its open, which is the reader's refusal of the entry's kind,
+    /// and its third line reads `Missing`. `/proc/self/fd` is a directory that every process holds. A probe
+    /// that admitted every kind but a pipe reads `inputs=both-opened` there and pauses to its bound.
+    #[test]
+    fn a_directory_at_the_segment_s_path_reads_unopened_and_the_run_waits_for_nothing() {
+        let settings = "--segment /proc/self/fd --marker /dev/null --scale utc-smeared --read-attempts 1 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 25";
+        for arch in ["x86_64", "aarch64"] {
+            let words = words(settings.split(' ').map(OsString::from))
+                .unwrap_or_else(|refusal| panic!("{refusal}"));
+            let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+            let mut out = Vec::new();
+            let status = reported(
+                &words,
+                reader,
+                &Standing {
+                    arch,
+                    time_ns: &TimeNs::Link(TIME_NS.into()),
+                    inputs: &inputs,
+                },
+                &mut out,
+                || Duration::ZERO,
+                |_| panic!("a run over an input that did not open pauses for nothing"),
+            )
+            .unwrap();
+            assert_eq!(
+                writerless(&String::from_utf8(out).unwrap()),
+                format!(
+                    "clock-probe segment=\"/proc/self/fd\" marker=\"/dev/null\" scale=utc-smeared read-attempts=1 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch} time-ns=\"{TIME_NS}\" inputs=segment-unopened {} segment-error=\"the file is of another type than its reader takes\"\nread=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged width-ns=unjudged readings=1 waited-ms=0\n",
+                    files(Path::new("/proc/self/fd"), Path::new("/dev/null")),
+                ),
+                "{arch}"
+            );
+            assert_eq!(status, 1, "{arch}");
         }
     }
 
@@ -3403,19 +3486,7 @@ mod clock_probe_tests {
     #[test]
     fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_order_on_aarch64()
      {
-        use std::os::fd::{AsRawFd, FromRawFd};
-
-        let anonymous = |name: &std::ffi::CStr| {
-            // SAFETY: `name` ends in a NUL byte, and the descriptor the call returns belongs to the file made of it alone.
-            let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
-            assert!(fd >= 0, "{}", io::Error::last_os_error());
-            // SAFETY: `fd` is an open descriptor that nothing else owns.
-            unsafe { std::fs::File::from_raw_fd(fd) }
-        };
         let held = (anonymous(c"shm0"), anonymous(c"vmclock0"));
-        let link = |file: &std::fs::File| {
-            std::path::PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
-        };
         let (segment, marker) = (link(&held.0), link(&held.1));
         let mut device = [0; 24];
         device[..4].copy_from_slice(&0x4B4C_4356u32.to_le_bytes());
@@ -3469,7 +3540,7 @@ mod clock_probe_tests {
                 &Standing {
                     arch,
                     time_ns: &TimeNs::Link(TIME_NS.into()),
-                    inputs,
+                    inputs: &inputs,
                 },
                 &mut out,
                 || Duration::ZERO,

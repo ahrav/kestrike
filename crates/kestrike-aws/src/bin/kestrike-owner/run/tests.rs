@@ -4697,7 +4697,7 @@ fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_pas
         (
             "run/clock.rs",
             &clock,
-            "Some(answered(source, &settings(), out, &mut err))",
+            "answered(source, &settings(), out, &mut err)",
             1,
         ),
         ("run/clock.rs", &clock, "settings()", 2),

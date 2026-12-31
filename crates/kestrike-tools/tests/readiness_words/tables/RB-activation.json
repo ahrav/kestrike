@@ -2080,7 +2080,7 @@
   {"case": "a_committed_activation_names_the_clock_daemon_its_two_paths_the_reader_s_order_and_the_file_that_outlives_a_stop",
    "document": "crates/kestrike/src/storage/portable/segment_v2.rs",
    "region": [{"written": true}],
-   "count": {"pub const DEFAULT_SEGMENT: &str = \"/var/run/clockbound/shm0\";": 1, "pub const DEFAULT_MARKER: &str = \"/dev/vmclock0\";": 1, "open_input(marker, 0, true).ok(),": 1, ".or_else(|_| open_input(segment, 0, false))": 1}},
+   "count": {"pub const DEFAULT_SEGMENT: &str = \"/var/run/clockbound/shm0\";": 1, "pub const DEFAULT_MARKER: &str = \"/dev/vmclock0\";": 1, "(open_segment(segment), open_input(marker, 0, true))": 1, ".or_else(|_| open_input(segment, 0, false))": 1}},
   {"case": "a_committed_activation_names_the_clock_daemon_its_two_paths_the_reader_s_order_and_the_file_that_outlives_a_stop",
    "document": "crates/kestrike/src/soak/mod.rs",
    "region": [{"written": true}],

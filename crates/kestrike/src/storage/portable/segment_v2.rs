@@ -18,6 +18,7 @@
 //! On AArch64, after a trusted reading, `Reader::read` reevaluates the held snapshot with fresh clock samples and a fresh marker read if less than 100 ms has elapsed since the monotonic sample that the snapshot's attempt took before its opening call of `writer_stores_ordered`. At 100 ms or later, or after an untrusted reading, `Reader::read` takes a new attempt. The reader's first ordered attempt and the first ordered attempt after an unordered one set the trust floor to the following bracket's m2: a trusted snapshot must have `as_of` at or after that floor. The opening call of `writer_stores_ordered` has no barrier between it and the first header read, so the first header read can observe a store that an earlier writer made; the floor rejects that writer's body.
 
 use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -734,10 +735,19 @@ impl<H: Host, O: FnMut() -> Option<Awaited<H>>> Reopened<H, O> {
     }
 }
 
-fn open_segment(segment: &Path) -> Option<File> {
-    open_input(segment, libc::O_NOATIME, false)
-        .or_else(|_| open_input(segment, 0, false))
-        .ok()
+fn open_segment(segment: &Path) -> io::Result<File> {
+    open_input(segment, libc::O_NOATIME, false).or_else(|_| open_input(segment, 0, false))
+}
+
+/// Opens the two inputs of a reader as [`SegmentV2::open`] opens them, each for reading and without waiting for
+/// another process, and returns each file or the error of its open. The segment opens with `O_NOATIME` and,
+/// where that open fails, again without it; its error is the second open's, the path's own and not the flag's.
+/// The segment's path admits a regular file, and the marker's a regular file or a character device: an entry
+/// of another kind, a directory or a pipe among them, is an error of its open, and so is a path that names no
+/// file and one that the caller may not read. `kestrike-inspect clock-probe` opens its two inputs by this
+/// function, so what it takes for opened is what an owner's reader takes.
+pub fn open_inputs(segment: &Path, marker: &Path) -> (io::Result<File>, io::Result<File>) {
+    (open_segment(segment), open_input(marker, 0, true))
 }
 
 pub(crate) fn replaced(held: Option<Option<FileId>>, named: Option<Option<FileId>>) -> bool {
@@ -893,7 +903,7 @@ impl Host for LinuxHost {
         let differs = |held: &Option<File>, named: Option<File>| {
             replaced(held.as_ref().map(file_id), named.as_ref().map(file_id))
         };
-        differs(&self.segment, open_segment(segment))
+        differs(&self.segment, open_segment(segment).ok())
             || differs(&self.marker, open_input(marker, 0, true).ok())
     }
 }
@@ -914,9 +924,10 @@ impl SegmentV2 {
         read_attempts: u32,
         bracket_limit_ns: u64,
     ) -> Result<Self, SegmentV2Error> {
+        let (opened, device) = open_inputs(segment, marker);
         let mut reader = Self::from_files(
-            open_segment(segment),
-            open_input(marker, 0, true).ok(),
+            opened.ok(),
+            device.ok(),
             scale,
             read_attempts,
             bracket_limit_ns,

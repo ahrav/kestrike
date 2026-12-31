@@ -85,7 +85,8 @@
 //! command line names, to the owner that serves the state directory on the same host, through files of
 //! that directory, and prints that owner's answer, the lines of the raw volume case, on standard output.
 //! It takes no gate, no owner lock and no device.
-//! The fifteenth word, `clock-settings`, is the function `invoked` of the module `clock` of `run`. It loads
+//! The fifteenth word, `clock-settings`, is the function `invoked` of the module `clock` of `run`, which this
+//! file's entry calls for the word. It loads
 //! the configuration its command line names and, where that configuration's clock is the segment, prints on
 //! standard output the one line of the settings that a start constructs its two clock readers with, under
 //! the names of the words of `kestrike-inspect clock-probe`; where the clock is the fixture it says on
@@ -165,11 +166,11 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         Some("format-set") => lab::format_set(words.iter().skip(1).cloned(), || {
             kestrike::failover::rollout::print::word("kestrike-owner")
         }),
+        Some("clock-settings") => Some(run::clock_settings(&words[1..])),
         _ => lab::invoked(words)
             .or_else(|| run::invoked(words))
             .or_else(|| supervise::invoked(words))
-            .or_else(|| exercise::invoked(words))
-            .or_else(|| run::clock_settings(words)),
+            .or_else(|| exercise::invoked(words)),
     };
     Some(answer.unwrap_or_else(|| {
         let _ = writeln!(std::io::stderr().lock(), "{UNANSWERED}");

@@ -3924,7 +3924,7 @@ mod clock_probe {
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
@@ -4097,8 +4097,9 @@ mod clock_probe {
     }
 
     /// [`reads_waiting`] for a run that was given the segment and the marker device at `paths` and whose first
-    /// line names its mode as `mode`: `wait-ms=<n>`, or `no-wait-bound`. The first line's word `inputs` is held
-    /// to the inputs the case itself can open for reading behind the run.
+    /// line names its mode as `mode`: `wait-ms=<n>`, or `no-wait-bound`. The first line's word `inputs`, the
+    /// members of the two files and the error of each open that failed are held to what the case's own open of
+    /// each path gives ([`opened`]).
     fn reads_at(paths: (&Path, &Path), output: &Output, ended: i32, mode: &str) -> [String; 3] {
         let stdout = String::from_utf8(output.stdout.clone()).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -4108,24 +4109,37 @@ mod clock_probe {
         let [first, read_1, read_2, read_3] = lines[..] else {
             panic!("the report holds four lines: {stdout}");
         };
-        let opens = |path: &Path| fs::File::open(path).is_ok();
-        let opened = match (opens(paths.0), opens(paths.1)) {
+        let (segment, marker) = (opened(paths.0, false), opened(paths.1, true));
+        let word = match (segment.is_ok(), marker.is_ok()) {
             (true, true) => "both-opened",
             (false, true) => "segment-unopened",
             (true, false) => "marker-unopened",
             (false, false) => "both-unopened",
         };
-        // The line ends with the two files the reader holds, which the case's own open of each path names.
-        let (first, held) = first
-            .rsplit_once(" segment-dev=")
-            .expect("the files' members");
+        let numbers = |name: &str, held: &Result<fs::Metadata, String>| match held {
+            Ok(meta) if meta.file_type().is_char_device() => format!(
+                "{name}-dev={} {name}-ino={} {name}-rdev={}",
+                meta.dev(),
+                meta.ino(),
+                meta.rdev()
+            ),
+            Ok(meta) => format!("{name}-dev={} {name}-ino={}", meta.dev(), meta.ino()),
+            Err(_) => format!("{name}-dev=unopened {name}-ino=unopened"),
+        };
+        let errors: String = [("segment", &segment), ("marker", &marker)]
+            .into_iter()
+            .filter_map(|(name, held)| Some(format!(" {name}-error={:?}", held.as_ref().err()?)))
+            .collect();
+        let (first, inputs) = first.rsplit_once(" inputs=").expect("the inputs' word");
         assert_eq!(
-            format!("segment-dev={held}"),
-            files(paths.0, paths.1),
+            inputs,
+            format!(
+                "{word} {} {}{errors}",
+                numbers("segment", &segment),
+                numbers("marker", &marker)
+            ),
             "{stdout}"
         );
-        let (first, inputs) = first.rsplit_once(" inputs=").expect("the inputs' word");
-        assert_eq!(inputs, opened, "{stdout}");
         // The word ahead of it names the run's time namespace; one case holds its value.
         let (first, time_ns) = first
             .rsplit_once(" time-ns=")
@@ -4164,26 +4178,23 @@ mod clock_probe {
         )
     }
 
-    /// The members that end a first line for a reader over the files at `segment` and at `marker`: the device
-    /// number and the inode number of the file that the case's own open of each path holds, behind a marker
-    /// that is a character device the number of that device, and the word `unopened` for a path that the case
-    /// cannot open for reading.
-    fn files(segment: &Path, marker: &Path) -> String {
-        use std::os::unix::fs::FileTypeExt;
-        let status = |path: &Path| fs::File::open(path).and_then(|file| file.metadata());
-        let numbers = |name: &str, path: &Path| match status(path) {
-            Ok(meta) => format!("{name}-dev={} {name}-ino={}", meta.dev(), meta.ino()),
-            Err(_) => format!("{name}-dev=unopened {name}-ino=unopened"),
-        };
-        let device = status(marker)
-            .ok()
-            .filter(|meta| meta.file_type().is_char_device())
-            .map_or_else(String::new, |meta| format!(" marker-rdev={}", meta.rdev()));
-        format!(
-            "{} {}{device}",
-            numbers("segment", segment),
-            numbers("marker", marker)
-        )
+    /// What the case's own open of `path` gives, for reading and without waiting at a pipe, under the rule of
+    /// an owner's reader, which admits a regular file and, where `device` is set, a character device: the
+    /// status of the opened file, or the text of the error that leaves the input unopened, the system's own for
+    /// an open that failed and the reader's sentence for an entry of another kind.
+    fn opened(path: &Path, device: bool) -> Result<fs::Metadata, String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let meta = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .and_then(|file| file.metadata())
+            .map_err(|error| error.to_string())?;
+        if meta.file_type().is_file() || (device && meta.file_type().is_char_device()) {
+            Ok(meta)
+        } else {
+            Err("the file is of another type than its reader takes".to_owned())
+        }
     }
 
     #[test]
@@ -4244,6 +4255,85 @@ mod clock_probe {
                 "read=2 unjudged".to_owned(),
                 untrusted("Missing"),
             ]
+        );
+    }
+
+    /// An input that did not open is named on the first line with the error of its open, for the segment and for
+    /// the marker apart, so a path that names no file, a file the run's user may not read and a path under a
+    /// file read differently on standard output, where the three reads and the exit status of the three runs are
+    /// the same. The errors are the ones the system gives for each path, written out here. The marker's error
+    /// stands behind the segment's under a name of its own. A run as root opens a file of mode 000, so that path
+    /// is left out there. A probe that named the input unopened and no error, and one that wrote the error to
+    /// standard error, print one first line for the three.
+    #[test]
+    fn an_input_that_did_not_open_is_named_on_the_first_line_with_the_error_of_its_open() {
+        let fixture = Fixture::new("unopened");
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        // The file of mode 000 stands in a directory of its own: the run's directory is listed around the
+        // run, bytes and all.
+        let apart = Fixture::new("unopened-closed");
+        let closed = apart.segment();
+        fs::write(&closed, segment()).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let root = unsafe { libc::geteuid() } == 0;
+        let marker = fixture.marker();
+        let absent = fixture.0.join("absent");
+        let run = |segment: &Path, marker: &Path| {
+            let mut args: Vec<&OsStr> = vec![
+                "clock-probe".as_ref(),
+                "--segment".as_ref(),
+                segment.as_os_str(),
+                "--marker".as_ref(),
+                marker.as_os_str(),
+            ];
+            args.extend(settings());
+            let output = launched(&fixture, |command| {
+                command.args(&args);
+            });
+            assert_eq!(status(&output), Some(1), "{segment:?}");
+            assert_eq!(output.stderr, b"", "{segment:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let lines: Vec<&str> = stdout.lines().collect();
+            let read_2 = if marker == absent {
+                "read=2 unreadable"
+            } else {
+                "read=2 unjudged"
+            };
+            assert_eq!(lines.len(), 4, "{stdout}");
+            assert_eq!(lines[1..3], ["read=1 unreadable", read_2], "{stdout}");
+            assert!(
+                lines[3].starts_with(&format!("{} waited-ms=", untrusted("Missing"))),
+                "{stdout}"
+            );
+            lines[0].to_owned()
+        };
+        let paths = [
+            (absent.clone(), "No such file or directory (os error 2)"),
+            (closed.clone(), "Permission denied (os error 13)"),
+            (marker.join("shm0"), "Not a directory (os error 20)"),
+        ];
+        for (segment, error) in paths.iter().filter(|(path, _)| !root || *path != closed) {
+            let first = run(segment, &marker);
+            let (_, inputs) = first.split_once(" inputs=").expect("the inputs' word");
+            let (word, files) = inputs.split_once(' ').expect("the files' members");
+            assert_eq!(word, "segment-unopened", "{first}");
+            assert!(
+                files.starts_with("segment-dev=unopened segment-ino=unopened marker-dev="),
+                "{first}"
+            );
+            assert!(
+                first.ends_with(&format!(" segment-error=\"{error}\"")),
+                "{first}"
+            );
+            assert!(!first.contains(" marker-error="), "{first}");
+        }
+        let first = run(&absent, &absent);
+        assert!(
+            first.ends_with(
+                " inputs=both-unopened segment-dev=unopened segment-ino=unopened marker-dev=unopened marker-ino=unopened segment-error=\"No such file or directory (os error 2)\" marker-error=\"No such file or directory (os error 2)\""
+            ),
+            "{first}"
         );
     }
 
@@ -4735,39 +4825,70 @@ mod clock_probe {
         command
     }
 
-    /// The refusal of a pipe at `path`, the input the word names as `named`: status 2, one sentence on standard
-    /// error that names the input, and nothing on standard output.
-    fn refused_as_a_pipe(output: &Output, named: &str, path: &Path) {
-        assert_eq!(status(output), Some(2), "{output:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            format!(
-                "kestrike-inspect: clock-probe: the {named} {path:?} opens as a pipe, which the probe does not read\n"
-            )
-        );
-        assert_eq!(output.stdout, b"", "a refused run reports nothing");
-    }
-
-    /// A pipe at an input's path is refused at once, by status 2 and a sentence that names the input, ahead of
-    /// the first line: at the segment's path beside a marker device that stands, at both paths, where the
-    /// segment's is the one named, and at the marker device's path beside a whole segment. No pipe has a writer,
-    /// so an open that waited for one would hold the child to the time limit. A marker device that is a device
-    /// is no pipe and is read as before: over `/dev/null`, which opens and gives no marker, the run reports
-    /// read 2 unreadable beside a readable segment.
+    /// A pipe or a directory at an input's path reads unopened, as an owner's reader leaves that input absent,
+    /// and the run waits for nothing on it. Each run is given a bound of a minute and ends 1 at its first
+    /// reading, with its whole report and no line on standard error: a pipe at the segment's path beside a
+    /// marker device that stands, pipes at both paths, a pipe at the marker device's path beside a whole
+    /// segment, and a directory at the segment's path, which a container's bind mount of a missing file
+    /// leaves. The first line names each such input as unopened and ends with the error of its open, the
+    /// reader's refusal of the entry's kind ([`reads_at`]). No pipe has a writer, so an open that waited for
+    /// one would hold the child to the time limit, and a run that took such an input for opened would wait out
+    /// its minute. A marker device that is a device is read as before: over `/dev/null`, which opens and
+    /// gives no marker, the run reports read 2 unreadable beside a readable segment.
     #[test]
-    fn a_pipe_at_the_segment_s_path_or_the_marker_s_is_refused_at_once() {
+    fn a_pipe_or_a_directory_at_an_input_s_path_reads_unopened_and_the_run_waits_for_nothing() {
         let fixture = Fixture::new("pipe");
         let (segment_path, marker_path) = (fixture.segment(), fixture.marker());
-        let run = || ended(on_the_fixture(&fixture)).unwrap();
+        let minute = settings_but("--wait-ms", "60000");
+        let run = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+            command
+                .env_clear()
+                .current_dir(&fixture.0)
+                .arg("clock-probe")
+                .arg("--segment")
+                .arg(&segment_path)
+                .arg("--marker")
+                .arg(&marker_path)
+                .args(&minute);
+            let output = ended(command).unwrap();
+            reads_at((&segment_path, &marker_path), &output, 1, "wait-ms=60000")
+        };
+        let kind = "the file is of another type than its reader takes";
+        let unopened = |path: &Path, device: bool| opened(path, device).err();
+        let missing = |read_2: &str| {
+            [
+                "read=1 unreadable".to_owned(),
+                format!("read=2 {read_2}"),
+                untrusted("Missing"),
+            ]
+        };
         fifo(&segment_path);
         fs::write(&marker_path, device(MARKER)).unwrap();
-        refused_as_a_pipe(&run(), "segment", &segment_path);
+        assert_eq!(unopened(&segment_path, false).as_deref(), Some(kind));
+        assert_eq!(run(), missing("unjudged"));
         fs::remove_file(&marker_path).unwrap();
         fifo(&marker_path);
-        refused_as_a_pipe(&run(), "segment", &segment_path);
+        assert_eq!(unopened(&marker_path, true).as_deref(), Some(kind));
+        assert_eq!(run(), missing("unreadable"));
         fs::remove_file(&segment_path).unwrap();
         fs::write(&segment_path, segment()).unwrap();
-        refused_as_a_pipe(&run(), "marker device", &marker_path);
+        assert_eq!(
+            run(),
+            [
+                "read=1 readable".to_owned(),
+                "read=2 unreadable".to_owned(),
+                untrusted("MarkerUnavailable"),
+            ]
+        );
+        fs::remove_file(&segment_path).unwrap();
+        fs::create_dir(&segment_path).unwrap();
+        fs::remove_file(&marker_path).unwrap();
+        fs::write(&marker_path, device(MARKER)).unwrap();
+        assert_eq!(unopened(&segment_path, false).as_deref(), Some(kind));
+        assert_eq!(run(), missing("unjudged"));
+        fs::remove_dir(&segment_path).unwrap();
+        fs::write(&segment_path, segment()).unwrap();
         let null = Path::new("/dev/null");
         let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
         command
@@ -4828,14 +4949,14 @@ mod clock_probe {
     }
 
     /// The segment's second open, the one without `O_NOATIME` that serves a caller that does not own the file,
-    /// is held to the same refusal. The child runs under a seccomp filter that fails every open with `O_NOATIME`,
+    /// is held to the same rule. The child runs under a seccomp filter that fails every open with `O_NOATIME`,
     /// so each segment it opens is opened by the second open: over a whole segment and its marker the run
-    /// reports as it does without the filter, and a pipe at the segment's path is refused at once. A second open
+    /// reports as it does without the filter, and a pipe at the segment's path reads unopened at once. A second open
     /// that waited for a writer would hold the child at the pipe to the time limit. Where the filter cannot be
     /// installed, or an open of the case's own file with `O_NOATIME` does not fail under it, the case holds
     /// nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a case whose body cannot run does.
     #[test]
-    fn a_pipe_at_the_segment_s_fallback_open_is_refused_at_once() {
+    fn a_pipe_at_the_segment_s_fallback_open_reads_unopened_at_once() {
         use std::os::unix::process::CommandExt;
 
         let fixture = Fixture::new("pipe-fallback");
@@ -4876,7 +4997,14 @@ mod clock_probe {
         );
         fs::remove_file(fixture.segment()).unwrap();
         fifo(&fixture.segment());
-        refused_as_a_pipe(&filtered().unwrap(), "segment", &fixture.segment());
+        assert_eq!(
+            reads(&fixture, &filtered().unwrap(), 1),
+            [
+                "read=1 unreadable".to_owned(),
+                "read=2 unjudged".to_owned(),
+                untrusted("Missing"),
+            ]
+        );
     }
 
     /// `clock-probe` is a command word as the first argument alone, and by its whole text alone. Behind another

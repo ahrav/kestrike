@@ -4,7 +4,7 @@
 //!
 //! The kernel lists an open file's locks in its descriptor's `fdinfo`, ahead of the text its file type adds. `inspect_writer` accepts a lock line from a descriptor whose `fd` entry names the mapped segment's device and inode.
 //!
-//! `inspect_writer` opens the segment's path with `O_NOFOLLOW`, so the open fails on a symbolic link there. It waits up to [`MAPPING_WAIT`] for the mapping and the lock. After reading the effective user and executable digest, it rereads the start time, the mapping and the lock, and returns the record only if the start time is unchanged and the mapping and the lock still stand.
+//! `inspect_writer` opens the segment's path with `O_NOFOLLOW`, so the open fails on a symbolic link there. It waits up to [`MAPPING_WAIT`] for the mapping and the lock, which a daemon that has just started takes behind its start. A segment path that does not open at the first look ends the call at once with its sentence: no mapping and no lock can stand on a file that the path does not name, and the caller that asks again finds the file once the daemon has made it. After reading the effective user and executable digest, it rereads the start time, the mapping and the lock, and returns the record only if the start time is unchanged and the mapping and the lock still stand.
 
 use std::fmt::Write;
 use std::fs::File;
@@ -155,6 +155,9 @@ fn digest_of(executable: &Path) -> io::Result<[u8; 64]> {
 enum Unmet {
     Ended(String),
     Retry(String),
+    /// The segment's path did not open: a file that is absent, that the caller may not read or that is of
+    /// another kind than a segment.
+    Unopened(String),
 }
 
 fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterRecord, Unmet> {
@@ -174,7 +177,7 @@ fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterR
             Ok(_) => Err(retry(format!(
                 "process {pid} maps no shared writable mapping of the segment {segment:?}"
             ))),
-            Err(error) => Err(retry(format!(
+            Err(error) => Err(Unmet::Unopened(format!(
                 "the segment {segment:?} is not read: {error}"
             ))),
         }
@@ -235,12 +238,20 @@ pub fn inspect_writer(
 ) -> Result<WriterRecord, String> {
     let process = File::open(proc.join(pid.to_string()))
         .map_err(|error| format!("process {pid} is not opened: {error}"))?;
+    let mut first = true;
     loop {
         match look(proc, &process, pid, segment) {
             Ok(record) => return Ok(record),
             Err(Unmet::Ended(sentence)) => return Err(sentence),
-            Err(Unmet::Retry(sentence)) if elapsed() >= MAPPING_WAIT => return Err(sentence),
-            Err(Unmet::Retry(_)) => pause(PAUSE),
+            // No wait makes a mapping or a lock on a file that the path did not name when the call began.
+            Err(Unmet::Unopened(sentence)) if first => return Err(sentence),
+            Err(Unmet::Retry(sentence) | Unmet::Unopened(sentence))
+                if elapsed() >= MAPPING_WAIT =>
+            {
+                return Err(sentence);
+            }
+            Err(Unmet::Retry(_) | Unmet::Unopened(_)) => pause(PAUSE),
         }
+        first = false;
     }
 }
