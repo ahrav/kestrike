@@ -1481,7 +1481,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// poll's reading and `whole` is false, the judgment has nothing to mark and the call ends behind the poll.
     /// Otherwise the soak takes what the device hands over ([`take`](Self::take)) before it judges, and no take
     /// releases a submission: a take's pick reaps the device's completions and leaves each command the driver
-    /// holds written and not yet released as it stands, one the poll wrote among them.
+    /// holds written and not yet released as it stands, one the poll wrote among them. On a device of kind
+    /// `nvme` the poll can also leave a read that the shipped driver accepted and keeps, written to no queue of
+    /// the device: a take's pick whose output has room tries to write that read to its queue pair
+    /// (`SpdkDisk::submit_held`) and rings no submission doorbell for it, so no take releases it either. The
+    /// read stays kept where that pick finds the driver not running, where it finds the driver's registration
+    /// no longer ready, which turns the driver gone, and where the native layer refuses the read, which fails
+    /// the driver.
     ///
     /// The taking has three exits: an idle take, an empty ledger, where no verdict is left for a take to change,
     /// and the bound. A take is idle where its pick took no entry from the device's queue, of a command or of
@@ -1492,13 +1498,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// takes as the table held commands end them all,
     /// and the one further take leaves room for a single take that ends no command. A take spends one of the
     /// bound however many entries its pick takes, and a take whose pick takes only entries that end no command
-    /// spends one and ends none: a completion that matches no command, a child of a command that the namespace
-    /// splits, a part of a read or a write that the driver itself split, whose end pushes nothing until the
+    /// spends one and ends none: a completion that matches no command, a part of a read or a write that the driver itself split, whose end pushes nothing until the
     /// command's last part, and a completion that the driver's layer answers by writing its command again,
     /// which the shipped driver's connect rules out with a transport retry count of 0. Two such takes can end
-    /// the taking at its bound while a command's completion stands posted, and a namespace that splits commands
-    /// at its optimal I/O boundary is a sound device that can bring the taking there, as is a device of kind
-    /// `hdd` whose reads or writes the driver splits.
+    /// the taking at its bound while a command's completion stands posted, and a device of kind
+    /// `hdd` whose reads or writes the driver splits is a sound device that can bring the taking there.
     ///
     /// The judgment reads the clock behind the last take. A read that stands with no verdict and is due at that
     /// reading ends Stalled, one that crossed its deadline while the soak took among them, one whose next command

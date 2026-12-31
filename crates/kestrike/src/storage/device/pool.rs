@@ -401,6 +401,25 @@ impl Pools {
         self.acquire(kind)
     }
 
+    /// The buffers of `kind` that [`acquire_unclaimed`](Self::acquire_unclaimed) can hand out in a row.
+    #[inline]
+    pub(crate) fn left_unclaimed(&self, kind: PoolKind) -> u32 {
+        match self.viewed(kind) || self.served(kind) {
+            true => 0,
+            false => self.pool(kind).free.get(),
+        }
+    }
+
+    /// The length of the buffer that [`acquire_unclaimed`](Self::acquire_unclaimed) hands out next, or 0 where it refuses.
+    #[inline]
+    pub(crate) fn unclaimed_len(&self, kind: PoolKind) -> usize {
+        let pool = self.pool(kind);
+        match self.viewed(kind) || self.served(kind) || pool.free_count() == 0 {
+            true => 0,
+            false => pool.spec.buffer_len as usize,
+        }
+    }
+
     /// Pops a free buffer of `kind` and posts it to a device for receive.
     ///
     /// # Errors

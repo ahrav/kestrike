@@ -6665,7 +6665,7 @@ fn an_exit_that_meets_under(
             let (delivered_at, handed_at, counts, quarantined) = &probe;
             let storage = owner.storage();
             let opened = duties.open() == super::Open::Opened;
-            let cut = duties.own_cut(owner);
+            let cut = duties.own_cut(owner).map(|(_, cut)| cut);
             let named = cut.is_some();
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             if owner.transfer().is_some() && handed_at.get().is_none() {
@@ -6964,7 +6964,7 @@ fn a_restart_sent_again(
             let storage = owner.storage();
             session.set(Some(owner.tenure().get()));
             let opened = duties.open() == super::Open::Opened;
-            let cut = duties.own_cut(owner);
+            let cut = duties.own_cut(owner).map(|(_, cut)| cut);
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             let ends = storage.with_suffix(|log| (log.head(), log.exit_reach()));
             let over = cut

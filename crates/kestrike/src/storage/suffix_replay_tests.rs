@@ -1121,6 +1121,7 @@ impl Replay {
                 Record::Insert(new) | Record::Replace { new, .. } => new.version += 1,
                 Record::Remove { identity, .. } => identity.version += 1,
                 Record::Move(moved) => moved.identity.version += 1,
+                Record::Short { .. } => unreachable!("the owner writes no short removal"),
             }
         }
         if let (Driver::AnotherLastExtent, Record::Insert(new) | Record::Replace { new, .. }) =

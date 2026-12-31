@@ -33,8 +33,15 @@ use super::owner::Storage;
 use super::publish_tests::key;
 use super::test_platform::TestPlatform;
 use crate::index::Key;
+use crate::replay_trace;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/fill.qnt");
+/// The model's `step`, whose four choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet key = KEYS.oneOf()
+    nondet serial = Set(1, 2, 3).oneOf()
+    any {begin(key), revoke(key), depart(serial), service}
+  }";
 /// The model's serial maximum.
 const MODEL_MAX: u64 = 3;
 const STATE: &str = "fillCase::fill::st";
@@ -325,11 +332,9 @@ fn committed_fill_traces_replay_and_reach_every_step_choice() {
         reached.extend(planted);
     }
     // `init` and every choice of the model's `step`.
-    assert!(
-        std::str::from_utf8(MODEL)
-            .unwrap()
-            .contains("    any {begin(key), revoke(key), depart(serial), service}\n"),
-        "the model's step chooses among other actions than the replay drives"
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let actions: BTreeSet<&str> = reached.iter().map(|(act, _)| act.as_str()).collect();
     assert_eq!(
@@ -374,6 +379,13 @@ fn only_a_replayed_refusal_at_the_serial_maximum_skips_the_unplanted_replay() {
     assert!(exhausted(
         &replay(fixture("exhausted"), PLANTED, Driver::Faithful).unwrap()
     ));
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver drops one production call the model's step stands for,
