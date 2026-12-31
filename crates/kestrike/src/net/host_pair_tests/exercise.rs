@@ -485,8 +485,15 @@
 //!
 //! - The owner's case runs `start`, prints `owner supervised and serving`, serves its time, masks its
 //!   unit for the running boot and has the service manager send `SIGKILL` to the unit's control group,
-//!   part 1 of the step. Once the unit reads `failed` or `inactive` it prints its readiness line,
-//!   `owner killed and its unit held stopped: unit=U state=S`. It then holds the unit masked for
+//!   part 1 of the step. Ahead of the mask it reads the supervisor's record of its state directory: the
+//!   record's newest child is the readiness line's, by its volume and its incarnation, reached `Serving`
+//!   and has no end. Once the unit reads `failed` or `inactive` it reads the record again: that child is
+//!   still the newest, with no end or with an end by signal 9. Only then it prints its readiness line,
+//!   `owner killed and its unit held stopped: unit=U state=S`: a child that ended inside the serve time,
+//!   with the supervisor in its backoff or with a later child started, gives the same state of the unit
+//!   and no such line. The record cannot show a child that ended unreaped: a child that had exited and
+//!   stood unreaped at the kill has no `end` line, as a killed child has none where its supervisor ended
+//!   with it. The case then holds the unit masked for
 //!   `KESTRIKE_HOLD_SECONDS`, a word of a run by hand as the serve time is, which it read ahead of its
 //!   start, and ends in one of two ways, which its last line names.
 //!   Where the word is unset the hold is 2,820 s: the deadline and the grace of the standby's case in
@@ -3650,6 +3657,54 @@ fn release_witnessed(status: Option<i32>, out: &str, absent: bool) -> Result<&'s
     Ok("observe: release status 0 with the verdict released and no mappings file")
 }
 
+/// The newest child of `runs`, the children of the supervisor's record in the record's order, held to the
+/// child of `serving`, the readiness line of the owner's case of a takeover, around that case's kill.
+/// Ahead of the hold and the kill, with `killed` unset, the newest child names the line's volume and
+/// incarnation, reached `Serving` and has no end: the kill then ends the child that the line named. Behind
+/// the unit's end, with `killed` set, that child is still the newest, with no end or with an end by
+/// signal 9. A child that ended inside the serve time leaves its end, or a later child as the newest
+/// where the supervisor started one, and the unit reads `failed` behind its kill all the same. The record
+/// shows nothing of a child that ended unreaped: a child that had exited and stood unreaped at the kill
+/// has no `end` line, as a child that the kill ended has none where its supervisor ended with it.
+///
+/// # Errors
+///
+/// What the record holds in the place of that child, for the case's failure.
+fn killed_child(
+    runs: &[crate::bind::supervise::Run],
+    serving: &str,
+    killed: bool,
+) -> Result<(), String> {
+    use crate::bind::supervise::Waited;
+    let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
+    let Some(newest) = runs.last() else {
+        return Err("the supervisor's record holds no child".to_owned());
+    };
+    let (volume, incarnation) = (newest.start.volume, newest.start.incarnation.get());
+    let volume = volume.as_str();
+    let own = named("volume=") == Some(volume)
+        && named("incarnation=") == Some(incarnation.to_string().as_str());
+    if !own {
+        return Err(format!(
+            "the newest child of the supervisor's record, volume={volume} incarnation={incarnation}, \
+             is not the readiness line's: {serving}"
+        ));
+    }
+    match (newest.end.as_ref().map(|end| end.waited), killed) {
+        (None, true) | (Some(Waited::Signal(libc::SIGKILL)), true) => Ok(()),
+        (None, false) if newest.serving_us.is_some() => Ok(()),
+        (None, false) => Err(format!(
+            "the record shows no service of the child: {serving}"
+        )),
+        (Some(ended), false) => Err(format!(
+            "the child of the readiness line ended ahead of the kill, {ended}: {serving}"
+        )),
+        (Some(ended), true) => Err(format!(
+            "the child of the readiness line ended otherwise than by the kill, {ended}: {serving}"
+        )),
+    }
+}
+
 /// The most bytes of a state directory's mark of the boot that an owner-side case of a takeover reads: a
 /// boot's id and one byte more, as the bind tool's admission reads it.
 const MARK_BYTES: u64 = 37;
@@ -3863,10 +3918,13 @@ fn succeeded(side: Side) {
             let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
             std::thread::sleep(serve);
+            // The child that the kill ends, read ahead of the hold: the newest child of the supervisor's
+            // record is the readiness line's, serves and has no end.
             let recorded = || {
                 crate::bind::supervise::recorded(std::path::Path::new(&state))
                     .unwrap_or_else(|unread| panic!("the supervisor's record: {unread}"))
             };
+            killed_child(&recorded(), serving, false).unwrap_or_else(|other| panic!("{other}"));
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
             // behind it.
             let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
@@ -3890,6 +3948,9 @@ fn succeeded(side: Side) {
                 );
                 std::thread::sleep(Duration::from_millis(250));
             };
+            // Behind the unit's end that child is still the record's newest, with no end or with an end
+            // by the signal: a child that ended inside the serve time gives no readiness line.
+            killed_child(&recorded(), serving, true).unwrap_or_else(|other| panic!("{other}"));
             eprintln!("owner killed and its unit held stopped: unit={unit} state={ended}");
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
@@ -4101,6 +4162,76 @@ fn the_owner_s_hold_is_a_whole_number_refused_by_its_word_s_name() {
     let unread = std::ffi::OsStr::from_bytes(b"4\xff5").to_string_lossy();
     let refused = held(Some(&unread)).expect_err("a value that is no text");
     assert!(refused.starts_with("KESTRIKE_HOLD_SECONDS=4"), "{refused}");
+}
+
+/// The owner's case of a takeover prints its readiness line only where the supervisor's record holds the
+/// kill to the child of its `serving` line ([`killed_child`]). Ahead of the kill the record's newest
+/// child is that line's, served and has no end; behind the unit's end it is still the newest, with no
+/// end or with an end by signal 9. Each other row names what the record holds in that child's place: a
+/// served child that ended ahead of the kill, by an exit or by a signal, at either reading; a child that
+/// another signal ended; a later incarnation as the newest, which a supervisor leaves that started the
+/// next child behind such an end; a child that never served; a child of another volume under that
+/// number; and a record with no child. A case that read the unit's state alone prints the line for
+/// each of them: the unit reads `failed` behind the kill of a supervisor in its backoff as well.
+#[test]
+fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record() {
+    let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
+    let start = |n: u64| {
+        format!(
+            "start volume=vol-0a incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n"
+        )
+    };
+    let serves = |n: u64| format!("status volume=vol-0a incarnation={n} at_us=110 phase=Serving\n");
+    let end = |n: u64, waited: &str| {
+        format!("end volume=vol-0a incarnation={n} at_us=120 {waited} label=none\n")
+    };
+    let read = |record: &str, killed: bool| {
+        let runs = crate::bind::supervise::runs(record.as_bytes());
+        killed_child(&runs, serving, killed)
+    };
+    let served = format!("{}{}", start(2), serves(2));
+    let killed = format!("{served}{}", end(2, "signal=9"));
+    assert_eq!(read(&served, false), Ok(()));
+    assert_eq!(read(&served, true), Ok(()));
+    assert_eq!(read(&killed, true), Ok(()));
+    let exited = format!("{served}{}", end(2, "exit=3"));
+    let stopped = format!("{served}{}", end(2, "signal=15"));
+    let restarted = format!("{exited}{}{}", start(3), serves(3));
+    let elsewhere = served.replace("volume=vol-0a", "volume=vol-0b");
+    let unserved = start(2);
+    let ahead = "the child of the readiness line ended ahead of the kill, ";
+    let otherwise = "the child of the readiness line ended otherwise than by the kill, ";
+    let later = "the newest child of the supervisor's record, volume=vol-0a incarnation=3, is not ";
+    let other = "the newest child of the supervisor's record, volume=vol-0b incarnation=2, is not ";
+    let rows = [
+        (exited.as_str(), false, format!("{ahead}exit=3: ")),
+        (exited.as_str(), true, format!("{otherwise}exit=3: ")),
+        (killed.as_str(), false, format!("{ahead}signal=9: ")),
+        (stopped.as_str(), true, format!("{otherwise}signal=15: ")),
+        (restarted.as_str(), false, later.to_owned()),
+        (restarted.as_str(), true, later.to_owned()),
+        (
+            unserved.as_str(),
+            false,
+            "the record shows no service of the child: ".to_owned(),
+        ),
+        (elsewhere.as_str(), false, other.to_owned()),
+        (elsewhere.as_str(), true, other.to_owned()),
+        (
+            "",
+            false,
+            "the supervisor's record holds no child".to_owned(),
+        ),
+        (
+            "",
+            true,
+            "the supervisor's record holds no child".to_owned(),
+        ),
+    ];
+    for (record, killed, opening) in rows {
+        let refused = read(record, killed).expect_err(record);
+        assert!(refused.starts_with(&opening), "{refused}: {record}");
+    }
 }
 
 /// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
