@@ -1407,7 +1407,7 @@ fn block_of_the_late_changes(rolled: &RolledLate, (store, media): &(Shared, Medi
     );
     let fill = |record: &SuffixRecord| match record {
         SuffixRecord::Insert(new) | SuffixRecord::Replace { new, .. } => new.key == filled,
-        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) => false,
+        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) | SuffixRecord::Short { .. } => false,
     };
     let both = |(_, records): &&(u64, Vec<SuffixRecord>)| {
         records.iter().any(fill) && records.contains(&removal)
@@ -1525,27 +1525,11 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
 /// Starts `volume` once and settles a bring-up that ends short of `Live`. Returns the settled cause and the
 /// fallback, or `None` for a start that reached `Live`.
 fn refused_load((store, media): &(Shared, Media)) -> Option<(String, Fell)> {
-    use crate::host::incarnation::{Held, settle};
     use crate::host::recover_tests::{Identity, own_holds};
     let link = crate::host::link::Link::default();
     let over = ((store.clone(), media.clone()), own_holds());
     staged_unsettled_as(Identity::owner(), over, &link, |staged| {
-        let shorted = staged.err()?;
-        let mut client = crate::storage::store_tests::client(store);
-        let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
-        let settled = settle(
-            &crate::host::HostGate::qualified(),
-            shorted.unbrought,
-            &mut client,
-            shorted.given,
-            &mut recovery,
-            (&link.status, std::num::NonZeroU32::MIN),
-            (|| shorted.rounds.round(), 1_000_000),
-        );
-        assert!(
-            matches!(settled.held, Held::Driver { .. }),
-            "the settled start releases its custody down to the driver"
-        );
+        let settled = staged.err()?.settled(&link, store);
         Some((settled.cause.to_string(), settled.fallback))
     })
 }

@@ -639,6 +639,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/volume/open.rs",
+     "symbol": "pub enum OpenReason",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/exit.rs",
      "symbol": "pub enum Rerun",
      "sha256": null
@@ -1539,6 +1544,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/volume/open.rs",
+     "symbol": "pub enum OpenReason",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/exit.rs",
      "symbol": "pub enum Rerun",
      "sha256": null
@@ -1720,7 +1730,8 @@
     }
    ],
    "alarms": [
-    "hold-no-holder"
+    "hold-no-holder",
+    "hold-no-holder-serving"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -1783,6 +1794,11 @@
     {
      "path": "crates/kestrike/src/failover/report/recovery.rs",
      "symbol": "pub struct RecoveryRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/open.rs",
+     "symbol": "pub enum OpenReason",
      "sha256": null
     },
     {
@@ -2276,6 +2292,7 @@
    "alarms": [
     "fence-foreign",
     "fence-overdue",
+    "retirement-by-format",
     "retirement-parked-fresh",
     "retirement-requested"
    ],
@@ -2913,6 +2930,16 @@
      "path": "crates/kestrike/src/storage/volume/checkpoint.rs",
      "symbol": "pub(super) fn stage_delta",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(super) fn device_status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub(crate) fn opened",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2920,6 +2947,7 @@
     "capture-side-list",
     "chain-at-cap",
     "checkpoint-stale",
+    "device-refused",
     "first-hit-slow",
     "load-refused",
     "load-refused-clock",
@@ -3451,6 +3479,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/volume/open.rs",
+     "symbol": "pub enum OpenReason",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/exit.rs",
      "symbol": "pub enum Rerun",
      "sha256": null
@@ -3698,6 +3731,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/volume/open.rs",
+     "symbol": "pub enum OpenReason",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/exit.rs",
      "symbol": "pub enum Rerun",
      "sha256": null
@@ -3942,6 +3980,11 @@
     {
      "path": "crates/kestrike/src/failover/report/recovery.rs",
      "symbol": "pub struct RecoveryRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/open.rs",
+     "symbol": "pub enum OpenReason",
      "sha256": null
     },
     {

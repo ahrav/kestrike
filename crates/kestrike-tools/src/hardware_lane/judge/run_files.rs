@@ -196,12 +196,20 @@
 //! on the role's end states, and among two receipts or more whose own files leave no defect
 //! every start event the log holds for the case must equal it, by the last paragraph.
 //!
-//! Each transcript is read whole and decoded as the lane's writer decodes it. The `test result:`
+//! Each transcript is read within the judge's budget of a transcript and decoded as the lane's
+//! writer decodes it. The `test result:`
 //! lines the two streams print must be the case's recorded `summary`, and each witness the
 //! manifest declares for the case must stand in them as often as the case's `witness_counts`
 //! records, so a transcript that is cut short or says otherwise than its receipt has a defect. The
-//! writer's count of a witness is repeated here, since the writer's module is built on Linux alone;
-//! the reads set no bound on a transcript's size.
+//! writer's count of a witness is repeated here, since the writer's module is built on Linux alone.
+//!
+//! The judge reads no file of a run past a budget of bytes: [`RECEIPT_BYTES`] of a receipt,
+//! [`LOG_BYTES`] of the observer's log and [`TRANSCRIPT_BYTES`] of a transcript. A longer file
+//! is a defect in words of its own, and no part of it is judged. The three are the numbers of
+//! the lane's and the fault controller's reads of the same files, which stand in
+//! `hardware_host/facts.rs` with their ground; that module is built on Linux alone and this one
+//! on every target, so this one holds the numbers again, and a case on Linux holds each to the
+//! host module's.
 //!
 //! Each recorded case claims its pair of transcripts once for a whole judgment, by the identity of
 //! the receipt's directory and the case's stem, and a second case or receipt that names the same
@@ -289,6 +297,18 @@ const TRANSCRIPTS: [(&str, &str); 2] =
 
 /// The observer directory's name under a sweep's artifacts directory where the sweep is given none.
 const OBSERVER: &str = "observer";
+
+/// The most bytes the judge reads of a receipt, as the lane's and the fault controller's budget
+/// of one in `hardware_host/facts.rs`.
+pub(super) const RECEIPT_BYTES: usize = 16 << 20;
+
+/// The most bytes the judge reads of an episode's observer log, as the observer's budget of its
+/// log in `hardware_host/facts.rs`.
+pub(super) const LOG_BYTES: usize = 64 << 20;
+
+/// The most bytes the judge reads of one transcript, as the lane's budget of one in
+/// `hardware_host/facts.rs`.
+pub(super) const TRANSCRIPT_BYTES: usize = 64 << 20;
 
 /// The words a reason opens with for a release case whose entry records an end digest: the case is
 /// a release by what the manifest declares, and the pass's words for a null do not hold of it.
@@ -381,7 +401,8 @@ struct Events {
 ///    identity of the receipt's directory with the stem. A case that names a pair another case of
 ///    the judgment has claimed, of this receipt or of one read ahead of it, has a defect. Two
 ///    stems in one directory are two claims, and so is one stem in two directories.
-/// 3. What the two transcripts print. Each is read to its end, and a read that fails is a defect.
+/// 3. What the two transcripts print. Each is read to its end or to one byte past
+///    [`TRANSCRIPT_BYTES`], and a read that fails is a defect.
 ///    Each is decoded as the lane's writer decodes it, as UTF-8 with each invalid sequence
 ///    replaced, `\r\n` and `\r` read as `\n` and white space stripped at both ends, and the two are
 ///    joined by one line feed, standard output first. The lines of that text that start with
@@ -391,9 +412,10 @@ struct Events {
 ///    case's `witness_counts` records for it, and a recorded case the manifest does not declare
 ///    has a defect. That a summary is a passing one, and that a killed case needs none, is the
 ///    judgment of the pass over the receipt's own values; these reads hold the transcripts to what
-///    the receipt records. They set no bound on a transcript's size.
+///    the receipt records. A transcript longer than [`TRANSCRIPT_BYTES`] has a defect.
 /// 4. The log `../observer/<episode>.jsonl` from that directory, for an `episode` that is one file
-///    name by [`is_episode_name`]. It must open as a regular file of UTF-8 text whose nonblank lines
+///    name by [`is_episode_name`]. It must open as a regular file of at most [`LOG_BYTES`] bytes of
+///    UTF-8 text whose nonblank lines
 ///    are each one JSON document that repeats no member of an object, where `\n`, `\r\n` and a
 ///    lone `\r` each end a line. A line of another role's event that repeats a member leaves this
 ///    receipt with the defect
@@ -486,7 +508,7 @@ pub(super) fn defect(
                 directory: identity(run),
                 role,
                 declared: declared_cases(role),
-                events: events(run, section),
+                events: events(run, section, LOG_BYTES),
             };
             let claims = &mut judgment.claims;
             let mut places = Vec::new();
@@ -911,7 +933,7 @@ fn case_defect<'a>(
         ));
     }
     claims.insert(own);
-    let printed = match told(name, entry, held.declared, opened) {
+    let printed = match told(name, entry, held.declared, opened, TRANSCRIPT_BYTES) {
         Ok(printed) => printed,
         Err(defect) => return Some(defect),
     };
@@ -1263,18 +1285,20 @@ pub(super) fn observation(line: &str) -> Option<(&str, &str)> {
 ///
 /// # Errors
 ///
-/// `told` returns the first defect of the transcripts.
+/// `told` returns the first defect of the transcripts, a transcript of more than `most` bytes
+/// among them.
 fn told(
     name: &Text,
     entry: Option<&Object>,
     declared: &[Value],
     opened: Vec<(&str, PathBuf, File)>,
+    most: usize,
 ) -> Result<Vec<(String, String)>, Text> {
     let mut output = Text::new();
     let mut printed = Vec::new();
-    for (at, (stream, path, mut file)) in opened.into_iter().enumerate() {
+    for (at, (stream, path, file)) in opened.into_iter().enumerate() {
         let mut bytes = Vec::new();
-        if let Err(error) = file.read_to_end(&mut bytes) {
+        if let Err(error) = file.take(past(most)).read_to_end(&mut bytes) {
             let (at, cause) = (shown(&path), error.to_string());
             return Err(text!(
                 name,
@@ -1285,6 +1309,10 @@ fn told(
                 " that cannot be read: ",
                 cause
             ));
+        }
+        if bytes.len() > most {
+            let (at, long) = (shown(&path), format!(" that is longer than {most} bytes"));
+            return Err(text!(name, " has a ", stream, " transcript at ", at, long));
         }
         if at > 0 {
             output.push_str("\n");
@@ -1386,9 +1414,10 @@ fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
 /// # Errors
 ///
 /// `events` returns the sentence of an `episode` that names no log, and of a log that does not open
-/// as a regular file, cannot be read, is not UTF-8 or holds a nonblank line that is no JSON document
+/// as a regular file, cannot be read, holds more than `most` bytes, is not UTF-8 or holds a nonblank
+/// line that is no JSON document
 /// or that repeats a member of an object, whatever its kind.
-fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
+fn events(run: &Path, section: Option<&Object>, most: usize) -> Result<Events, Text> {
     let named = |key: &str| keyed(section, key);
     let episode = named("episode");
     let name = match episode {
@@ -1406,9 +1435,13 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
     let log = shown(&path);
     let unread = |cause: String| text!("the observer's log ", log, " cannot be read: ", cause);
     let mut bytes = Vec::new();
-    let mut file = regular(&path).map_err(unread)?;
-    let read = file.read_to_end(&mut bytes);
+    let file = regular(&path).map_err(unread)?;
+    let read = file.take(past(most)).read_to_end(&mut bytes);
     read.map_err(|error| unread(error.to_string()))?;
+    if bytes.len() > most {
+        let long = format!(" is longer than {most} bytes");
+        return Err(text!("the observer's log ", log, long));
+    }
     let lines = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
     let [exit, start, observation, end] =
         ["exit", "start", "observed", "end"].map(|kind| Value::String(Text::from(kind)));
@@ -1474,7 +1507,7 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
 ///
 /// `regular` returns the text of the open's or the status read's error, and a sentence for an entry
 /// that is no regular file.
-fn regular(path: &Path) -> Result<File, String> {
+pub(super) fn regular(path: &Path) -> Result<File, String> {
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
@@ -1484,6 +1517,12 @@ fn regular(path: &Path) -> Result<File, String> {
         Ok((false, _)) => Err("the entry is no regular file".to_owned()),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// The count at which a read of a file of at most `most` bytes stops: one byte past `most`, so a
+/// longer file shows by the count of bytes read.
+fn past(most: usize) -> u64 {
+    u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1)
 }
 
 /// The path as a reason writes it, between apostrophes by [`Text::repr`].

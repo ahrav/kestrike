@@ -68,7 +68,9 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::{self, Activated, Refusals};
 use crate::failover::identity::Exhid;
 use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
-use crate::failover::records::{EventKind, NamedCheckpoint, Record, ShardRecord, StatedLimits};
+use crate::failover::records::{
+    EventKind, NamedCheckpoint, Record, ShardRecord, StatedLimits, VolumeId,
+};
 use crate::failover::restart::tests::{self as restart_tests, Plant, Stored};
 use crate::failover::restart::{self, Check, Driver as DriverRefusal, Failed, Lineage, Restarted};
 use crate::failover::retire::Target;
@@ -676,6 +678,8 @@ enum Driver {
     OpensEarly,
     /// The replay skips the model's `fenceMark`, so takeover step 1 sees an unmarked fence.
     SkipsMark,
+    /// The replay stores this volume as the shard record's active one behind the reply of a lineage arm's bump.
+    NamesActive(VolumeId),
 }
 
 /// The first word of a restart's result: `fb`, or the model phase its refusal stands for.
@@ -1204,6 +1208,9 @@ impl Replay {
         let op = attempt.op.as_mut().ok_or("the sequence ended")?;
         while silent && matches!(op.pending(), Message::Read(_)) {
             op.answer(Reply::Read(Err(Unavailable)))?;
+        }
+        if let (true, Driver::NamesActive(active)) = (attempt.arm, self.driver) {
+            takeover_tests::rewrite(&self.store, |record| ShardRecord { active, ..record });
         }
         self.settle(id)
     }
@@ -2430,6 +2437,26 @@ fn negative_control_an_arm_that_rereads_its_shard_record_first_fails_the_tenure_
         shard_first("takeover_crash_then_arm"),
         format!(
             "restartRegister at 15: attempt 3 stands at read in the model's registered and the operation reads Shard(Shard(7)), the stored record names Volume({:?})",
+            restart_tests::volume_id()
+        )
+    );
+}
+
+/// A second volume stored as the active one behind the arm's bump reply fails the replay at that reply: the arm
+/// waits at the read of the volume it restarted on, and the stored record names the second. A comparison that
+/// accepts any volume key, or one that reads the fixture's volume in the stored one's place, passes there, and the
+/// replay then fails at `restartReread`, where the arm's shard reread refuses.
+#[test]
+fn negative_control_a_second_volume_stored_as_active_fails_the_tenure_replay() {
+    let second = VolumeId::new("vol-0c").unwrap();
+    let named = replay(
+        fixture("takeover_crash_registered_then_arm"),
+        Driver::NamesActive(second),
+    );
+    assert_eq!(
+        named.unwrap_err(),
+        format!(
+            "reply at 15: attempt 3 stands at read in the model's bumped and the operation reads Volume({:?}), the stored record names Volume({second:?})",
             restart_tests::volume_id()
         )
     );

@@ -70,8 +70,9 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for eight of the thirteen patches of
-//! `native/patches`, using `nm --format=posix` for archive symbols and
+//! The build checks the install for twelve of the thirteen patches of
+//! `native/patches`. Eight of the checks stop the build where they fail, in
+//! every profile. They use `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
 //! - `0001-nvme-skip-pci-uevent-listener.patch`: the build rejects
@@ -97,22 +98,22 @@
 //!   symbols of `libspdk_nvme.a`, with a definition of
 //!   `spdk_nvme_qpair_reap_completions`.
 //!
-//! It reads the symbols of `librte_net_ena.a` for the marks of
-//! `0008-ena-return-failed-statistics-command.patch` on the driver's
-//! statistics reads and `0009-ena-reset-before-freeing-admin-queues.patch`
-//! on its failed probe:
-//! [`ENA_STATISTICS_MARKED`] and [`ENA_PROBE_MARKED`] state what it found.
-//! The build checks the linked ENA driver archive for the mark of
-//! `0010-ena-keep-queues-of-a-failed-start.patch`. [`ENA_START_MARKED`]
-//! records whether the archive contains the mark.
+//! The other four checks each read a linked archive's symbols for the mark
+//! that a patch defines, and Cargo's `PROFILE` decides what an absent mark
+//! does: where `PROFILE` is `debug` the build goes on and prints one warning
+//! that names each patch whose mark is absent, and for every other value it
+//! stops with the same line. It reads the symbols of `librte_net_ena.a` for
+//! the marks of `0008-ena-return-failed-statistics-command.patch` on the
+//! driver's statistics reads, of
+//! `0009-ena-reset-before-freeing-admin-queues.patch` on its failed probe
+//! and of `0010-ena-keep-queues-of-a-failed-start.patch`:
+//! [`ENA_STATISTICS_MARKED`], [`ENA_PROBE_MARKED`] and [`ENA_START_MARKED`]
+//! state what it found. It reads the symbols of `librte_eal.a` for
+//! `eal_memalloc_set_page_hold`, the mark of
+//! `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`, which no
+//! constant of the crate states.
 //!
-//! It reads the symbols of `librte_eal.a` for the one that
-//! `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` gives the EAL,
-//! `eal_memalloc_set_page_hold`, which the shim names by a weak reference:
-//! [`spdk_sys_page_hold_set`] returns `-ENOSYS` over an install built
-//! without the patch.
-//!
-//! It checks no install for the last one.
+//! The build makes no check for the thirteenth patch.
 //! `0013-config-find-no-optional-library-of-the-build-host.patch` changes
 //! what DPDK's configuration is given and no archive. The configuration
 //! looks for libfdt, libarchive, libbsd, jansson and libpcap on the build
@@ -131,7 +132,14 @@
 //! `install.sh build` ends ahead of its clone on a host that lacks one, by
 //! its name.
 //!
-//! The build accepts a mismatch between `INSTALL_PATCHES` and
+//! `INSTALL_PATCHES` states what the install's build record says of its
+//! patch set, where the build found a usable record. The build compares
+//! that digest with nothing, and the digest binds no byte of a linked
+//! archive: a manual install over a controlled build's prefix keeps that
+//! build's record beside the archives the manual install wrote, and the
+//! constant states that build's patch set there unless a clause of its own
+//! text withholds it. The twelve checks read the linked archives with or
+//! without it. The build accepts a mismatch between `INSTALL_PATCHES` and
 //! `COMMIT_PATCHES`.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
@@ -430,15 +438,14 @@ unsafe extern "C" {
 
     /// # Safety
     ///
-    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ns_cmd_writev`.
-    pub fn spdk_nvme_ns_cmd_writev(
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_cmd_iov_raw_with_md`.
+    pub fn spdk_sys_nvme_ns_writev_whole(
         ns: *mut spdk_nvme_ns,
         qpair: *mut spdk_nvme_qpair,
         lba: u64,
         lba_count: u32,
         cb_fn: spdk_nvme_cmd_cb,
         cb_arg: *mut core::ffi::c_void,
-        io_flags: u32,
         reset_sgl_fn: spdk_nvme_req_reset_sgl_cb,
         next_sge_fn: spdk_nvme_req_next_sge_cb,
     ) -> core::ffi::c_int;
@@ -634,6 +641,9 @@ mod kept_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod reap_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod writev_tests;
 
 #[cfg(test)]
 #[path = "../../kestrike-tools/src/tools/native_install/reader.rs"]

@@ -6,6 +6,7 @@ use super::super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
 use super::super::volume_tests::{ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting};
 use super::super::write::RunState;
 use super::*;
+use crate::storage::device::sim::SimDisk;
 
 const HOLD: usize = HOLD_WRITES as usize;
 
@@ -17,16 +18,24 @@ fn start(storage: &Storage<TestPlatform>, sets: &Sets<'_>, index: usize) -> u64 
     device_byte(storage, sets[index].0.locator()) as u64
 }
 
+const BROAD: AttachShape = AttachShape {
+    table_depth: 48,
+    ..AttachShape::EBS
+};
+
 fn broad<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a crate::storage::BufferArena<TestPlatform>,
 ) -> (TestVolume<'s, 'a>, SimControl) {
-    let shape = AttachShape {
-        table_depth: 48,
-        ..AttachShape::EBS
-    };
-    let (volume, control) =
-        attach_shaped(storage, arena, &shape, device_granting(&shape, BUFFER)).expect("attach");
+    broad_over(storage, arena, device_granting(&BROAD, BUFFER))
+}
+
+fn broad_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+    device: (SimDisk, SimControl),
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let (volume, control) = attach_shaped(storage, arena, &BROAD, device).expect("attach");
     assert!(
         volume.write_room() >= 39,
         "premise: the table leaves the writes the 39 commands of the hdd kind's plan"
@@ -532,6 +541,40 @@ fn a_parted_member_of_another_incarnation_ends_stale_in_both_commands_and_leaves
 }
 
 #[test]
+fn a_run_goes_to_the_device_under_a_name_and_one_refused_for_room_stays_first_and_goes_at_the_next_flush()
+ {
+    let storage = broad_storage(16);
+    let arena = arena_with(4, 16);
+    let (mut volume, control) = broad(&storage, &arena);
+    let sets = adjacent(&storage, &mut volume, &[1; 4]);
+    control.clear_capture();
+    let (named, _) = control.named_writes();
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    for upload in [0, 2] {
+        assert_eq!(offer_set(&mut volume, &arena, &sets, upload), Ok(()));
+    }
+    volume.flush_writes();
+    assert_eq!(accepted_writes(&control), [], "the first run is refused");
+    assert_eq!(volume.open_runs.len(), 2, "and holds back the second");
+    volume.flush_writes();
+    let sent = [0, 2].map(|upload| (start(&storage, &sets, upload), UNIT));
+    assert_eq!(accepted_writes(&control), sent, "in the order of places");
+    let lanes = control.named_writes();
+    assert_eq!(
+        lanes,
+        (named + 2, None),
+        "each run named, no name behind it"
+    );
+    drain_broad(&mut volume, &control);
+    for upload in [0, 2] {
+        holds_its_bytes(&storage, &volume, &control, &sets, upload);
+    }
+}
+
+#[test]
 fn one_two_and_three_uploads_go_out_each_at_its_flush_below_two_writes_at_the_device() {
     for uploads in 1..=3 {
         let storage = broad_storage(16);
@@ -913,34 +956,45 @@ fn a_payload_write_counts_in_the_rate_once_at_its_acceptance_as_a_run_and_as_its
     }
 }
 
+/// The driver serves `MEDIA` bytes of a device that is as long or four times as long: the rate of an `st1` volume follows the volume's length, whatever part of it the owner is given.
 #[test]
 fn an_hdd_volume_takes_its_edge_from_the_length_of_its_device_and_an_ebs_volume_has_none() {
-    use super::super::super::volume_fixture::OfKind;
+    use super::super::super::volume_fixture::{MEDIA, OfKind, config_for, facts_for};
     use crate::bind::DeviceKind;
+    use crate::storage::device::sim::{SimConfig, media, sim_attached_on};
     let opened = |mut pace: Pace| {
         pace.begin_turn(0);
         pace
     };
-    let pace = |length: &mut u64| {
+    let pace = |device: u64| {
         let storage = broad_storage(8);
         let arena = arena_with(4, 8);
-        let (volume, _control) = broad(&storage, &arena);
-        *length = volume.table.geometry().capacity();
+        let config = SimConfig {
+            queue_depth: u32::from(BROAD.table_depth),
+            ..config_for(7)
+        };
+        let facts = facts_for(device, BUFFER);
+        let part = sim_attached_on(config, media(device), facts, 0);
+        let (volume, _control) = broad_over(&storage, &arena, part);
+        let served = volume.table.geometry().capacity();
+        assert_eq!(served, MEDIA, "premise: what the driver serves");
         opened(volume.pace)
     };
-    let mut length = 0;
-    let mut ebs = pace(&mut length);
+    let mut ebs = pace(MEDIA);
     ebs.sent(u32::MAX);
     ebs.begin_turn(Pace::WINDOW_US);
     assert_eq!(ebs.hold(), HOLD_WRITES, "ebs");
-    let hdd = {
-        let _hdd = OfKind::hold(|facts| facts.kind = DeviceKind::Hdd);
-        pace(&mut length)
-    };
+    let _hdd = OfKind::hold(|facts| facts.kind = DeviceKind::Hdd);
     let near = |length| AttachShape::near_full_rate(DeviceKind::Hdd, length);
     let of = |length| opened(Pace::of(near, length));
-    assert_eq!(hdd, of(length));
-    assert_ne!(hdd, of(4 * length));
+    assert_ne!(
+        of(MEDIA),
+        of(4 * MEDIA),
+        "premise: the length moves the edge"
+    );
+    for device in [MEDIA, 4 * MEDIA] {
+        assert_eq!(pace(device), of(device), "a device of {device} bytes");
+    }
 }
 
 #[test]
