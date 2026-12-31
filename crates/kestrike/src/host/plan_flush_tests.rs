@@ -2186,10 +2186,12 @@ fn large_puts_that_stand_behind_a_store_step_of_20_milliseconds_leave_the_journa
 
 /// Runs `clients` clients on an `nvme` owner of `keys_max` keys. The first `silent` of them take each grant of their
 /// share for uploads that state 40 s, and then send nothing. From one second on the last client keeps one PUT of 8,076
-/// bytes in flight, for 33 s. Returns the longest time between two of its published PUTs and the time of the second, both
-/// in milliseconds, counted from the first round.
+/// bytes in flight, until 34 s. Each PUT publication and the measurement deadline close a gap. `longest_pause_beside`
+/// returns the longest gap's duration and its closing time in milliseconds. Only the closing time uses the first round as
+/// its origin.
 fn longest_pause_beside((keys_max, clients, silent): (u64, usize, usize)) -> (u64, u64) {
     const SECOND: u64 = 1_000_000;
+    const END: u64 = 34 * SECOND;
     let mut config = Config {
         endpoint: OWNER.endpoint,
         keys_max,
@@ -2242,7 +2244,7 @@ fn longest_pause_beside((keys_max, clients, silent): (u64, usize, usize)) -> (u6
                 last = since;
             }
         }
-        if since >= 34 * SECOND {
+        if since >= END {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
@@ -2252,7 +2254,7 @@ fn longest_pause_beside((keys_max, clients, silent): (u64, usize, usize)) -> (u6
     let exit = single_reach_serving(device, &plan, held, (clients, Some(LAB)), script);
     SLOTS.set(None);
     assert_eq!(exit, Exit::Stopped);
-    longest
+    longest.max((END.saturating_sub(last) / 1_000, END / 1_000))
 }
 
 /// Under 256 keys the grants of clients that died hold the journal's room until the owner's bound on an upload's wait,
