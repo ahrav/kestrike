@@ -321,7 +321,7 @@ fn roomy(gate: &Arc<Gate>) -> Runtime {
     link_up_over(config, None, gate, Custody::Lent)
 }
 
-/// Drops `runtime` on a thread and waits for the drop's return inside the bound of [`stop_returned`]: the end of a case that leaves a request unanswered, by an owner that takes no turn or by a step's limit that cut the request. The case holds no completion there, and an entry of the table can still be in use. Where a wait ended the request at its limit, the table wrote the terminal, and the polling thread owes the terminal and the retirement until a turn behind the limit reports them. Where the driver ended the request, the retirement stands for a later turn while the engine holds it: a get until its CANCEL has left, and a put that a send call took a frame of until its PUT CANCEL is settled. The drop joins the polling thread, so a stop that met such an entry and did not return would hang a case that dropped its runtime on its own thread, and with it the test program ahead of its report of the failed cases; on this thread it fails the case at the bound.
+/// Drops `runtime` on a thread and waits for the drop's return inside the bound of [`stop_returned`]: the end of a case that left a request a turn had started without its owner's answer, by an owner that takes no turn or by a step's limit that cut the request. The case holds no completion there, and an entry of the table can still be in use. Where a wait ended the request at its limit behind the turn that started it, the table wrote the terminal, and the polling thread owes the terminal and the retirement until a turn behind the limit reports them; a request that expired in its entry, ahead of any turn that would start it, leaves the polling thread nothing to report. Where the driver ended the request, the retirement stands for a later turn while the engine keeps the request: a get until its CANCEL has left, and a put while the device holds one of its source slots. The drop joins the polling thread, so a stop that met such an entry and did not return would hang a case that dropped its runtime on its own thread, and with it the test program ahead of its report of the failed cases; on this thread it fails the case at the bound.
 fn dropped(gate: &Gate, runtime: Runtime) {
     stop_returned(gate, thread::spawn(move || drop(runtime)));
 }
@@ -1461,7 +1461,8 @@ fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
         assert_eq!(last, Some("failed code=check:frame\n"));
         assert_eq!(status.as_deref(), Ok("failed code=check:frame"));
     });
-    drop(runtime);
+    // A put whose limit of one millisecond cut it behind the turn that started it can still hold its entry here.
+    dropped(&gate, runtime);
 }
 
 /// ONE LINE EACH WAY bounds what a start keeps: puts are answered until the fact that keeps them stands at the frame's length, and each put behind that is refused with `check:frame` ahead of its submit. The refused put, one the owner would publish, leaves the fact and the published objects at their size and its object out of the cache, and the status reads `check:frame`.
@@ -1960,6 +1961,7 @@ fn a_serial_get_starts_no_read_behind_its_deadline() {
         fact.starts_with("1.7:") && !fact.contains(','),
         "one get, of the first object: {fact}"
     );
+    // The gate stood shut from ahead of the get's submit until the step returned, so no turn started the get: its wait ended it in its entry and the step gave its completion back, and nothing is in use.
     drop(runtime);
 }
 

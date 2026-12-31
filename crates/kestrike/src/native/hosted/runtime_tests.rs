@@ -4864,8 +4864,12 @@ fn get_answered_in_a_recovering_turn(offers: bool) {
     gate.open();
     gate.passed(8);
     assert_eq!(handle.counters().late_results, 0);
-    // With `offers`, each invalidate whose ticket the case let go still holds its entry of the table, so the stop runs on a thread and its return is bounded.
-    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    // With `offers`, each invalidate whose ticket the case let go still holds its entry of the table, so that stop runs on a thread and its return is bounded. Without, nothing is in use and the stop keeps its plain call.
+    let report = if offers {
+        stop_returned(&gate, thread::spawn(move || runtime.stop()))
+    } else {
+        runtime.stop()
+    };
     assert_eq!(report.outcome, Outcome::Stopped);
 }
 
