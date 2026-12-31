@@ -4380,7 +4380,10 @@ fn an_owner_follows_a_longer_body_no_further_than_its_end() {
                 inject(&mut scene, upload, &object, from..from + 4);
                 scene.turns(1);
             }
-            scene.turns(10);
+            for _ in 0..10 {
+                checked(&scene);
+                scene.turns(1);
+            }
             assert_eq!(scene.owner.put_report().published, 1, "{threads} threads");
             assert!(!scene.owner.follows_body(), "{threads} threads");
         });
