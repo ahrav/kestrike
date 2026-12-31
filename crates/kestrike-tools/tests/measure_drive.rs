@@ -266,14 +266,11 @@ fn a_plan_written_to_a_pipe_that_no_process_reads_exits_1() {
     assert_eq!((output.status.code(), notes.as_str()), (Some(1), refused));
 }
 
-/// The load of a dry run writes one line to standard error behind each 65,536 fills that have
-/// ended, with the fills the tape plans over its sizes and the count that ended refused or
-/// failed, which is 0 on the stand-in. A load of 140,000 fills of two sizes writes two lines,
-/// and the run exits 0 with its one line on standard output and no other line on standard
-/// error.
-#[test]
-fn a_dry_run_writes_one_line_of_the_load_s_progress_behind_each_65_536_fills_that_ended() {
-    let scratch = Scratch::within(scratch_root(), "measure-drive-progress");
+/// Writes into `scratch` the plan and the tape of a load of 140,000 fills of two sizes, the
+/// workload of [`WORKLOAD`] with a second class and that population, and returns their paths,
+/// the plan's first. The two fill counts that call for a line of progress, 65,536 and
+/// 131,072, stand inside that load.
+fn long_load(scratch: &Path) -> (String, String) {
     let long = [
         (
             "[64], \"metadata_bytes\": [48], \"weights\": [1],",
@@ -292,7 +289,7 @@ fn a_dry_run_writes_one_line_of_the_load_s_progress_behind_each_65_536_fills_tha
         assert_eq!(text.matches(from).count(), 1, "{from} stands once");
         text.replacen(from, to, 1)
     });
-    let workload = put(&scratch.0, "workload.json", &long);
+    let workload = put(scratch, "workload.json", &long);
     let printed = |command: Command| {
         let output = bounded(command, WITHIN);
         let notes = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -311,26 +308,40 @@ fn a_dry_run_writes_one_line_of_the_load_s_progress_behind_each_65_536_fills_tha
     taped
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .args(words);
-    let tape = put(&scratch.0, "tape.jsonl", &printed(taped));
+    let tape = put(scratch, "tape.jsonl", &printed(taped));
     let plan = printed(tool(&plan_words(&workload)));
-    let plan = put(&scratch.0, "plan.txt", &plan);
+    (put(scratch, "plan.txt", &plan), tape)
+}
+
+/// The words of `dry` for the plan at `plan`, the tape at `tape` and the samples file `samples`.
+fn dry_words<'a>(plan: &'a str, tape: &'a str, samples: &'a str) -> [&'a str; 7] {
+    ["dry", "--plan", plan, "--tape", tape, "--samples", samples]
+}
+
+/// The line a dry run prints for the samples file at `samples`: the SHA-256 of the file's bytes.
+fn digest_line(samples: &str) -> String {
+    let bytes = fs::read(samples).expect("the samples file reads");
+    let digest = kestrike_tools::measure::sha256::hex(&bytes);
+    format!("samples_sha256 {digest}\n")
+}
+
+/// The load of a dry run writes one line to standard error behind each 65,536 fills that have
+/// ended, with the fills the tape plans over its sizes and the count that ended refused or
+/// failed, which is 0 on the stand-in. A load of 140,000 fills of two sizes writes two lines,
+/// and the run exits 0 with its one line on standard output and no other line on standard
+/// error.
+#[test]
+fn a_dry_run_writes_one_line_of_the_load_s_progress_behind_each_65_536_fills_that_ended() {
+    let scratch = Scratch::within(scratch_root(), "measure-drive-progress");
+    let (plan, tape) = long_load(&scratch.0);
     let samples = at(&scratch.0, "samples.jsonl");
-    let dry: [&str; 7] = [
-        "dry",
-        "--plan",
-        &plan,
-        "--tape",
-        &tape,
-        "--samples",
-        &samples,
-    ];
-    let output = bounded(tool(&dry), WITHIN);
+    let output = bounded(tool(&dry_words(&plan, &tape, &samples)), WITHIN);
     let notes = String::from_utf8_lossy(&output.stderr).into_owned();
     let progress = "load: 65536 of 140000 fills ended, 0 refused or failed\n\
                     load: 131072 of 140000 fills ended, 0 refused or failed\n";
     assert_eq!((output.status.code(), notes.as_str()), (Some(0), progress));
-    let bytes = fs::read(&samples).expect("the samples file reads");
-    let digest = kestrike_tools::measure::sha256::hex(&bytes);
-    let line = format!("samples_sha256 {digest}\n");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), line);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        digest_line(&samples)
+    );
 }
