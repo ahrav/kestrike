@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -10,6 +11,7 @@ use crate::chaos_harness::tests::{
 };
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
+use crate::process_support::{continued, reporting};
 
 struct Bench(Scratch);
 
@@ -49,16 +51,149 @@ fn seconds(seconds: u64) -> Integer {
     Integer::from(seconds)
 }
 
+/// `met` polls `holds` until it is true or 20 seconds have passed, and returns its last answer.
+fn met(mut holds: impl FnMut() -> bool) -> bool {
+    let cutoff = Instant::now() + Duration::from_secs(20);
+    while !holds() && Instant::now() < cutoff {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    holds()
+}
+
+/// One `pidfd_send_signal` of a watched thread: its signal, the instant at which the listener's
+/// thread took the report while the kernel held the watched thread ahead of the send, and the
+/// instant at which that thread answered and the send went on.
+type Sent = (i32, Instant, Instant);
+
+/// `watched` reports each `pidfd_send_signal` the calling thread makes from here on to a
+/// listener and returns the record that the listener's thread keeps of them. The stopper sends
+/// each SIGTERM, and the command's own SIGKILL, through that call on the thread that runs it, so
+/// the record counts what the stopper sent whatever the stand-in had the time to write. The
+/// listener's thread starts with SIGINT, SIGTERM and SIGHUP blocked, so a stop signal of the
+/// case ends none of its calls.
+///
+/// The kernel holds the calling thread ahead of a reported send until the listener's thread has
+/// answered, and that thread answers a SIGTERM behind a wait. At the first one it waits until
+/// the stand-in of `bench` has written `ready`, its trap standing, and then runs `first` with
+/// the instant of the report: what `first` lays down is in place before the stopper looks again.
+/// At each later one it waits until `terms` holds a line for each SIGTERM reported ahead of it.
+/// The stand-in therefore answers each SIGTERM but the last before the next one goes: two that
+/// went together would be one pending SIGTERM to the kernel and one run of the trap to the
+/// shell. SIGKILL can cut the last line alone.
+///
+/// Each wait ends after 20 seconds and the listener after 30; behind either, the case fails at
+/// its assertions or at the stopper's error for a send the kernel refuses.
+fn watched(bench: &Bench, first: impl FnOnce(Instant) + Send + 'static) -> Arc<Mutex<Vec<Sent>>> {
+    let (ready, terms) = (bench.path("ready"), bench.path("terms"));
+    let sent: Arc<Mutex<Vec<Sent>>> = Arc::default();
+    let record = Arc::clone(&sent);
+    let mut first = Some(first);
+    let blocked = Blocked::new().expect("the stop signals are blocked");
+    let answers = reporting(libc::SYS_pidfd_send_signal, move |_, words| {
+        let signal = i32::try_from(words[1]).unwrap_or(0);
+        let at = Instant::now();
+        let sigterm = |sent: &&Sent| sent.0 == libc::SIGTERM;
+        let ahead = record
+            .lock()
+            .expect("the record")
+            .iter()
+            .filter(sigterm)
+            .count();
+        if signal == libc::SIGTERM {
+            if let Some(first) = first.take() {
+                met(|| ready.exists());
+                first(at);
+            } else {
+                let lines = || fs::read_to_string(&terms).map(|terms| terms.lines().count());
+                met(|| lines().is_ok_and(|lines| lines >= ahead));
+            }
+        }
+        let answered = (signal, at, Instant::now());
+        record.lock().expect("the record").push(answered);
+        continued()
+    });
+    drop((blocked, answers));
+    sent
+}
+
+/// `sequence` gives the instants at which a record's SIGTERMs were reported, the instant at
+/// which the last of them went on, and the instant at which its first SIGKILL was reported.
+///
+/// # Panics
+///
+/// `sequence` panics unless the record holds one SIGTERM or more and, behind them, SIGKILL
+/// alone, once or more: the stopper sends SIGKILL again at each look that still finds the
+/// command.
+fn sequence(sent: &[Sent]) -> (Vec<Instant>, Instant, Instant) {
+    let signals: Vec<i32> = sent.iter().map(|sent| sent.0).collect();
+    let terms = signals
+        .iter()
+        .take_while(|signal| **signal == libc::SIGTERM);
+    let (terms, kills) = sent.split_at(terms.count());
+    let (Some(last), Some(kill)) = (terms.last(), kills.first()) else {
+        panic!(
+            "the stopper sent the signals {signals:?}, with no SIGTERM ahead or no SIGKILL behind"
+        );
+    };
+    assert!(
+        kills.iter().all(|sent| sent.0 == libc::SIGKILL),
+        "the stopper sent the signals {signals:?}, with another signal behind the first SIGKILL"
+    );
+    (terms.iter().map(|sent| sent.1).collect(), last.2, kill.1)
+}
+
+/// Whether `terms` holds a line for each of `sigterms` SIGTERMs, or for each but the last.
+fn written(bench: &Bench, sigterms: usize) -> bool {
+    let lines = bench.file("terms").lines().count();
+    lines == sigterms || lines + 1 == sigterms
+}
+
+/// `kept` asserts that SIGKILL was due one `wait` behind the first SIGTERM and went then.
+/// `since` is an instant no later than the first SIGTERM's cause, and `sent` what [`sequence`]
+/// gives. The stopper reads its clock for the due instant ahead of the first send, so a later
+/// SIGTERM that moved the due instant would leave it more than `wait` behind the first one's
+/// report. SIGKILL goes no sooner than due. It goes less than one `wait` behind the later of
+/// the due instant and the last SIGTERM's send, which the listener may have held past the due
+/// instant: that bound alone holds the host, to no more than it holds the stopper.
+fn kept(
+    stopper: &Stopper<'_>,
+    wait: Duration,
+    since: Instant,
+    sent: &(Vec<Instant>, Instant, Instant),
+) {
+    let (terms, released, killed) = sent;
+    let due = stopper.kill_at;
+    let due = due.expect("the first SIGTERM sets the instant of SIGKILL");
+    assert!(
+        due >= since + wait,
+        "SIGKILL was due less than {wait:?} behind the first SIGTERM's cause"
+    );
+    assert!(
+        due <= terms[0] + wait,
+        "SIGKILL was due more than {wait:?} behind the first SIGTERM"
+    );
+    assert!(
+        *killed >= due,
+        "SIGKILL went ahead of the instant it was due"
+    );
+    let late = killed.saturating_duration_since(due.max(*released));
+    assert!(
+        late < wait,
+        "SIGKILL went {late:?} behind its due instant and the last SIGTERM, under a stop wait of \
+         {wait:?}"
+    );
+}
+
 /// The command records each SIGTERM it gets in `terms`, and a member of its group records each one
 /// it gets in `group-terms`. Both run until SIGKILL. The command writes `ready` once both traps
-/// stand.
+/// stand, and ends with exit 3 where one of its own pauses fails.
 const SLEEPER: &str = r#"trap 'echo term >> "$PWD/terms"' TERM
 (trap 'echo term >> "$PWD/group-terms"' TERM; : > "$PWD/member"
  while :; do /usr/bin/sleep 0.05; done) &
 echo "$!" > "$PWD/sleeper"
-while [ ! -f "$PWD/member" ]; do /usr/bin/sleep 0.02; done
+while [ ! -f "$PWD/member" ]; do /usr/bin/sleep 0.02 || exit 3; done
 : > "$PWD/ready"
-while :; do /usr/bin/sleep 0.05; done"#;
+while :; do /usr/bin/sleep 0.05 || exit 3; done"#;
 
 /// The background subshell inherits the command's SIGTERM disposition, so both ignore SIGTERM.
 const STRAYS: &str = r#"trap '' TERM
@@ -587,41 +722,50 @@ fn a_deadline_that_passes_ahead_of_a_start_starts_no_command() {
     assert_eq!(bench.file("ran"), "ran\n", "one command ran");
 }
 
-/// The command's fork counts against the run's deadline. The case runs in a process of its
-/// own, where a fork copies that process's page tables alone.
+/// The case sends its first signal once the stand-in's traps stand, and two more while the
+/// stopper is held at the SIGTERM of the first, so the two wait in one look. The run's deadline
+/// lies an hour off, and the case reads it behind the run at an instant that has passed: a
+/// deadline that passes during the run can pass ahead of the stand-in's readiness, which takes
+/// as long as the host gives it. The case runs in a process of its own, where a fork copies
+/// that process's page tables alone and the listener's filter stays with the case.
 #[test]
 fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_wait() {
+    static SIGNALS: Interrupt = Interrupt::new();
     let name = "each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_wait";
     if !crate::chaos_harness::tests::alone(module_path!(), name) {
         return;
     }
     let bench = Bench::new(SLEEPER);
-    let interrupt = Interrupt::new();
-    let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(1200));
-    let (exit, first, ended) = std::thread::scope(|scope| {
-        let signals = scope.spawn(|| {
+    let wait = Duration::from_millis(1200);
+    let mut stopper = Stopper::within(&SIGNALS, &seconds(3600), wait);
+    let sent = watched(&bench, |_| {
+        SIGNALS.record(libc::SIGINT);
+        SIGNALS.record(libc::SIGINT);
+    });
+    let (exit, first) = std::thread::scope(|scope| {
+        let signal = scope.spawn(|| {
             assert!(bench.ready(), "the stand-in's traps stand");
             let first = Instant::now();
-            for _ in 0..400 {
-                interrupt.record(libc::SIGINT);
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            SIGNALS.record(libc::SIGINT);
             first
         });
         let exit = bench.run(&mut stopper, "sweep");
-        let ended = Instant::now();
-        (exit, signals.join().expect("the signals"), ended)
+        (exit, signal.join().expect("the first signal"))
     });
-    let waited = ended.saturating_duration_since(first);
+    let sent = sent.lock().expect("the record").clone();
     assert_eq!(exit, Ok(Some(-9)));
-    assert!(
-        waited >= Duration::from_millis(1200) && waited < Duration::from_millis(1900),
-        "SIGKILL came {waited:?} behind the first signal, while signals went on for 2 s"
+    let sends = sequence(&sent);
+    assert_eq!(
+        (SIGNALS.deliveries(), sends.0.len()),
+        (3, 3),
+        "each stop signal sends SIGTERM, also two that one look finds"
     );
     assert!(
-        bench.file("terms").lines().count() >= 2,
-        "each stop signal sends SIGTERM"
+        written(&bench, 3),
+        "the command got each SIGTERM: {:?}",
+        bench.file("terms")
     );
+    kept(&stopper, wait, first, &sends);
     assert!(wait_gone(&bench.file("sleeper")));
     assert_eq!(
         bench.file("group-terms"),
@@ -629,8 +773,9 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         "SIGTERM goes to the command, not to its group"
     );
     assert_eq!(stopper.signal(), Some(libc::SIGINT));
+    stopper.deadline = Some(Instant::now());
     assert!(
-        !stopper.deadline_fired(),
+        !stopper.late(),
         "a run a signal stopped fires no deadline behind it"
     );
     assert_eq!(
@@ -639,27 +784,22 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
     );
 }
 
-/// The command's fork counts against the run's deadline. The case runs in a process of its
-/// own, where a fork copies that process's page tables alone.
+/// The case records its signal while the stopper is held at the deadline's SIGTERM, so the
+/// signal stands behind the deadline whatever the host's pace. The command's fork counts
+/// against the run's deadline. The case runs in a process of its own, where a fork copies that
+/// process's page tables alone.
 #[test]
 fn a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired() {
+    static SIGNALS: Interrupt = Interrupt::new();
     let name = "a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired";
     if !crate::chaos_harness::tests::alone(module_path!(), name) {
         return;
     }
     let bench = Bench::new(SLEEPER);
-    let interrupt = Interrupt::new();
-    let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(1200));
-    let exit = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let cutoff = Instant::now() + Duration::from_secs(30);
-            while bench.file("terms").is_empty() && Instant::now() < cutoff {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            interrupt.record(libc::SIGTERM);
-        });
-        bench.run(&mut stopper, "sweep")
-    });
+    let mut stopper = Stopper::within(&SIGNALS, &seconds(1), Duration::from_millis(1200));
+    let sent = watched(&bench, |_| SIGNALS.record(libc::SIGTERM));
+    let exit = bench.run(&mut stopper, "sweep");
+    let sent = sent.lock().expect("the record").clone();
     assert_eq!(exit, Ok(Some(-9)));
     assert!(wait_gone(&bench.file("sleeper")));
     assert!(
@@ -671,8 +811,17 @@ fn a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired
         stopper.reason().as_deref(),
         Some("run_scenario: stopped by signal 15")
     );
-    let terms = bench.file("terms").lines().count();
-    assert_eq!(terms, 2, "the deadline and the signal each send SIGTERM");
+    let sends = sequence(&sent);
+    assert_eq!(
+        sends.0.len(),
+        2,
+        "the deadline and the signal each send SIGTERM"
+    );
+    assert!(
+        written(&bench, 2),
+        "the command got each SIGTERM: {:?}",
+        bench.file("terms")
+    );
 }
 
 #[test]
@@ -689,22 +838,29 @@ fn a_signal_ahead_of_a_command_starts_none_and_makes_no_file() {
     );
 }
 
-/// `stopped_by` runs the command `body` under the handlers a run installs and returns its exit,
-/// the stopper, the bench, and the elapsed time for `bench.run`. The command sends this process
-/// its stop signals,
-/// so each case runs in a process of its own. `body` stands behind a trap that writes one line
-/// into `terms` for each SIGTERM and ahead of a loop that runs until SIGKILL.
+/// The stop wait of the cases of [`stopped_by`].
+const STOP: Duration = Duration::from_millis(1500);
+
+/// `stopped_by` runs the command `body` under the handlers a run installs, with a stop wait of
+/// [`STOP`], and returns its exit, the stopper, the bench, an instant ahead of the run and the
+/// record of [`watched`], to which it hands `first`. The command and `first` send this process
+/// its stop signals, so each case runs in a process of its own. `body` stands behind a trap
+/// that writes one line into `terms` for each SIGTERM and behind the write of `ready`, and
+/// ahead of a loop that runs until SIGKILL and ends the script with exit 3 where its pause fails.
 fn stopped_by(
     body: &str,
     deadline_s: u64,
+    first: impl FnOnce(Instant) + Send + 'static,
 ) -> (
     Result<Option<i32>, Fault>,
     Stopper<'static>,
     Bench,
-    Duration,
+    Instant,
+    Vec<Sent>,
 ) {
     let script = format!(
-        "trap 'echo term >> \"$PWD/terms\"' TERM\n{body}\nwhile :; do /usr/bin/sleep 0.05; done"
+        "trap 'echo term >> \"$PWD/terms\"' TERM\n: > \"$PWD/ready\"\n{body}\n\
+         while :; do /usr/bin/sleep 0.05 || exit 3; done"
     );
     let bench = Bench::new(&script);
     // SAFETY: this process runs the case alone, and `SIG_DFL` is a valid disposition. A stop
@@ -717,74 +873,128 @@ fn stopped_by(
     }
     process::install_handlers().expect("the handlers");
     record_last().expect("the last signal's action");
-    let wait = Duration::from_millis(1500);
-    let mut stopper = Stopper::within(&process::INTERRUPT, &seconds(deadline_s), wait);
+    let mut stopper = Stopper::within(&process::INTERRUPT, &seconds(deadline_s), STOP);
+    let sent = watched(&bench, first);
     let started = Instant::now();
     let exit = bench.run(&mut stopper, "sweep");
-    (exit, stopper, bench, started.elapsed())
+    let sent = sent.lock().expect("the record").clone();
+    (exit, stopper, bench, started, sent)
 }
 
-fn near(took: Duration, millis: u64) -> bool {
-    took >= Duration::from_millis(millis) && took < Duration::from_millis(millis + 1500)
+/// `delivered` sends this process `signal` and waits until the handlers have recorded `count`
+/// deliveries in all, so the kernel holds no pending signal of that number for a later one to
+/// be merged with.
+fn delivered(signal: i32, count: usize) -> bool {
+    // SAFETY: `kill` and `getpid` take integers alone and read no memory of the caller.
+    let sent = unsafe { libc::kill(libc::getpid(), signal) };
+    sent == 0 && met(|| process::INTERRUPT.deliveries() >= count)
 }
 
-/// The frozen script's stopper gave for this command: exit -9, signal 1, no deadline fired, four
-/// lines in `terms` and SIGKILL 1.5 s behind the first signal.
+/// The command sends INT by itself. While the stopper is held at the SIGTERM of that signal,
+/// the case sends HUP and TERM, and a second HUP once three quarters of the stop wait have
+/// passed behind that SIGTERM's report: so three deliveries wait in one look, the last of them
+/// late in the grace, and none of the three stands ahead of the stopper's first look, where the
+/// stopper sends one SIGTERM for all that stand. The frozen script's stopper gave for four
+/// deliveries: exit -9, signal 1, no deadline fired, one SIGTERM for each delivery and SIGKILL
+/// 1.5 s behind the first signal.
 #[test]
 fn each_delivery_sends_one_sigterm_and_the_last_signal_is_the_runs_as_in_the_script() {
     let name = "each_delivery_sends_one_sigterm_and_the_last_signal_is_the_runs_as_in_the_script";
     if !crate::chaos_harness::tests::alone(module_path!(), name) {
         return;
     }
-    let spaced = r#"for s in INT HUP TERM HUP; do kill -$s "$PPID"; /usr/bin/sleep 0.25; done"#;
-    let (exit, stopper, bench, took) = stopped_by(spaced, 3600);
+    let (exit, stopper, bench, started, sent) = stopped_by(r#"kill -INT "$PPID""#, 3600, |first| {
+        delivered(libc::SIGHUP, 2);
+        delivered(libc::SIGTERM, 3);
+        let late = first + STOP * 3 / 4;
+        std::thread::sleep(late.saturating_duration_since(Instant::now()));
+        delivered(libc::SIGHUP, 4);
+    });
     assert_eq!(exit, Ok(Some(-9)));
     assert_eq!(stopper.signal(), Some(libc::SIGHUP));
     assert!(!stopper.deadline_fired());
-    assert_eq!(bench.file("terms").lines().count(), 4);
+    let sends = sequence(&sent);
+    assert_eq!(
+        (process::INTERRUPT.deliveries(), sends.0.len()),
+        (4, 4),
+        "each delivery sends one SIGTERM, also three that one look finds late in the grace"
+    );
+    assert!(
+        written(&bench, 4),
+        "the command got each SIGTERM: {:?}",
+        bench.file("terms")
+    );
     assert_eq!(
         stopper.reason().as_deref(),
         Some("run_scenario: stopped by signal 1")
     );
-    assert!(near(took, 1500), "SIGKILL came {took:?} behind the start");
+    kept(&stopper, STOP, started, &sends);
 }
 
-/// The frozen script's stopper gave for this command under a deadline of 1 s: exit -9, signal 2,
-/// no deadline fired, one line in `terms` and SIGKILL 1.5 s behind the signal, 1.8 s behind the
-/// start.
+/// The command sends INT by itself. The run's deadline lies an hour off, and the case reads it
+/// behind the run at an instant that has passed: a deadline that passes during the run can pass
+/// ahead of the command's signal, which comes as soon as the host starts the command. The
+/// frozen script's stopper gave for a signal ahead of the deadline: exit -9, signal 2, no
+/// deadline fired, one SIGTERM and SIGKILL 1.5 s behind the signal.
 #[test]
 fn a_signal_ahead_of_the_deadline_keeps_the_deadline_unfired_as_in_the_script() {
     let name = "a_signal_ahead_of_the_deadline_keeps_the_deadline_unfired_as_in_the_script";
     if !crate::chaos_harness::tests::alone(module_path!(), name) {
         return;
     }
-    let (exit, stopper, bench, took) = stopped_by(r#"/usr/bin/sleep 0.3; kill -INT "$PPID""#, 1);
+    let (exit, mut stopper, bench, started, sent) =
+        stopped_by(r#"kill -INT "$PPID""#, 3600, |_| ());
     assert_eq!(exit, Ok(Some(-9)));
     assert_eq!(stopper.signal(), Some(libc::SIGINT));
     assert!(!stopper.deadline_fired());
-    assert_eq!(bench.file("terms").lines().count(), 1);
-    assert!(near(took, 1800), "SIGKILL came {took:?} behind the start");
+    let sends = sequence(&sent);
+    assert_eq!(sends.0.len(), 1, "the signal sends the one SIGTERM");
+    assert!(
+        written(&bench, 1),
+        "the command got no SIGTERM but the signal's: {:?}",
+        bench.file("terms")
+    );
+    kept(&stopper, STOP, started, &sends);
+    stopper.deadline = Some(Instant::now());
+    assert!(
+        !stopper.late(),
+        "a deadline that passes behind the signal stays unfired"
+    );
 }
 
-/// The frozen script's stopper gave for this command under a deadline of 1 s: exit -9, the
-/// deadline fired, signal 1, two lines in `terms` and SIGKILL 1.5 s behind the deadline, 2.5 s
-/// behind the start.
+/// The case sends HUP while the stopper is held at the deadline's SIGTERM, so the signal stands
+/// behind the deadline whatever the host's pace. The frozen script's stopper gave for a signal
+/// behind a deadline of 1 s: exit -9, the deadline fired, signal 1, one SIGTERM for the
+/// deadline and one for the signal, and SIGKILL 1.5 s behind the deadline.
 #[test]
 fn a_signal_behind_the_deadline_sends_a_second_sigterm_and_keeps_the_first_grace() {
     let name = "a_signal_behind_the_deadline_sends_a_second_sigterm_and_keeps_the_first_grace";
     if !crate::chaos_harness::tests::alone(module_path!(), name) {
         return;
     }
-    let (exit, stopper, bench, took) = stopped_by(r#"/usr/bin/sleep 1.3; kill -HUP "$PPID""#, 1);
+    let (exit, stopper, bench, _, sent) = stopped_by("", 1, |_| {
+        delivered(libc::SIGHUP, 1);
+    });
     assert_eq!(exit, Ok(Some(-9)));
     assert_eq!(stopper.signal(), Some(libc::SIGHUP));
     assert!(stopper.deadline_fired());
-    assert_eq!(bench.file("terms").lines().count(), 2);
+    let sends = sequence(&sent);
+    assert_eq!(
+        sends.0.len(),
+        2,
+        "the deadline and the signal each send SIGTERM"
+    );
+    assert!(
+        written(&bench, 2),
+        "the command got each SIGTERM: {:?}",
+        bench.file("terms")
+    );
     assert_eq!(
         stopper.reason().as_deref(),
         Some("run_scenario: stopped by signal 1")
     );
-    assert!(near(took, 2500), "SIGKILL came {took:?} behind the start");
+    let deadline = stopper.deadline.expect("the run sets its deadline");
+    kept(&stopper, STOP, deadline, &sends);
 }
 
 /// Started with SIGUSR1 blocked, SIGUSR2, SIGPIPE and SIGXFSZ ignored and an inheritable
