@@ -466,6 +466,113 @@ fn a_stale_target_is_retried_from_a_new_read() {
     assert_eq!(shard_now(&store).standby, Some(d_host()));
 }
 
+/// A store over `inner` that runs `then` once, at the request of `at.2`'s kind on the key `at.0` that
+/// `at.1` further such requests on that key precede: ahead of a write, behind a write's reply or behind
+/// a read's.
+struct Counted {
+    inner: Shared,
+    at: (Key, usize, Point),
+    then: Option<Box<dyn FnOnce()>>,
+}
+
+impl Counted {
+    fn run(&mut self, key: &Key, point: Point) {
+        if (*key, point) != (self.at.0, self.at.2) {
+            return;
+        }
+        match self.at.1.checked_sub(1) {
+            Some(left) => self.at.1 = left,
+            None => {
+                if let Some(then) = self.then.take() {
+                    then();
+                }
+            }
+        }
+    }
+}
+
+impl Store for Counted {
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        let read = self.inner.read(key);
+        self.run(key, Point::AfterRead);
+        read
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.run(key, Point::BeforeWrite);
+        let outcome = self.inner.write(key, write);
+        self.run(key, Point::AfterWrite);
+        outcome
+    }
+}
+
+/// STALE-RETRIES at the designation and at the second read of the target. The owner's `E` rises from 4 to
+/// 5 at one of three places: behind the census slot's write, so the designation finds another target
+/// than its slot's; ahead of the designation's write, the nomination's second write of the shard's record,
+/// so that write loses its version condition; and behind the designation's write, ahead of the second
+/// read of the target. In each the nomination starts again at the read of the target, and writes one
+/// witness, which names `E = 5`, as the census slot does. A nomination that ended at the designation's
+/// refusal fails the first two rows, and one that read the target once writes its witness for `E = 4` in
+/// the third, a target the shard's record no longer holds.
+#[test]
+fn a_target_that_moves_at_the_designation_is_retried_and_the_one_witness_names_the_new_target() {
+    let record = Key::Shard(shard());
+    let rows = [
+        (
+            "behind the slot's write",
+            (Key::Standbys(ZONE), 0, Point::AfterWrite),
+        ),
+        (
+            "ahead of the designation's write",
+            (record, 1, Point::BeforeWrite),
+        ),
+        (
+            "behind the designation's write",
+            (record, 1, Point::AfterWrite),
+        ),
+    ];
+    let named = Entry {
+        target: target(ATTEMPTS + 1),
+        host: d_host(),
+    };
+    let mut wrong = Vec::new();
+    for (row, at) in rows {
+        let store = served();
+        let moved = store.clone();
+        let bump = move || {
+            let mut owner = client(&moved);
+            let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            owner.bump(&read).expect("the owner's next attempt");
+        };
+        let over = Counted {
+            inner: store.clone(),
+            at,
+            then: Some(Box::new(bump)),
+        };
+        let (ended, beheld) = nominated(&store, over, None, |_| {});
+        let held = ended.as_ref().ok() == Some(&Some(witness(ATTEMPTS + 1)))
+            && beheld.witnesses == [witness(ATTEMPTS + 1)]
+            && slot(&store) == Some(named)
+            && shard_now(&store).standby == Some(d_host());
+        if !held {
+            let stands = (slot(&store), shard_now(&store).standby);
+            wrong.push((row, format!("{ended:?}"), beheld.witnesses, stands));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, end, witnesses, (slot, standby)): {wrong:#?}"
+    );
+}
+
 /// STALE-RETRIES inside the fence. At the 450th wait behind the end of the owner's entry, in the second
 /// settle time, the owner's `E` rises from 4 to 5. The mark's step finds another target and the
 /// nomination starts again at the read of the target: it writes a second witness, which names `E = 5`,
