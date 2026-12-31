@@ -4182,7 +4182,8 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// may be lost, so the ledger's rows do not bound what the loss owed. The report holds `loss`, the
 /// latest interrupted start's loss record, null where it left none; `open`, the word of the judged start's
 /// open as the standing check's `result` names it; and `owed`, the latest interrupted start's count of owed
-/// acts, null where no record states it.
+/// acts: null where that start was armed with `loss` and no record states the count, and for every other start
+/// the count of its owner's record, and 0 where it left none.
 ///
 /// A session's rows are placed where they number its record's acknowledged acts, and where they number one
 /// fewer and end inside its fill's rows: a kill can cost the ledger the row of the last acknowledgment and no
@@ -4315,7 +4316,10 @@ pub(super) fn ruled(
         "interrupted": latest.ordinal,
         "interruptions": interrupted.len(),
         "instant": latest.instant().map(Instant::word),
-        "owed": latest.owed(),
+        "owed": match latest.instant() {
+            Some(Instant::Loss) => latest.owed(),
+            _ => Some(owed(latest)),
+        },
         "missed_noted": noted,
         "missed_failing": failing,
         "missed_passing": passing,

@@ -110,8 +110,10 @@ that holds. A last start behind a clean stop stands behind no interruption,
 for every instant, so a restart given `loss` there is no result. The report
 `cell-check.<ordinal>` that the crash's rules rewrite holds `loss`, the
 latest interrupted start's loss record or null, and `open`, the word of
-the judged start's open, and its `owed` reads null where no record states
-the count.
+the judged start's open, and its `owed` reads null where the latest
+interrupted start was armed with `loss` and no record states the count;
+for every other start it reads the owner's record's count, and 0 where
+the start left none.
 
 Reason: the exercise takes a loss that the control plane reports to reach
 the cache as its device's loss, which the owner reads from its own volume

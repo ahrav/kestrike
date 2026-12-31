@@ -15282,10 +15282,31 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
         );
         assert_eq!(
             (&report["result"], &report["owed"]),
-            (&Value::Null, &Value::Null),
-            "the latest interrupted start left no record: its unknown count reads null and no 0"
+            (&Value::Null, &json!(0)),
+            "the latest interrupted start was armed with no word and left no record: the member reads 0, as \
+             for every start that was not armed with `loss`, and no null"
         );
     }
+    // The member alone, for a latest interrupted start that left no owner's record and holds no row.
+    let member = |latest: Interrupted| rule(&[latest], &rowless, &[], None).1["owed"].clone();
+    let pointed = Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: Some(armed("checkpoint-write", None)),
+        loss: None,
+        record: None,
+        settled: None,
+    };
+    assert_eq!(
+        member(pointed),
+        json!(0),
+        "a start that was armed with a point's word and left no record: the member reads 0"
+    );
+    assert_eq!(
+        member(behind(false, Some(loss_record(None)))),
+        Value::Null,
+        "a start that was armed with `loss` and whose count no record states: the member reads null and no 0"
+    );
     let (counted_as, report) = two(behind(true, counted((4, 4))), &[1]);
     assert_eq!(
         (counted_as, &report["missed_failing"]),
