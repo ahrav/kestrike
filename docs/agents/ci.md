@@ -511,6 +511,25 @@ Pull requests and pushes to `main` run, in dependency order:
    that starts from an empty target directory gains nothing from it. With
    it off Cargo's dev profile would take 16 codegen units, so the lane
    sets the 256 that it takes with it on.
+   `CARGO_PROFILE_DEV_OPT_LEVEL=1` also keeps the links of the kernel
+   crate's test targets short on aarch64. A branch there reaches 128 MiB,
+   and in an executable with more code than that GNU `ld` lays stubs for
+   the calls that reach farther. `ld` 2.41 then walks its table of stubs
+   again and again, also in a link by hand without the
+   `--fix-cortex-a53-843419` that `rustc` passes for this target, and the
+   seconds of the link grow about as the stubs times the sections of code.
+   Two trees of 2026-12-30, the library's test target on Cargo's plain dev
+   profile, on one host at the same time:
+
+   | Code | Sections of code | Stubs | Link by GNU `ld`, one CPU | Link by the toolchain's `rust-lld` |
+   |---|---|---|---|---|
+   | 177 MiB | 785,486 | 27,904 | 423 s | 2 s |
+   | 191 MiB | 832,946 | 54,950 | 963 s | 3 s |
+
+   At level 1 the second tree's library test target holds 104 MiB of code
+   and its `cell_unit` 99 MiB, each with no stub. A build of a test target
+   that begins to take minutes longer is read by its code first:
+   `size -A EXECUTABLE` prints `.text` in bytes, against 134,217,728.
    Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
    kernel crate's six whole-tree targets at once, and the two checks
    together passed the 12,288 MiB that a runner's service then had: 12,443
@@ -2096,7 +2115,12 @@ when the step's test selection or the nightly pin changes.
   leak detection is off and earns no credit, and the sanitizer's allocator
   returns null for a size it refuses, as the system allocator does, so a
   test of a reservation that must be refused sees the refusal where the
-  sanitizer would otherwise end the process.
+  sanitizer would otherwise end the process. It also sets
+  `RUST_MIN_STACK=16777216`, the stack of each thread that states none, the
+  test threads among them: the sanitizer lays guard bytes around the locals
+  of a frame, and a case of `cell_unit` that keeps to a test thread's 2 MiB
+  elsewhere passes them in this lane, where the overflow ends the whole
+  program.
   The five build steps run on two Cargo jobs, the lane's own count
   (`ASAN_BUILD_JOBS`), which each step names on its command line, where
   Cargo takes it ahead of the workflow's `CARGO_BUILD_JOBS`: under a
@@ -2439,6 +2463,12 @@ when the step's test selection or the nightly pin changes.
   process that rewrites the cache behind a comparison is outside it; the
   identity step digests the trees once more ahead of the models, and the judge
   holds that record to the declaration.
+  The lane then compares the `tlc` lane's cached JDK and TLA+ tools jar with
+  `verification/tlc/expected.json`, as that lane does, and gives the jar to the
+  runner as `TLA_TOOLS_JAR`, which starts each case with a temporal property
+  under it ([quint/README.md](../../quint/README.md)). Where that cache entry is
+  absent or differs, its install takes `GH_TOKEN`. The step's output is the
+  evidence's `tlctools.txt`, and the identity record does not name the jar.
   `bash scripts/tool.sh quint-check` runs all families through the
   Rust runner. The launcher builds the runner within the lane's deadline.
   The tool `judge-quint` judges recorded runs and joined shards against the
@@ -2474,16 +2504,17 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,717 cases comes to 39,729 case-seconds in shard 0, with
-  1,855 cases, and to 35,853 in shard 1, with 1,862, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,728 of the cases ran there, and
-  two cases and the longer `siblings-safety` in a run of their own. The other
-  987 are reckoned, at 12,858 seconds in all, by the medians of 6.8 seconds a
-  case and 32.6 seconds a million distinct states. The 3,053 cases of
-  `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
-  of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 553 and 498 minutes on it. The longer one ends at 92
-  percent of the deadline. No shard of this registry has run on that host.
+  The registry of 3,870 cases at `a856559db33e` ran whole on 30 December 2026,
+  both shards beside each other on one host of 64 cores with one thread each
+  (AMD EPYC 9R45), on two such hosts. Shard 0, with 1,934 cases, took 447 and
+  440 minutes, 26,700 case-seconds on the first host. Shard 1, with 1,936,
+  took 412 and 410 minutes, 24,452 case-seconds. The longer one ends at 75
+  percent of the deadline. The 16-core host took 360 minutes for 270 of the
+  64-core host at `b047608e677d`, and by that ratio the longer shard comes to
+  about 595 minutes there, 99 percent of the deadline. That figure is reckoned:
+  it takes the minutes of a host that two shards share for those of a host of
+  its own, and no shard of this registry has run on 16 cores. A registry with
+  more cases passes the deadline on that host by the same reckoning.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -2671,6 +2702,9 @@ when the step's test selection or the nightly pin changes.
   cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
   same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
   `payload-beside-safety` 520 for 10,684,597,
+  the 17 cases of `quint/tails.qnt`, which took 313 case-seconds at eight workers,
+  three cases at a time beside other runs, on that host, `tails-safety` 181 seconds
+  for 4,801,111 distinct states,
   the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
   workers, two cases at a time beside builds, on that host, each of the seven
   safety searches 152 to 185 seconds for 11,093,232 distinct states,
@@ -2873,9 +2907,18 @@ x86-64, so they show the inputs and are no run of the lane.
    cd /root
    /usr/lib/kestrike/kestrike-tests --ignored --exact "$KESTRIKE_GUEST_TEST_ID" --test-threads=1 --nocapture
    echo "guest-binder: exit $?"
+   stty -echo <&1; sleep 1
    echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger; sleep 30
    END
    ```
+
+   The line ahead of the power-off holds the exit line whole on the console:
+   `stty` sets the console's mode once its output has gone out, and the second
+   covers a console that refuses the call. Without that line the kernel's
+   power-off message fell into the exit line in two of three runs on one
+   x86-64 host, and the lane ended red on a guest case that passed. With it
+   the lane ended at 0 in three of three runs there, at `a856559db33e`. The
+   runs of 28 December above were of an init without it.
 
 3. Make the kernel image and the initrd. The initrd holds the packages, the
    modules, the kernel's configuration under `/boot` and the write-combining
@@ -8562,6 +8605,7 @@ pull request that cites a mutation report, follow
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
   `CARGO_UNSTABLE_BUILD_STD=std`, `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+  `RUST_MIN_STACK=16777216`,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
   `scripts/rust-lane.sh asan` sets them. A lab case of the workspace
@@ -9417,7 +9461,7 @@ directory, `failover_unit` alone read 16,411 MiB, 997 MiB under the bound of
 17,408 MiB, and the cgroup's own peak was 17,348 MiB with no kill. The least
 room under that new bound was that target's, 3,045 MiB.
 On 2026-12-30 the frame grew to the service of 24 GiB and the bound of
-23,552 MiB. On the tree of the commit `1fdefa8d66`, on that host, each in such
+23,552 MiB. On the tree of the commit `d21c37882a`, on that host, each in such
 a cgroup of 20 GiB from an empty target directory and four of them beside each
 other, the compilers read 17,736 MiB for `failover_unit`, 16,940 for the
 library's test target, 16,734 for `net_unit` and 16,062 for `cell_unit`. The
@@ -9471,7 +9515,7 @@ day. At that growth its 2,485 MiB of room under the bound of 17,408 MiB last
 three days. It then read 16,411 MiB at `6c26223fb7`, one day behind
 `aee053b037` by their commit times, 1,476 MiB in that day. At that growth its
 3,045 MiB of room under the bound of 19,456 MiB last two days. It read
-17,736 MiB at `1fdefa8d66`, 17 hours behind `6c26223fb7` by their commit times,
+17,736 MiB at `d21c37882a`, 17 hours behind `6c26223fb7` by their commit times,
 1,862 MiB a day. At that growth its 5,816 MiB of room under the bound of
 23,552 MiB last three days.
 

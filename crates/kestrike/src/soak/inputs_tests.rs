@@ -447,15 +447,13 @@ fn the_help_text_names_the_three_exits_of_a_deadline_s_taking_and_both_results_o
         "The bound: the soak makes at most one take more than the commands the volume held behind the poll, the \
          cancelled ones among them.",
         "A take spends one of that bound however many completions it takes, and a take that takes only \
-         completions which end no command spends one and ends none: a completion of no command, one part of a \
-         command that the driver's library split at the namespace's optimal I/O boundary, one part of a read \
+         completions which end no command spends one and ends none: a completion of no command, one part of a read \
          or a write that the driver itself split, whose end pushes nothing until the command's last part, and a \
          completion that the library answers by writing its command again, which it does on no controller \
          the shipped driver connects, since that connect asks for no retry.",
         "The bound leaves room for one such take, so two of them can end the taking while a read's completion \
-         still stands posted at the device, and a namespace that splits commands at its optimal I/O boundary \
-         is a sound device that can bring a run there, as is a device of kind `hdd` whose reads or writes the \
-         driver splits.",
+         still stands posted at the device, and a device of kind `hdd` whose reads or writes the driver splits \
+         is a sound device that can bring a run there.",
         "Two things leave at the device a completion that stood posted while the soak took: a taking that ends \
          at its bound, and a driver whose take is idle while a completion waits, one that takes no completion \
          from the device, applies none and leaves none waiting, which ends the taking as an idle device does.",

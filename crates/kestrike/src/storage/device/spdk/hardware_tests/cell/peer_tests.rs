@@ -49,6 +49,7 @@ struct Scene<'p, 's, 'a, 'm> {
     rings: Arc<Rings>,
     seen: Rc<RefCell<Vec<(Header, u32)>>>,
     loses: Rc<Cell<(u8, u32, u32)>>,
+    changed: Rc<RefCell<Vec<bool>>>,
 }
 
 /// The owner's end of the rings, which keeps the header and the body checksum of each frame the owner receives.
@@ -58,6 +59,9 @@ struct Tapped<'a> {
     /// Of the fill of this key, the DATA fragment of this index is lost to the owner as often as the last number says. A
     /// repeat that an earlier fill left in the ring is no fragment of that fill.
     loses: Rc<Cell<(u8, u32, u32)>>,
+    /// Each DATA fragment received whose body differs from its checksum: whether a whole copy of the fragment stood
+    /// behind it in the same receive.
+    changed: Rc<RefCell<Vec<bool>>>,
 }
 
 impl<'a> Datagrams<'a> for Tapped<'a> {
@@ -74,6 +78,21 @@ impl<'a> Datagrams<'a> for Tapped<'a> {
             for frame in bytes.chunks(if packed { HEADER_LEN } else { bytes.len() }) {
                 let frame = parse(Crc32c::detect(), frame, false).expect("a canonical frame");
                 (self.seen.borrow_mut()).push((frame.header(), frame.body_crc()));
+            }
+        }
+        let crc = Crc32c::detect();
+        let frames = into[..count].iter().flatten();
+        let data: Vec<_> = frames
+            .filter_map(|lease| parse(crc, lease.bytes(), false).ok())
+            .filter(|frame| frame.header().kind == Kind::PutData)
+            .collect();
+        for (at, frame) in data.iter().enumerate() {
+            let named = |header: Header| (header.client_nonce, header.request, header.index);
+            if frame.check_body(crc).is_err() {
+                let copied = data[at + 1..].iter().any(|copy| {
+                    named(copy.header()) == named(frame.header()) && copy.check_body(crc).is_ok()
+                });
+                self.changed.borrow_mut().push(copied);
             }
         }
         for lease in &mut into[..count] {
@@ -198,7 +217,6 @@ struct Asked {
     ttl_ms: u32,
     /// `PutConfig::ahead` and `PutConfig::ahead_large` of the owner.
     ahead: (u32, u32),
-    /// Whether the owner holds one place fewer for each peer's gets than the peer is told.
     short: bool,
     step_ns: u64,
 }
@@ -246,6 +264,7 @@ struct Ground<'s, 'a, 'm> {
     rings: Arc<Rings>,
     seen: Rc<RefCell<Vec<(Header, u32)>>>,
     loses: Rc<Cell<(u8, u32, u32)>>,
+    changed: Rc<RefCell<Vec<bool>>>,
 }
 
 fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
@@ -282,6 +301,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
                 rings: ground.rings,
                 seen: ground.seen,
                 loses: ground.loses,
+                changed: ground.changed,
             })
         })
     })
@@ -315,14 +335,23 @@ fn ground<R>(asked: Asked, body: impl FnOnce(Ground<'_, '_, '_>) -> R) -> R {
     let rings = Rings::new(asked.rings.0, asked.rings.1);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let loses = Rc::new(Cell::new((0, 0, 0)));
+    let changed = Rc::new(RefCell::new(Vec::new()));
     let transport = Tapped {
         inner: Memory::over(Arc::clone(&rings)),
         seen: Rc::clone(&seen),
         loses: Rc::clone(&loses),
+        changed: Rc::clone(&changed),
     };
     let mut budget = EngineBudget::new(1 << 26);
+    if asked.short {
+        (
+            config.caps.slots,
+            config.peer_requests,
+            config.request_slots,
+        ) = (3, 3, 6);
+    }
     let told = config;
-    config.peer_put_reserve += u32::from(asked.short);
+    config.peer_put_reserve += 2 * u32::from(asked.short);
     let mut owner = Owner::start(config, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
         .expect("the owner starts over the rings");
@@ -354,6 +383,7 @@ fn ground<R>(asked: Asked, body: impl FnOnce(Ground<'_, '_, '_>) -> R) -> R {
         rings,
         seen,
         loses,
+        changed,
     })
 }
 
@@ -874,7 +904,7 @@ fn a_get_refused_for_want_of_a_place_is_asked_again_and_keeps_its_first_instant(
         |mut scene| {
             ready(&mut scene);
             scene.answered(&[send(Op::Fill, 1, 0)]);
-            let begin = scene.peer.offer(&[send(Op::Get, 1, 0); 4]);
+            let begin = scene.peer.offer(&[send(Op::Get, 1, 0); 6]);
             let begin = begin.expect("the peer takes the phase");
             let clock = || loads::clock().expect("the monotonic clock reads");
             while clock() < begin + 5_000_000 {
@@ -1286,6 +1316,8 @@ fn told() -> Told {
         hashed: (0, 0),
         evicted: 0,
         record_waits: 0,
+        command_waits: 0,
+        journal_least_room: None,
         dropped_by: json!({}),
         work: json!({}),
         turned_away: 0,
@@ -1596,21 +1628,18 @@ fn a_body_whose_laid_lines_were_pushed_out_to_memory_is_stored_as_the_load_has_i
 /// The closed fills tell each session how the owner cuts a body, so the paced ones are sent from their laid buffers. The
 /// owner's tag check covers the body, so the fragment with the changed byte is the one datagram it refuses. The gets compare
 /// every byte, so a hit shows that the owner stored the body as the load has it. A peer that changes no byte, an owner
-/// that stores the changed one and a record that names another fill each fail the case. A draw in which the peer's thread
-/// stood still over the fills' instant changes no byte, and the case draws again.
+/// that stores the changed one and a record that names another fill each fail the case.
 ///
-/// Each draw reads all four keys back and fails if the owner stored a changed body. If the owner counts a `DropReason::Declined` drop, the test retries until a draw records exactly one refusal.
+/// The case draws again behind two shown events alone. A peer's thread that stands still over a fill's instant changes no
+/// byte, and the fills' answers name none; the draw's second pair of fills stands `APART` behind the first, so the thread
+/// has two instants. An owner's thread that stands still past the peer's repeat takes the changed fragment and a whole
+/// copy of it in one receive. The copy then takes the fragment's place ahead of its check, and the owner counts a
+/// `Declined` datagram and no refusal. Every other draw that changed a byte holds exactly one refusal. The rings lose no
+/// datagram, so a changed fragment that the owner never received fails the case as well.
 #[test]
 fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_without_it() {
     const AT: u64 = 5_000_000;
-    let refused = |scene: &Scene<'_, '_, '_, '_>| {
-        let report = scene.owner.report();
-        let by = |reason: DropReason| report.dropped_by[reason as usize];
-        by(DropReason::Unauthenticated) + by(DropReason::Body)
-    };
-    let declined = |scene: &Scene<'_, '_, '_, '_>| {
-        scene.owner.report().dropped_by[DropReason::Declined as usize]
-    };
+    const APART: u64 = 10_000_000;
     for (ahead, class, changes) in [
         ((0, 0), 0, false),
         ((0, 0), 0, true),
@@ -1628,17 +1657,18 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
         };
         scene(asked, |mut scene| {
             ready(&mut scene);
-            let fills = |at: u64| {
+            let fills = |pairs: [u64; 2]| {
                 [1, 2, 3, 4].map(|key| Planned {
-                    at,
+                    at: pairs[usize::from(key > 2)],
                     ..send(Op::Fill, key, class)
                 })
             };
-            scene.answered(&fills(0));
-            let sends = fills(AT);
+            scene.answered(&fills([0, 0]));
+            let sends = fills([AT, AT + APART]);
             let gets = [1, 2, 3, 4].map(|key| send(Op::Get, key, class));
             let mut draw = || {
-                let before = (refused(&scene), declined(&scene));
+                let before = scene.owner.report();
+                scene.changed.take();
                 let begin = scene.peer.offer(&sends).expect("the peer takes the phase");
                 let mut answers = Vec::new();
                 scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
@@ -1656,37 +1686,48 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
                 let changed: Vec<_> = (answers.iter().enumerate())
                     .filter_map(|(at, answer)| Some((at, answer.changed?, answer.copied)))
                     .collect();
-                let declines = declined(&scene) - before.1;
-                let refusals = refused(&scene) - before.0;
-                assert!(
-                    changed.is_empty() || refusals + declines >= 1,
-                    "{class}: the owner counted no drop for the changed fragment: {answers:?}"
+                let report = scene.owner.report();
+                let dropped = |reason: DropReason| {
+                    report.dropped_by[reason as usize] - before.dropped_by[reason as usize]
+                };
+                let refusals = dropped(DropReason::Unauthenticated);
+                let declines = dropped(DropReason::Declined);
+                let arrived = scene.changed.take();
+                let overtaken = refusals == 0 && declines > 0 && arrived == [true];
+                let counted = format!(
+                    "the owner received {} datagrams, dropped {}, {refusals} as Unauthenticated and {declines} as \
+                     Declined; changed fragments received, each with whether a whole copy came in its receive: {arrived:?}",
+                    report.received - before.received,
+                    report.dropped - before.dropped,
                 );
-                let kept_up = declines == 0;
                 let hits = scene.answered(&gets);
                 let hits: Vec<_> = hits.iter().map(|answer| answer.end_kind).collect();
                 assert_eq!(hits, [End::Hit; 4], "{class} {changes}");
-                (changed, refusals, said, stated.offered, kept_up)
+                (changed, refusals, said, stated.offered, overtaken, counted)
             };
             if changes {
                 let drawn = (0..20)
                     .map(|_| draw())
-                    .find(|drawn| !drawn.0.is_empty() && drawn.4);
-                let (changed, refusals, said, offered, _) =
-                    drawn.expect("a draw that changed a byte on a host that kept up");
+                    .find(|drawn| !drawn.0.is_empty() && !drawn.4);
+                let (changed, refusals, said, offered, _, counted) =
+                    drawn.expect("a draw whose changed byte met the owner's check");
                 let middle = [LARGE.min(crate::net::FRAGMENT_LEN), SMALL][usize::from(class)] / 2;
                 let [(at, byte, copied)] = changed[..] else {
                     panic!("one fill has a changed byte: {changed:?}");
                 };
-                assert_eq!((refusals, byte, copied), (1, middle, true), "{class}");
+                assert_eq!(
+                    (refusals, byte, copied),
+                    (1, middle, true),
+                    "{class}: {counted}"
+                );
                 let stored = "stored from a second copy of the body";
                 let owner = json!({"Unauthenticated": 1});
                 let record =
                     json!({"send": at, "byte": middle, "ended": stored, "owner_dropped": owner});
                 assert_eq!((said, offered), (record, 3), "{class}");
             } else {
-                let (changed, refusals, said, offered, _) = draw();
-                assert_eq!((&changed[..], refusals), (&[][..], 0), "{class}");
+                let (changed, refusals, said, offered, _, counted) = draw();
+                assert_eq!((&changed[..], refusals), (&[][..], 0), "{class}: {counted}");
                 assert_eq!((said, offered), (Value::Null, 4), "{class}");
             }
         });
@@ -1826,6 +1867,54 @@ fn a_body_of_thirty_fragments_leaves_sixteen_in_a_piece() {
         let whole: [Vec<u32>; 2] = [(0..16).collect(), (16..FRAGMENTS).collect()];
         assert_eq!(pieces, whole);
     });
+}
+
+/// How many whole pages between two addresses are in memory, and how many there are.
+fn resident(range: std::ops::Range<usize>) -> (usize, usize) {
+    const PAGE: usize = 4_096;
+    let start = range.start.next_multiple_of(PAGE);
+    let length = range.end / PAGE * PAGE - start;
+    let mut pages = vec![0_u8; length / PAGE];
+    // SAFETY: the kernel reads no byte of the range, and `pages` has one byte for each page of it.
+    let read = unsafe { libc::mincore(start as *mut libc::c_void, length, pages.as_mut_ptr()) };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    let held = pages.iter().filter(|page| **page & 1 == 1).count();
+    (held, pages.len())
+}
+
+#[test]
+fn a_phase_meets_no_page_of_its_lists_for_the_first_time_behind_its_begin() {
+    let sends = 1 << 22;
+    let phase = Phase::of(
+        ([send(Op::Get, 1, 0)].into(), vec![0; sends], false),
+        Arc::default(),
+    );
+    let list = phase.waited.as_ptr_range();
+    let (held, pages) = resident(list.start as usize..list.end as usize);
+    assert_eq!((held, pages > 1_000), (pages, true));
+    let mut left = std::collections::VecDeque::new();
+    peer::Shared::default().readied(&mut left, sends);
+    left.push_back(UNSENT);
+    let first = left.as_slices().0.as_ptr() as usize;
+    let queued = first..first + (1 << 16) * size_of::<Answer>();
+    let (held, pages) = resident(queued);
+    assert_eq!((held, pages > 1_000), (pages, true));
+}
+
+#[test]
+fn a_phase_that_has_its_answers_is_kept_until_the_next_offer() {
+    let sends: Arc<[Planned]> = [send(Op::Get, 1, 0), send(Op::Get, 2, 0)].into();
+    let shared = peer::Shared::default();
+    let mut phase = Phase::of((Arc::clone(&sends), vec![0, 1], true), Arc::default());
+    for at in 0..2 {
+        assert!(!phase.publish(&shared));
+        phase.answer(at, super::loads_tests::answered(&sends[at], 0, 0));
+    }
+    assert!(phase.publish(&shared));
+    shared.keep(phase);
+    assert_eq!((shared.keeps(), Arc::strong_count(&sends)), (Some(2), 2));
+    shared.readied(&mut std::collections::VecDeque::new(), 2);
+    assert_eq!((shared.keeps(), Arc::strong_count(&sends)), (None, 1));
 }
 
 /// Ends the shared watching thread of a case whose check fails.

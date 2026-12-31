@@ -1,0 +1,515 @@
+//! The FEW-OPEN tests check how the simulated volume splits a large body write based on how many other writes remain open.
+
+use super::device::sim::{Captured, Fault, SimControl};
+use super::device::{
+    Buffer, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation, PoolKind, RefusalReason,
+    SubmitRefusal,
+};
+use super::publish_tests::{BATCH_MAX, PAGE, budget, index_config, key, storage_config};
+use super::record::Crc32c;
+use super::test_platform::TestPlatform;
+use super::volume_fixture::{
+    Device, ample_io, attach_shaped, attach_sized, device_byte, extent, maintenance_len, pools_on,
+    record_bytes, settle, step,
+};
+use super::writable_tests::{bytes, locator_of, reserve};
+use super::{EXTENT_PAYLOAD, Storage, StorageConfig, WritableFill};
+use crate::index::IndexConfig;
+
+const LEN: usize = 241_011;
+const FRAGMENT: usize = 8_192;
+const DEPTH: u16 = 192;
+const SLOTS: usize = 64;
+
+/// `EIGHT` lists the expected `(extent offset, length)` pairs in submission order for a `LEN`-byte body.
+const EIGHT: [(u64, u32); 8] = [
+    (32_768, 32_768),
+    (65_536, 32_768),
+    (98_304, 32_768),
+    (131_072, 32_768),
+    (163_840, 32_768),
+    (196_608, 32_768),
+    (229_376, 12_288),
+    (0, 32_768),
+];
+const FOUR: [(u64, u32); 4] = [
+    (65_536, 65_536),
+    (131_072, 65_536),
+    (196_608, 45_056),
+    (0, 65_536),
+];
+
+/// The commands ahead that a read holds on a volume whose rates afford eight, and on one whose rates afford four.
+const FAST: u8 = 7;
+const SLOW: u8 = 3;
+
+fn storage_of(read_ahead: u8) -> Storage<TestPlatform> {
+    storage_over(read_ahead, 720)
+}
+
+fn storage_over(read_ahead: u8, units: usize) -> Storage<TestPlatform> {
+    let mut volume = super::test_volume(units * IO_UNIT, SLOTS);
+    (volume.read_ops, volume.read_commands) = (8, 8);
+    volume.read_ahead = read_ahead;
+    (volume.write_join, volume.hold_full) = (262_144, true);
+    volume.alloc_search_words = super::extent::work_bound(units as u64, SLOTS, 64);
+    let config = StorageConfig {
+        engine_budget: 1 << 27,
+        lease_limit: 2 * SLOTS,
+        body_cap: EXTENT_PAYLOAD as usize,
+        metadata_cap: Some(0),
+        volume,
+        ..storage_config(SLOTS)
+    };
+    let index = IndexConfig {
+        fills: &[SLOTS],
+        batch_max: BATCH_MAX,
+        ..index_config(&[SLOTS], (1, 1), 1)
+    };
+    let storage = super::publish_tests::storage_from(&config, &index, TestPlatform::heap(PAGE));
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
+fn arena() -> BufferArena<TestPlatform> {
+    arena_of(384)
+}
+
+fn arena_of(packets: u32) -> BufferArena<TestPlatform> {
+    pools_on(
+        TestPlatform::heap(4096),
+        (packets, 65_536),
+        (SLOTS as u32 + 33, 262_144),
+        maintenance_len(),
+    )
+}
+
+fn device<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> Device<'s, 'a> {
+    let (mut volume, control) = attach_shaped(storage, arena, DEPTH, 262_144).expect("attaches");
+    volume.lend_ahead(true);
+    Device { volume, control }
+}
+
+struct Body<'s, 'a> {
+    name: u8,
+    fill: WritableFill<'s, 'a, TestPlatform>,
+    payload: Vec<u8>,
+    taken: usize,
+    /// `Some` for a body whose fragments the volume takes as device references, with the packets that hold them.
+    packets: Option<(&'a BufferArena<TestPlatform>, Vec<Buffer<'a>>)>,
+}
+
+type Sent = (CommandToken, (u64, u32));
+/// The open body that ends first, the writes that then stand open, and the form of the next body.
+type Step<'r> = (Option<usize>, u32, &'r [(u64, u32)]);
+
+impl<'s, 'a> Body<'s, 'a> {
+    fn new(storage: &'s Storage<TestPlatform>, name: u8, len: usize) -> Self {
+        Self {
+            name,
+            fill: reserve(storage, &key(name), 0, len).expect("the storage admits the body"),
+            payload: bytes(len, u64::from(name)),
+            taken: 0,
+            packets: None,
+        }
+    }
+
+    fn lent(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        name: u8,
+    ) -> Self {
+        Self {
+            packets: Some((arena, Vec::new())),
+            ..Self::new(storage, name, LEN)
+        }
+    }
+
+    fn whole(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        dev: &mut Device<'s, 'a>,
+        name: u8,
+    ) -> Self {
+        let mut body = Self::lent(storage, arena, name);
+        body.offer(dev, LEN);
+        body
+    }
+
+    fn offer(&mut self, dev: &mut Device<'s, 'a>, to: usize) {
+        while self.taken < to.min(self.payload.len()) {
+            let step = match (&self.packets, self.taken) {
+                (Some(_), 0) => self.fill.lends(&dev.volume).expect("a large body lends"),
+                _ => FRAGMENT,
+            };
+            let range = self.taken..(self.taken + step).min(self.payload.len());
+            let fragment = &self.payload[range.clone()];
+            if let Some((arena, packets)) = &mut self.packets {
+                let mut packet = arena.acquire(PoolKind::ReadResponse).expect("a packet");
+                let at = IO_UNIT..IO_UNIT + fragment.len();
+                packet.bytes_mut()[at.clone()].copy_from_slice(fragment);
+                let piece = packet.source(at).expect("a range").hold().expect("a hold");
+                let checksum = Crc32c::detect().checksum(fragment);
+                let taken = (self.fill).lend(&mut dev.volume, piece, checksum, &mut ample_io());
+                assert!(taken.is_ok(), "body {}", self.name);
+                assert!(self.fill.verified(range.start as u64, checksum));
+                packets.push(packet);
+            } else {
+                let taken = (self.fill).receive(&mut dev.volume, fragment, &mut ample_io());
+                assert_eq!(taken, Ok(fragment.len()), "body {}", self.name);
+            }
+            self.taken = range.end;
+        }
+    }
+
+    fn sent(&self, storage: &Storage<TestPlatform>, control: &SimControl) -> Vec<Sent> {
+        let locator = locator_of(storage, &self.fill);
+        let start = device_byte(storage, locator) as u64;
+        let within = start..start + u64::from(locator.len_units()) * IO_UNIT as u64;
+        let capture = control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        let own = |event: &Captured| match event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } if within.contains(&device.start()) => {
+                Some((*token, (device.start() - start, device.byte_len())))
+            }
+            _ => None,
+        };
+        capture.events.iter().filter_map(own).collect()
+    }
+
+    fn spans(&self, storage: &Storage<TestPlatform>, control: &SimControl) -> Vec<(u64, u32)> {
+        let sent = self.sent(storage, control);
+        sent.iter().map(|&(_, span)| span).collect()
+    }
+
+    fn stands_whole(&self, storage: &Storage<TestPlatform>, dev: &Device<'_, '_>) -> bool {
+        let (key, id) = (key(self.name), self.fill.id());
+        let session = dev.volume.session();
+        let built = record_bytes(storage, key, id, session, &[], &self.payload);
+        extent(storage, &dev.control, locator_of(storage, &self.fill)) == built
+    }
+}
+
+fn small_writes_open<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    names: std::ops::Range<u8>,
+) -> Vec<Body<'s, 'a>> {
+    let before = super::volume_fixture::writes(&dev.control);
+    let count = names.len();
+    let mut open = Vec::new();
+    for name in names {
+        let mut body = Body::new(storage, name, 4_000);
+        body.offer(dev, 4_000);
+        dev.volume.flush_writes();
+        open.push(body);
+    }
+    let sent = super::volume_fixture::writes(&dev.control) - before;
+    assert_eq!(sent, count, "premise: each small body is one open command");
+    open
+}
+
+fn stepped(dev: &mut Device<'_, '_>) {
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..4 {
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+}
+
+const BROKEN: Fault = Fault::Status(DeviceStatus::Kernel(-5));
+
+#[test]
+fn a_failed_part_of_a_body_in_eight_ends_its_fill_as_a_failed_write_ends_one_in_four() {
+    for (ahead, form) in [(FAST, &EIGHT[..]), (SLOW, &FOUR[..])] {
+        for failing in 0..form.len() {
+            let row = format!("part {failing} of {}", form.len());
+            let (storage, arena) = (storage_of(ahead), arena());
+            let mut dev = device(&storage, &arena);
+            let idle = dev.volume.write_room();
+            let body = Body::whole(&storage, &arena, &mut dev, 1);
+            let sent = body.sent(&storage, &dev.control);
+            assert_eq!(body.spans(&storage, &dev.control), form, "{row}: premise");
+            for (at, &(token, _)) in sent.iter().enumerate() {
+                match at == failing {
+                    true => dev.control.fault(token, BROKEN),
+                    false => dev.control.hold(token),
+                }
+            }
+            stepped(&mut dev);
+            let progress = body.fill.progress(&dev.volume);
+            assert_eq!(
+                (progress.failed, progress.outstanding_commands),
+                (true, form.len() as u32 - 1),
+                "{row}: the failed part fails the fill while the others stand open"
+            );
+            assert!(!body.fill.is_ready(&dev.volume), "{row}");
+            for (at, &(token, _)) in sent.iter().enumerate() {
+                if at != failing {
+                    dev.control.release(token);
+                }
+            }
+            settle(&mut dev.volume, &dev.control);
+            let progress = body.fill.progress(&dev.volume);
+            let written = 59 - form[failing].1 / IO_UNIT as u32;
+            assert_eq!(
+                (
+                    progress.failed,
+                    progress.outstanding_commands,
+                    progress.completed_units,
+                    body.fill.terminal_failed(&dev.volume),
+                    body.fill.is_ready(&dev.volume),
+                    dev.volume.write_room(),
+                ),
+                (true, 0, written, true, false, idle),
+                "{row}: every other part completes its units, and the fill stays failed"
+            );
+            assert_eq!(
+                body.spans(&storage, &dev.control),
+                form,
+                "{row}: no part goes out a second time"
+            );
+            let refused = (body.fill).publish(&mut dev.volume, u64::MAX, 4, &mut budget());
+            assert!(refused.is_err(), "{row}: a failed body is not published");
+            let next = Body::whole(&storage, &arena, &mut dev, 2);
+            settle(&mut dev.volume, &dev.control);
+            assert_eq!(
+                next.spans(&storage, &dev.control),
+                form,
+                "{row}: the next body finds no write open"
+            );
+            assert!(next.stands_whole(&storage, &dev), "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_body_goes_in_eight_beside_at_most_sixteen_other_writes_and_in_four_beside_seventeen() {
+    for (others, form) in [
+        (0, &EIGHT[..]),
+        (15, &EIGHT),
+        (16, &EIGHT),
+        (17, &FOUR),
+        (40, &FOUR),
+    ] {
+        let (storage, arena) = (storage_of(FAST), arena());
+        let mut dev = device(&storage, &arena);
+        let open = small_writes_open(&storage, &mut dev, 2..others + 2);
+        let body = Body::whole(&storage, &arena, &mut dev, 1);
+        assert_eq!(body.spans(&storage, &dev.control), form, "beside {others}");
+        assert!(!body.fill.is_ready(&dev.volume), "beside {others}");
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.fill.is_ready(&dev.volume), "beside {others}");
+        assert!(body.stands_whole(&storage, &dev), "beside {others}");
+        drop(open);
+    }
+}
+
+#[test]
+fn a_body_in_eight_is_ready_behind_its_last_part_alone_in_whatever_order_the_parts_end() {
+    let orders: [[usize; 8]; 3] = [
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        [7, 6, 5, 4, 3, 2, 1, 0],
+        [7, 0, 6, 1, 5, 2, 4, 3],
+    ];
+    for order in orders {
+        let (storage, arena) = (storage_of(FAST), arena());
+        let mut dev = device(&storage, &arena);
+        let body = Body::whole(&storage, &arena, &mut dev, 1);
+        let sent = body.sent(&storage, &dev.control);
+        assert_eq!(sent.len(), 8, "premise");
+        for &(token, _) in &sent {
+            dev.control.hold(token);
+        }
+        for (ended, at) in order.into_iter().enumerate() {
+            stepped(&mut dev);
+            let outstanding = body.fill.progress(&dev.volume).outstanding_commands;
+            assert_eq!(
+                (outstanding, body.fill.is_ready(&dev.volume)),
+                (8 - ended as u32, false),
+                "{order:?}: {ended} parts ended"
+            );
+            dev.control.release(sent[at].0);
+        }
+        stepped(&mut dev);
+        assert!(body.fill.is_ready(&dev.volume), "{order:?}");
+        assert!(body.stands_whole(&storage, &dev), "{order:?}");
+    }
+}
+
+#[test]
+fn a_run_of_bodies_that_crosses_the_edge_up_and_down_gives_each_body_one_form() {
+    let (storage, arena) = (storage_of(FAST), arena());
+    let mut dev = device(&storage, &arena);
+    let mut open: Vec<Body<'_, '_>> = Vec::new();
+    let steps: [Step<'_>; 7] = [
+        (None, 0, &EIGHT),
+        (None, 8, &EIGHT),
+        (None, 16, &EIGHT),
+        (None, 24, &FOUR),
+        (Some(0), 20, &FOUR),
+        (Some(1), 16, &EIGHT),
+        (Some(2), 16, &EIGHT),
+    ];
+    for (name, (ends, others, form)) in (1..).zip(steps) {
+        if let Some(at) = ends {
+            end_all(&storage, &mut dev, &open[at]);
+            assert!(open[at].fill.is_ready(&dev.volume), "body {name}: premise");
+        }
+        let standing: usize = (open.iter())
+            .map(|body| body.fill.progress(&dev.volume).outstanding_commands as usize)
+            .sum();
+        assert_eq!(standing, others as usize, "body {name}: premise");
+        let body = Body::whole(&storage, &arena, &mut dev, name);
+        assert_eq!(body.spans(&storage, &dev.control), form, "body {name}");
+        for (token, _) in body.sent(&storage, &dev.control) {
+            dev.control.hold(token);
+        }
+        open.push(body);
+    }
+    for body in &open {
+        end_all(&storage, &mut dev, body);
+        assert!(body.stands_whole(&storage, &dev), "body {}", body.name);
+    }
+}
+
+fn end_all(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>, body: &Body<'_, '_>) {
+    let held: Vec<_> = dev
+        .control
+        .held()
+        .iter()
+        .map(|command| command.token)
+        .collect();
+    for (token, _) in body.sent(storage, &dev.control) {
+        if held.contains(&token) {
+            dev.control.release(token);
+        }
+    }
+    stepped(dev);
+}
+
+#[test]
+fn of_four_bodies_that_arrive_together_on_an_empty_volume_three_go_in_eight_and_the_last_in_four() {
+    let (storage, arena) = (storage_of(FAST), arena());
+    let mut dev = device(&storage, &arena);
+    let mut bodies: Vec<_> = (1..5)
+        .map(|name| Body::lent(&storage, &arena, name))
+        .collect();
+    for to in (FRAGMENT..LEN + FRAGMENT).step_by(FRAGMENT) {
+        for body in &mut bodies {
+            body.offer(&mut dev, to);
+        }
+        if to == 40_960 {
+            assert_eq!(
+                super::volume_fixture::writes(&dev.control),
+                0,
+                "premise: each body has read the count, and none has a command out"
+            );
+        }
+    }
+    let forms: Vec<_> = (bodies.iter())
+        .map(|body| body.spans(&storage, &dev.control))
+        .collect();
+    assert_eq!(
+        forms,
+        [&EIGHT[..], &EIGHT, &EIGHT, &FOUR],
+        "the bodies find 0, 8, 16 and 24 parts of the others open or owed"
+    );
+    settle(&mut dev.volume, &dev.control);
+    for body in &bodies {
+        assert!(body.stands_whole(&storage, &dev), "body {}", body.name);
+    }
+}
+
+#[test]
+fn a_body_that_ends_with_parts_unsent_owes_none_of_them() {
+    let (storage, arena) = (storage_of(FAST), arena());
+    let mut dev = device(&storage, &arena);
+    let mut begun: Vec<_> = (1..4)
+        .map(|name| Body::lent(&storage, &arena, name))
+        .collect();
+    for body in &mut begun {
+        body.offer(&mut dev, 40_960);
+    }
+    let behind = Body::whole(&storage, &arena, &mut dev, 4);
+    assert_eq!(
+        behind.spans(&storage, &dev.control),
+        FOUR,
+        "premise: three bodies owe 24 parts"
+    );
+    settle(&mut dev.volume, &dev.control);
+    for body in begun {
+        body.fill.abort();
+    }
+    let next = Body::whole(&storage, &arena, &mut dev, 5);
+    assert_eq!(next.spans(&storage, &dev.control), EIGHT);
+    settle(&mut dev.volume, &dev.control);
+    assert!(next.stands_whole(&storage, &dev));
+}
+
+#[test]
+fn a_body_whose_eight_parts_find_too_few_free_places_goes_in_four_at_once() {
+    for (places, form) in [(12, &EIGHT[..]), (11, &FOUR[..])] {
+        let (storage, arena) = (storage_of(FAST), arena());
+        let mut dev = device(&storage, &arena);
+        dev.volume.bound_open_writes(places);
+        let open = small_writes_open(&storage, &mut dev, 2..6);
+        assert_eq!(dev.volume.write_room(), places - 4, "premise");
+        let body = Body::whole(&storage, &arena, &mut dev, 1);
+        assert_eq!(body.spans(&storage, &dev.control), form, "{places} places");
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.stands_whole(&storage, &dev), "{places} places");
+        drop(open);
+    }
+}
+
+#[test]
+fn a_volume_whose_rates_afford_four_and_a_body_that_joins_a_run_keep_their_commands_beside_no_other_write()
+ {
+    let (storage, slow) = (storage_of(SLOW), arena());
+    let mut dev = device(&storage, &slow);
+    let body = Body::whole(&storage, &slow, &mut dev, 1);
+    assert_eq!(body.spans(&storage, &dev.control), FOUR);
+    settle(&mut dev.volume, &dev.control);
+    let (fast, buffers) = (storage_of(FAST), arena());
+    let mut dev = device(&fast, &buffers);
+    for (name, len, command) in [(2, 130_000, 131_072), (3, LEN, 241_664)] {
+        let mut joins = Body::new(&fast, name, len);
+        joins.offer(&mut dev, len);
+        dev.volume.flush_writes();
+        assert_eq!(
+            joins.spans(&fast, &dev.control),
+            [(0, command)],
+            "a copied body of {len} bytes joins one run"
+        );
+        settle(&mut dev.volume, &dev.control);
+        assert!(joins.stands_whole(&fast, &dev), "{len} bytes");
+    }
+}
+
+/// A body's place comes free once its writes have ended, while its fill still stands unpublished.
+#[test]
+fn thirty_four_bodies_that_all_stand_unpublished_each_go_in_eight() {
+    let (storage, arena) = (storage_over(FAST, 2_048), arena_of(1_088));
+    let attached = attach_sized(&storage, &arena, DEPTH, 262_144, 16 << 20);
+    let (mut volume, control) = attached.expect("attaches");
+    volume.lend_ahead(true);
+    let mut dev = Device { volume, control };
+    let mut standing = Vec::new();
+    for name in 1..=34 {
+        dev.control.clear_capture();
+        let body = Body::whole(&storage, &arena, &mut dev, name);
+        assert_eq!(body.spans(&storage, &dev.control), EIGHT, "body {name}");
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.stands_whole(&storage, &dev), "body {name}");
+        standing.push(body);
+    }
+}
