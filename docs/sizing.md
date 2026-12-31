@@ -447,7 +447,9 @@ and again stays below nine tenths of its objects.
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
-  1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
+  1,073,741,824 bytes. On `hdd` the largest volume that plans at 1,024 keys under
+  the absent key is 7,690,273,144,832 bytes. The storage places at most
+  137,438,953,472 units in a volume.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. The plan refuses a
@@ -1025,13 +1027,14 @@ So set `host_roles_max` no higher than each of the five allows on the host:
 - the device commands and the bytes a second that the instance type passes
   to its volumes, over what one owner asks of its volume.
 
-**What an owner asks of its volume.** In commands a second an owner asks
-its hits, at most twice its changes, and a pass's own commands in the
-seconds of a checkpoint pass. A hit is one read command where the object
-fits one read command. A large one on an EBS volume whose file states both
-rates is up to 4, or 8 from 172,856 operations a second on. A
-fill is one such write command for its body and one for its journal block,
-a removal is the block's write alone, and changes that arrive together
+**What an owner asks of its volume.** Where each object fits one command, an
+owner asks in commands a second its hits, at most twice its changes, and a
+pass's own commands in the seconds of a checkpoint pass. A hit is one read
+command there, and a fill one write command for its body and one for its
+journal block. A larger object leaves in several commands that adjoin, up to 4
+on an EBS volume whose file states both rates and 8 from 172,856 operations a
+second on, and up to 8 on `hdd`, and a volume can join commands that adjoin. A
+removal is the block's write alone, and changes that arrive together
 share a block. A pass's own commands are a write and a read-back for each
 run of its units, one command at a time at the pass's pace, or two on an EBS
 volume while the journal presses the pass
@@ -1520,7 +1523,10 @@ the owner holds a write command for each slot that its reads leave: over these
 its writes, at most 62 writes stand open at the device at once, and its arena
 holds 109 write buffers, 138,412,032 bytes, 66 pages of 2 MiB. The 61 are what
 the queue holds beside the 128 reads, the metadata command and the 2
-reservation commands. On one full `io2` volume of 256,000 operations a second,
+reservation commands. An owner of more keys also holds small puts and takes
+more pages: over 600,000 keys of 1,024 bytes on 64 GiB 70 at 16,000
+operations a second, 69 at 64,000 and 71 at 256,000, and as many at that
+volume's most keys. On one full `io2` volume of 256,000 operations a second,
 at nine tenths of its rate over objects of four sizes, a put took 702
 microseconds at the 99th percentile with 61 write commands and 751 with 48,
 one run each: a measurement, and no bound. The retired allowance of either is the
@@ -1626,7 +1632,7 @@ first is the one that the volume ends on.
 | What binds | Its figure | What a full cache asks of it | More |
 | --- | --- | --- | --- |
 | The volume's bytes | The stated bytes a second. 4,194,304,000 are 16,253 PUTs of 253,888 bytes | The units of each PUT and the bytes of each hit, one unit for each journal block, and a pass's units | [Under a stated rate](#under-a-stated-rate) |
-| Its operations | The stated operations a second, 64,000 on that volume | One for each hit, at most two for each PUT, and a pass's commands | [What each owner and each standby takes](#what-each-owner-and-each-standby-takes) |
+| Its operations | The stated operations a second, 64,000 on that volume | One for each hit and at most two for each PUT, more where a large object leaves in up to 8 commands, and a pass's commands | [What each owner and each standby takes](#what-each-owner-and-each-standby-takes) |
 | The journal's room | The blocks of two passes. A region of 16,384 blocks carried about 3,000 a second at 1.53 million objects on the one device read, and a new volume takes up to 262,144 ([The delta region of a volume](#the-delta-region-of-a-volume)) | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
 | The certified end | 2,048 blocks above the end that the store last recorded: 0.85 s at 2,400 blocks a second | The same blocks, for as long as the store takes to record a new end | The table below |
 | The owner's one thread | 108,000 PUTs of 4,096 bytes a second. 2,980 MB of PUTs a second where that thread checks the bodies itself | Each PUT | [Under a stated rate](#under-a-stated-rate) |
@@ -2028,9 +2034,9 @@ one pair of runs each, owners beside the raw drive. Hits of 4,096 bytes with fou
 owners were also read in ten pairs. The entry of 2026-12-30 in
 [the decisions](DECISIONS.md) that opens "Small hits of a local NVMe drive take
 four owners" gives the bar, the figures and what is inferred. A drive of
-small objects can need more owners for its keys than for its rate: the table of
-what the journal's region of an `nvme` owner carries, under
-[How a tenure ends](#how-a-tenure-ends), gives the most objects of one owner.
+small objects can need more owners for its keys than for its rate:
+[What a region carries](#what-a-region-carries) gives the most objects of one
+`nvme` owner over the region of a new volume.
 
 ### What a host needs for several owners of one drive
 
@@ -2045,7 +2051,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one for the thread that holds the drive | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 8,003,621,952 | 18,060,425,184 | 38,174,007,064 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 8,003,621,950 | 18,060,425,180 | 38,174,007,056 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -2402,7 +2408,9 @@ a few objects fewer than it held, 20 of 20,000 bytes at the most keys on
 16 GiB, and its maintenance evicts down to the mark.
 
 On `hdd` the low-unit mark is 22,169 units, so up to 289 fewer objects of
-253,888 bytes rest on its volume than the table above gives, and the
+253,888 bytes rest on its volume than the table above gives where both lay
+out as many delta blocks. A new `hdd` volume of more keys lays out more of
+them and rests fewer again: 3,115 fewer at 300,000 keys on 64 GiB. The
 smallest volume of whole MiB that plans at 1,024 keys and that
 `object_bytes` is 41 MiB, where 20 MiB plan on `ebs`.
 
@@ -4205,7 +4213,8 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   and 210 hugepages of 2 MiB, beside what the native environment takes. Keep
   15 attachments free for it where its shards are handed off without a drain.
   Where the owners' files state 64,000 operations and 4,000,000,000 bytes a
-  second, the 10 roles take about 44,856 MB of memory and 690 hugepages
+  second, the 10 roles take about 44,856 MB of memory and 690 hugepages,
+  and each owner a CPU more for the thread that checks its bodies
   ([The delta region of a volume](#the-delta-region-of-a-volume)). The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

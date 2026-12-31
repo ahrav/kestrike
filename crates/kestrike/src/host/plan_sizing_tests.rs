@@ -927,6 +927,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(widest),
         grouped(unit)
     ));
+    let hdd_entry = crate::host::recover_reach_tests::mapped(DeviceKind::Hdd);
+    let on_hdd = |units: u64| {
+        Sizing::on_kind(units * unit, 1024, 1_024, None, None, Some(&hdd_entry)).is_ok()
+    };
+    page.states(&format!(
+        "On `hdd` the largest volume that plans at 1,024 keys under the absent key is {} bytes.",
+        grouped(largest(on_hdd, GIB / unit, widest / unit) * unit)
+    ));
     let most = most_keys(drive, 1024);
     let crowded = new_volume(drive, most, 1024).expect("the drive's most keys plan");
     assert!(crowded.allowance > BUDGET, "the guard lifts the allowance");
@@ -1605,6 +1613,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
         held.write_buffers,
         grouped(fast_backed),
         fast_backed / huge
+    ));
+    let small_arenas = [600_000, most_keys(64 * GIB, 1_024)].map(|keys| {
+        [16_000, 64_000, 256_000].map(|operations| {
+            let config = Config {
+                volume_iops: Some(operations),
+                volume_bytes_per_sec: rated.volume_bytes_per_sec,
+                ..configured(64 * GIB, keys, 1_024, None).unwrap()
+            };
+            let plan = new_plan(&config);
+            let arena = plan.dataplane().arena.validate();
+            arena.expect("the arena validates").backing_len() as u64 / huge
+        })
+    });
+    assert_eq!(small_arenas[0], small_arenas[1]);
+    page.states(&format!(
+        "An owner of more keys also holds small puts and takes more pages: over 600,000 keys of 1,024 bytes \
+         on 64 GiB {} at 16,000 operations a second, {} at 64,000 and {} at 256,000, and as many at that volume's \
+         most keys.",
+        small_arenas[0][0], small_arenas[0][1], small_arenas[0][2]
     ));
     let (reads, metadata) = (held.shape.read_commands, held.shape.metadata_commands);
     let reserved = u32::from(fast.depth()) - reads - metadata - held.write_commands;
@@ -3156,12 +3183,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     let (least_hdd, least_ebs) = (smallest(DeviceKind::Hdd), smallest(DeviceKind::Ebs));
     assert!((least_hdd..least_hdd + 64).all(|mib| plans(mib, DeviceKind::Hdd)));
+    let large_objects = configured(64 * GIB, 300_000, 253_888, None).unwrap();
+    let hdd_rests = rest(&mapped_plan(&large_objects, DeviceKind::Hdd).storage).unwrap();
+    let table_rests = new_volume(64 * GIB, 300_000, 253_888).unwrap().rest;
     page.states(&format!(
         "On `hdd` the low-unit mark is {} units, so up to {} fewer objects of 253,888 bytes rest on its \
-         volume than the table above gives, and the smallest volume of whole MiB that plans at 1,024 keys \
-         and that `object_bytes` is {least_hdd} MiB, where {least_ebs} MiB plan on `ebs`.",
+         volume than the table above gives where both lay out as many delta blocks. A new `hdd` volume of more keys \
+         lays out more of them and rests fewer again: {} fewer at 300,000 keys on 64 GiB. The smallest volume of \
+         whole MiB that plans at 1,024 keys and that `object_bytes` is {least_hdd} MiB, where {least_ebs} MiB plan \
+         on `ebs`.",
         grouped(hdd.2),
-        (hdd.2 - unmapped) / 63
+        (hdd.2 - unmapped) / 63,
+        grouped(table_rests - hdd_rests)
     ));
     let lowered = |queue: u32| {
         let driver = crate::storage::DriverGrant {
@@ -5248,8 +5281,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states("So set `host_roles_max` no higher than each of the five allows on the host:");
     page.states(
-        "In commands a second an owner asks its hits, at most twice its changes, and a pass's own commands in the \
-         seconds of a checkpoint pass.",
+        "Where each object fits one command, an owner asks in commands a second its hits, at most twice its changes, \
+         and a pass's own commands in the seconds of a checkpoint pass.",
     );
     page.states(&format!(
         "a pass's unit writes and read-backs, which the recovery share admits at {} MiB a second together",
