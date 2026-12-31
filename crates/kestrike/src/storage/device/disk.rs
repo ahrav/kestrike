@@ -455,7 +455,8 @@ pub unsafe trait Disk {
         None
     }
 
-    /// The staging-backed implementation stores `lane` and passes it to `accept_write` during write submission.
+    /// Names the commands submitted until the next call; `None` ends the name. The staging-backed implementation passes the `lane` of a write to `accept_write`.
+    /// A named read is a warm start's read of its checkpoint or its journal: an `hdd` driver with a whole queue sends it in the parts of a write, where a hit leaves in shorter ones.
     fn write_lane(&mut self, _lane: Option<(u32, u64)>) {}
 }
 
