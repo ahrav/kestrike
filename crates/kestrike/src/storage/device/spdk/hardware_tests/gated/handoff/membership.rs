@@ -64,9 +64,4 @@ impl Membership {
         }
         Ok(found)
     }
-
-    /// Whether the owner served exactly the membership.
-    pub(super) fn exact(&self) -> bool {
-        self.missed.is_empty() && self.altered.is_empty() && self.kept.is_empty()
-    }
 }

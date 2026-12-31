@@ -3,7 +3,7 @@
 //!
 //! The simulated device belongs to one thread, so the two tenures run on it one behind the other, as they do on the pair.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,25 +15,28 @@ use super::super::super::cell::commands::own_euid;
 use super::super::super::cell::exercise::{
     Ended, Exercise, caused_end_record, end_record, ending, opening, record_name,
 };
-use super::super::super::cell::ledger::{Book, Ledger};
+use super::super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::super::cell::measure::{Stopped, clock_us};
+use super::super::super::cell::ops::Op;
 use super::super::super::cell::owner::Opened;
+use super::super::super::cell::rules::Event;
 use super::super::super::cell::state;
 use super::super::super::cell::units::{Live, Stopped as Ceased, Units, unit_name};
 use super::super::commands::ended_clean;
-use super::super::commands_tests::remote;
+use super::super::crash::filled;
 use super::super::crash_tests::{Cycle, Hosting, fill, tagged, tenure_as, untouched};
-use super::super::instants::Given;
+use super::super::instants::{Given, line, recorded};
 use super::super::owner::Tenured;
 use super::super::owner_tests::{Doubled, rig, shape, shard_record};
 use super::super::successor;
 use super::super::successor_tests::{copied, laid};
 use super::acts_tests::{STANDBY, stored, waits};
+use super::check::check;
 use super::commands::transfer;
-use super::membership::Membership;
-use super::records::{ASK, Row};
+use super::records::{ASK, HANDOFF, Handoff, Row};
 use super::standby;
 use super::tenure::arming;
+use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::TestPlatform;
 
 /// The first host's one unit, which the service manager lists until `gone` is raised.
@@ -79,15 +82,17 @@ fn ledger(exercise: &Exercise) -> Ledger {
     opened.expect("the cycle's ledger").0
 }
 
-/// What the first host's part left. `beside` is what a `fill` that ran while the ask stood returned.
+/// What the first host's part left. `sibling` is what `check` answered while this host still served, and `beside` what a
+/// `fill` that ran while the ask stood returned.
 struct Former {
     cycle: Cycle,
     tenured: Tenured,
+    sibling: (i32, Option<Value>),
     ran: (i32, String),
     beside: i32,
     rows: Ledger,
     gone: bool,
-    media: crate::storage::device::sim::Media,
+    media: Media,
 }
 
 /// The first host serves and fills, and `handoff` asks its owner for the transfer. The owner's thread stands still from
@@ -111,7 +116,7 @@ fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
     let store = |_: &Path| left.lock().unwrap().clone();
     let commands = |_: &AtomicBool| {
         assert_eq!(fill(exercise, &given), (0, String::new()));
-        let rows = ledger(exercise);
+        let (sibling, rows) = (checked(exercise, None), ledger(exercise));
         std::thread::scope(|threads| {
             let asking = threads.spawn(|| {
                 let mut out = Vec::new();
@@ -131,7 +136,7 @@ fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
             let (beside, _) = fill(exercise, &given);
             tried.store(true, Ordering::Release);
             let (ran, ended) = asking.join().unwrap();
-            (rows, ran, beside, ended)
+            (sibling, rows, ran, beside, ended)
         })
     };
     let ended = |tenured: &Tenured| {
@@ -149,13 +154,14 @@ fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
     };
     let _armed = arming(cycle.base(), 1);
     let rigs = (&mut rig, &mut *doubled);
-    let (tenured, (rows, ran, beside, gone), _) =
+    let (tenured, (sibling, rows, ran, beside, gone), _) =
         tenure_as(&cycle, rigs, (1, &given), untouched(), &hosting, commands);
     let media = Rc::clone(&rig.media);
     drop(rig);
     Former {
         cycle,
         tenured,
+        sibling,
         ran,
         beside,
         rows,
@@ -164,40 +170,69 @@ fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
     }
 }
 
-/// The second host starts over a copy of the former's store and medium, and its first read of each key is judged against
-/// `inside`.
-fn succeeded(
-    former: &Former,
+/// The second host starts over a copy of the former's store and medium, and `asks` runs beside its tenure.
+fn succeeded<T: Send>(
+    (from, media): (&Cycle, &Media),
     doubled: &mut Doubled,
-    inside: &Ledger,
-) -> (Cycle, Tenured, Result<Membership, String>) {
+    asks: impl FnOnce(&Exercise) -> T + Send,
+) -> (Cycle, Tenured, T) {
     let mut second = Cycle::new();
     let record = laid(&mut second.setup, successor::pair());
-    copied(former.cycle.dir(), second.dir());
+    copied(from.dir(), second.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    rig.media = Rc::clone(&former.media);
+    rig.media = Rc::clone(media);
     let taking = standby::taking();
     let hosting = Hosting {
         taking: Some((&taking, &record)),
         ..Hosting::OWN
     };
-    let (dir, acts) = (second.dir(), &second.acts);
-    let reads = |_: &AtomicBool| {
-        let mut remote = remote(dir)?;
-        Membership::read(acts, &inside.lines, &mut remote)
-    };
+    let exercise = &second.exercise;
+    let asks = |_: &AtomicBool| asks(exercise);
     let rigs = (&mut rig, doubled);
     let start = (1, &Given::default());
-    let (tenured, read, _) = tenure_as(&second, rigs, start, untouched(), &hosting, reads);
-    (second, tenured, read)
+    let (tenured, asked, _) = tenure_as(&second, rigs, start, untouched(), &hosting, asks);
+    (second, tenured, asked)
+}
+
+/// `check`'s exit and its result on the host of `exercise`, beside the peer's records in `peer` where it takes any.
+fn checked(exercise: &Exercise, peer: Option<&Path>) -> (i32, Option<Value>) {
+    let exercise = Exercise {
+        event: peer.map_or(Event::Plain, |_| Event::Successor),
+        peer: peer.map(|dir| (dir.join("cell-open.1"), dir.join(LEDGER))),
+        ..exercise.clone()
+    };
+    let mut out = Vec::new();
+    let exit = check(&exercise, own_euid(), &mut out);
+    (exit, tagged(&String::from_utf8(out).unwrap(), "RESULT"))
+}
+
+/// The former's three records in a directory of their own, with `rows` in the place of the ledger's, the boundary at the
+/// row `last` and `session` as the tenure of the handoff's record.
+fn carried(former: &Former, name: &str, rows: &[Line], last: usize, session: u64) -> PathBuf {
+    let (from, base) = (former.cycle.dir(), former.cycle.base());
+    let dir = from.join(name);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::copy(from.join("cell-open.1"), dir.join("cell-open.1")).unwrap();
+    let read = recorded::<Handoff>(from, HANDOFF, 1, base).unwrap();
+    let mut handoff = read.expect("the owner's record");
+    (handoff.boundary, handoff.of.session) = (Row::from(&rows[last]), session);
+    std::fs::write(dir.join(record_name(HANDOFF, 1)), line(&handoff)).unwrap();
+    let rows = rows.iter().map(line);
+    let text: String = std::iter::once(line(&former.rows.header))
+        .chain(rows)
+        .collect();
+    std::fs::write(dir.join(LEDGER), text).unwrap();
+    dir
 }
 
 /// P-PH-1 and P-PH-2, with the store's requests on the owner's thread and on a lane of its own. The former drains,
 /// withdraws and ends clean by its own transfer. `handoff` returns behind that end with the unit gone, and its boundary is
 /// the last row that the ledger held ahead of the ask: a `fill` that ran meanwhile was refused the ledger and left no row.
-/// The second host then starts warm at the attempt above the transfer's and serves every filled key with its exact bytes
-/// and no other key.
+/// The second host then starts warm at the attempt above the transfer's and passes the check: it serves every filled key
+/// with its exact bytes and no other key. The same tenure fails it beside a ledger that lacks a key which it serves, that
+/// holds a fill which it misses or another version than it serves, or that grew behind the boundary, and beside a record of
+/// another tenure the check takes nothing. In the sibling the former that still serves passes it by its own ledger.
 #[test]
 fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membership_at_its_boundary()
  {
@@ -212,17 +247,17 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         assert_eq!(former.tenured.ended, None);
         let end = ending(former.cycle.dir(), 1, former.cycle.base());
         assert_eq!(end, Ok(Some((0, true))));
+        let (exit, result) = &former.sibling;
+        assert_eq!((*exit, &result.as_ref().unwrap()["ok"]), (0, &true.into()));
 
         let line: Value = tagged(out, "HANDOFF").expect("the command's line");
-        let last = Row::from(former.rows.lines.last().unwrap());
+        let rows = &former.rows.lines;
+        let last = Row::from(rows.last().unwrap());
         assert_eq!(line["boundary"], serde_json::to_value(&last).unwrap());
         assert_ne!(former.beside, 0, "a fill beside the ask takes the ledger");
         assert_eq!(ledger(&former.cycle.exercise), former.rows);
 
-        let (open, _) = opening(former.cycle.dir(), 1, former.cycle.base())
-            .unwrap()
-            .unwrap();
-        let session = open.session.unwrap();
+        let session = rows[0].session;
         let handed = shard_record(&former.cycle.setup);
         assert_eq!(
             (handed.owner, handed.standby, handed.attempts),
@@ -231,7 +266,64 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         );
         assert_eq!(handed.checkpoint.unwrap().session, session);
 
-        let (second, tenured, read) = succeeded(&former, &mut doubled, &former.rows);
+        let keys = former.cycle.exercise.keys;
+        let filled = filled(&former.rows);
+        let served = filled[0].0;
+        let gone = (0..keys).find(|key| filled.iter().all(|(filled, _)| filled != key));
+        let gone = gone.expect("a key with no live fill");
+        let without = rows.iter().filter(|row| row.key != served);
+        let without: Vec<Line> = (0..)
+            .zip(without)
+            .map(|(seq, row)| Line { seq, ..*row })
+            .collect();
+        let end = rows.len();
+        let behind = |op, key| {
+            let act = Line {
+                seq: end as u64,
+                op,
+                key,
+                version: 9,
+                session,
+            };
+            [&rows[..], &[act]].concat()
+        };
+        let (missed, altered) = (behind(Op::Fill, gone), behind(Op::Fill, served));
+        let late = behind(Op::Invalidate, gone);
+        let forms = [
+            ("whole", &rows[..], end - 1, None, None),
+            (
+                "kept",
+                &without,
+                without.len() - 1,
+                Some("check:kept"),
+                Some(served),
+            ),
+            (
+                "missed",
+                &missed,
+                end,
+                Some("check:missed-fill"),
+                Some(gone),
+            ),
+            (
+                "altered",
+                &altered,
+                end,
+                Some("check:altered"),
+                Some(served),
+            ),
+            ("late", &late, end - 1, Some("check:late-row"), None),
+        ];
+        let forms = forms.map(|(name, rows, last, code, key)| {
+            (name, carried(&former, name, rows, last, session), code, key)
+        });
+        let another = carried(&former, "another", rows, end - 1, session + 2);
+        let asks = |exercise: &Exercise| {
+            assert_eq!(checked(exercise, Some(&another)), (2, None));
+            forms.map(|(name, dir, code, key)| (name, code, key, checked(exercise, Some(&dir))))
+        };
+        let of = (&former.cycle, &former.media);
+        let (second, tenured, results) = succeeded(of, &mut doubled, asks);
         let of = (tenured.open, &tenured.stopped, tenured.ended.as_deref());
         assert_eq!(of, (Opened::Warm, &Stopped::Clean, None), "{tenured:?}");
         let (open, _) = opening(second.dir(), 1, second.base()).unwrap().unwrap();
@@ -243,11 +335,48 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
             (stated.session, stated.instance.as_str()),
             (session, instance.binding().instance.as_str())
         );
-        let read = read.unwrap();
-        assert!(read.exact(), "{read:?}");
-        let keys = former.cycle.exercise.keys;
-        let filled = super::super::crash::filled(&former.rows).len() as u64;
-        assert_eq!((read.held, read.gone), (filled, keys - filled));
-        assert!(filled > 0 && filled < keys, "the pattern holds both kinds");
+        for (name, code, key, (exit, result)) in results {
+            let result = result.unwrap_or_else(|| panic!("{name}: exit {exit}"));
+            assert_eq!(
+                (exit, &result["ok"]),
+                (0, &code.is_none().into()),
+                "{name}: {result}"
+            );
+            if let Some(code) = code {
+                assert_eq!(result["reason_code"], code, "{name}: {result}");
+            }
+            let read = &result["membership"];
+            for member in ["kept", "missed", "altered"] {
+                let keys: Vec<u64> = key.filter(|_| member == name).into_iter().collect();
+                assert_eq!(read[member], serde_json::json!(keys), "{name}: {result}");
+            }
+            let held = (read["held"].as_u64(), read["gone"].as_u64());
+            let whole = (Some(filled.len() as u64), Some(keys - filled.len() as u64));
+            assert!(code.is_some() || held == whole, "{name}: {result}");
+        }
     }
+}
+
+/// The second host refuses a store that still names the first host its owner, as a copy that was taken ahead of the
+/// handoff does, and issues no reservation command on the volume.
+#[test]
+fn the_second_host_refuses_a_store_that_names_no_landed_transfer() {
+    let (cycle, mut doubled) = (Cycle::new(), Doubled::new());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (exercise, given) = (&cycle.exercise, Given::default());
+    let fills = |_: &AtomicBool| assert_eq!(fill(exercise, &given), (0, String::new()));
+    let (rigs, start) = ((&mut rig, &mut doubled), (1, &given));
+    tenure_as(&cycle, rigs, start, untouched(), &Hosting::OWN, fills);
+    let before = doubled.registry().borrow().log.len();
+    let (second, tenured, ()) = succeeded((&cycle, &rig.media), &mut doubled, |_| ());
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, successor::CARRIED),
+        "{tenured:?}"
+    );
+    assert_eq!(doubled.registry().borrow().log.len(), before);
+    let (open, _) = opening(second.dir(), 1, second.base()).unwrap().unwrap();
+    let record = standby::stated(second.base(), 1, &open).unwrap();
+    assert_eq!((record.former, record.session), (None, None));
 }

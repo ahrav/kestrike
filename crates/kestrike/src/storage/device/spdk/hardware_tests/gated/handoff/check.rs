@@ -1,0 +1,147 @@
+//! The check of a planned handoff. On the second host it judges the first tenure behind the transfer against the former's
+//! three records, which the caller copied into one directory: its open record, its ledger and its record of the handoff.
+//! In the sibling, whose former still serves, it judges the first host's owner against the whole of its own ledger.
+//!
+//! It exits 0 behind `RESULT`, whatever the verdict, 2 for a word or a record it cannot take, and 1 where the cycle gives
+//! no result. It takes no boundary of a takeover, no pending stream and no fence: the former ended by itself and clean.
+//!
+//! AHEAD-OF-REFILL: a second host on which a `fill` connected gives no result, since that host's own value can stand in the
+//! place of the former's.
+
+use std::io::Write;
+use std::path::Path;
+
+use serde_json::json;
+
+use super::super::super::cell::binding::Host;
+use super::super::super::cell::commands::{self, PATTERN, Var, last_open, own_euid, pinned};
+use super::super::super::cell::exercise::{Exercise, record_name};
+use super::super::super::cell::inputs::Base;
+use super::super::super::cell::ledger::{Book, LEDGER, Ledger};
+use super::super::super::cell::measure::tagged;
+use super::super::super::cell::owner::Opened;
+use super::super::super::cell::rules::{Event, Opening};
+use super::super::super::cell::state;
+use super::super::super::cell::tools::Printed;
+use super::super::commands::usage;
+use super::super::instants::recorded;
+use super::commands::{Cut, exited};
+use super::membership::Membership;
+use super::records::{HANDOFF, Handoff, Row};
+use super::standby;
+
+/// `inherited` holds the former's records at `former` to one another and to the record of this host's start `ordinal`, and
+/// returns the boundary's place in the former's ledger.
+///
+/// # Errors
+///
+/// A record that does not read, and the disagreement of two.
+fn inherited(
+    (base, ordinal, open): (&Base, u64, &Opening),
+    former: &Path,
+    (peer, ledger): (&Opening, &Ledger),
+) -> Result<usize, String> {
+    let dir = former.parent().ok_or("the peer's open record")?;
+    let started = former.file_name().and_then(|name| name.to_str());
+    let started = started.and_then(|name| name.strip_prefix("cell-open.")?.parse().ok());
+    let started = started.ok_or("the peer's open record is not named cell-open.<ordinal>")?;
+    let handoff = recorded::<Handoff>(dir, HANDOFF, started, base)?;
+    let name = record_name(HANDOFF, started);
+    let handoff = handoff.ok_or_else(|| format!("{name} is absent beside the peer's open"))?;
+    let own = standby::stated(base, ordinal, open)?;
+    let session = own.former.map(|former| former.session);
+    if session != peer.session || Some(handoff.of.session) != session {
+        return Err("the peer's records name another tenure than this start's former".to_owned());
+    }
+    let at = usize::try_from(handoff.boundary.seq).map_err(|_| "the boundary's seq")?;
+    let row = ledger.lines.get(at).map(Row::from);
+    if row != Some(handoff.boundary) || handoff.standby != own.instance {
+        return Err(format!(
+            "{name} names a row that the peer's ledger lacks, or another standby than this host"
+        ));
+    }
+    Ok(at)
+}
+
+fn judged(exercise: &Exercise, owner: u32, out: &mut impl Write) -> Result<(), Cut> {
+    let (refused, unmet) = (|why: String| (2, why), |why: String| (1, why));
+    let held = commands::state_held(&exercise.base.state, owner).map_err(refused)?;
+    let mut exercise = exercise.clone();
+    exercise.base.state = pinned(&held);
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let workload = commands::admitted_workload(&exercise).map_err(refused)?;
+    let (pattern, _) = exercise.shaped(&workload, None).map_err(refused)?;
+    // The cell's reader takes a peer beside a takeover's boundary alone, so it reads this host's open as a plain one.
+    let plain = Exercise {
+        event: Event::Plain,
+        peer: None,
+        ..exercise.clone()
+    };
+    let (ordinal, open) = last_open(&plain, &workload).map_err(refused)?;
+
+    let peered = commands::peer(&exercise).map_err(refused)?;
+    let (rows, inside, _held) = match (peered, &exercise.peer) {
+        (Some(((peer, ledger), _)), Some((path, _))) => {
+            for name in [PATTERN, LEDGER] {
+                if dir.join(name).symlink_metadata().is_ok() {
+                    let why = "stands on the second host: a fill connected ahead of this check";
+                    return Err(unmet(format!("{name} {why}")));
+                }
+            }
+            let last = match open.open {
+                Opened::Refused => 0,
+                _ => inherited((base, ordinal, &open), path, (&peer, &ledger)).map_err(refused)?,
+            };
+            (ledger.lines, last + 1, None)
+        }
+        _ => {
+            let own = Book::open(dir, &exercise.header()).map_err(refused)?;
+            let (ledger, book) = own.ok_or_else(|| unmet("the cycle has no ledger".to_owned()))?;
+            let inside = ledger.lines.len();
+            (ledger.lines, inside, Some(book))
+        }
+    };
+    let read = match open.open {
+        Opened::Refused => Membership::default(),
+        _ => {
+            let mut call = commands::remote(&exercise, &pattern, &open).map_err(unmet)?;
+            Membership::read(&pattern, &rows[..inside], &mut call).map_err(unmet)?
+        }
+    };
+    let rules = [
+        (open.open == Opened::Refused, "check:open"),
+        (!read.altered.is_empty(), "check:altered"),
+        (!read.kept.is_empty(), "check:kept"),
+        (!read.missed.is_empty(), "check:missed-fill"),
+        (rows.len() > inside, "check:late-row"),
+    ];
+    let failed = rules.into_iter().find(|(fails, _)| *fails);
+    let code = failed.map_or(open.reason_code.as_str(), |(_, code)| code);
+    let result = json!({
+        "ok": failed.is_none(),
+        "open": open.open.word(),
+        "reason_code": code,
+        "format_version": open.format_version,
+        "inside": inside,
+        "membership": read,
+    });
+    let missed = read.missed.len() as u64;
+    let report = commands::check_report(&exercise, ordinal, &result, missed);
+    let name = record_name("check", ordinal);
+    state::publish(dir, &name, report.as_bytes())
+        .map_err(|error| unmet(format!("the check report: {:?}", error.kind())))?;
+    tagged(out, "RESULT", &result.to_string())
+        .map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
+}
+
+/// `check` runs [`judged`] for the state directory of `owner`.
+pub(super) fn check(exercise: &Exercise, owner: u32, out: &mut impl Write) -> i32 {
+    exited(judged(exercise, owner, out))
+}
+
+pub(in super::super) fn check_command(var: Var<'_>) -> i32 {
+    match commands::stated_as(var, (0, (own_euid(), &Host::system()))) {
+        Ok(exercise) => check(&exercise, 0, &mut Printed),
+        Err(why) => usage(&why),
+    }
+}

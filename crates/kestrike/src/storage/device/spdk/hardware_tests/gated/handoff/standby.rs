@@ -55,7 +55,7 @@ pub(super) struct Succeeded {
     carried: Vec<File>,
     pub(super) former: Option<Former>,
     host: u64,
-    instance: String,
+    pub(super) instance: String,
     open: String,
     reason_code: String,
     pub(super) session: Option<u64>,

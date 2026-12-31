@@ -2427,3 +2427,9 @@ fn handoff_successor() {
 fn handoff_successor_owner() {
     commands::run(super::handoff::commands::successor_owner_command);
 }
+
+#[test]
+#[ignore = "needs a cell: root, a state directory whose last start is a handoff_successor that no fill has reached, or a handoff_start that still serves, the KESTRIKE_CELL_* variables of the usage text and on the second host the two of the peer's records; the step check of the exercise planned-handoff runs it"]
+fn handoff_check() {
+    commands::run(super::handoff::check::check_command);
+}

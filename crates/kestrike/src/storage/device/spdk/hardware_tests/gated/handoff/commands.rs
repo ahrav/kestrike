@@ -48,10 +48,22 @@ const SUCCESSOR_CASE: &str =
     "storage::device::spdk::hardware_tests::gated::commands::handoff_successor_owner";
 
 /// How a command ends short of its line: the exit and the reason.
-type Cut = (i32, String);
+pub(super) type Cut = (i32, String);
 
 fn unmet(why: String) -> Cut {
     (1, why)
+}
+
+/// The exit of a command that ended so, behind its reason.
+pub(super) fn exited(ran: Result<(), Cut>) -> i32 {
+    match ran {
+        Ok(()) => 0,
+        Err((2, why)) => usage(&why),
+        Err((exit, why)) => {
+            told(format_args!("{why}"));
+            exit
+        }
+    }
 }
 
 /// What `handoff` reads of the host beside the state directory: the cycle's units, and the shard record of the store once
@@ -160,18 +172,10 @@ pub(super) fn transfer(
     timing: Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let printed = asked(exercise, by, seams, timing).and_then(|line| {
+    exited(asked(exercise, by, seams, timing).and_then(|line| {
         let printed = tagged(out, "HANDOFF", &line);
         printed.map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
-    });
-    match printed {
-        Ok(()) => 0,
-        Err((2, why)) => usage(&why),
-        Err((exit, why)) => {
-            told(format_args!("{why}"));
-            exit
-        }
-    }
+    }))
 }
 
 pub(in super::super) fn handoff_command(var: Var<'_>) -> i32 {
