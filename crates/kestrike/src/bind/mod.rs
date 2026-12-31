@@ -253,7 +253,14 @@
 //!   determines what the namespace check sees when the host's `proc` root is
 //!   `/proc`. A bind and a release resolve every other path they read under
 //!   `proc` and `sys` through `Host::shown` and refuse a covered one as
-//!   unreadable; their writes under `sys` name their paths directly. The
+//!   unreadable; their writes under `sys` name their paths directly.
+//!   `Host::shown` opens each entry under `proc` that its cover rules pass
+//!   through `openat2`, with no link to a held place followed, and the
+//!   host's instance and boot are read through it
+//!   (`Host::shown_instance_and_boot`). So an owner's start, a bind and a
+//!   release need Linux 5.6 or later and a system call policy that admits
+//!   `openat2`: without the call the host's identity does not read, and
+//!   each of the three is turned down. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes
@@ -264,7 +271,8 @@
 //!   a process descriptor of the tool's PID and a wait by PID behind the
 //!   open finds a running child at the tool's PID
 //!   (`tool`). The read of that record goes
-//!   through `openat2`, so a tool run needs Linux 5.6 or later, below the
+//!   through `openat2` as well, so a tool run needs the same Linux 5.6 or
+//!   later, below the
 //!   5.14 that the ENI's capture needs, and a `/proc` that numbers the
 //!   binder's PID namespace; where either is missing every open is
 //!   refused: a run returns its result where the wait by PID after the

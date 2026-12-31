@@ -1758,7 +1758,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `contiguous_memory` returns an error of kind `Other` where a mount covers `meminfo` or the mount table
+    /// `contiguous_memory` returns an error of kind `Other` where a mount covers `meminfo`, where the kernel's lookup
+    /// of `meminfo` passes a link that leads to a held place or cannot be checked for one, or where the mount table
     /// cannot be read or fails its check. It propagates open and read errors of `meminfo`, and returns
     /// `InvalidData` when the text exceeds [`STATUS_BYTES`] bytes, when it holds a line of the areas and no single
     /// well-formed `CmaTotal` line, and when it holds neither a line of the areas nor a single well-formed
@@ -1780,8 +1781,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `soft_offline` returns an error of kind `Other` where a mount covers either file it asks for or the mount
-    /// table cannot be read or fails its check, and `InvalidData` for a switch that reads neither 0 nor 1. It
+    /// `soft_offline` returns an error of kind `Other` where a mount covers either file it asks for, where the
+    /// kernel's lookup of either passes a link that leads to a held place or cannot be checked for one, or where the
+    /// mount table cannot be read or fails its check, and `InvalidData` for a switch that reads neither 0 nor 1. It
     /// propagates every other open or read error but the absence of a file.
     pub(crate) fn soft_offline(&self) -> io::Result<Option<bool>> {
         let setting = |name: &str| {

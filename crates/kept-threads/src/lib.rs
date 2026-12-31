@@ -20,7 +20,9 @@
 //! descriptor of that process. The campaign supervisor, the binder's tool
 //! runner and the shell of the owner's supervisor open their process
 //! descriptors through [`descriptor`]; the tools crate keeps opens of its
-//! own.
+//! own. The binder's covering rule reads the answer of its own `openat2`
+//! through [`descriptor::adopted`], which owns a returned number only
+//! where a descriptor stands at it.
 //!
 //! Two features give the tests of the crates that keep threads here what
 //! they share. `child` runs one case alone in a child process under a

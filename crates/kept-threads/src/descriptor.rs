@@ -50,6 +50,10 @@
 //! a record rests on the kernel answering its open: where another party
 //! answers the open with a positive number the process already holds, the
 //! module owns that number and closes it, whatever file it names.
+//! [`adopted`], which reads each such answer, is the module's one entry
+//! for a caller that makes an open of its own, as the binder's lookup of an
+//! entry under `proc` does, and the same limit holds for the number that
+//! caller hands it.
 //!
 //! The checks rest on two premises they do not establish. `/proc` is the
 //! kernel's process file system: the type `fstatfs` reports does not
@@ -657,7 +661,10 @@ pub(crate) fn identifies(
 /// the kernel writes `errno` for -1 alone. Each of these owns nothing and
 /// closes nothing.
 ///
-/// A positive `result` is owned only once `F_GETFD` reads the number as an
+/// A positive `result` that the descriptor type cannot hold, one above
+/// `RawFd::MAX`, is refused with an error of kind `Other` and is neither
+/// owned nor closed. Any other positive `result` is owned only once
+/// `F_GETFD` reads the number as an
 /// open descriptor. Where that read fails with `EBADF`, no descriptor
 /// stands at the number: `adopted` refuses it with `InvalidData` and no OS
 /// code, and neither owns nor closes it. Where the read fails with any
