@@ -54,8 +54,10 @@
 //! executed when the fence landed. The history supplies that end by the harness's Reservation Conflict script
 //! ([`device_round`]), which completes a command the device has not executed with Reservation Conflict once the
 //! takeover's preempt removed the tenure's registration. The parent module documents the script for a command
-//! issued after the preempt, and this history is the one exception to its sentence that a stepped tenure holds no
-//! waiting command at a takeover's preempt. The simulated device draws no line between a write submitted ahead of
+//! issued after the preempt, and this history is an exception to its sentence that a stepped tenure holds no
+//! waiting command at a takeover's preempt. The cut owner's history (`cut_owner`) is another: it emits no ownership
+//! step and no oracle judges it, so among the histories that the ownership monitor reads this one stays the only
+//! exception. The simulated device draws no line between a write submitted ahead of
 //! the preempt and not yet executed and a write issued behind it: the device counts the write accepted at its
 //! submit, and C takes no turn between the submit and the fence, so its next
 //! `Commands` step follows D's `Fenced` step and the ownership monitor records the held write as accepted after the
@@ -300,6 +302,27 @@ pub(super) fn takeover_around(
     taken
 }
 
+/// The held write of a history whose window ends on one: `c`, with no command at its device, receives a fill of
+/// object `n` at the next cache version, whose one write is submitted and stays unexecuted at the device. Returns
+/// that fill. The caller turns `c` no more ahead of the preempt.
+pub(super) fn hold_a_write<'w>(c: &mut Serving<'w>, n: u8) -> WritableFill<'w, 'w, TestPlatform> {
+    c.idle_device();
+    let (metadata, body) = (METADATA as usize, BODY as usize);
+    let (key, next) = (object_key(n), CacheVersion(1));
+    let reserved = crate::storage::owner_fixture::reserve_at(c.storage, &key, next, metadata, body);
+    let mut fill = reserved.expect("a reserved fill of the held write's key");
+    let payload = content(n, SECOND);
+    let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+    let taken = c.owner.receive_fill(&mut fill, &payload, &mut budget);
+    assert!(
+        matches!(taken, Ok(taken) if taken == payload.len()),
+        "the fill takes its bytes: {taken:?}"
+    );
+    let waiting = (c.control.pending(), c.control.ready(Stage::Execute).len());
+    assert_eq!(waiting, (1, 1), "the fill's one write waits unexecuted");
+    fill
+}
+
 /// The bytes of the units of checkpoint slot `slot` on the world's media.
 fn slot_bytes(world: &World, slot: u32) -> Vec<u8> {
     let units = layout().slot_units;
@@ -506,24 +529,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
         for _ in 0..drawn.between {
             self.turn();
         }
-        self.c.idle_device();
-        let (metadata, body) = (METADATA as usize, BODY as usize);
-        let storage = self.c.storage;
-        let next = CacheVersion(1);
-        let reserved =
-            crate::storage::owner_fixture::reserve_at(storage, &key, next, metadata, body);
-        let mut fill = reserved.expect("a reserved fill of the invalidated key");
-        let payload = content(drawn.object, SECOND);
-        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-        let taken = (self.c.owner).receive_fill(&mut fill, &payload, &mut budget);
-        assert!(
-            matches!(taken, Ok(taken) if taken == payload.len()),
-            "the fill takes its bytes: {taken:?}"
-        );
-        let device = &self.c.control;
-        let waiting = (device.pending(), device.ready(Stage::Execute).len());
-        assert_eq!(waiting, (1, 1), "the fill's one write waits unexecuted");
-        fill
+        hold_a_write(self.c, drawn.object)
     }
 
     /// Step 4: C's rounds behind D's fence, without its duties, from the count `submitted` of commands its device

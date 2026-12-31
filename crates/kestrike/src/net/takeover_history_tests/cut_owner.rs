@@ -64,7 +64,7 @@
 //! It judges no history through the oracle: D serves nothing here, and what a deposed tenure's write leaves on the
 //! media is `deposed_commands`' to judge.
 
-use super::deposed_commands::takeover_around;
+use super::deposed_commands::{hold_a_write, takeover_around};
 use super::*;
 use crate::failover::evidence::PREEMPT_ABORTED;
 use crate::failover::report::Withdrawal;
@@ -73,7 +73,6 @@ use crate::host::cycle::CycleEnd;
 use crate::host::duties::capture_tests::policy_bounded;
 use crate::host::duties::{Open, Periods};
 use crate::storage::SuffixShort;
-use crate::storage::WritableFill;
 use crate::storage::store::sim::{ActorFaults, Faulted, MemLog, Sent};
 
 /// The objects the seeded checkpoint holds.
@@ -191,32 +190,6 @@ impl Cut<'_, '_> {
         }
     }
 
-    /// Step 4's command: C receives a fill of a key outside the seeded cut, whose one write is submitted and
-    /// stays unexecuted at the device. Returns that fill. No turn follows.
-    fn hold_a_write<'w>(c: &mut Serving<'w>) -> WritableFill<'w, 'w, TestPlatform> {
-        c.idle_device();
-        let (metadata, body) = (METADATA as usize, BODY as usize);
-        let key = object_key(OBJECTS + 1);
-        let reserved = crate::storage::owner_fixture::reserve_at(
-            c.storage,
-            &key,
-            CacheVersion(1),
-            metadata,
-            body,
-        );
-        let mut fill = reserved.expect("a reserved fill of a key outside the cut");
-        let payload = content(OBJECTS + 1, SECOND);
-        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-        let taken = c.owner.receive_fill(&mut fill, &payload, &mut budget);
-        assert!(
-            matches!(taken, Ok(taken) if taken == payload.len()),
-            "the fill takes its bytes: {taken:?}"
-        );
-        let waiting = (c.control.pending(), c.control.ready(Stage::Execute).len());
-        assert_eq!(waiting, (1, 1), "the fill's one write waits unexecuted");
-        fill
-    }
-
     /// Step 5: behind D's preempt the harness ends the held write with `status`, and C is stepped [`BEHIND`]
     /// rounds without its duties, as `deposed_commands` steps a deposed tenure. The harness's standing script
     /// gives Reservation Conflict; for [`Status::Aborted`] the write takes its status here and is executed at once,
@@ -319,7 +292,7 @@ fn run(order: Order, status: Status, severed: bool) -> Ran {
                     return;
                 }
             }
-            held = Some(Cut::hold_a_write(cut.c));
+            held = Some(hold_a_write(cut.c, OBJECTS + 1));
         });
         assert!(cut.c.deposed(), "D's preempt removed C's registration");
         let preempted = cut.c.turn;
