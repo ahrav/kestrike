@@ -380,6 +380,9 @@ impl<'a> Reader<'a> {
     /// The walk returns the table's cases when the reached scope's text matches the text of
     /// the module that holds the table in the root. A scope of another declaration of that
     /// module, or of the module with a sibling file spliced into it, gives an inner `Err`.
+    /// The cases of a table inside an inline module are read from that module's body, so the
+    /// declarations of a constant that names a case are counted in the body: a `const` or a
+    /// `static` of the same name outside the module is no second declaration of it.
     ///
     /// A case table counts when the build's `main` passes the table to a call, in the form
     /// [`table_dispatch`] accepts, of a function that is the target's own: the call's path

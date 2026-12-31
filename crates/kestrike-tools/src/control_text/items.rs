@@ -47,7 +47,11 @@ fn balancing(bytes: &[u8], open: usize) -> Option<usize> {
 
 static LITERAL: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"{}({SPACE}+)", prefix())));
 
-/// `#[` starts the attribute run that [`attribute_run`] reads.
+/// Whether the line at the head of `tail` is a candidate for the head of a function's item:
+/// behind spaces and tabs it opens with `#[`, `pub`, `async` or `fn`. The check sorts out
+/// the lines a header cannot start at and proves nothing of the ones it passes: a line that
+/// opens with `#[` need hold no attribute of a function, and the reader of the run behind
+/// it decides that.
 fn opens(tail: &str) -> bool {
     let bytes = tail.as_bytes();
     let rest = &bytes[indented(bytes, 0)..];

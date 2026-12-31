@@ -1609,3 +1609,41 @@ fn one_reader_s_retained_source_is_bound_over_its_walks_and_names_the_scope_past
     }
     assert!(big(&mut reader).unwrap());
 }
+
+/// The cases of a table inside an inline module are read from that module's body, so the
+/// declarations of a constant's name are counted there: a `const` of the same name at the
+/// root, outside the module, is no second declaration, and the constant of the table's own
+/// scope names the case. A `static` of the name in a module nested in the table's module
+/// stands in the body and leaves the name unbound.
+#[test]
+fn the_constants_of_a_nested_table_are_counted_in_the_body_of_its_module() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start, constant_gate};
+
+    let root = |deeper: &str| {
+        format!(
+            "const NAME: &str = \"outer::case\";\nmod cases {{\n    \
+             const NAME: &str = \"inner::case\";\n{deeper}    \
+             pub const CASES: [Case; 1] = [(NAME, run)];\n}}\n\
+             fn run(_: &[Case]) {{}}\nfn main() {{\n    run(&cases::CASES);\n}}\n"
+        )
+    };
+    let nested = "    mod deeper {\n        static NAME: usize = 1;\n    }\n";
+    let top = planted(
+        "reader-nested-table",
+        &[
+            ("crates/outside/tests/probe.rs", &root("")),
+            ("crates/inside/tests/probe.rs", &root(nested)),
+        ],
+    );
+    let mut reader = Reader::new(&top.0);
+    let mut read = |krate: &str| {
+        let gate = &mut constant_gate;
+        let found = reader.cases_from(OsStr::new(krate), Start::Target("probe"), "", gate);
+        found.unwrap()
+    };
+    assert_eq!(read("outside"), Ok(vec!["inner::case".to_owned()]));
+    let unbound = read("inside").unwrap_err();
+    assert!(unbound.contains("by `NAME`"), "{unbound}");
+}

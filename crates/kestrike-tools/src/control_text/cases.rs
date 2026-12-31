@@ -422,7 +422,10 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<String, S
 /// literal, cooked with no escape or raw, or the name of a string constant,
 /// `const <name>: &str = "<text>";`, that stands in the table's own scope with no attribute
 /// of its own, starts where an item may start ([`starts_item`]) and is the one `const` or
-/// `static` of that name in `text`. An entry behind an
+/// `static` of that name in `text`. For a table inside an inline module a reader hands in
+/// the module's body as `text`, so the declarations of a name are counted in that body, a
+/// module nested in it among them, and a namesake outside the module is not counted. An
+/// entry behind an
 /// attribute is a case of some builds alone and is left out, so a citation of it finds no
 /// case.
 ///
@@ -637,6 +640,37 @@ mod tests {
             let words = table_cases(&text).unwrap_err();
             assert!(words.contains("by `NAME`"), "{text}: {words}");
         }
+    }
+
+    /// A constant names a case where it is the one `const` or `static` of its name in the
+    /// text. A `static` of the same name counts among those declarations wherever it stands:
+    /// in a nested module ahead of the constant, behind it or behind the table, with `mut`
+    /// and a visibility, and in a function's body. Beside one the plain constant binds no
+    /// case and the table gives none. A `static` of another name leaves the constant bound,
+    /// and the constant alone binds.
+    #[test]
+    fn a_static_of_a_nested_module_counts_among_the_declarations_of_a_constant_s_name() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let plain = "const NAME: &str = \"plain::case\";\n";
+        let alone = table_cases(&format!("{plain}{table}"));
+        assert_eq!(alone.unwrap(), ["plain::case"]);
+        for nested in [
+            "mod other {\n    static NAME: &str = \"nested::case\";\n}\n",
+            "mod other {\n    pub(crate) static mut NAME: usize = 2;\n}\n",
+            "fn f() {\n    static NAME: &str = \"local::case\";\n}\n",
+        ] {
+            for text in [
+                format!("{plain}{nested}{table}"),
+                format!("{nested}{plain}{table}"),
+                format!("{plain}{table}{nested}"),
+            ] {
+                let words = table_cases(&text).unwrap_err();
+                assert!(words.contains("by `NAME`"), "{text}: {words}");
+            }
+        }
+        let other = "mod other {\n    static NAMED: &str = \"nested::case\";\n}\n";
+        let beside = table_cases(&format!("{plain}{other}{table}"));
+        assert_eq!(beside.unwrap(), ["plain::case"]);
     }
 
     #[test]

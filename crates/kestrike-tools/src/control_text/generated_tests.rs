@@ -619,13 +619,17 @@ fn quoted(text: &str) -> Vec<String> {
     words.map(str::to_owned).collect()
 }
 
+fn call_words(code: &str) -> Vec<Vec<String>> {
+    let calls = code.split("list(&package.join(").skip(1);
+    let calls = calls.map(|call| quoted(call.split_once(")?;").unwrap().0));
+    calls.collect()
+}
+
 fn script_lists(script: &str) -> (Vec<String>, Vec<Vec<String>>) {
     let code = code_text(script, Path::new("build.rs")).unwrap();
     let (_, block) = code.split_once("const KEYWORDS: &[&str] = &[").unwrap();
     let (block, _) = block.split_once("];").unwrap();
-    let calls = code.split("list(&package.join(").skip(1);
-    let calls = calls.map(|call| quoted(call.split_once(")?;").unwrap().0));
-    (quoted(block), calls.collect())
+    (quoted(block), call_words(&code))
 }
 
 const SCRIPT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs"));
@@ -927,4 +931,76 @@ fn a_strict_read_refuses_a_generated_include_of_a_package_with_no_regular_build_
     let mut reader = Reader::new(&top.0);
     let above = reader.declares_test_from("tools", tools, Start::Library);
     assert!(!above.unwrap());
+}
+
+/// The argument list of each call of the script's `list`, in the script's order, with its
+/// blanks and one trailing comma taken out: the text between `list(&package.join(` and the
+/// `)?;` that ends the call.
+fn script_calls(script: &str) -> Vec<String> {
+    let code = code_text(script, Path::new("build.rs")).unwrap();
+    let calls = code.split("list(&package.join(").skip(1);
+    calls
+        .map(|call| {
+            let (arguments, _) = call.split_once(")?;").unwrap();
+            let joined: String = arguments.split_whitespace().collect();
+            joined.strip_suffix(',').unwrap_or(&joined).to_owned()
+        })
+        .collect()
+}
+
+/// The two calls of a `list` as the build script writes them, in a text of the case's own:
+/// the changed forms of a call are tried on it, so a change of the script's layout or of a
+/// name in it changes no answer here.
+const CALLS: &str = "    let tools = list(&package.join(\"src/tools\"), \"mod.rs\", &[\"std\", \"tests\"])?;\n    \
+                     let cases = list(&package.join(\"tests\"), \"tools.rs\", &[\"std\", \"tools\"])?;\n";
+
+/// Each call of the script's `list` holds the directory, the skipped entry and the reserved
+/// names of its row of the generated files, as three arguments in that order, and no other
+/// argument. The script is compared with those calls and with nothing else of its text. The
+/// comparison reads the call and no name beside it: on a text of the two calls, a renamed
+/// local variable and a call broken over lines keep the answer. A call with another
+/// argument list loses it: the reserved names split over two lists, the skipped entry moved
+/// into a list, a fourth argument, and another reserved name. The first three hold the same
+/// quoted words in the same order, which the case of the list parameters compares.
+#[test]
+fn each_call_of_the_script_s_list_holds_the_three_arguments_of_its_row_and_no_other() {
+    let expected: Vec<String> = GENERATED
+        .iter()
+        .map(|generated| {
+            let taken: Vec<String> = generated.taken.iter().map(|n| format!("{n:?}")).collect();
+            let (directory, skip) = (generated.directory, generated.skip);
+            format!("{directory:?}),{skip:?},&[{}]", taken.join(","))
+        })
+        .collect();
+    assert_eq!(script_calls(SCRIPT), expected);
+    assert_eq!(script_calls(CALLS), expected);
+    let renamed = CALLS.replace("let tools = list(", "let listed = list(");
+    assert_ne!(renamed, CALLS);
+    assert_eq!(script_calls(&renamed), expected);
+    let broken = CALLS.replace("\"mod.rs\", &[", "\"mod.rs\",\n        &[");
+    assert_ne!(broken, CALLS);
+    assert_eq!(script_calls(&broken), expected);
+    for (from, to, same_words) in [
+        (
+            "&[\"std\", \"tests\"])?;",
+            "&[\"std\"], &[\"tests\"])?;",
+            true,
+        ),
+        (
+            "\"mod.rs\", &[\"std\", ",
+            "&[\"mod.rs\", \"std\"], &[",
+            true,
+        ),
+        (
+            "&[\"std\", \"tools\"])?;",
+            "&[\"std\", \"tools\"], true)?;",
+            true,
+        ),
+        ("\"tools.rs\", &[\"std\"", "\"tools.rs\", &[\"core\"", false),
+    ] {
+        assert_eq!(CALLS.matches(from).count(), 1, "{from}");
+        let text = CALLS.replacen(from, to, 1);
+        assert_ne!(script_calls(&text), expected, "{to}");
+        assert_eq!(call_words(&text) == call_words(CALLS), same_words, "{to}");
+    }
 }

@@ -32,7 +32,11 @@ pub enum Start<'t> {
     /// of a target whose manifest path is that file. A package with no `lib.rs` gives no scope.
     Library,
     /// The binary root of the one package named, `main.rs`: the root of a target whose manifest
-    /// path is that file.
+    /// path is that file, and of the plain binary that Cargo infers at that file. The receipt
+    /// verifier takes that binary for a library's name under the conditions of
+    /// `plain_binary` in `verify_receipts/rooting.rs`: no regular `src/lib.rs` and no `[lib]`
+    /// table, a regular `src/main.rs`, the discovery of binaries on, no `[[bin]]` table, and
+    /// no root for the target in `src/bin`.
     Binary,
     /// The root of the integration target named, `tests/<target>.rs` of the one package named.
     Target(&'t str),
