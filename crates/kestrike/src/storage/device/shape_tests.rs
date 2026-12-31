@@ -1693,6 +1693,11 @@ fn two_stated_rates_read_a_buffer_in_the_commands_their_operations_afford_up_to_
             "{operations:?} operations and {bytes:?} bytes a second"
         );
     }
+    let short = AttachShape::facts(DeviceKind::Ebs).few_cut(7, 131_072);
+    assert_eq!(
+        short, None,
+        "eight commands of 131,072 bytes hold 16,384 each"
+    );
 }
 
 /// A read buffer holds whole chunks and the first command's windows: 8,192 bytes at a chunk of 4,096 and one
