@@ -238,7 +238,8 @@
 //!
 //! The cycle's step `successor` has three parts, in this order. The two cases of the profile
 //! `owner-standby-takeover` run parts 1 and 2, as the module's last section states. Neither has run on a
-//! host, and the words of part 1 have run under no service manager.
+//! host, and the words of part 1 have run under no service manager. Part 1 has a second form with no
+//! signal, which the paragraph behind the three parts states.
 //!
 //! 1. On the owner's host, as root, the hold and then the kill, with `<i>` the unit's instance as `start`
 //!    and `stop` take it from the configuration's file name:
@@ -262,6 +263,26 @@
 //!    settle time and writes no mark, and its cycle does not count.
 //! 3. The router sets the serving host to the standby, and the client's `check` runs with both owners'
 //!    addresses and the takeover's carried files.
+//!
+//! The orderly form of part 1 is the owner's case of the profile `owner-standby-takeover-orderly`, for a
+//! pair of hosts on which no owner is sent a signal. `kestrike-owner stop-proven --config FILE` stops the
+//! unit by its own stop and ends at 0 only with the proof of an orderly end: the supervisor's record
+//! shows its newest child's end as an exit at status 0, and the unit reads as loaded, under the
+//! invocation that the word read ahead of its request, as inactive with the result `success` and a main
+//! process that exited by its own code at status 0 with a stamp of that exit, and the kernel shows no
+//! process in the unit's control group. Then `systemctl mask --runtime kestrike-owner@<i>.service` holds
+//! the unit down, and one read more holds it `inactive` with no process in its group. The proof stands
+//! ahead of the mask, since a masked unit does not read as loaded. The service manager starts no process
+//! of a unit behind a stop that was asked for, so nothing starts the unit between the two; the kill form
+//! masks first, since behind a kill the unit's `Restart=always` starts the next supervisor. A start that
+//! slipped in between ends the case at the read behind the mask, with no readiness line. A stop with no
+//! proof is no event of the exercise: the cycle is not counted, the host is held and it owes a boot.
+//! Parts 2 and 3 are the same in both forms, and so is the premise of the nomination: the former owner's
+//! processes have ended and its unit is held down, ahead of `nominate` and through the cycle's release.
+//! The client is started with both owners as peers. An orderly cycle shows nothing of a client behind an
+//! owner that died, and its time to the first hit is a figure of an orderly change and of no abrupt one.
+//! It carries no former record: that record's newest end is the stopped child's, with the label
+//! `stopped`, which `check:former-owner` does not take.
 //!
 //! The kill of part 1 ends processes that hold their devices' queues, as the kill of the owner side's
 //! second case does: the volume's controller and the host's card can go on writing into memory that was
@@ -518,11 +539,20 @@
 //!   `nominate` writes to standard error, its premise line, its limit line and its line on what starts
 //!   the takeover among it, goes to the
 //!   case's own.
+//! - The owner's case of the orderly form, of the profile `owner-standby-takeover-orderly`, runs `start`,
+//!   prints `owner supervised and serving`, serves its time, runs `stop-proven`, masks its unit for the
+//!   running boot behind the proof, and reads once more that the unit is `inactive` and that its group
+//!   holds no process. It then prints its readiness line,
+//!   `owner stopped in order and its unit held down: unit=U invocation=I result=success stopped=N`,
+//!   with the unit, the invocation the proof was held to and the stopped child, so the standby's role
+//!   starts behind a proven stop. It holds the unit masked for the hold time as the kill form's case
+//!   does, releases the binding, and unmasks nothing. The standby's role of that profile runs the
+//!   standby's case above.
 //!
 //! The owner's hold is a time and no reading of the standby: it covers the standby's case where that
 //! case ends inside it. The kill is sent inside the case, outside the lane's kill custody, and what it
-//! leaves on the owner's host is what the section on the takeover states. Neither case has run on a
-//! host.
+//! leaves on the owner's host is what the section on the takeover states. None of the three cases has
+//! run on a host.
 
 use std::io::Write as _;
 
@@ -3688,6 +3718,9 @@ enum Side {
     Owner,
     /// The standby: it waits, is nominated, serves its time, stops and releases its volume.
     Standby,
+    /// The cycle's owner in the orderly form: it serves its time, its unit is stopped with the proof of
+    /// an orderly end and held down, and behind its hold time it releases its volume.
+    Stopped,
 }
 
 /// One owner host's part of the step `successor`, as the module's text states it for the two cases of
@@ -3708,6 +3741,11 @@ fn succeeded(side: Side) {
     // The configuration loads, and its state directory is the stated one.
     one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    // The orderly form's hold, read ahead of every act on the host as the kill form's is.
+    let held = matches!(side, Side::Stopped).then(|| {
+        let hold = hold_seconds(&self::word);
+        Duration::from_secs(hold.unwrap_or_else(|refused| panic!("{refused}; see the module docs")))
+    });
     let bind: Vec<&str> = bind.split(' ').collect();
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -3776,6 +3814,15 @@ fn succeeded(side: Side) {
             assert_eq!(status, Some(0), "stop: {out}");
             waits
         }
+        Side::Stopped => {
+            let serving = serving(&out).expect("start printed the child that serves");
+            eprintln!("owner supervised and serving: {serving}");
+            std::thread::sleep(serve);
+            eprintln!("{}", stopped_in_order(&binary, &config, &unit));
+            // The unit stays masked, as in the kill form: the mask is the running boot's.
+            std::thread::sleep(held.expect("the orderly form's hold, read ahead of the start"));
+            serving
+        }
     };
     // The release names the volume of the role's start line, so the bind tool holds its record to it.
     let volume = (child.split(' ')).find_map(|word| word.strip_prefix("volume="));
@@ -3802,6 +3849,70 @@ fn the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_
 #[ignore = "needs the standby host of a lab pair of two owner hosts: root, the supervisor's unit installed, the standby's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text, and the pair's owner killed with its unit held stopped"]
 fn the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume() {
     succeeded(Side::Standby);
+}
+
+/// Whether a unit is held down behind its mask, by one read more: `state`, the unit's active state as
+/// the service manager prints it, is `inactive`, and `events`, the read of the kernel's `cgroup.events`
+/// of the unit's control group, shows no process, by its line `populated 0`, or no such group.
+///
+/// # Errors
+///
+/// What was read, for a unit that a start reached between its proof and its mask.
+fn held_down(state: &str, events: std::io::Result<String>) -> Result<(), String> {
+    if state.trim_end() != "inactive" {
+        return Err(format!(
+            "the unit reads {} behind its mask",
+            state.trim_end()
+        ));
+    }
+    match events {
+        Ok(events) if events.lines().any(|line| line == "populated 0") => Ok(()),
+        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err("the unit's control group holds a process behind its mask".to_owned()),
+        Err(error) => Err(format!("the events of the unit's control group: {error}")),
+    }
+}
+
+/// Part 1 of the step `successor` in its orderly form, on the owner's host: the stop of `unit` with the
+/// proof of an orderly end, the mask behind the proof, and one read more behind the mask. Returns the
+/// owner's readiness line, which names the proof.
+///
+/// The proof stands ahead of the mask, since a masked unit does not read as loaded and the proof holds
+/// the unit to its own invocation. The service manager starts no process of a unit behind a stop that
+/// was asked for, so nothing starts the unit between the two; the kill form masks first, since behind a
+/// kill the unit's `Restart=always` starts the next supervisor. A start that slipped in between all the
+/// same is read behind the mask ([`held_down`]), and ends the case with no readiness line, so the
+/// standby's role does not start.
+fn stopped_in_order(binary: &str, config: &str, unit: &str) -> String {
+    let (status, out) = ran(binary, &["stop-proven", "--config", config]);
+    // A stop with no proof is no event of the exercise: the host is held until its next boot.
+    assert_eq!(status, Some(0), "stop-proven gave no proof: {out}");
+    let proof = opening_with(&out, "stop-proven").expect("stop-proven printed its proof");
+    let named = |key: &str| proof.split(' ').find_map(|word| word.strip_prefix(key));
+    let (invocation, child) = (named("invocation="), named("incarnation="));
+    let (invocation, child) = invocation
+        .zip(child)
+        .expect("the proof names its unit's invocation");
+    let group = named("group=").expect("the proof names the unit's control group");
+    let (status, out) = ran("systemctl", &["mask", "--runtime", unit]);
+    assert_eq!(status, Some(0), "the mask of {unit}: {out}");
+    let show = ["show", "--property=ActiveState", "--value", unit];
+    let (status, state) = ran("systemctl", &show);
+    assert_eq!(status, Some(0), "the state of {unit}: {state}");
+    let events = std::fs::read_to_string(format!("/sys/fs/cgroup{group}/cgroup.events"));
+    held_down(&state, events).unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
+    format!(
+        "owner stopped in order and its unit held down: unit={unit} invocation={invocation} \
+         result=success stopped={child}"
+    )
+}
+
+/// The owner's side of the profile `owner-standby-takeover-orderly` (the module's text states the inputs
+/// and the lines).
+#[test]
+#[ignore = "needs the owner host of a lab pair of two owner hosts: root, the supervisor's unit installed, the owner's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, and the KESTRIKE_OWNER_* values of the module's text"]
+fn the_owner_of_a_takeover_serves_is_stopped_in_order_with_its_unit_held_and_releases_its_volume() {
+    succeeded(Side::Stopped);
 }
 
 /// The takeover's cases name their unit by the configuration file's stem alone, and the standby's case
@@ -3884,6 +3995,38 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
     assert!(
         serve + UNIT_STATE_SECONDS + HOLD_SECONDS <= owner.0,
         "the serve time, the wait for the unit's state and the hold fit the deadline"
+    );
+}
+
+/// Behind its mask a unit is held down only where it reads `inactive` and the kernel shows no process in
+/// its control group, by `populated 0` or by no such group. A unit that reads `active`, one that reads
+/// `activating`, a group that holds a process and a group whose events do not read are each a start that
+/// slipped in between the proof and the mask, by the name of what was read: the owner's side then ends
+/// with no readiness line. A read that took the state alone would pass the group that holds a process.
+#[test]
+fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_group_holds_no_process()
+{
+    let gone = || Err(std::io::ErrorKind::NotFound.into());
+    let events = |text: &str| Ok(text.to_owned());
+    assert_eq!(held_down("inactive\n", gone()), Ok(()));
+    assert_eq!(
+        held_down("inactive\n", events("populated 0\nfrozen 0\n")),
+        Ok(())
+    );
+    for state in ["active", "activating"] {
+        let slipped = Err(format!("the unit reads {state} behind its mask"));
+        assert_eq!(held_down(&format!("{state}\n"), gone()), slipped);
+    }
+    let held = Err("the unit's control group holds a process behind its mask".to_owned());
+    assert_eq!(
+        held_down("inactive\n", events("populated 1\nfrozen 0\n")),
+        held
+    );
+    let denied = Err(std::io::ErrorKind::PermissionDenied.into());
+    let unread = held_down("inactive\n", denied).expect_err("events that do not read");
+    assert!(
+        unread.starts_with("the events of the unit's control group: "),
+        "{unread}"
     );
 }
 
