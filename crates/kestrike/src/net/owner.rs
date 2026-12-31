@@ -4441,9 +4441,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
                 let first = canonical_put_data(self.crc, first, false)?;
                 let header = first.header();
-                if header.count <= SHORT_FRAGMENTS {
-                    return None;
-                }
                 let opened = self.sessions.opens(peer, &header)?;
                 let table = self.put.taking(&mut self.requests, opened, &header)?;
                 let count = header.count;
