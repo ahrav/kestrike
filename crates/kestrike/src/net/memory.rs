@@ -244,7 +244,7 @@ impl<T> ValidEndpointConfig<T> {
         self.config.request_slots
     }
 
-    /// The receive buffers the validated configuration keeps from data use, which validation held below the count of the arena's receive pool: a view built with it serves that count less this reserve to data.
+    /// The receive buffers the validated configuration keeps from data use, which validation held below the count of the arena's receive pool. That count less this reserve is the most a view built with it serves to data: the view's data capacity is that figure less the buffers it retired, and no less than zero.
     pub fn receive_reserve(&self) -> u32 {
         self.config.receive_reserve
     }

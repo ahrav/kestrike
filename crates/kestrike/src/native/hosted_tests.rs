@@ -6768,8 +6768,11 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// the clients' boxes together, as `Boxes`, ahead of every stage, so its
 /// end record's `failed` reads `unstarted`. Two `read-response`
 /// buffers, one source slot for each client, come up. A start that built
-/// one client for its two peers is refused ahead of every stage as well,
-/// and one that sized its boxes for one client comes up over 65.
+/// one client for its two peers is refused ahead of every stage as well.
+/// At 65 the row tells the two places of the bound apart: the load's
+/// `Config(Boxes)`, with the end record at `unstarted`, from the request
+/// driver's `Driver(Boxes)` at its stage, which sums both clients' boxes
+/// as well and would end the record at `Driver`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

@@ -547,9 +547,9 @@ fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at load, and a standby's upload retry interval of zero is refused at the start's driver stage. The receive pool of the scripted pair holds 38 buffers of which the reserve keeps 2, so 36 serve data. With the owner's 4 boxes, a standby of 32 boxes starts; a standby of 33 is refused as the configuration's `Boxes`, though each client's boxes are within the 36, with the reserve not called and no stage reached, so a pool sized for one endpoint is refused for two and the corrected slot starts in the same process. The standby's upload interval is judged by no check of the configuration: the start reaches the driver's stage, behind the bring-up's stages, where the standby's engine client refuses it.
+/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at load, and a standby's upload retry interval of zero is refused at the start's driver stage. The receive pool of the scripted pair holds 38 buffers of which the reserve keeps 2, so 36 serve data. With the owner's 4 boxes, a standby of 32 boxes starts; a standby of 33 is refused as the configuration's `Boxes`, though each client's boxes are within the 36, with the reserve not called and no stage reached, so a pool sized for one endpoint is refused for two and the corrected slot starts in the same process. The standby's upload interval of zero is turned away by no check of the configuration, whose one read of that interval holds the silence floor at or above it: the start reaches the driver's stage, behind the bring-up's stages, where the standby's engine client refuses it.
 ///
-/// The case rejects a start that leaves the boxes together to the driver's stage, which spends the process's one start, and a driver's build that reads the owner's interval alone.
+/// The case rejects a start that leaves the boxes together to the driver's stage, which stands behind the point where the process's one start is spent, and a driver's build that reads the owner's interval alone.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

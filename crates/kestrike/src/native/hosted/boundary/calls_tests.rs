@@ -1465,7 +1465,7 @@ fn fetch_boxes_below_the_fetch_window_return_their_number_ahead_of_the_reservati
     });
 }
 
-/// A record whose clients' fetch boxes together stand one above the receive pool's count less the reserve returns the number of `fetch_boxes` ahead of the start's reservation, and the corrected record starts and stops under the same latch. The fixture's receive pool holds 34 buffers of which the reserve keeps 2, so 33 boxes are one more than the 32 that serve data. The case rejects a load that leaves the bound to the start's driver stage, which takes the reservation and returns the stage's number behind a spent start.
+/// A record whose clients' fetch boxes together stand one above the receive pool's count less the reserve returns the number of `fetch_boxes` ahead of the start's reservation, and the corrected record starts and stops under the same latch. The fixture's receive pool holds 34 buffers of which the reserve keeps 2, so 33 boxes are one more than the 32 that serve data. The case rejects a load that leaves the bound to the start's driver stage: such a start takes its reservation behind the load's checks and ahead of every stage, and returns the driver's stage's number behind a spent start.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

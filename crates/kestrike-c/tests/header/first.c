@@ -144,8 +144,10 @@ int main(void)
 	client.fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
 	client.fetch_window = 64;
 	/*
-	 * At least `fetch_window`, and for the clients together at most the
-	 * receive buffers less `reserve`: the checks at load hold both.
+	 * At least `fetch_window` as the library holds it, to 1 through 4096,
+	 * which leaves this 64 as written, and for the clients together at
+	 * most the receive buffers less `reserve`: the checks at load hold
+	 * both.
 	 */
 	client.fetch_boxes = 64;
 	client.upload_retry_us = 10000;

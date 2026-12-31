@@ -1324,7 +1324,7 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
                 Err(error) => assert_eq!((at > 0, error), (true, StartError::Started), "{stage:?}"),
             }
         }
-        // The driver's stage: an engine client's first check refuses an upload retry interval of zero, which no check of the configuration judges, inside the request driver's build, on the polling thread, and the port goes back to the ordered release with its proof. Fetch boxes reach no stage: the configuration's checks refuse them ahead of the reservation below one fetch window, and together above the receive pool's count less the reserve.
+        // The driver's stage: an engine client's first check refuses an upload retry interval of zero, which no check of the configuration turns away, inside the request driver's build, on the polling thread, and the port goes back to the ordered release with its proof. Fetch boxes in the two ranges the load turns away reach no stage: the configuration's checks refuse them ahead of the reservation below one fetch window, and together above the receive pool's count less the reserve. Boxes that passed the load reach this stage, where the driver's build refuses them over a receive view that a retirement made smaller.
         let scene = Scripted::new();
         let mut unheld = config();
         unheld.clients[0].upload.retry_us = 0;
