@@ -1289,6 +1289,41 @@ that commit for the run. Keep existing pins. The branch can lag `main`.
 It reports only the landing gate. Check other required lanes separately.
 A later failure still follows [the lane evidence rules](#lane-evidence-and-flaky-tests).
 
+### Publishing a batch
+
+From 03:00 UTC on 31 December 2026, the driver uses the external
+`push-free.sh` for the final update of `main`. Pass the repository URL,
+reserved base and tested tip, with both commits in full. Keep the
+[landing checks](../DECISIONS.md#landing) ahead of that call.
+Use the copies of `push-free.sh` and `hold.sh` the build lead supplies.
+Check both against the digests the lead gives the driver. If either
+is missing or differs, stop and notify the build lead.
+
+For a frozen path the campaign driver still checks the approvals and
+merges by hand in a separate batch. The driver runs the same locked
+push by hand to publish that merge.
+
+Each campaign records who reviewed each of its heads, the commit they
+read and each lane's result. After its checks pass, the campaign sets
+`refs/free/<campaign>/<tip>` to the tested tip. Never approve a draft.
+The build lead covers independent branches. Include campaigns with an
+open head inside another merge. An approval for a lower merge cannot
+stand for approval of the batch.
+
+The program reads open pull requests once. Keep their heads, branch
+names, draft status and membership fixed through publication. If one
+must change, set a hold with `hold.sh` first and check whether the
+batch already landed. The push checks the expected base and the
+hold record, advances `main` and consumes the approvals atomically.
+
+- On exit 0, read back the branch and record the landing.
+- On exit 5, resolve the refusal and check the reservation again.
+- On any other result, including exit 6 or a lost reply, stop automatic
+  retries. Read the remote first-parent history and the publication log.
+  If the tip landed,
+  recover its record. Otherwise establish the outcome and recheck the
+  base, approvals and holds before another attempt.
+
 ### A landing gate outside the workflow
 
 Before landing, follow [Source pushes](#source-pushes) even if the branch
