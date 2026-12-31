@@ -6842,7 +6842,9 @@ was made from and the format set that each output but the owner's printed. The p
 `kestrike-owner` of `kestrike-aws` and `kestrike-reconciler` of its own package.
 `bash scripts/tool.sh build-record -h` states each step, the record's lines, each refusal, the exit
 statuses 0, 1, 2 and 120 and what a record does not show. The entry of 2026-12-30 under "Failover
-rollout" in `docs/DECISIONS.md` holds the choices behind it with their reasons.
+rollout" in `docs/DECISIONS.md` holds the choices behind it with their reasons, and
+`docs/decisions/2026-12-31-1058-build-record-syncs.md` amends its choices (5) and (6), on the two syncs
+of the record's write and on a last line that no line feed ends.
 
 `DIRECTORY` is an absolute UTF-8 path at which nothing stands, with no `.`, no `..` and no brace. The run
 makes it with mode 0700 and gives it to Cargo as the target directory and as the build directory, so no
@@ -6868,8 +6870,9 @@ is refused the run prints a line that opens with `refused:` for each cause, writ
 that Git gives for it, status 1 and no output of `git rev-parse --verify --quiet HEAD`; every other end
 of that read without a commit's name, over a `.git` that is no repository as by a signal, is Git's
 failure and ends the run at exit 2 with Git's status. The record's text is written to a new file of
-the name `build-record.writing` in the directory, which is linked at `build-record` and then removed,
-so the record's name stands only behind a whole write; the help states what a failed write can leave.
+the name `build-record.writing` in the directory, which is synced, linked at `build-record` and then
+removed, and the directory is synced behind the removal, so the record's name stands only behind a
+whole write; the help states what a failed write can leave.
 No line of the tool holds a byte that Cargo, Git or an output printed, apart from a commit's name and
 from the lines of the screen of a shaped build, which name the variables and the entries of Cargo's
 configuration that it refuses.
@@ -6895,7 +6898,9 @@ directory of its own.
 The tool's directory `crates/kestrike-tools/src/tools/build_record/` holds the words, the help and the
 order of the checks (`command.rs`), the two reads of the checkout (`checkout.rs`), the builds and the
 outputs (`outputs.rs`), the starts of the outputs and the form of a print (`prints.rs`) and the record's
-text (`record.rs`). It drives Cargo through `unshaped` and `ran` of
+text and its write (`record.rs`). The unit case of `record_tests.rs` holds the order of the write's two
+syncs: it gives the write a value of the host stop layer's `Files` that notes what stands in the
+record's directory at each sync. The tool drives Cargo through `unshaped` and `ran` of
 `crates/kestrike-tools/src/tools/end_to_end_inputs/fresh.rs` and reads Cargo's messages through
 `compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. The cases of
 `crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository of one
@@ -6909,6 +6914,7 @@ take in by path, so one text gives the scripts of both. The tool runs on Linux, 
 modules and cases are compiled on Linux alone: on another system the tool exits 2 with
 `build-record: error: the tool needs Linux`. No hook row and no workflow step starts the tool. Its cases
 run with the crate's cases, and alone by
+`cargo test -p kestrike-tools --lib -- tools::build_record::`,
 `cargo test -p kestrike-tools --test tools -- build_record::` and
 `cargo test -p kestrike --test inspect_cli -- formats::`.
 
