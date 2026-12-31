@@ -45,7 +45,9 @@
 //!
 //! The leg reads the `Captured` rows by their place in the history. For a restore whose tenure has no `Activate`
 //! row ahead of it, it takes the rows ahead of the `Restore` row. The oracle passes no history with such a restore,
-//! since no activation named its cut to that tenure.
+//! since no activation named its cut to that tenure. The oracle also asks that the restore began behind the damage
+//! row, since its restore row can hold an interval that was open at the damage. A `Restore` row of the harness is one
+//! event with no interval, so the leg reads its place alone.
 //!
 //! The second is the harness's own record of a repair. The world keeps one image of the media as the capturing
 //! tenure left them, taken where the world is built, and a unit is repaired where its bytes on the media equal
