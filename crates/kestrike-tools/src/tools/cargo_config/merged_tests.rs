@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Bounds, Control, LIMIT, Reading, Unread, printed, supervised};
+use super::{Bounds, Control, LIMIT, Reading, Unread, printed, reading, supervised};
 use crate::json::Object;
 use crate::process::{GRACE, Held, Interrupt, Interrupted, held};
 
@@ -138,20 +138,25 @@ fn a_child_that_stays_unreaped_behind_sigkill_at_a_failed_reader_start_is_an_exp
     }
 }
 
+/// A child that is reaped inside the grace behind its kill at the limit ends the read by its
+/// cause alone, and the kind says whether its output ended behind it: an idle sender is an output
+/// that a process of the child still holds.
 #[test]
 fn a_child_reaped_inside_the_grace_ends_each_path_with_its_cause_alone() {
     let leaving = || Scripted {
         exit: Some(2),
         ..Scripted::default()
     };
-    let (_idle, reading) = pending();
+    let late = || "did not end within 0.05 seconds".to_owned();
+    let (idle, reading) = pending();
+    let (held_open, child) = ended(leaving(), reading, Interrupt::new());
+    assert_eq!(held_open, Ok(Err(Unread::Running(late()))));
+    assert_eq!(child.kills, 1);
+    drop(idle);
+    let (closing, reading) = pending();
+    closing.send(Ok(Vec::new())).expect("the reading is held");
     let (ended_late, child) = ended(leaving(), reading, Interrupt::new());
-    assert_eq!(
-        ended_late,
-        Ok(Err(Unread::Ended(
-            "did not end within 0.05 seconds".to_owned()
-        )))
-    );
+    assert_eq!(ended_late, Ok(Err(Unread::Ended(late()))));
     assert_eq!(child.kills, 1);
     let (_idle, reading) = pending();
     let (stopped, child) = ended(leaving(), reading, interrupted(libc::SIGTERM));
@@ -243,6 +248,28 @@ fn a_host_child_that_runs_past_the_limit_is_killed_and_reaped_inside_the_grace()
         )))
     );
     assert!(took >= limit && took < GRACE, "{took:?}");
+    assert!(reaped(pid));
+}
+
+/// A Cargo on the search path can be a script that waits for a process of its own. The kill at
+/// the limit reaches the script alone, and the process that holds its output runs on.
+#[test]
+fn a_host_child_killed_at_the_limit_ahead_of_its_own_process_reads_as_running() {
+    let second = Duration::from_secs(1);
+    let bounds = Bounds {
+        limit: second,
+        grace: second,
+    };
+    let mut child = host("sleep 8; exit 0");
+    let pid = child.id();
+    let read = reading(child.stdout.take());
+    let (ended, _) = watched(move || supervised(child, read, bounds, &Interrupt::new()));
+    assert_eq!(
+        ended,
+        Ok(Err(Unread::Running(
+            "did not end within 1 seconds".to_owned()
+        )))
+    );
     assert!(reaped(pid));
 }
 

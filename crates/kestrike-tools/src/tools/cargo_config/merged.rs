@@ -30,11 +30,11 @@ pub(crate) const CEILING: u64 = 1 << 20;
 /// sentence whole.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Unread {
-    /// Cargo did not start or was reaped. Behind a kill at the limit or at a signal, no process
-    /// that Cargo started is looked for.
+    /// Cargo did not start or was reaped. Behind a kill at a signal, no process that Cargo started
+    /// is looked for.
     Ended(String),
-    /// Cargo was not seen to exit, or a process still held its standard output at the limit behind
-    /// its exit: one of the two can still run in Cargo's directory.
+    /// Cargo was not seen to exit, or a process still held its standard output as the read ended:
+    /// one of the two can still run in Cargo's directory.
     Running(String),
 }
 
@@ -217,9 +217,10 @@ fn stopped(cargo: &mut impl Control, grace: Duration) -> Option<String> {
 /// arrives.
 ///
 /// A `cargo` that runs at the limit or at a recorded signal, and one whose reader failed to
-/// start, gets SIGKILL and a reap bounded by `grace`, as [`stopped`] states. `supervised`
-/// therefore returns within `limit` and `grace` and the pauses between polls, and one call of
-/// [`Control::try_wait`] or [`Control::kill`] has no bound of its own.
+/// start, gets SIGKILL and a reap bounded by `grace`, as [`stopped`] states. Behind a reap at the
+/// limit the reader has until `grace` once more to reach the output's end. `supervised`
+/// therefore returns within `limit` and twice `grace` and the pauses between polls, and one call
+/// of [`Control::try_wait`] or [`Control::kill`] has no bound of its own.
 ///
 /// # Errors
 ///
@@ -232,7 +233,8 @@ fn stopped(cargo: &mut impl Control, grace: Duration) -> Option<String> {
 /// is the cause, `; ` and that clause, and the cause of a recorded signal reads `was interrupted
 /// by signal N`. A failed poll ahead of the limit sends no signal, since the process id may then
 /// name another process. An inner error is [`Unread::Running`] behind such a clause, behind a
-/// failed poll, and for an output that has not ended at the limit behind Cargo's exit.
+/// failed poll, and for an output that has not ended at the limit behind Cargo's exit, or at the
+/// grace behind its kill there.
 fn supervised(
     mut cargo: impl Control,
     reading: io::Result<Reading>,
@@ -269,7 +271,10 @@ fn supervised(
                 Err(Interrupted(signal)) => format!("was interrupted by signal {signal}"),
             };
             return match (stopped(&mut cargo, grace), stop) {
-                (None, Ok(())) => Ok(Err(Unread::Ended(cause))),
+                (None, Ok(())) => Ok(Err(match receive.recv_timeout(grace) {
+                    Err(RecvTimeoutError::Timeout) => Unread::Running(cause),
+                    _ => Unread::Ended(cause),
+                })),
                 (None, Err(stop)) => Err(stop),
                 (Some(clause), _) => Ok(Err(left_unreaped(cause, clause))),
             };
