@@ -6,13 +6,12 @@
 //! - For a given place and seal context, a value has one image. Bytes that no field names are zero.
 //! - A matching seal alone does not establish that the step is current or belongs at the requested place.
 
+pub use super::layout::MAX_BLOCKS;
 use super::layout::Step;
 use crate::storage::{Crc32c, IO_UNIT};
 
 /// Bytes in one logical block.
 pub const BLOCK: usize = IO_UNIT;
-/// Blocks in the largest request, 128 KiB.
-pub const MAX_BLOCKS: usize = 32;
 
 pub(crate) const SEAL: usize = 4;
 
