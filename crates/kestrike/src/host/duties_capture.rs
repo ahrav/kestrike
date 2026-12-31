@@ -150,7 +150,8 @@ pub(super) struct Capture {
     /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, the tenure's
     /// suffix reservation was refused, which leaves the log closed until a Publish commits, the tenure opened cold,
     /// over a record that names no checkpoint, and owes its first publication from that open, a start found the
-    /// volume replacing a lost unit or holding its fills for a Publish ([`Duties::start`]), or the start's reading
+    /// volume replacing a lost unit, holding its fills for a Publish, or taking fills while the units its load
+    /// left out stay held until one settles ([`Duties::start`]), or the start's reading
     /// of the log ahead found one due while the set held a spare slot ([`Duties::publish_ahead`]). The tenure's
     /// entry reports it as `publication_due`.
     pub(super) publish_due: bool,
@@ -627,7 +628,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// of one view period and the ceiling; where that pass staged a unit write, which spends its slot whether or
     /// not it publishes, the retry waits for the ceiling alone. A publication is due once a suffix step sampled one, once the tenure's
     /// suffix reservation was refused, from the open of a cold tenure, whose opened record names no checkpoint, once
-    /// a start found the volume replacing a lost unit or holding its fills for a Publish, and once the start's
+    /// a start found the volume replacing a lost unit, holding its fills for a Publish, or taking fills while the
+    /// units its load left out stay held until one settles, and once the start's
     /// reading of the log ahead found one due while the set held a spare slot (`Duties::publish_ahead`),
     /// until a Publish settles it. The settle of a cold open marks its publication due where a policy stands by then
     /// (`Duties::settle`), so the caller sets the policy ahead of the duties' first turn. The duties pass

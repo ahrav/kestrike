@@ -939,8 +939,9 @@ pub struct VolumeEntry {
     pub roll_active: Option<bool>,
     /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, its suffix
     /// reservation was refused and its log stays closed until one commits, it opened cold, over a record that
-    /// names no checkpoint, and owes its first, its warm load holds its fills until one names another slot, or
-    /// the capture start's reading of the log ahead found one due from the log's pace; bit 3.
+    /// names no checkpoint, and owes its first, its warm load holds its fills until one names another slot, its
+    /// warm load left units out, which stay held while the tenure takes fills until one settles, or the capture
+    /// start's reading of the log ahead found one due from the log's pace; bit 3.
     pub publication_due: Option<bool>,
     pub times: RecoveryTimes,
     /// The warm load's retention account, `None` until the load commits or ends `Unloadable`, `Collided` or
