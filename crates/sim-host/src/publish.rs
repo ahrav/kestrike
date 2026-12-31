@@ -1,8 +1,8 @@
-//! `sim-host publish`: the loop that builds each new head of `origin/main`
+//! `sim-host publish`: the loop that builds each new head of `origin/verified`
 //! once and stores it. A head's objects are written create-once in the
 //! order archive, binary, commit record, and `current.json` is replaced
 //! last, so every commit record names objects already stored. A head that
-//! is refused for its content is skipped while `origin/main` names it.
+//! is refused for its content is skipped while `origin/verified` names it.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -412,15 +412,34 @@ fn once(
         file::remove_entry(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         file::private_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
-    git(checkout, &["fetch", "--quiet", "origin", "main"])?;
-    let head = git(checkout, &["rev-parse", "origin/main"])?
-        .trim()
-        .to_owned();
+    // A single-branch clone can track only main. Name both ends so a
+    // successful fetch updates the same ref that this pass will read.
+    // Leave off the leading `+` so a rewind needs an operator's check.
+    git(
+        checkout,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "origin",
+            "refs/heads/verified:refs/remotes/origin/verified",
+        ],
+    )?;
+    let head = git(
+        checkout,
+        &[
+            "rev-parse",
+            "--verify",
+            "refs/remotes/origin/verified^{commit}",
+        ],
+    )?
+    .trim()
+    .to_owned();
     if !build::is_commit(&head) {
-        return Err(format!("origin/main names {head:?}, which is no commit id").into());
+        return Err(format!("origin/verified names {head:?}, which is no commit id").into());
     }
     progress.update(|pass| pass.head = Some(head.clone()));
-    // A refused head is skipped only while `origin/main` still names it.
+    // A refused head is skipped only while `origin/verified` still names it.
     if skipped.as_ref().is_some_and(|(named, _)| *named != head) {
         *skipped = None;
     }

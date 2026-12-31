@@ -12,6 +12,9 @@
  * each as it stood. It reads nothing of the take's record or of the
  * rekey's and no other member of those three; the boundary's own cases
  * hold every out-parameter of every refused call.
+ * Last comes one start the library refuses at load: a record that passes
+ * every check ahead of its client's fetch boxes, which are one below the
+ * fetch window.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -66,6 +69,29 @@ static uint64_t stated(const kestrike_config *config)
 int main(void)
 {
 	static const uint8_t credential[32] = { 0 };
+	static const uint32_t nodes[1] = { 0 };
+	static const uint8_t hugepages[] = "/dev/hugepages";
+	static const kestrike_pool whole[3] = {
+		{ KESTRIKE_POOL_READ_RESPONSE, 8, 16384 },
+		{ KESTRIKE_POOL_PACKET_RECEIVE, 8, 16384 },
+		{ KESTRIKE_POOL_PACKET_HEADER, 8, 4096 },
+	};
+	static const kestrike_peer peers[1] = { { { 10, 0, 2, 7 }, 9000 } };
+	static const uint32_t endpoints[1] = { 0 };
+	static const kestrike_slot slots[1] = { { endpoints, 1, 1 } };
+	/*
+	 * In the record's order: the three retry times; the endpoint, the
+	 * principal, the slots and the window; the fetch's resends, its
+	 * window and its boxes, one box short of the window; the upload's
+	 * resends, the bootstrap's resends and the batch.
+	 */
+	static const kestrike_client clients[1] = { {
+		2000000, 2000000, 2000000,
+		1, 0x0C11, 2, 4,
+		8, 4, 3,
+		8, 4, 2,
+	} };
+	static const uint8_t mappings[] = "/var/lib/kestrike/bind/mappings";
 	kestrike_config config = KESTRIKE_CONFIG_INIT;
 	kestrike_config resized = KESTRIKE_CONFIG_INIT;
 	kestrike_config reversioned = KESTRIKE_CONFIG_INIT;
@@ -167,5 +193,33 @@ int main(void)
 	line("written", written, 7);
 	line("count", count, 7);
 	line("ended", ended, 7);
+	/*
+	 * A record that passes every check ahead of its client's fetch boxes.
+	 * Each of those checks reads the record alone, the mappings path by
+	 * its form, so the start is refused at load with the boxes' number.
+	 */
+	config.nodes = nodes;
+	config.nodes_count = 1;
+	config.recovery_us = 1;
+	config.teardown_us = 1;
+	config.hugepage_dir = hugepages;
+	config.hugepage_dir_len = (uint32_t)(sizeof(hugepages) - 1);
+	config.descriptors = 1;
+	config.batch = 1;
+	config.pools = whole;
+	config.pools_count = 3;
+	config.peers = peers;
+	config.peers_count = 1;
+	config.clients = clients;
+	config.clients_count = 1;
+	config.slots = slots;
+	config.slots_count = 1;
+	config.mappings = mappings;
+	config.mappings_len = (uint32_t)(sizeof(mappings) - 1);
+	config.port = 7000;
+	config.reserve = 2;
+	config.principal = 0x0C11;
+	line("start-few-fetch-boxes", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES);
 	return 0;
 }

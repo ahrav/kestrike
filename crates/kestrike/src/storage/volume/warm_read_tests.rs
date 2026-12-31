@@ -25,7 +25,7 @@ use super::super::super::recovery::delta::{
 };
 use super::super::super::recovery::delta_replay::Hole;
 use super::super::super::recovery::delta_tests::{
-    packed_as, packed_at, packed_sectored_at, remove,
+    fed, packed_as, packed_at, packed_sectored_at, remove,
 };
 use super::super::super::recovery::suffix_tests::effects;
 use super::super::super::recovery::{CaptureEntry, LoadCause, LoadRefusal};
@@ -9520,6 +9520,70 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
             "{row}: {refused}"
         );
     }
+}
+
+pub(crate) use super::super::super::recovery::checkpoint_tests::canonical;
+
+/// The checkpoint row of each present member of `storage`, in [`canonical`] order, with a capture pass in flight or
+/// none. The read leaves the pool's count of gate holds as it was, by which the owner's maintenance wakes. It panics
+/// where the capture mutex is held.
+pub(crate) fn member_rows(storage: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
+    let pool = storage.pool();
+    let capture = pool.capture_lock().expect("the capture mutex is free");
+    let mut access = pool.lock().expect("the pool gate is sound");
+    let mut tables = access.tables();
+    let members = (0..pool.records().len()).filter(|slot| pool.capture_step(&capture, *slot) != 0);
+    let rows = members.map(|slot| {
+        pool.capture_entry(&mut tables, slot)
+            .expect("a member's row")
+            .0
+    });
+    canonical(rows.collect())
+}
+
+/// The counter of the pass in flight and the first slot that its walk has not visited: `None` with no pass in flight
+/// and behind an abandoned one.
+pub(crate) fn walk_at(storage: &Storage<TestPlatform>) -> Option<(u32, usize)> {
+    let capture = storage
+        .pool()
+        .capture_lock()
+        .expect("the capture mutex is free");
+    let cursor = capture.cursor().ok()?;
+    Some((capture.counter(), cursor))
+}
+
+/// Whether the side list of the pass in flight holds `rows`, in the order of their removal, and no other row.
+pub(crate) fn side_list_holds(storage: &Storage<TestPlatform>, rows: &[CaptureEntry]) -> bool {
+    let capture = storage.pool().capture_lock();
+    let capture = capture.expect("the capture mutex is free");
+    *capture.side_kept() == rows.to_vec().into()
+}
+
+/// `Ok` where `bytes`, one unit, decode as delta block `lsn` of `session` with each record that stands whole in it. A
+/// pad passes, and so does a block that opens or ends inside a record.
+pub(crate) fn block_decodes(bytes: &[u8], session: u64, lsn: u64) -> Result<(), BlockHole> {
+    use super::super::super::recovery::delta::{Assembler, decode};
+    let block = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let parts = decode(Crc32c::detect(), block, session, bytes, Vec::new())?;
+    let mut assembler = Assembler::default();
+    let mut parts = parts.into_iter();
+    parts.try_for_each(|part| fed(&mut assembler, part).map(drop))
+}
+
+/// The delta block `lsn` of `session` that continues the session's log at record number `seq` with `record`.
+pub(crate) fn next_block(session: u64, (lsn, seq): (u64, u64), record: &Record) -> Vec<u8> {
+    let first = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let blocks = packed_at(first, [(seq, record)]);
+    assert_eq!(blocks.len(), 1, "the record fits one block");
+    blocks[0].to_vec()
 }
 
 #[path = "warm_lost_unit_tests.rs"]

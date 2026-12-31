@@ -12,8 +12,9 @@ use crate::storage::{Crc32c, EngineBudget};
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure};
 use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::{
-    Asked, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError, FetchLimits,
-    FetchPressure, FragmentLease, GAP_ACK_US, GAP_WAIT_US, Outcome, Releases,
+    Asked, Decider, FIRST_SEND_BUCKETS, Fetch, FetchBoxesError, FetchConfig, FetchCore,
+    FetchCoreError, FetchLimits, FetchPressure, FragmentLease, GAP_ACK_US, GAP_WAIT_US, Outcome,
+    Releases,
 };
 use super::frame::{Header, Kind, Status, encode, parse};
 use super::geometry::FRAGMENT_LEN;
@@ -3670,6 +3671,62 @@ fn leases_outliving_their_core_credit_no_later_core() {
         &mut EngineBudget::new(1 << 20),
     );
     assert!(matches!(short, Err(FetchCoreError::Boxes)));
+}
+
+/// A core is refused for boxes below its window as it clamps that window, and is built at it. Each row is a window, a count of boxes and whether the core is built, written here: a window of four is refused with three boxes and built with four; a window of zero, which the core holds as one, is refused with no box and built with one; a window one above the largest, which the core holds as the largest, is built with the largest count of boxes and refused with one less.
+#[test]
+fn a_core_is_refused_for_boxes_below_its_clamped_window_and_built_at_it() {
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let rows: [(u32, u32, bool); 6] = [
+        (4, 3, false),
+        (4, 4, true),
+        (0, 0, false),
+        (0, 1, true),
+        (4_097, 4_096, true),
+        (4_097, 4_095, false),
+    ];
+    for (window, boxes, built) in rows {
+        let core = Fetcher::new(
+            FetchConfig {
+                window,
+                boxes,
+                ..FETCH
+            },
+            RequestTable::new(1, 1, 1),
+            &releases,
+            &mut EngineBudget::new(1 << 24),
+        );
+        match core {
+            Ok(_) => assert!(built, "a window of {window} with {boxes} boxes was built"),
+            Err(FetchCoreError::Boxes) => {
+                assert!(
+                    !built,
+                    "a window of {window} with {boxes} boxes was refused"
+                );
+            }
+            Err(other) => panic!("a window of {window} with {boxes} boxes: {other:?}"),
+        }
+    }
+}
+
+/// The fetch configuration's own check of its boxes refuses them below the clamped window and names both, the boxes found and the window as clamped; the core's construction and a start ahead of what it acquires call it. Each expected value is written here: a window of four refuses three boxes and takes four; a window of zero is held as one, so it refuses no box and takes one; a window one above the largest is held as the largest, 4,096, so it takes that many boxes and refuses one less.
+#[test]
+fn the_boxes_check_refuses_below_the_clamped_window_and_names_it() {
+    let checked = |window: u32, boxes: u32| {
+        let config = FetchConfig {
+            window,
+            boxes,
+            ..FETCH
+        };
+        config.check_boxes()
+    };
+    let refused = |found: u32, window: u32| Err(FetchBoxesError { found, window });
+    assert_eq!(checked(4, 3), refused(3, 4));
+    assert_eq!(checked(4, 4), Ok(()));
+    assert_eq!(checked(0, 0), refused(0, 1));
+    assert_eq!(checked(0, 1), Ok(()));
+    assert_eq!(checked(4_097, 4_096), Ok(()));
+    assert_eq!(checked(4_097, 4_095), refused(4_095, 4_096));
 }
 
 #[test]

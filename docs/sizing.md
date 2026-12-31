@@ -1594,7 +1594,15 @@ that fits no more keeps its request slot and waits with its deadline running,
 a get of at most 16,384 bytes of record in one list and a larger one in
 another, each list in order of arrival. It starts when the reads that end
 leave it room, and a get whose record passes the whole limit starts when the
-drive reads no record. A get gives its bytes back when the drive has delivered
+drive reads no record. A get that joined a fill and waits in a list behind the
+fill's end reads only the version it joined: where the owner finds no live
+object for the key when room comes the get ends `Missing`, and where it finds
+another object than that version, a later put's or another key's under the
+same 64-bit fingerprint, the get reads nothing: it ends in pressure with
+status 7 where the owner's read reaches its comparison of the version, and
+otherwise as the owner's limit or failure that ended the read first ends any
+get.
+A get gives its bytes back when the drive has delivered
 its record. It keeps its place and its read buffers until its client's receipt,
 up to 500 microseconds behind the last fragment where its client is not held
 up. So a client that answers late holds places and buffers of the owner and
@@ -3440,12 +3448,10 @@ warm load restores no object of a saturated page. The invalidation that
 fills the page is acknowledged as every other is. No step of this tree
 brings a saturated page back.
 
-**The fullest page.** A key's page is the remainder of its first eight
-bytes, read as a little-endian number, by `B` (`page_of` in
-`crates/kestrike/src/storage/cache/coverage.rs`), and a page is full at its
-own count whatever room the others have. A shard whose keys a router chose
-by those same eight bytes can reach a part of its pages alone, and its room is
-that part's. In about one count in 1,000 of
+**The fullest page.** A key's page is a fixed hash of its 32 bytes, modulo
+`B` (`page_of` in `crates/kestrike/src/storage/cache/coverage.rs`; a page
+stored in page format 1 placed a key by its first eight bytes), and a page
+is full at its own count whatever room the others have. In about one count in 1,000 of
 evenly spread keys of one entry each, the first page is full ahead of 0.95
 of the room on 430 pages of 8,531 entries, ahead of 0.88 on 2,400 pages of
 1,529 and ahead of 0.56 on 2,400 pages of 85. The share that a creator holds

@@ -6,7 +6,7 @@ publisher, the watch host or the [fuzz host](#fuzz-host), or change
 instance whose `sim-host run` service sweeps simulation seeds with
 `campaign` around the clock. The hosts of one S3 bucket share its
 assignment and no coordinator: one publisher stores each build of
-`main` once, and every host fetches the assigned build, sweeps it under its own campaign name,
+`verified` once, and every host fetches the assigned build, sweeps it under its own campaign name,
 confirms new suspects beside the sweep, uploads its roots' snapshots and
 keeps a health record that `sim-host status` reads. Each bucket's
 watch host runs `sim-host watch`, which keeps the last report in the bucket and stores an
@@ -194,17 +194,20 @@ directory.
 2. As `sim`, install the pinned Rust toolchain under `/home/sim/.cargo`
    (the unit's `PATH` starts with `/home/sim/.cargo/bin`), clone the
    repository to `/data/sim-publish/checkout`, leave it clean, and build
-   and install `sim-host` as in step 2 above. The repository is private:
-   the clone and every later fetch authenticate with a read-only
-   credential for this repository alone, held by `sim` on the publisher.
-   The checkout's `origin` is the repository itself, so `sim-host publish`
-   fetches the head of the repository's `main`.
+   and install `sim-host` as in step 2 above. Set `origin` to this
+   repository. If the checkout needs credentials, give `sim` read access
+   to this repository alone.
 
 3. Install `crates/sim-host/sim-host-publish.service` with the bucket's
    name in place of `SIM_BUCKET`, run `systemctl daemon-reload`, and
    enable and start it with `systemctl enable --now sim-host-publish.service`.
 
-`sim-host publish` fetches `main` every `--interval` seconds. For a head
+The publisher fetches [the verified branch](ci.md#the-verified-branch)
+into `refs/remotes/origin/verified` at the start of each pass. It relies
+on the build lead to check the worker record. It cannot detect a mistaken
+advance of that branch. It waits `--interval` seconds between passes.
+If the branch is missing or the fetch or lookup fails, the pass fails before
+building or changing `current.json`. The next pass fetches again. For a head
 with no `commits/<sha>.json` it checks the head out detached, builds
 `campaign` with `cargo build --locked --release -p campaign-supervisor`, runs
 `campaign sim archive` with `CARGO_PROFILE_DEV_OPT_LEVEL=3` (optimized,
@@ -217,7 +220,7 @@ most 600 seconds and each build step at most four hours.
 
 The publisher keeps its record at `publisher.json`: `format` (1),
 `written` (Unix seconds), `interval` (its `--interval`), `head` (the
-head of `main` the pass resolved, `null` until it has), `outcome` and
+head of `verified` the pass resolved, `null` until it has), `outcome` and
 `reason`. A pass ends with one put of the record, whose `outcome` is
 `published` for a head it built and stored, `current` for a head whose
 commit record was stored already, `refused` for a head that publishes
@@ -278,8 +281,10 @@ writes no `target/release/campaign`, a `campaign sim archive` that exits
 with any code but 4 or 5, an archive whose build record's
 `record.provenance` does not name the head as its `revision` with `dirty`
 false and `untracked` 0, and an `archive.tar` past 5,000,000,000 bytes or a
-binary past 4 GiB publish nothing, and that head is tried again only after `main` moves or the
-publisher restarts. Under `--locked` a head whose manifests ask for more
+binary past 4 GiB publish nothing. The publisher skips that head on
+later passes. After fixing the cause, restart the publisher to retry
+the same head. A later head gets its own attempt when `verified`
+advances. Under `--locked` a head whose manifests ask for more
 than its tracked `Cargo.lock` holds is such a build: Cargo exits 101 and
 leaves the lock file as it is, so the checkout stays clean for the next
 head. A `campaign sim archive` that exits 4 (a host fault)
@@ -287,8 +292,33 @@ or 5 (interrupted), a build step ended by a signal, one that outlives its
 wait, and a failed `git` or store call are tried again at the next
 interval. A checkout that a kill cut off
 part way reads as dirty; recover it as `sim` with
-`git -C /data/sim-publish/checkout checkout --force --detach origin/main`
+`git -C /data/sim-publish/checkout checkout --force --detach refs/remotes/origin/verified`
 and check that `git status --porcelain` prints nothing.
+
+The publisher refuses a fetch that moves its tracking ref backwards.
+The existing `current.json` can still name a mistaken build. On a
+non-fast-forward rejection, stop `sim-host-publish.service`. Each
+runner reads `current.json` even if its assignment stays the same.
+On each runner host run `systemctl stop sim-host.service` and wait
+for the current runs to end. Keep new runners stopped too.
+Ask the build lead to reconcile the branch and its
+publication log. Keep the service stopped until the operator checks the
+corrected tip's full record and confirms the remote still names it.
+As `sim` in `/data/sim-publish/checkout`, set `CHECKED` to that commit
+and `OLD` to the rejected local tip. Restore only the local tracking ref.
+
+```sh
+git update-ref refs/remotes/origin/verified "$CHECKED" "$OLD"
+```
+
+If the object is missing or the old tip differs, stop and reconcile
+again. After a successful update, restart only the publisher. Read
+the bucket's `publisher.json` for a pass after that restart. Its
+`outcome` must be `published` or `current`. Its `head` must be the
+checked commit or a successor whose full record the build lead has
+checked. Confirm that `commit` in the bucket's `current.json` matches
+that head before you run `systemctl start sim-host.service` on each
+runner you stopped. Leave runners that were already stopped alone.
 
 ### Prepare the watch host
 
@@ -392,9 +422,10 @@ Before merging a build that adds a report verdict to `main`, verify that
 `sim-host-watch.service` is running the updated reader and that every
 standalone report site has installed it. If either check is incomplete, run
 `systemctl stop sim-host-publish.service` on the publisher before the merge.
-Restart publication only after both checks pass. The publisher can promote
-the new head within one `--interval`. The [report](#report) section explains
-how each reader reports the root and the host.
+Restart publication only after both checks pass. The publisher can
+promote the build on the first pass that fetches its commit from
+`verified`. That branch can lag `main`. The [report](#report) section
+explains how each reader reports the root and the host.
 
 Stopping `sim-host.service` waits for the sweep to end its current runs. The new runner
 resumes the same root when the instance id, the state directory and
@@ -840,9 +871,9 @@ build needs and the free ones, and the fetched build keeps its tree
 while it passes its check and the runner runs. A restart of the runner forgets the fetched
 build: the next store pass removes its tree, unless a root, the stored
 copy or `current.json` names that build, and the room it held is free
-for the named build's fetch. A new
-commit on `main` reaches a host within two stints when the download and
-the probe finish within the stint that read it.
+for the named build's fetch. A new build in `current.json` reaches a host
+within two stints when the download and the probe finish within the stint
+that read it.
 
 A build already at `builds/<build>/` is admitted when its build record
 and binary have the digests of its own `record.json` and that record
@@ -2434,8 +2465,12 @@ Prepare the host once, as root unless a step says otherwise:
    clean. Then compare its patch set with the install's, and build
    `campaign` and the instrumented archive.
 
-   Before each archive build, this step's and each one that follows
-   `main`, run the comparison below, with the commit id kept in step 2
+   When following [the verified branch](ci.md#the-verified-branch),
+   fetch the commit, check its gate record against the publication log
+   and pin the checked commit before building. A missing or mismatched
+   record stops the update. Use that commit for both builds.
+
+   Before each archive build, run the comparison below, with the commit id kept in step 2
    in place of `BUILT`. Exit status 0 means that the checked-out
    revision holds the install's patches. On exit status 1, or where the
    host holds no commit id for its install, build and install the native
@@ -2609,7 +2644,9 @@ step 3's comparison in the clean checkout of the new revision. On exit
 status 1, or where the host holds no commit id for its install, build
 and install the native SPDK again with that checkout's patches; any
 other exit status but 0 stops the build, as step 3 states.
-To follow `main`, stop the unit, build a new archive at a new path and
+To follow [the verified branch](ci.md#the-verified-branch), first check
+and pin its commit as in step 3. Leave the running unit alone if that
+check fails. Then stop the unit, build a new archive at a new path and
 reinstall `campaign` from the same checkout, rename `/data/fuzz/archive`
 to a path named for its build digest and put the new one in its place.
 Compare the installed unit with that revision's
