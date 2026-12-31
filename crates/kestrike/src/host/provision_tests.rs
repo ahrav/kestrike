@@ -2921,15 +2921,18 @@ fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
 
+/// The entry under the lock's name as a listing holds it: its device and inode, and the mode and bytes that
+/// [`listed`] read.
+type LockEntry = (u64, u64, u32, Vec<u8>);
+
 /// What [`Rig::all`] lists. Two listings are equal where each directory holds the same entries and the same entry
 /// under the lock's name, or none in both.
 struct Stood {
     /// The entries of each directory but the one under the lock's name, as [`listed`] lists them.
     entries: Vec<Vec<(OsString, u32, Vec<u8>)>>,
-    /// The entry under the lock's name in each directory, where one stands: its device and inode, and the mode
-    /// and bytes that [`listed`] read. The entry is read with no link followed, so a link or a FIFO under the name
-    /// is held as what it is.
-    locks: Vec<Option<(u64, u64, u32, Vec<u8>)>>,
+    /// The entry under the lock's name in each directory, where one stands. The entry is read with no link
+    /// followed, so a link or a FIFO under the name is held as what it is.
+    locks: Vec<Option<LockEntry>>,
     /// A pin of each such entry, with no link followed: while the listing lives, no file made behind it takes the
     /// entry's device and inode, so a lock file that was removed and made again reads as another.
     pins: Vec<Option<fs::File>>,
