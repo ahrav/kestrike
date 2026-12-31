@@ -497,6 +497,7 @@ fn a_signal_waits_once_the_runner_has_exited() {
         running.signal_at(&place, libc::SIGTERM);
         let done = running.finish();
         stopped(&fx, &done, libc::SIGTERM);
+        place.refuse_failed();
         assert!(place.released().exists());
         assert!(place.freed().exists());
         assert_eq!(fx.build_legs(), ["base"]);
@@ -551,6 +552,7 @@ fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
         let done = running.finish();
         assert_eq!(done.code, code, "{last}: {}", done.shown());
         assert!(done.stdout.starts_with(line), "{last}: {}", done.shown());
+        place.refuse_failed();
         assert!(place.released().exists(), "{last}");
         assert!(place.freed().exists(), "{last}");
         let (_, receipt) = fx.receipt(&done);

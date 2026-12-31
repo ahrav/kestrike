@@ -1340,8 +1340,11 @@ impl Place {
     }
 
     /// `refuse_failed` fails the case with the call and the error that a lessor's `failed` mark
-    /// holds: a lessor whose own call failed is a broken fixture, and no filesystem's refusal.
-    fn refuse_failed(&self) {
+    /// holds: a lessor whose own call failed is a broken fixture, and no filesystem's refusal. The
+    /// waits of this place call it, and a case calls it behind its run's end for the lessor's last
+    /// call, which lets the lease go: the lessor leaves that mark ahead of its own end, and the
+    /// run's read goes on behind the lease.
+    pub fn refuse_failed(&self) {
         if let Ok(fault) = fs::read_to_string(self.mark("failed")) {
             panic!("the lessor of {} failed: {fault}", self.0.display());
         }
