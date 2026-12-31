@@ -3560,9 +3560,15 @@ mod plan_word {
         let charge = charge.strip_prefix("engine charge_bytes=");
         let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
+        // On x86-64 a key hasher holds one word more, for the vector mechanism it runs.
+        let word = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1193856158 headroom_bytes=1073741824 sum_bytes=2804468894"
+            format!(
+                "budgets start_bytes={} headroom_bytes=1073741824 sum_bytes={}",
+                1_193_856_158_u64 + word,
+                2_804_468_894_u64 + word
+            )
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
