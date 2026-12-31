@@ -601,6 +601,10 @@ escalate to `{escalation_owner}` with the rows.
   written `version`.
   A run that clears an inherited hold records
   what showed that the reason's event had ended.
+  A run that clears the hold, by this step's write, by a rollback to `false` or by a restore that writes `false`,
+  records here the read that the Action asks ahead of the clear: its time, and each other run that the read found to
+  have recorded this hold as relied on since the change that set it, with the end that run had recorded, or that the
+  read found no such run.
   A run that relies on an inherited hold records here that it relies on the hold from its read on, with its
   execution, the time of that read under the lock,
   and the `zone` and `version` it read, and later its end: its completion or its whole rollback as this step's
