@@ -20,6 +20,9 @@
 //! An uncredited receipt gives a verdict only as the receipt of this launch: ahead of every
 //! verdict from it, [`other_launch`] holds its `profile`, `role`, `episode` and `revision` to the
 //! launch's identity, and a receipt that names another is inconclusive and disproves nothing. A
+//! receipt that records the launch's first three names and no `revision`, as a role saves it
+//! where it ends ahead of its read of the host's facts, is inconclusive too, and its reason
+//! carries the receipt's own first failure. A
 //! credited receipt goes to the judge, which compares the four itself.
 
 use std::fs::File;
@@ -257,8 +260,20 @@ impl<C: Case> Episode<'_, C> {
             return Ok(Proof::Due);
         };
         if !reading.credited {
-            if let Some(other) = other_launch(&reading.names, self.launch_identity.as_ref()) {
-                self.fail(record, inconclusive, other, None)?;
+            if let Some((name, other)) = other_launch(&reading.names, self.launch_identity.as_ref())
+            {
+                // The lane writes `revision` behind its read of the host's facts. A role that ends
+                // ahead of that read saves a receipt with the launch's three other names, no
+                // revision and its fault as the first failure, so the reason carries that
+                // failure. A receipt that names another launch keeps its sentence alone: its
+                // failure is another run's.
+                let unrevised = name == "revision" && reading.names[3] == Value::Null;
+                let own = reading.first_failure.as_ref();
+                let reason = match own.filter(|first| unrevised && truthy(first)) {
+                    Some(first) => text!(other, "; the receipt's first failure: ", str_of(first)),
+                    None => other,
+                };
+                self.fail(record, inconclusive, reason, None)?;
                 return Ok(Proof::Due);
             }
             if reading.failed {
@@ -655,27 +670,29 @@ fn killed_as_declared(entry: &Object, hardware: &Object) -> bool {
 }
 
 /// The reason a receipt whose section names `names` is not the receipt of the launch `launch`,
-/// and none where it is: the first of [`NAMED`] that the section records otherwise than the
+/// behind the name it is about, and none where it is: the first of [`NAMED`] that the section
+/// records otherwise than the
 /// launch's identity by Python's `!=`, a member that either lacks reading as null, in the words
 /// of the judge's reason for it behind the controller's own opening. It is the comparison of
 /// `launched` in `hardware_lane/judge.rs`, which runs only inside a whole judgment against the
-/// manifest.
-fn other_launch(names: &[Value; 4], launch: Option<&Value>) -> Option<Text> {
+/// manifest. A reason about a name says that each name ahead of it in [`NAMED`] is the launch's.
+fn other_launch(names: &[Value; 4], launch: Option<&Value>) -> Option<(&'static str, Text)> {
     let launched = |name: &str| match launch {
         Some(Value::Object(identity)) => identity.get(name).unwrap_or(&Value::Null),
         _ => &Value::Null,
     };
-    let differs = |(name, recorded): (&str, &Value)| {
+    let differs = |(name, recorded): (&'static str, &Value)| {
         let expected = launched(name);
         (!equal(recorded, expected)).then(|| {
-            text!(
+            let reason = text!(
                 "the case's lane receipt names ",
                 name,
                 " ",
                 repr(recorded),
                 ", not the launched ",
                 repr(expected)
-            )
+            );
+            (name, reason)
         })
     };
     NAMED.into_iter().zip(names).find_map(differs)
