@@ -268,7 +268,10 @@
 //! theirs. So the owner's host carries no other measured owner, no client of another run, no other job
 //! and no process whose memory matters, it is restored by a boot, and no time and no rate taken on it
 //! between the kill and that boot is counted. Under a configuration with `no_iommu` the killed owner
-//! lifts no mark of the boot, so a start of that host ahead of its boot is refused.
+//! lifts no mark of the boot, so a start of that host ahead of its boot is refused, and so is a release
+//! of its binding: on a host that reads no IOMMU the owner's case ends with custody of its devices kept
+//! to the host's boot, as the module's last section states, and that host starts no owner and makes no
+//! bind before its next boot.
 //!
 //! The standby that waits holds no disk handle: ahead of its wait its `run` stops its controller to its
 //! proven stop, and the controller stays attached under its device lock with no reservation command and
@@ -485,7 +488,7 @@
 //!   part 1 of the step. Once the unit reads `failed` or `inactive` it prints its readiness line,
 //!   `owner killed and its unit held stopped: unit=U state=S`. It then holds the unit masked for
 //!   `KESTRIKE_HOLD_SECONDS`, a word of a run by hand as the serve time is, which it read ahead of its
-//!   start, and releases the binding.
+//!   start, and ends in one of two ways, which its last line names.
 //!   Where the word is unset the hold is 2,820 s: the deadline and the grace of the standby's case in
 //!   the profile and a start margin of 120 s. The hold counts from the readiness line and the standby's
 //!   deadline from its own case's start, so no release of the owner's binding stands inside a standby's
@@ -495,6 +498,34 @@
 //!   margin is read there. The serve time, the wait for the unit's state and that hold end inside the
 //!   owner's own deadline. It runs no `stop`,
 //!   since no process of the unit is left, and no unmask: the mask ends with the running boot.
+//!   The two ends follow from two readings of the host behind the hold: whether the host's IOMMU class
+//!   lists no unit, as the bind tool reads it, and whether the mark of the running boot stands in the
+//!   state directory, which a killed owner leaves where it laid one. Without that mark, and on every
+//!   host that reads an IOMMU unit or whose class does not read, the case releases the binding and ends
+//!   on `observe: release status 0 ...`, behind the tool's one verdict `released`: under the mark on
+//!   such a host the release is refused and the case fails. Under the mark on a host that reads no
+//!   IOMMU the bind tool refuses every release ahead of the host's boot, as it refuses a bind
+//!   (`Binder::release_read`, whose first act under the owner lock is the read of the mark), and the
+//!   case ends with custody of the owner's devices kept to that boot. It runs the release all the same
+//!   and prints three lines of what it read, `observe: custody: ...`: the release ended at status 1
+//!   with nothing on standard output, and its standard error holds the tool's refusal of a mark of the
+//!   running boot once and, beside it, the owner lock's notes and that refusal's cause and remedy
+//!   alone; the mappings file reads with the SHA-256 it had ahead of the release; and the unit reads
+//!   `failed` or `inactive` with no child of the supervisor's record running. The tool takes the owner
+//!   lock ahead of its read of the mark, so that refusal also shows that no process held the
+//!   directory's lock. Its last line is
+//!   `observe: release refused under the mark of the running boot B: custody of the owner's devices is
+//!   kept to this host's boot, and the host gave no device back`. A run that ended so is no evidence
+//!   that the former owner's host gave a device back. The host starts no owner and makes no bind before
+//!   its next boot, which is the act of whoever started the run: no case and no lane boots a host.
+//!   Behind that boot the mark reads as another boot's, and the record that the mappings file holds is
+//!   an earlier boot's, which the bind tool's release clears where each device it names stands on its
+//!   kernel driver.
+//! - Ahead of its first bind each of the two cases reads the mark of the boot in its state directory
+//!   beside the running boot's id. A mark of the running boot, one that names no boot and one beside a
+//!   boot id that does not read fail the case with nothing bound; a mark of another boot prints
+//!   `observe: boot B differs from the boot of the mark that stands, M`, and the owner's start removes
+//!   it as a stale one.
 //! - The standby's case runs `start`, which must name a child that waits (`standby_us`), prints
 //!   `standby supervised and waiting`, runs `nominate` and prints its report line as
 //!   `observe: nominate volume=...`, serves its time, runs `stop` and releases the binding. What
@@ -3328,12 +3359,20 @@ fn the_handler_stands_through_a_fallback_stop_behind_a_body_that_unwound() {
 /// One run of the program at `program` with `words`, to its end: its exit status and its standard
 /// output. What it wrote to standard error goes to the case's own.
 fn ran(program: &str, words: &[&str]) -> (Option<i32>, String) {
+    let (status, out, _) = ran_both(program, words);
+    (status, out)
+}
+
+/// [`ran`], with the command's standard error beside its standard output: the case's own standard error
+/// takes it as well.
+fn ran_both(program: &str, words: &[&str]) -> (Option<i32>, String, String) {
     let mut command = std::process::Command::new(program);
     let output = crate::bind::fixture::output_quiet(command.args(words));
     let output = output.unwrap_or_else(|error| panic!("{program} starts: {error}"));
-    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+    eprint!("{errors}");
     let out = String::from_utf8_lossy(&output.stdout).into_owned();
-    (output.status.code(), out)
+    (output.status.code(), out, errors)
 }
 
 /// The report of `start` on a bind command that ended at status 0, the first line of `out`, the word's
@@ -3611,6 +3650,156 @@ fn release_witnessed(status: Option<i32>, out: &str, absent: bool) -> Result<&'s
     Ok("observe: release status 0 with the verdict released and no mappings file")
 }
 
+/// The most bytes of a state directory's mark of the boot that an owner-side case of a takeover reads: a
+/// boot's id and one byte more, as the bind tool's admission reads it.
+const MARK_BYTES: u64 = 37;
+
+/// The bytes of the mark of the boot that stands in the state directory `state`, and `None` where the
+/// mark's name links nothing. An entry there that is no regular file, does not read or is longer than
+/// [`MARK_BYTES`] reads as a mark of no bytes, which names no boot.
+fn mark_in(state: &std::path::Path) -> Option<Vec<u8>> {
+    let mark = state.join(crate::bind::BOOT_MARK_NAME);
+    let absent = matches!(mark.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    (!absent).then(|| crate::bind::Host::bytes_of(&mark, MARK_BYTES).unwrap_or_default())
+}
+
+/// Holds the first bind of a takeover's case to a boot behind the one whose mark stands in its state
+/// directory: `mark` is that mark's bytes, `None` where none stands, and `boot` the running boot's id as
+/// the host shows it. An owner that ended with custody kept to its host's boot ([`End::Kept`]) left the
+/// mark of that boot, and its host starts no owner and makes no bind before its next boot. Gives the
+/// line of a boot id that differs, `None` where no mark stands.
+///
+/// # Errors
+///
+/// The refusal's line for a mark of the running boot, for one that names no boot, and for one beside a
+/// boot id that did not read.
+fn booted_behind(mark: Option<&[u8]>, boot: Option<&str>) -> Result<Option<String>, String> {
+    use crate::bind::MarkedBoot;
+    let Some(held) = mark else {
+        return Ok(None);
+    };
+    match boot.map(|boot| (MarkedBoot::of(held, boot), boot)) {
+        Some((MarkedBoot::Stale, boot)) => Ok(Some(format!(
+            "observe: boot {boot} differs from the boot of the mark that stands, {}",
+            String::from_utf8_lossy(held)
+        ))),
+        Some((MarkedBoot::Current, boot)) => Err(format!(
+            "the mark of the running boot {boot} stands in KESTRIKE_OWNER_STATE: custody of this \
+             directory's devices is kept to this boot, and the host starts no owner and makes no \
+             bind before its next boot"
+        )),
+        other => Err(format!(
+            "a mark stands in KESTRIKE_OWNER_STATE that does not read as the mark of another boot \
+             than the running one: {other:?}"
+        )),
+    }
+}
+
+/// The two ends of the owner's case of a takeover, behind its hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The release gives the host's devices back: the bind tool ends at 0 with the one verdict
+    /// `released` and the mappings file is gone ([`release_witnessed`]).
+    Released,
+    /// Custody of the owner's devices is kept to the host's boot: the release is refused under the mark
+    /// of the running boot, which the killed owner left, and the mappings file stands ([`Kept`]).
+    Kept,
+}
+
+impl End {
+    /// The end that the host's own reads admit. `iommu` is the host's read of its IOMMU class,
+    /// `Some(false)` where it lists no IOMMU unit and `None` where it did not read, and `marked` whether
+    /// the mark of the running boot stands in the owner's state directory behind the hold. Custody is
+    /// kept to the boot only under that mark on a host that reads no IOMMU. On every other host, one
+    /// whose IOMMU class did not read among them, the release is required: a mark of the running boot
+    /// that stands there fails the case at that release.
+    fn of(iommu: Option<bool>, marked: bool) -> Self {
+        match (iommu, marked) {
+            (Some(false), true) => Self::Kept,
+            _ => Self::Released,
+        }
+    }
+}
+
+/// What the owner's case of a takeover read at the end [`End::Kept`], behind its release.
+struct Kept<'r> {
+    /// The release's status, its standard output and its standard error.
+    release: (Option<i32>, &'r str, &'r str),
+    /// The SHA-256 of the mappings file ahead of the release and behind it, `None` for a file that did
+    /// not read as a regular file.
+    sums: [Option<[u8; 32]>; 2],
+    /// The owner's unit and the state the service manager reads of it behind the release.
+    unit: (&'r str, &'r str),
+    /// How many children of the supervisor's record run behind the release.
+    running: usize,
+    /// The running boot's id.
+    boot: &'r str,
+}
+
+impl Kept<'_> {
+    /// The four lines of the end: one for each of its three readings and the release's witness, which
+    /// says that custody is kept to the host's boot. The release ended at status 1 with nothing on its
+    /// standard output, and its standard error holds the bind tool's refusal of a mark of the running
+    /// boot at the mark's own name, once, and beside it the owner lock's notes and that refusal's cause
+    /// and remedy alone: the tool takes the owner lock ahead of its read of the mark, so a release
+    /// beside a process that holds the directory ends at the lock's refusal, which is another error.
+    /// The mappings file read as a regular file ahead of the release and behind it, with one SHA-256.
+    /// The unit reads `failed` or `inactive`, and no child of the supervisor's record runs.
+    ///
+    /// # Errors
+    ///
+    /// What did not hold, for the case's failure: a host on which one of the three does not hold gave
+    /// no witness of either end.
+    fn lines(&self) -> Result<[String; 4], String> {
+        use crate::bind::{BindError, BootMarkRefusal};
+        let (status, out, errors) = self.release;
+        let named = BindError::Marked(BootMarkRefusal::Current);
+        let named = format!("kestrike-bind: {named}");
+        let notes = ["owner lock: ", "cause: ", "remedy: "];
+        let note = |line: &&str| {
+            let own = line.strip_prefix("kestrike-bind: ");
+            own.is_some_and(|own| notes.iter().any(|note| own.starts_with(note)))
+        };
+        let mut stated = errors.lines().filter(|line| !note(line));
+        let refused = stated.next() == Some(named.as_str()) && stated.next().is_none();
+        if !(status == Some(1) && out.is_empty() && refused) {
+            return Err(format!(
+                "the release under the mark of the running boot is not refused by that mark alone: \
+                 status {status:?}: {out}{errors}"
+            ));
+        }
+        let sum = match self.sums {
+            [Some(ahead), Some(behind)] if ahead == behind => ahead,
+            _ => {
+                return Err(
+                    "the refused release did not leave the mappings file as it stood".to_owned(),
+                );
+            }
+        };
+        let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+        let ((unit, state), running, boot) = (self.unit, self.running, self.boot);
+        if !(matches!(state, "failed" | "inactive") && running == 0) {
+            return Err(format!(
+                "a process of the owner runs behind the refused release: {unit} reads {state} and \
+                 {running} of the supervisor's children run"
+            ));
+        }
+        Ok([
+            format!("observe: custody: the release ended at status 1 on the one refusal {named}"),
+            format!(
+                "observe: custody: the mappings file stands with the SHA-256 it had ahead of the release, {sum}"
+            ),
+            format!(
+                "observe: custody: no process of the owner runs: unit={unit} state={state} and no child of the supervisor's record runs"
+            ),
+            format!(
+                "observe: release refused under the mark of the running boot {boot}: custody of the \
+                 owner's devices is kept to this host's boot, and the host gave no device back"
+            ),
+        ])
+    }
+}
+
 /// Which owner host of a takeover's cycle a case runs on.
 #[derive(Clone, Copy)]
 enum Side {
@@ -3643,6 +3832,19 @@ fn succeeded(side: Side) {
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
     let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    // Ahead of the first bind: a mark that stands in the state directory is of another boot than the
+    // running one.
+    let mark = || mark_in(std::path::Path::new(&state));
+    let boot = || {
+        let shown = crate::bind::Host::system().shown_instance_and_boot();
+        shown.map(|(_, boot)| boot)
+    };
+    let differs = booted_behind(mark().as_deref(), boot().as_deref());
+    if let Some(differs) =
+        differs.unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
+    {
+        eprintln!("{differs}");
+    }
     assert!(absent(), "a mappings file stands ahead of `start`");
     let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
     let (status, out) = ran(&binary, &start);
@@ -3661,6 +3863,10 @@ fn succeeded(side: Side) {
             let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
             std::thread::sleep(serve);
+            let recorded = || {
+                crate::bind::supervise::recorded(std::path::Path::new(&state))
+                    .unwrap_or_else(|unread| panic!("the supervisor's record: {unread}"))
+            };
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
             // behind it.
             let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
@@ -3688,6 +3894,36 @@ fn succeeded(side: Side) {
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
             std::thread::sleep(hold.expect("the owner's hold, read ahead of the start"));
+            // Which of its two ends the case takes, by the host's own reads behind the hold.
+            let (mark, boot) = (mark(), boot());
+            let marked = (mark.as_deref().zip(boot.as_deref())).is_some_and(|(held, boot)| {
+                crate::bind::MarkedBoot::of(held, boot) == crate::bind::MarkedBoot::Current
+            });
+            if End::of(crate::bind::Host::system().guest_iommu(), marked) == End::Kept {
+                // Custody is kept to the host's boot: the release is refused, and the case ends on what
+                // it read of that refusal, of the mappings file and of the owner's processes.
+                let volume = (serving.split(' ')).find_map(|word| word.strip_prefix("volume="));
+                let volume = volume.expect("the start's line names its volume");
+                let sum = || crate::bind::supervise::file_sha256(&mappings);
+                let ahead = sum();
+                let release = ["--release", "--state-dir", &state, "--volume", volume];
+                let (status, out, errors) = ran_both(bind[0], &release);
+                let (shown, state) = ran("systemctl", &show);
+                assert_eq!(shown, Some(0), "the state of {unit}: {state}");
+                let running =
+                    |run: &&crate::bind::supervise::Run| crate::bind::supervise::running(run);
+                let kept = Kept {
+                    release: (status, &out, &errors),
+                    sums: [ahead, sum()],
+                    unit: (&unit, state.trim_end()),
+                    running: recorded().iter().filter(running).count(),
+                    boot: boot.as_deref().expect("the boot of the mark that was read"),
+                };
+                for line in kept.lines().unwrap_or_else(|failed| panic!("{failed}")) {
+                    eprintln!("{line}");
+                }
+                return;
+            }
             serving
         }
         Side::Standby => {
@@ -3865,6 +4101,167 @@ fn the_owner_s_hold_is_a_whole_number_refused_by_its_word_s_name() {
     let unread = std::ffi::OsStr::from_bytes(b"4\xff5").to_string_lossy();
     let refused = held(Some(&unread)).expect_err("a value that is no text");
     assert!(refused.starts_with("KESTRIKE_HOLD_SECONDS=4"), "{refused}");
+}
+
+/// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
+/// running boot on a host that reads no IOMMU: a row a posture. An end chosen by the mark alone admits it
+/// on a host that reads an IOMMU unit and on one whose class did not read, where the release stays
+/// required. The end's four lines stand on its three readings ([`Kept::lines`]), with the bind tool's
+/// lines written out here as the tool prints them: the release ended at status 1 on the tool's refusal of
+/// a mark of the running boot and on no other error, the owner lock's notes aside; the mappings file has
+/// one SHA-256 ahead of the release and behind it; the unit reads `failed` or `inactive` and no child
+/// runs. A reading that took any release at status 1 for that refusal gives the lines behind a release
+/// that the owner lock refused, beside a process that holds the directory. Ahead of a case's first bind
+/// ([`booted_behind`]) no mark and a mark of another boot pass, the second with its line, and a mark of
+/// the running boot, one that names no boot and one beside a boot id that did not read are refused. The
+/// mark's bytes are read by the mark's name in the state directory ([`mark_in`]): none where the name
+/// links nothing, and no bytes for an entry that is longer than a mark or is no regular file.
+#[test]
+fn the_owner_of_a_takeover_keeps_custody_to_the_boot_only_under_its_mark_on_a_host_with_no_iommu() {
+    assert_eq!(End::of(Some(false), true), End::Kept);
+    for (iommu, marked) in [
+        (Some(false), false),
+        (Some(true), true),
+        (Some(true), false),
+        (None, true),
+        (None, false),
+    ] {
+        assert_eq!(End::of(iommu, marked), End::Released, "{iommu:?} {marked}");
+    }
+    let refusal = "kestrike-bind: Marked: cell-unstopped holds this boot's id: a process may have \
+                   taken this state directory's device in this boot, and no stop of it was proven; \
+                   reboot the host before the next start";
+    let slip = "kestrike-bind: cause: the owner of the state directory \"/var/lib/kestrike/owner\" \
+                ended in this boot with no stop of its devices proven, as a killed owner does, and \
+                its devices can still write its memory; this command took no device lock, read no \
+                record and wrote no driver file, no network state and no record\nkestrike-bind: \
+                remedy: reboot the host, then bind with --earlier-boot; inside this boot release no \
+                device of this directory, bind none and remove no entry of the mark's name\n";
+    let errors = format!("{refusal}\n{slip}");
+    const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+    const UNIT: &str = "kestrike-owner@lab.service";
+    fn kept<'r>(
+        release: (Option<i32>, &'r str, &'r str),
+        sums: [Option<[u8; 32]>; 2],
+        state: &'r str,
+        running: usize,
+    ) -> Kept<'r> {
+        Kept {
+            release,
+            sums,
+            unit: (UNIT, state),
+            running,
+            boot: BOOT,
+        }
+    }
+    let (boot, unit, earlier) = (BOOT, UNIT, "6f2a9a1c-0000-4000-8000-000000000000");
+    let sums = [Some([0xab; 32]); 2];
+    let refused = (Some(1), "", errors.as_str());
+    let lines = kept(refused, sums, "failed", 0).lines().expect("the end");
+    let expected = [
+        format!("observe: custody: the release ended at status 1 on the one refusal {refusal}"),
+        format!(
+            "observe: custody: the mappings file stands with the SHA-256 it had ahead of the release, {}",
+            "ab".repeat(32)
+        ),
+        format!(
+            "observe: custody: no process of the owner runs: unit={unit} state=failed and no child \
+             of the supervisor's record runs"
+        ),
+        format!(
+            "observe: release refused under the mark of the running boot {boot}: custody of the \
+             owner's devices is kept to this host's boot, and the host gave no device back"
+        ),
+    ];
+    assert_eq!(lines, expected);
+    let noted = format!("kestrike-bind: owner lock: kept a staging file\n{errors}");
+    assert!(
+        kept((Some(1), "", &noted), sums, "inactive", 0)
+            .lines()
+            .is_ok()
+    );
+    let lock = "kestrike-bind: Lock(Kind(WouldBlock)): operation would block\n";
+    let beside = format!("{lock}{errors}");
+    let aside = errors.replace("cell-unstopped holds", "cell-unstopped.41.aside holds");
+    for release in [
+        (Some(0), "released\n", ""),
+        (Some(1), "", lock),
+        (Some(1), "", beside.as_str()),
+        (Some(1), "", aside.as_str()),
+        (Some(1), "", slip),
+        (Some(1), "released\n", errors.as_str()),
+        (Some(75), "", errors.as_str()),
+        (None, "", errors.as_str()),
+    ] {
+        let failed = kept(release, sums, "failed", 0).lines();
+        let failed = failed.expect_err("another release than the mark's refusal");
+        let opening =
+            "the release under the mark of the running boot is not refused by that mark alone: ";
+        assert!(failed.starts_with(opening), "{failed}");
+    }
+    let moved = Err("the refused release did not leave the mappings file as it stood".to_owned());
+    for sums in [
+        [Some([0xab; 32]), Some([0xac; 32])],
+        [Some([0xab; 32]), None],
+        [None, Some([0xab; 32])],
+        [None, None],
+    ] {
+        assert_eq!(kept(refused, sums, "failed", 0).lines(), moved);
+    }
+    for (state, running) in [("active", 0), ("activating", 0), ("failed", 1), ("", 0)] {
+        let failed = kept(refused, sums, state, running).lines();
+        let failed = failed.expect_err("a process of the owner");
+        let opening = "a process of the owner runs behind the refused release: ";
+        assert!(failed.starts_with(opening), "{failed}");
+    }
+
+    assert_eq!(booted_behind(None, Some(boot)), Ok(None));
+    assert_eq!(booted_behind(None, None), Ok(None));
+    let differs =
+        format!("observe: boot {boot} differs from the boot of the mark that stands, {earlier}");
+    assert_eq!(
+        booted_behind(Some(earlier.as_bytes()), Some(boot)),
+        Ok(Some(differs))
+    );
+    let running = booted_behind(Some(boot.as_bytes()), Some(boot));
+    let running = running.expect_err("a mark of the running boot");
+    let opening = format!("the mark of the running boot {boot} stands in KESTRIKE_OWNER_STATE: ");
+    assert!(running.starts_with(&opening), "{running}");
+    let fed = format!("{earlier}\n");
+    for (mark, boot) in [
+        (&b""[..], Some(boot)),
+        (fed.as_bytes(), Some(boot)),
+        (earlier.as_bytes(), Some("unread")),
+        (earlier.as_bytes(), None),
+    ] {
+        let unread = booted_behind(Some(mark), boot).expect_err("a mark that names no boot");
+        let opening =
+            "a mark stands in KESTRIKE_OWNER_STATE that does not read as the mark of another boot";
+        assert!(unread.starts_with(opening), "{unread}");
+    }
+
+    let base = crate::bind::fixture::temp_base();
+    let state = crate::scratch::own_dir(&base, "exercise-mark", 0o700);
+    assert_eq!(mark_in(&state), None);
+    let mark = state.join("cell-unstopped");
+    std::fs::write(&mark, boot).unwrap();
+    assert_eq!(mark_in(&state), Some(boot.as_bytes().to_vec()));
+    std::fs::write(&mark, format!("{boot}\n")).unwrap();
+    assert_eq!(mark_in(&state).map(|held| held.len()), Some(37));
+    std::fs::write(&mark, format!("{boot}\n\n")).unwrap();
+    assert_eq!(
+        mark_in(&state),
+        Some(Vec::new()),
+        "a byte past a mark's length"
+    );
+    std::fs::remove_file(&mark).unwrap();
+    std::fs::create_dir(&mark).unwrap();
+    assert_eq!(
+        mark_in(&state),
+        Some(Vec::new()),
+        "a directory at the mark's name"
+    );
+    std::fs::remove_dir_all(&state).unwrap();
 }
 
 /// The owner-side cases take the bind's witness from the first line of `start`'s standard output alone,
