@@ -4431,19 +4431,14 @@ fn the_build_word_judges_its_prefix_and_the_register_of_cpu0_ahead_of_its_clone(
             .copied()
             .collect();
         let lists = " numaif.h execinfo.h linux/userfaultfd.h --libraries numa --packages openssl";
-        let file = |line: &str| {
-            let words = line.strip_suffix(lists)?;
-            words
-                .strip_prefix("native-install lookups ")
-                .map(str::to_owned)
-        };
         let file = match probes.as_slice() {
-            [line] => file(line),
+            [line] => line
+                .strip_suffix(lists)
+                .and_then(|words| words.strip_prefix("native-install lookups ")),
             _ => None,
         };
         assert!(
-            file.as_deref()
-                .is_some_and(|file| file.starts_with('/') && file.ends_with("/probes/probe")),
+            file.is_some_and(|file| file.starts_with('/') && file.ends_with("/probes/probe")),
             "{case}: the build starts its probes once, over its lists: {probes:?}"
         );
         let words = read_if_present(&replies.join("git")).unwrap_or_default();
