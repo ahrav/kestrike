@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -16,7 +16,7 @@
 | Verification | `holds.operator` in `status.json` reads the value set, except for a run stopped at step 1 on a failed read-back of its claim: the inherited hold read true under the lock and the run wrote no flag at that read. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action; step 2 of [RB-rollback](RB-rollback.md), for a return decided under an installed wave; the rule on `{wave_hosts}` in [RB-wave](RB-wave.md), for a wave that still admits; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
-| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold from that read on and the run's end (step 1), in `{evidence_store}`. A run that relies on an inherited hold records its claim there by `zone` and directory `version` at its read, giving the time of that read under the lock and naming its execution. For the claim, its read-back, the run's end, the abandonment record and the search ahead of a clear, each run uses the directory file's `zone` number, read with `version` under the lock. The two persons of an abandonment write that record and read it back in one holding of that lock, as step 1 states, and take its `zone` and `version` from the claim or the record of going on that their search returns; a run's record of going on is recorded there as its claim is. |
+| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold from that read on and the run's end (step 1), in `{evidence_store}`. A run that relies on an inherited hold records its claim there by `zone` and directory `version` at its read, giving the time of that read under the lock and naming its execution. For the claim, its read-back, the run's end, the abandonment record and the search ahead of a clear, each run uses the directory file's `zone` number, read with `version` under the lock. The claim of a run of another runbook that goes on under a hold it set stands in `{evidence_store}` beside its reason, by `zone` and the written `version`, with its execution and the time and `version` of the locked read; its recorded end names the hold `version` it ends. The two persons of an abandonment write that record and read it back in one holding of that lock, as step 1 states, and take its `zone` and `version` from the claim or the record of going on that their search returns; a run's record of going on is recorded there as its claim is. |
 
 ## What the code does
 
@@ -202,6 +202,13 @@ escalate to `{escalation_owner}` with the rows.
   behind another run's clear, is its own and not inherited, while this run is still the run that set it by that
   rule: where another run changed the flag since, the hold now read is an inherited hold, whatever this run
   recorded earlier.
+  Each time a run of another runbook sets the hold through this step and goes on under it, and whenever that run sets
+  it again, record a new claim beside its reason in its Evidence before releasing the directory lock, except where
+  this step's Rollback forbids further operations in `{evidence_store}` in that holding. Name its execution as for an
+  inherited claim; record the claim by `zone` and the `version` the write made, with the time and `version` of the
+  locked read and that the run relies on the hold from that set on. A run of this runbook by itself records no claim
+  for its own set. A recorded end names the execution and the hold `version` it ends: written for its own set or read
+  for its inherited claim.
   A run that reads the hold as inherited and goes on under it relies on the hold, and records that in its
   Evidence under this step before it releases the lock, also where it writes no flag: beside the three things,
   it gives its execution a name unique among the runs that relied on any hold of this zone and records the
@@ -245,7 +252,7 @@ escalate to `{escalation_owner}` with the rows.
   the hold set,
   releases the lock and stops. Either failure alone stops the run: where the search cannot be completed, the
   stop on a failed read-back applies even where the search returned that claim. The same run records its end
-  there only at its completion or its rollback, not when step 1 ends and the run continues; the completion or
+  there only at its completion or its whole rollback, not when step 1 ends and the run continues; the completion or
   rollback names the same execution as the claim.
   A run leaves an
   inherited hold set, at its rollback and at its completion, unless the hold's original reason is accounted for
@@ -259,6 +266,9 @@ escalate to `{escalation_owner}` with the rows.
   the Evidence does not rule out a directory file since that change at a `version` below the start (a running
   loop refuses a file at a `version` below the one it last admitted, and a restart starts the chain again from
   the file on disk), the hold stays set unless the search and read cover all lower versions as well.
+  The same search must return the claim of a run that relied on the hold it set, at the `version` its write made, as
+  it returns an inheriting run's claim. Count this run's own claim in that read and leave the hold set while it
+  stands; record no end early to pass the read.
   For the read-back and for any clear, this Action's search must return each claim recorded under the lock
   to every later holder of the lock searching the
   claim's `zone` from its `version` or below. Where the store does not give that search or the operator file
@@ -344,12 +354,18 @@ escalate to `{escalation_owner}` with the rows.
   the execution and the hold that run recorded as relied on (zone and directory `version` at that read).
   Both record that the run will not go on, that no step of it is in flight and that nothing it started still
   awaits its required verification.
-  Name the run's last record, which both read, or what the run last issued; cite the record or reading made
+  Name the run's last record, which both read, and what the run last issued; cite the record or reading made
   after it that showed, at abandonment, the outcome of any operation so named, no step in flight and no
   required verification still due for work the run started. A passed review interval, the run's silence, a
   true hold sample or a bare assertion by both persons does not by itself show this. Without such a record or
   reading, record no abandonment: the hold stays set and the question goes to this runbook's escalation owner,
-  who decides nothing new. The two persons record an abandonment only in one uninterrupted holding of the zone's
+  who decides nothing new.
+  While work the relying run started still awaits its required verification, record no abandonment; the run stays
+  where its runbook's Deviation leaves it. Once the relying run has started work, verified or not, rolling back its
+  step to hold the zone does not end its claim; if that work can never be verified, only the run's recorded completion
+  can end the claim. Send the stop to the escalation the relying run's runbook names, with the stopped run's next step
+  under its Deviation and where to read its Evidence in `{evidence_store}`.
+  The two persons record an abandonment only in one uninterrupted holding of the zone's
   directory lock, the lock of this step; in that holding they read no hold, take no check of step 2 and write no
   flag. They first make this Action's search by that execution's name at any `version`, for every claim and
   every record of going on of that execution, and name in the abandonment record the last of them that the
@@ -432,7 +448,11 @@ escalate to `{escalation_owner}` with the rows.
   read for abandonment required of a stopped run before going further. If a record shows that after a recorded
   end the same execution made a claim or went on, the two persons about to clear the hold leave it set until a
   record shows that, after both its last claim and its last work, that execution ended with one of the three
-  recorded dispositions this Action states: its completion, its rollback or its abandonment. A record of going
+  recorded dispositions this Action states: its completion, its rollback or its abandonment.
+  For a relying run that has neither stopped nor paused, the read for abandonment and the abandonment record do not
+  prevent the relying run from starting work between them or around the time the record is made.
+  If this step names a return as setter but the read ahead of a clear finds no claim by that execution for that set,
+  reliance is unknown and the hold stays set. A record of going
   on and an abandonment record each carry the time of the read under the lock of the holding that wrote them,
   the pass's read of the hold and the two persons' search, and the order of the two for one execution is taken
   from what the records name, each written under the lock, and not from the clocks of two hosts: an abandonment
@@ -479,7 +499,8 @@ escalate to `{escalation_owner}` with the rows.
 - **Deviation:** a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop
   refused the file, or could not read it, and the two take different acts; leave
   the unit running, since a restart stops on a file that fails a check, and
-  follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback
+  follow the README's rule, keeping the hold set where this step's Rollback requires it, and ahead of a restore that
+  writes `false` make the read if this step's Rollback
   asks for it. Where the file that the loop refused is itself a restore that this step's Rollback orders, make
   no repair of it by that rule and follow that Rollback. A run cannot complete the search for its claim's
   read-back, or cannot read back that claim through it: it stops as the Action states.
@@ -492,7 +513,12 @@ escalate to `{escalation_owner}` with the rows.
 - **Retry or reconcile:** no retry of the write; repeat this step when step 2's Action calls for it.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value
-  before the refused attempt leaves nothing to return. Where a restore kept the hold set over an attempted set
+  before the refused attempt leaves nothing to return.
+  Where a restore writes `true` over an attempted clear whose admission remains unknown, name no setter and leave the
+  hold set with its reason unknown; the restoring run writes nothing more in that rollback, and any later read ahead
+  of a clear of that hold starts at the `version` of the change that set the hold before the attempt (inclusive) or
+  the lower start the Action keeps.
+  Where a restore kept the hold set over an attempted set
   whose admission the reads from the attempt through the restore left unknown, the run that made the restore
   leaves the hold set and writes nothing more in the
   rollback that wrote the restore. A restore is shown admitted only by a document that reads its `version` in
@@ -520,8 +546,12 @@ escalate to `{escalation_owner}` with the rows.
   rollback, nor its abandonment.
   A restore that writes `false` over a set that the reads since the attempt do not rule out as admitted is a
   clear as well, and the same read comes first, starting at the attempted set's `version` (inclusive) or the
-  lower start the Action keeps: while it finds such a run, or cannot show that there is none,
-  instead write the previous content with `zone_hold` `true` at a version above both and stop. Where
+  lower start the Action keeps: while it finds a run whose claim still stands, this run included, or cannot show that
+  there is none,
+  instead write the previous content with `zone_hold` `true` at a version above both and stop.
+  If this run's claim stands or work it started still awaits its required verification, a restore of its own refused
+  set writes the previous content with `zone_hold` `true` at a version above both and stops, even where the reads rule
+  out admission of the set. Where
   `{evidence_store_wait}`, as the Action counts it, passes inside the read that this Rollback asks ahead of a
   restore that writes `false`, the operation then open counts as not completed and that read as one that cannot
   show that there is no such run, also where the store answers later, and for that read alone this order holds
@@ -533,7 +563,10 @@ escalate to `{escalation_owner}` with the rows.
   case write no `false`, make no second restore and make or await no further operation in `{evidence_store}` in
   that holding, and the record that the read ended on that wait and the records of the restore go with the next
   write `{evidence_store}` takes from this run.
-  A run that relies on an inherited hold records its rollback as its end in its Evidence under this step,
+  A return rolls back as a whole at the step that holds the zone only where its order of host starts shows no start
+  and the return goes no further, even where the return set the hold. At its whole rollback, after any read required
+  for a clear on a repeat or by a restore and before any write of `false`, a run that recorded a claim records that
+  rollback as its end in its Evidence under this step,
   naming the same execution as the claim.
   Where a run stops while it still needs the hold, as a run of [RB-zone-return](RB-zone-return.md) that has
   started a host in step 3 of that runbook needs it before step 5's Action there clears the hold or completes
@@ -557,12 +590,21 @@ escalate to `{escalation_owner}` with the rows.
   those records to its recorded new version.
   Keep the document showing the restored version and flag, or record whether the reads exclude its admission
   or leave it unknown. Record whether the reads from the attempt through the restore rule out admission of the
-  attempted edit. A run that sets the hold records its
-  own reason here, where a later run reads it as the hold's reason. A run that clears an inherited hold records
+  attempted edit.
+  Where a relying run of another runbook restores its own refused set with `zone_hold` `true` and had not recorded its
+  claim on that hold before the refusal, record the claim with that restore before releasing the directory lock,
+  except where this step's Rollback forbids further operations in `{evidence_store}` in that holding.
+  A run that sets the hold records its
+  own reason here, where a later run reads it as the hold's reason.
+  Where a run of another runbook sets the hold and goes on under it, keep the claim for that set here beside its
+  reason, with the read and written versions as the Action states; its recorded end names that execution and the
+  written `version`.
+  A run that clears an inherited hold records
   what showed that the reason's event had ended.
   A run that relies on an inherited hold records here that it relies on the hold from its read on, with its
   execution, the time of that read under the lock,
-  and the `zone` and `version` it read, and later its end: its completion or its rollback (not a
+  and the `zone` and `version` it read, and later its end: its completion or its whole rollback as this step's
+  Rollback states (not a
   restore of a refused edit after which the run goes on), naming
   the same execution. Before it
   releases the lock, that run uses the Action's search in `{evidence_store}` to read back only the claim for
