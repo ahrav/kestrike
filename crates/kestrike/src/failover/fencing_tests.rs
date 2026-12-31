@@ -2668,36 +2668,57 @@ fn a_gain_behind_a_full_round_leaves_the_choice_behind_the_last_stalled_page() {
     }
 }
 
-/// A stalled pass of two pages moves the choice behind both, and a pass that fenced one page and left the limit as
-/// it was leaves the choice there. Four format-2 pages; another writer rewrites a page ahead of some of the
-/// fence's writes, which then fail their condition. In the first call pages 0 and 1 fail it and pages 2 and 3 are
-/// throttled, so the limit is two, the writes that answered. The second call offers pages 0 and 1 and the third
-/// pages 2 and 3; every write fails its condition, the limit stands at two, and each pass moves the choice behind
-/// its two pages. The fourth call goes round to pages 0 and 1: page 1 commits and page 0 fails again, which leaves
-/// the limit at two and the choice behind page 3. So the fifth call offers pages 0 and 2, the first two unfenced
-/// pages, and the sixth page 3. A place that moved by one page behind a stalled pass would offer pages 1 and 2 in
-/// the third call, and a place kept as a count, 4 behind two passes, would offer pages 2 and 3 in the fifth.
+/// A stalled pass of two pages moves the choice behind both, and a pass that fenced one page leaves the choice
+/// there, whether it left the limit as it was or narrowed it. Four format-2 pages; another writer rewrites a page
+/// ahead of some of the fence's writes, which then fail their condition. In the first call pages 0 and 1 fail it
+/// and pages 2 and 3 are throttled, so the limit is two, the writes that answered. The second call offers pages 0
+/// and 1 and the third pages 2 and 3; every write fails its condition, the limit stands at two, and each pass
+/// moves the choice behind its two pages. The fourth call goes round to pages 0 and 1, and page 1 commits.
+///
+/// First row: page 0 fails its condition again, which leaves the limit at two and the choice behind page 3. So
+/// the fifth call offers pages 0 and 2, the first two unfenced pages, and the sixth page 3. A place that moved by
+/// one page behind a stalled pass would offer pages 1 and 2 in the third call, and a place kept as a count, 4
+/// behind two passes, would offer pages 2 and 3 in the fifth.
+///
+/// Second row: page 0 is throttled in the fourth call, so one write of two answered and the limit narrows to one.
+/// The choice still stands behind page 3, the last of the order: the fifth call offers page 0, and the sixth
+/// pages 2 and 3. The count of 4 would name the second of the three pages left and offer page 2 in the fifth.
 #[test]
 fn a_stalled_pass_of_two_pages_moves_the_choice_behind_both_and_a_partial_gain_leaves_it_there() {
-    let history = history(&[2; 4], false, |asked| {
-        let pages = asked.pages.iter();
-        pages
-            .map(|&page| match (asked.write, asked.earlier, page) {
-                (true, 0, 0 | 1) => Say::Taken,
-                (true, 0, _) => Say::Held,
-                (true, 1 | 2, _) => Say::Taken,
-                (true, 3, 0) => Say::Taken,
-                _ => Say::Table,
-            })
-            .collect()
-    });
-    let run = &history.run;
-    assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
-    let offered: [&[u16]; 6] = [&[0, 1, 2, 3], &[0, 1], &[2, 3], &[0, 1], &[0, 2], &[3]];
-    assert_eq!(history.offered, offered);
-    assert_eq!(run.waits, [FENCE_PACE_US as usize; 4]);
-    // One commit from each page's making, one from each rewrite by the other writer, and one from its fence.
-    assert_eq!(history.committed, [5, 4, 3, 3]);
+    // What the store says of page 0 in the fourth call, the calls offered, and each page's commits: one from its
+    // making, one from each rewrite by the other writer, and one from its fence.
+    type Row = (Say, [&'static [u16]; 6], [usize; 4]);
+    let rows: [Row; 2] = [
+        (
+            Say::Taken,
+            [&[0, 1, 2, 3], &[0, 1], &[2, 3], &[0, 1], &[0, 2], &[3]],
+            [5, 4, 3, 3],
+        ),
+        (
+            Say::Held,
+            [&[0, 1, 2, 3], &[0, 1], &[2, 3], &[0, 1], &[0], &[2, 3]],
+            [4, 4, 3, 3],
+        ),
+    ];
+    for (fourth, offered, committed) in rows {
+        let history = history(&[2; 4], false, move |asked| {
+            let pages = asked.pages.iter();
+            pages
+                .map(|&page| match (asked.write, asked.earlier, page) {
+                    (true, 0, 0 | 1) => Say::Taken,
+                    (true, 0, _) => Say::Held,
+                    (true, 1 | 2, _) => Say::Taken,
+                    (true, 3, 0) => fourth,
+                    _ => Say::Table,
+                })
+                .collect()
+        });
+        let run = &history.run;
+        assert_eq!(run.held(), Ok(all_fenced(run.session, 4)), "{offered:?}");
+        assert_eq!(history.offered, offered);
+        assert_eq!(run.waits, [FENCE_PACE_US as usize; 4], "{offered:?}");
+        assert_eq!(history.committed, committed, "{offered:?}");
+    }
 }
 
 /// A round longer than the span ends the start before a page's second turn. 2,400 format-2 pages at 10 ms a call;

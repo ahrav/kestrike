@@ -2491,7 +2491,8 @@ impl Fencing {
                 }
                 false => {}
             }
-            // A narrower limit asks a part of the pass's pages again, and a wider one asks others beside them.
+            // Behind a pass that fenced none, a narrower limit asks a part of its pages again and a wider one asks
+            // others beside them, so the place is set only where the limit stands.
             let left_out = passed.deferred + left - carried.len();
             if most == limit && fencing.fenced == before && left_out > 0 && whole == began {
                 turn = match began {
