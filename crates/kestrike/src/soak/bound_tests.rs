@@ -2189,7 +2189,8 @@ fn a_read_posted_on_every_read_command_is_credited_at_its_deadline_by_picks_of_o
 /// credits the eighth read, so all eight end credited. A soak whose first pick reaped as a take does keeps the
 /// command unrung and ends its read Stalled. A soak whose take polled through the ordinary pick, or that polled
 /// the volume once more behind its takes, credits every read as well and rings twice, the second ring
-/// releasing zero commands: the count of the rings tells that soak apart.
+/// releasing zero commands: the count of the rings tells that soak apart. The case counts the rings of the
+/// poll's picks and, at the simulated device, the rings the poll made past a pick, which stay at zero.
 #[test]
 fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_alone() {
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
@@ -2219,19 +2220,21 @@ fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_
     soak.clock = Some(Stepped::by(due, SOAK_STEP));
     registry.borrow_mut().completes_rung = true;
     let picks = registry.borrow().rung.len();
+    let direct = control.rung().len();
     soak.poll();
     registry.borrow_mut().completes_rung = false;
     let rung = registry.borrow().rung[picks..].to_vec();
     assert_eq!(
         (
             rung.as_slice(),
+            control.rung().len() - direct,
             soak.reads.len(),
             soak.stalled,
             soak.failure()
         ),
-        (&[1][..], 0, 0, None),
-        "(the commands each ring of the poll released, one entry a ring, the reads the ledger holds, the reads \
-         marked Stalled, the failure)"
+        (&[1][..], 0, 0, 0, None),
+        "(the commands each ring of the poll's picks released, one entry a ring, the rings the poll made past \
+         a pick, the reads the ledger holds, the reads marked Stalled, the failure)"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, None);
@@ -2347,6 +2350,8 @@ fn a_take_whose_reap_took_a_completion_of_no_command_does_not_end_the_taking() {
 /// The poll's one ring, its own pick's, releases zero commands: every command the device holds stood rung. Both
 /// takes reap, the take that spends the last place of the bound among them. A soak whose take at the bound
 /// polled through the ordinary pick makes the same three picks, ends the same read Stalled and rings twice.
+/// The case counts the rings of the poll's picks and, at the simulated device, the rings the poll made past a
+/// pick, which stay at zero.
 #[test]
 fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_them_ends_stalled() {
     use crate::storage::device::sim::Injection;
@@ -2393,6 +2398,7 @@ fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_the
     soak.clock = Some(Stepped::by(due, SOAK_STEP));
     gate_fixture::PICK_CAP.set(Some(1));
     let rings = registry.borrow().rung.len();
+    let direct = control.rung().len();
     let ((), events) = gate_fixture::traced(|| soak.poll());
     gate_fixture::PICK_CAP.set(None);
     let rung = registry.borrow().rung[rings..].to_vec();
@@ -2405,16 +2411,18 @@ fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_the
         (
             events.iter().filter(picks).count(),
             rung.as_slice(),
+            control.rung().len() - direct,
             soak.volume.report().stale - stale,
             soak.reads.len(),
             soak.stalled,
             soak.failure(),
             posted.as_slice()
         ),
-        (3, &[0][..], 2, 1, 1, Some(stalled), &tokens[1..]),
-        "(the picks of the poll, the commands each ring of the poll released, one entry a ring, the completions \
-         that matched no command, the reads the ledger holds, the reads marked Stalled, the failure, the \
-         commands whose completion stands posted at the device): {events:?}"
+        (3, &[0][..], 0, 2, 1, 1, Some(stalled), &tokens[1..]),
+        "(the picks of the poll, the commands each ring of the poll's picks released, one entry a ring, the \
+         rings the poll made past a pick, the completions that matched no command, the reads the ledger \
+         holds, the reads marked Stalled, the failure, the commands whose completion stands posted at the \
+         device): {events:?}"
     );
     let ended = soak.close();
     assert_eq!(ended.failure, Some(stalled));
@@ -2439,22 +2447,26 @@ fn note_cancelled_behind(read: &super::Read) {
     CANCELLED_BEHIND.with_borrow_mut(|met| met.push((read.id, read.stalled, traced_picks())));
 }
 
-/// With one command left after its final poll, the close takes twice, then cancels the read whose completion
-/// remains posted. The close compares zero bytes of that read.
+/// With one command left behind the poll of its gather, the close takes twice, then cancels the read whose
+/// completion remains posted. The close compares zero bytes of that read.
 /// Two workload reads stay held through the read-back.
-/// When the read-back ends, the device posts four completions and returns one per pick.
+/// At the second head of the read-back's loop that finds both reads held and unposted, the device posts four
+/// completions, and from there it returns one per pick.
 /// The device returns the first read's completion, two injected completions for later generations of the second
 /// read's slot, then the second read's completion.
 /// The second read's deadline falls after its cancel.
 /// The test increments the second read's expected content generation.
 /// Comparing the second read's bytes against the incremented generation would produce a `Bytes` failure.
-/// The pick of the close's last poll completes the first read, leaving one command in the table.
+/// The pick that completes the first read belongs to the gather ahead of the cancels, the poll and the takes
+/// the close makes behind its read-back, and leaves one command in the table; the close's later polls drain.
 /// The bound then allows two takes, and each take reaps one injected completion.
 /// Three picks after the device posts the completions, the close cancels only the second read.
-/// At its cancel, the second read's `stalled` flag is `false`.
+/// At its cancel, the second read's `stalled` flag is `false`, and the volume ends one read more `Cancelled`.
 /// Because the soak requested the cancellation, the close reports its failure as `None`.
 /// The volume counts both injected completions as stale.
 /// The two-take bound leaves the second read's posted completion pending at its cancel.
+/// The case runs under a patience of thirty seconds, read on the host's clock, and rests on none of it
+/// expiring inside the read-back.
 #[test]
 fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behind_them_is_cancelled_uncompared()
  {
@@ -2464,7 +2476,7 @@ fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behi
     let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
     let config = SoakConfig {
-        patience: PATIENT.patience,
+        patience: Duration::from_secs(30),
         ..SMALL_BODIES
     };
     let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
@@ -2483,7 +2495,10 @@ fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behi
     let last = soak.reads.last_mut().expect("two reads");
     last.generation += 1;
     let kept = last.id;
-    let stale = soak.volume.report().stale;
+    let (stale, ended_cancelled) = {
+        let report = soak.volume.report();
+        (report.stale, report.cancelled)
+    };
     let passes = Rc::new(Cell::new(0_u32));
     let posted_behind = Rc::new(Cell::new(0_usize));
     let (heads, picked, device) = (
@@ -2525,21 +2540,25 @@ fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behi
     assert_eq!(
         passes.get(),
         2,
-        "premise: the device posted its four completions at the head of the read-back's last pass"
+        "premise: the device posted its four completions at the second head of the read-back that found both \
+         reads held and unposted"
     );
     let cancelled: Vec<(u64, bool, usize)> = (CANCELLED_BEHIND.take().into_iter())
         .map(|(id, stalled, picks)| (id, stalled, picks - posted_behind.get()))
         .collect();
     let (Closed::Drained(volume) | Closed::Retained(volume)) = ended.closed;
+    let report = volume.report();
     assert_eq!(
         (
             cancelled.as_slice(),
-            volume.report().stale - stale,
+            report.cancelled - ended_cancelled,
+            report.stale - stale,
             ended.failure
         ),
-        (&[(kept, false, 3)][..], 2, None),
-        "(the reads the close's cancels met, each by its identity, its Stalled mark and the picks between the \
-         posting and its cancel, the completions the volume counted as stale, the close's failure)"
+        (&[(kept, false, 3)][..], 1, 2, None),
+        "(the reads whose cancel the close requested, each by its identity, its Stalled mark and the picks \
+         between the posting and the request, the reads the volume ended Cancelled, the completions the volume \
+         counted as stale, the close's failure)"
     );
 }
 

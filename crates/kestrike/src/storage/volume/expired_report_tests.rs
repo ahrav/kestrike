@@ -382,15 +382,20 @@ fn a_report_written_behind_a_poll_s_pick_waits_through_the_takes_for_the_next_po
     let (rung, answered) = (registry.borrow().rung.len(), registry.borrow().answered);
     let ended = volume.authority_report_counts().ended;
     let mut out = Vec::with_capacity(16);
-    let (takes, events) = traced(|| [(); 2].map(|()| volume.take_arrived(0, &mut out)));
-    let picks = events
-        .iter()
-        .filter(|event| matches!(event, PickEvent::Pick { .. }))
-        .count();
+    let traced_takes = [(); 2].map(|()| {
+        let (taken, events) = traced(|| volume.take_arrived(0, &mut out));
+        let picks = events
+            .iter()
+            .filter(|event| matches!(event, PickEvent::Pick { .. }))
+            .count();
+        (taken, picks)
+    });
     assert_eq!(
-        picks, 2,
-        "premise: each take asked the driver for its one pick"
+        traced_takes.map(|(_, picks)| picks),
+        [1, 1],
+        "premise: each take asked the driver for its one pick; a first take of two picks ahead of a second of none makes two in all"
     );
+    let takes = traced_takes.map(|(taken, _)| taken);
     assert_eq!(
         registry.borrow().rung.len() - rung,
         0,

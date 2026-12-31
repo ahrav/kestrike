@@ -1715,13 +1715,15 @@ fn arrived_bytes_that_wait_for_their_check_with_no_command_out_are_checked_by_on
     assert_eq!(ended.failure, None);
 }
 
-/// A take that sees a path error ends its read once and writes the read's second read, which waits for a ring.
-/// The volume is of the kind `nvme` over the scripted driver, which holds an accepted read until its next pick
-/// writes it, so the case reads the driver's calls on the I/O queue at each step. A take reaps the first
-/// command's Data Transfer Error: the read's one failed outcome comes there and its second read is accepted.
-/// The next take's pick writes the second read, and the takes make reaping polls alone. A ring releases it, a
-/// later take applies its Data Transfer Error as one more failed read command with no second outcome, and the
-/// object stays resident through the soak's maintenance.
+/// A take that sees a path error ends its read once and accepts the read's second read, which the next pick
+/// writes and no take rings. The volume is of the kind `nvme` over the scripted driver, which holds an accepted
+/// read until its next pick writes it, so the case reads the driver's calls on the I/O queue at each step. A
+/// take reaps the first command's Data Transfer Error: the read's one failed outcome comes there and its second
+/// read is accepted. The next take's pick writes the second read, and the takes make reaping polls alone. The
+/// driver's ring then answers one entry behind one ordinary poll, and the script supplies the second read's
+/// completion behind that ring: the case reads the driver's calls and sees no release at a device. A later take
+/// applies that Data Transfer Error as one more failed read command with no second outcome, and the object
+/// stays resident through the soak's maintenance.
 #[test]
 fn a_path_error_a_take_sees_on_scripted_nvme_ends_the_read_once_and_its_second_read_waits_for_a_ring()
  {
@@ -1878,7 +1880,7 @@ fn a_path_error_a_take_sees_on_scripted_nvme_ends_the_read_once_and_its_second_r
     assert_eq!(
         (rung, on_queue(mark)),
         (1, vec![Call::Poll]),
-        "(the entries the ring released, the calls on the I/O queue)"
+        "(the entries the driver's ring answered, the calls on the I/O queue)"
     );
     mark = calls().len();
     let later = now + (4 << 20);

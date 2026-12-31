@@ -56,8 +56,8 @@ fn pick(disk: &mut SpdkDisk<'_, Scripted>, ends: usize) -> Vec<Completion> {
     out
 }
 
-/// One reaping pick behind which the device has finished `ends` commands more: the count of the entries its
-/// polls took, and the completions it delivered.
+/// One reaping pick, with `ends` as the cap on the commands the next completion poll finds finished: the count
+/// of the entries its polls took, and the completions it delivered.
 fn reap(disk: &mut SpdkDisk<'_, Scripted>, ends: usize) -> (usize, Vec<Completion>) {
     SCRIPT.with_borrow_mut(|script| script.finished.push_back(ends));
     let mut out = Vec::with_capacity(64);
@@ -181,7 +181,10 @@ fn a_write_of_four_transfers_goes_out_as_four_parts_of_one_transfer_in_address_o
     let base = bytes.as_ptr().addr();
     let mut disk = hdd("whole", 8, &mut bytes);
     assert_eq!(disk.long_write(), 4 * TRANSFER);
-    let command = range(8 * u64::from(TRANSFER), 4 * TRANSFER, &mut bytes);
+    let at = 4 * TRANSFER as usize;
+    let (parts, behind) = bytes.split_at_mut(at);
+    let command = range(8 * u64::from(TRANSFER), 4 * TRANSFER, parts);
+    let held = DmaRange::new(NonNull::from(behind).cast::<u8>(), at, 4096);
     assert_eq!(write(&mut disk, command), Ok(()));
     let expected = [
         (true, 4096, 512, base, 0),
@@ -217,11 +220,11 @@ fn a_write_of_four_transfers_goes_out_as_four_parts_of_one_transfer_in_address_o
         "an ordinary pick rings the four parts"
     );
     let other = CommandToken::from_raw(1);
-    let at = 4 * TRANSFER as usize;
     let page = DeviceRange::new(0, 4096).unwrap();
-    let held = DmaRange::new(NonNull::from(&mut bytes[at..]).cast::<u8>(), at, 4096);
-    // SAFETY: `held` lies in the test's allocation behind the four parts' bytes, the allocation outlives the
-    // driver, and the scripted native layer keeps the address without touching its bytes.
+    // SAFETY: `held` and the four parts' range were formed ahead of the first submit from disjoint halves of
+    // the test's allocation, so no reference to the parts' bytes was formed while the driver held them. The
+    // allocation outlives the driver, and the scripted native layer keeps the address without touching its
+    // bytes.
     let unrung = unsafe { disk.submit_write(other, page, held) };
     assert_eq!(unrung, Ok(()), "a write of one page waits for its doorbell");
     assert_eq!(

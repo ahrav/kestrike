@@ -5,8 +5,8 @@
 //! `doorbell_tests`, and runs the history its argument names. The probe attaches SPDK's NVMe driver,
 //! makes one I/O queue pair that defers its submission doorbell (`delay_cmd_submit`), submits
 //! commands and acts as that queue pair's controller between the driver's polls. It reads the queue
-//! pair's submission tail doorbell, a register of the probe's own BAR, behind its submits and behind
-//! each poll, and prints what each poll took and what the doorbell then read.
+//! pair's submission tail doorbell, a register of the probe's own BAR, and prints a poll's return at
+//! the steps each history names: not every submit and not every poll is read.
 
 use std::process::Command;
 use std::string::String;
@@ -454,6 +454,8 @@ fn a_reaping_poll_leaves_a_queued_request_it_writes_unrung() {
 /// fails the controller, and a reaping poll at limit 1 of its queue pair returns `-ENXIO`, -6. The probe
 /// resets the controller and submits a command on the same queue pair: the doorbell reads 0, the ordinary
 /// poll rings it to 1, and a reaping poll takes the command's completion and runs its callback, with no error.
+/// The reset stands between the failed reaping poll and the ordinary poll, so the case does not tell a library
+/// that clears `reap_only` at the reset from one that clears it where the poll fails.
 #[test]
 fn an_ordinary_poll_rings_behind_a_reaping_poll_that_returned_an_error() {
     assert_eq!(

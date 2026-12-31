@@ -984,8 +984,9 @@ fn scripted_silent_from(
     disk
 }
 
-/// The scripted `hdd` driver uses one queue pair. The namespace advertises `entries` as its maximum I/O queue
-/// size and `max_transfer` as its largest transfer, and the driver asks for `requested` commands.
+/// The scripted `hdd` driver uses one queue pair. `entries` is the queue pair's configured size and
+/// `max_transfer` the namespace's largest transfer; `requested` is the depth the driver asks for, which the
+/// limits may clamp.
 pub(crate) fn scripted_hdd_over(
     address: &str,
     (requested, entries, max_transfer): (u32, u32, u32),

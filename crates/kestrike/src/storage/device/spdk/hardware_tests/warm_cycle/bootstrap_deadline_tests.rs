@@ -1316,6 +1316,23 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
     let stated = timing.single_reach();
     let stated = stated.map(|stated| (stated.own(), stated.reach()));
     assert_eq!(stated, Some((own(), binding::Reach::Attached)));
+    {
+        let (arena, (disk, control)) = (volume_fixture::arena(), sim(config_for(7)));
+        let timing = Timing::over(disk, None, DRAIN);
+        let mut budget = EngineBudget::new(usize::MAX);
+        let mut table = CommandTable::new(timing, &arena, 2, &mut budget)
+            .ok()
+            .unwrap();
+        for _ in 0..2 {
+            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+            table.submit_read(buffer, block()).unwrap();
+        }
+        control.tick(64);
+        let mut polled = || table.poll(&mut Vec::with_capacity(1));
+        let (first, second) = (polled(), polled());
+        assert_eq!((first.delivered, first.drained), (1, false));
+        assert_eq!((second.delivered, second.drained), (1, true));
+    }
     let (arena, (disk, control)) = (volume_fixture::arena_with(4, LOAD as u32), wide(QUEUE));
     let load = Load::new(&arena, &(0..1 << 20), u32::from(QUEUE)).unwrap();
     let timing = Timing::over(disk, Some(load), DRAIN);
@@ -1362,6 +1379,17 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
         (third.delivered, third.drained, reads()),
         (1, true, 3 + LOAD),
         "the next ordinary pick hands over the third read, reads its driver's word and sends the unsent load read"
+    );
+    drop(out);
+    table.close();
+    let timing = table
+        .disk_mut()
+        .expect("the closed table has no command out and lends its driver");
+    drained(timing, &control);
+    drop(table);
+    assert!(
+        arena.release().is_ok(),
+        "the load's reads ended at the driver, so every buffer came back"
     );
 }
 
