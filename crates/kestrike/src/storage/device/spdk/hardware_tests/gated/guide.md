@@ -1264,8 +1264,7 @@ RetainedRefusal at the head of `crates/kestrike/src/failover/fresh.rs`). A tenur
 activation write has refused nothing, so the next start takes the cache's restart sequence and opens cold.
 The definition of the exercise `power-interruption` at its version 2 states a cycle of `activation-write` as
 one whose second `start` is refused with `local` and `Retained`. That refusal does not occur at this tree:
-such a cycle runs through its `check` as every other cycle does, with the held unit's reading judged as in
-every other cycle.
+the second open is judged as described under [The case check](#the-case-check).
 
 ### What the device must hold ahead of a cycle
 
@@ -1783,6 +1782,17 @@ The case runs the cell's own check and prints:
 - the cell's `CLOCK` line as it stands;
 - under `event` with an instant, where a report stands, one `READING` line that states the report.
 
+When `activation-write` or `root-slot-write` held start 1 before it opened, run `check` after start 2 opens,
+without a `fill`. In the event arm with no `KESTRIKE_CELL_EVENT`, the gated check admits the missing
+`cell-pattern` only if the confirmed `cell-trip` matches the hold in this cycle's `cell-writes`, tied by digest
+to start 1 with its tenure record. Start 1 must have no open or ready record, no check or reuse report and no
+record that the earlier-start lookup counts as evidence of an accepted open. The ledger must be absent or hold
+only its matching header; even a partial row contradicts the empty history. The check reads every key and sends
+no refill. Any hit fails rule 1, even the exact bytes of the first fill. The second open still owes rule 3:
+a cold open needs an explicit negative checkpoint note and no clean stop or owner file. The held unit is judged
+as below. On either verdict the command prints one `RESULT` and exits 0; missing or contradictory evidence of
+the pre-open hold leaves the missing-pattern refusal in place (exit 2, no `RESULT`).
+
 A status other than 0 of the cell's check passes through, and the case then prints no line. The case reads
 the two words as the writes record's reader does: an arm's word that is neither `event` nor `control` exits 2
 ahead of the cell's check, and so does, under the event arm, an instant's word that neither reader takes,
@@ -1806,11 +1816,12 @@ Under `event` with an instant the case judges the reading for the start the cell
 judged, the last start of the state directory, whenever the cell's check ended 0: it replays the record and
 reads the reading's fact then, and that fact changes the printed result only where the cell's `ok` is true.
 It opens that directory once, ahead of the cell's check, by the
-cell's own rule (a directory that is no link, of mode 0700, that the command's user owns), and reads everything
-it judges through that one descriptor: the last start, the cell's report `cell-check.<ordinal>`, `cell-reading`,
+cell's own rule (a directory that is no link, of mode 0700, that the command's user owns), and reads the records
+for the reading verdict through that descriptor: the last start, the cell's report `cell-check.<ordinal>`, `cell-reading`,
 `cell-writes`, `cell-trip` and the start and tenure records. A path that names another directory behind that open changes
-nothing the case reads. The cell's check opens the directory for itself, so the case ties the two in two
-ways. First, by what the cell's own invocation was seen to judge: the command hands the cell's check its
+nothing in that verdict. The cell's check opens the directory for itself and reads the evidence for the
+missing-pattern exception there before its first request. The case ties the two checks in two ways.
+First, by what the cell's own invocation was seen to judge: the command hands the cell's check its
 two seams, the look for the owner's socket and the connect, each behind one note, and from inside the
 invocation the note states the directory that invocation holds, by its device and inode, with its last start
 and that start's record by its digest. The case judges a reading only where that is the directory it holds

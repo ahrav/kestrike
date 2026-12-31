@@ -648,8 +648,13 @@ fn the_command_runs_the_cell_s_check_and_the_step_through_one_composition() {
     let runs = "\npub(crate) fn check_command(var: Var<'_>) -> i32 {\n    checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)";
     assert_eq!(body("check_command"), runs);
     let command = body("checked_for");
-    let call = "super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)";
-    assert_eq!(command.matches("let seams = (answers, calls);").count(), 1);
+    let call = "super::covered::checked(var, admitted, seams, remote, &mut clock_us, printed)";
+    assert_eq!(
+        command
+            .matches("let seams = (answering, remote, seen);")
+            .count(),
+        1
+    );
     assert_eq!(command.matches(call).count(), 1, "{command}");
     assert_eq!(command.matches("check_as(").count(), 0, "{command}");
 }
@@ -878,7 +883,6 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
                 SCANNED.set(Some(Box::new(|| {})));
                 Ok(call)
             };
-            let seams = (commands::answering, connected);
             let stepped = standing(unstated.then_some(Replied::Refused));
             let step = move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
                 if !unlinked {
@@ -891,8 +895,17 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
                 }
                 stepped(exercise, pattern, opening)
             };
-            let cell = |var: Var<'_>, printed: &mut Vec<u8>, _: &Witness| {
-                checked(var, caller, seams, step, &mut clock_us, printed)
+            let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
+                let exercise = commands::stated_as(var, caller).unwrap();
+                let seams = (commands::answering, connected, seen);
+                checked(
+                    var,
+                    (caller.0, exercise),
+                    seams,
+                    step,
+                    &mut clock_us,
+                    printed,
+                )
             };
             let mut out = Vec::new();
             let exit = check_under(&var, own_euid(), cell, &mut out);

@@ -416,6 +416,16 @@ impl Book {
     ///
     /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `standing` on the locked descriptor and `dir.join(LEDGER)`, compares the file length in the metadata `standing` returns with `Streamed::taken`, rereads the last whole row, rereads the bytes behind it, and calls `standing` and compares the length again. A file length other than `Streamed::taken` at either comparison yields `MOVED`. So does a reread of the bytes behind the last whole row that reaches the end of the file before `Streamed::taken` or finds a line feed. A digest mismatch against `Streamed::digest` yields `CHANGED`. Errors through these checks leave the file's bytes intact. A write or sync error can follow a successful cut.
     pub(crate) fn open(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
+        Self::open_under(dir, expected, false)
+    }
+
+    /// With `unstarted`, even a partial first act contradicts the hold before the open.
+    /// Refuse it under the ledger lock, before recovery can discard the tail.
+    pub(super) fn open_under(
+        dir: &Path,
+        expected: &Header,
+        unstarted: bool,
+    ) -> Result<Option<(Ledger, Self)>, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if expected.form != FORM {
             return Err("the ledger's header is of another form".to_owned());
@@ -439,6 +449,9 @@ impl Book {
         let mut row = Vec::new();
         let read = streamed(io::BufReader::new(&file), Some(expected), BOUNDS, &mut row);
         let read = read.map_err(refusal)?;
+        if unstarted && (!read.ledger.lines.is_empty() || read.taken != read.whole) {
+            return Err("the ledger holds bytes of an act behind a pre-open hold".to_owned());
+        }
         #[cfg(test)]
         if let Some(scanned) = SCANNED.take() {
             scanned();

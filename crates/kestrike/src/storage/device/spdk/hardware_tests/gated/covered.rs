@@ -7,9 +7,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::super::cell::binding::Host;
 use super::super::cell::channel::{Call, Replied};
-use super::super::cell::commands::{Put, Seam, Var, check_as, check_with, last_open, pinned, told};
+use super::super::cell::commands::{Put, Seam, Var, check_with, last_open, pinned, told};
 use super::super::cell::exercise::Exercise;
 use super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::cell::ops::{Op, Request};
@@ -17,7 +16,7 @@ use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Event, Opening};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
-use super::check::{failed_as, stated};
+use super::check::{Witness, connected, failed_as, listened, stated};
 use super::commands::usage;
 
 pub(crate) const COVERED: &str = "check:covered-fill";
@@ -217,20 +216,32 @@ fn rechecked(exercise: &Exercise, open: &Opening) -> Result<bool, String> {
 
 pub(crate) fn checked<C: Call, D: Call>(
     var: Var<'_>,
-    caller: (u32, (u32, &Host)),
-    (listening, connect_cell): (
+    (owner, exercise): (u32, Exercise),
+    (listening, connect_cell, seen): (
         impl FnOnce(&Path) -> Result<bool, String>,
         impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+        &Witness,
     ),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<D, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
     printed: &mut Vec<u8>,
 ) -> i32 {
     let _said = Deferred::begin();
-    let exercise = match Exercise::read(var) {
-        Ok(exercise) if (exercise.event, exercise.arm) == (Event::Replace, Arm::Event) => exercise,
-        _ => return check_as(var, caller, (listening, connect_cell), clock, printed),
-    };
+    let listening = listened(seen, Ok(exercise.base.clone()), listening);
+    let connect_cell = connected(seen, connect_cell);
+    if (exercise.event, exercise.arm) != (Event::Replace, Arm::Event) {
+        let held = |base: &_, ordinal| seen.before_open(base, ordinal);
+        let mut seam = Seam::from(None);
+        seam.before_open = Some(&held);
+        return check_with(
+            var,
+            (owner, exercise),
+            (listening, connect_cell),
+            clock,
+            printed,
+            (seam, None),
+        );
+    }
     let (mut report, mut kept, mut held) = (None, None, None);
     let mut hold = |_: &Path, name: &str, bytes: &[u8], _: Put| {
         report = Some((name.to_owned(), bytes.to_vec()));
@@ -246,7 +257,14 @@ pub(crate) fn checked<C: Call, D: Call>(
     };
     let seams = (listening, once);
     let handed = (Seam::keeping(&mut hold, &mut kept), Some(&mut held));
-    match check_with(var, caller, seams, clock, printed, handed) {
+    match check_with(
+        var,
+        (owner, exercise.clone()),
+        seams,
+        clock,
+        printed,
+        handed,
+    ) {
         _ if again.get() => 2,
         0 => covered_as(exercise, connect, printed, (held, report, kept)),
         exit => exit,

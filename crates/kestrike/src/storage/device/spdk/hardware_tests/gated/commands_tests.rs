@@ -606,7 +606,11 @@ fn the_cache_s_three_open_codes_are_what_its_open_reason_prints() {
     assert_eq!(printed, [OPENED_WARM, OPENED_COLD, OPENED_FRESH]);
 }
 
-fn gated_line(open: &str, code: &str, (owner_file, fallback): (bool, Option<&str>)) -> String {
+pub(super) fn gated_line(
+    open: &str,
+    code: &str,
+    (owner_file, fallback): (bool, Option<&str>),
+) -> String {
     let session = (1_u64 << 32) | 2;
     let accepted = open != "refused";
     let value = serde_json::json!({
@@ -730,7 +734,7 @@ impl Call for Answers {
     }
 }
 
-fn hit(bytes: Vec<u8>) -> Replied {
+pub(super) fn hit(bytes: Vec<u8>) -> Replied {
     Replied::Hit {
         version: 0,
         bytes,

@@ -1,6 +1,8 @@
 //! The reading: the replay of a writes record, the one read function, the report and its facts, and both roads
 //! behind a tenure the simulated disk's kill cut, with the planted lost write as the control.
 
+mod held_start;
+
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::io;

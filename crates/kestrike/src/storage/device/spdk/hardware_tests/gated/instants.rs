@@ -571,7 +571,7 @@ fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &
 /// The kinds of record that [`earlier`] counts beside the open records: the endings record, the fixture owner's
 /// hold record and the recording disk's records, which it takes from [`DISK`]. [`earlier`] states for each why an
 /// entry of it stands behind the publication of its start's accepted open record.
-fn witnesses() -> impl Iterator<Item = &'static str> {
+pub(super) fn witnesses() -> impl Iterator<Item = &'static str> {
     ["endings", "hold"].into_iter().chain(DISK)
 }
 

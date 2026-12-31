@@ -89,20 +89,28 @@ const PASSED: [&str; 10] = [
 
 pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
+type BeforeOpen<'p> = &'p dyn Fn(&Base, u64) -> bool;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
-/// `Some(publisher)` the ledger's lock is let go as `checked` returns.
+/// `Some(publisher)` the ledger's lock is let go as `checked` returns. Only the gated check supplies
+/// `before_open`, the proof that lets an accepted reopen judge an unstarted pattern.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
+    /// The gated check's evidence in the directory this invocation holds, for the start it judges.
+    pub(crate) before_open: Option<BeforeOpen<'p>>,
 }
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
         let kept = None;
-        Self { publisher, kept }
+        Self {
+            publisher,
+            kept,
+            before_open: None,
+        }
     }
 }
 
@@ -114,8 +122,10 @@ impl<'p> Seam<'p> {
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
-        let (publisher, kept) = (Some(publisher), Some(kept));
-        Self { publisher, kept }
+        Self {
+            kept: Some(kept),
+            ..Some(publisher).into()
+        }
     }
 }
 
@@ -3552,12 +3562,15 @@ pub(crate) fn check_as<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    check_with(var, (owner, caller), seams, clock, out, (None, None))
+    commanded(var, (owner, caller), |exercise| {
+        check_with(var, (owner, exercise), seams, clock, out, (None, None))
+    })
 }
 
+/// Runs the check after the caller and exercise have passed `stated_as`.
 pub(crate) fn check_with<'p, C: Call>(
     var: Var<'_>,
-    (owner, caller): (u32, (u32, &Host)),
+    (owner, exercise): (u32, Exercise),
     seams: (
         impl FnOnce(&Path) -> Result<bool, String>,
         impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
@@ -3566,22 +3579,20 @@ pub(crate) fn check_with<'p, C: Call>(
     out: &mut impl Write,
     (seam, pin): (impl Into<Seam<'p>>, Option<&mut Option<std::fs::File>>),
 ) -> i32 {
-    commanded(var, (owner, caller), |exercise| {
-        let seen = Seen {
-            boot: boot_id(),
-            host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
-        };
-        let held = (owner, &seen);
-        match super::holds::checked_ahead(var, &exercise) {
-            Ok(None) => super::holds::plain_check(var, seams, |seams| {
-                checked_held_with(exercise, owner, &seen, seams, clock, out, (seam, pin))
-            }),
-            Ok(Some(instant)) => {
-                super::holds::held_check(var, exercise, held, seams, clock, out, instant)
-            }
-            Err(reason) => usage(&reason),
+    let seen = Seen {
+        boot: boot_id(),
+        host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
+    };
+    let held = (owner, &seen);
+    match super::holds::checked_ahead(var, &exercise) {
+        Ok(None) => super::holds::plain_check(var, seams, |seams| {
+            checked_held_with(exercise, owner, &seen, seams, clock, out, (seam, pin))
+        }),
+        Ok(Some(instant)) => {
+            super::holds::held_check(var, exercise, held, seams, clock, out, instant)
         }
-    })
+        Err(reason) => usage(&reason),
+    }
 }
 
 #[cfg(test)]
@@ -3646,7 +3657,7 @@ pub(crate) fn ledgered(
 ) -> Result<(Ledger, Book, Option<String>), (i32, String)> {
     let (dir, header) = (exercise.base.state.as_path(), exercise.header());
     let refused = |reason: String| (2, reason);
-    let held = Book::open(dir, &header).map_err(refused)?;
+    let held = Book::open_under(dir, &header, pattern.unstarted).map_err(refused)?;
     #[cfg(test)]
     if let (None, Some(between)) = (&held, UNLEDGERED.take()) {
         between();
@@ -3771,13 +3782,17 @@ pub(crate) fn checked<'p, C: Call>(
     publisher: impl Into<Seam<'p>>,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
-    let Seam { publisher, kept } = publisher.into();
+    let Seam {
+        publisher,
+        kept,
+        before_open,
+    } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
         super::replace::unfinished(base)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload, None)?;
+        let (mut pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         if publisher.is_none() {
             formless(dir)?;
@@ -3790,9 +3805,15 @@ pub(crate) fn checked<'p, C: Call>(
         // With a takeover boundary, `check` judges a successor by the peer's ledger before the successor's own fill writes a pattern record.
         let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
         if !stands && opening.open != Opened::Refused && !inherits {
-            return Err(format!(
-                "the owner of start {last} opened and no pattern record stands"
-            ));
+            if exercise.event != Event::Plain
+                || !matches!(opening.composition, super::rules::Composition::Cache { .. })
+                || !before_open.is_some_and(|held| held(base, last))
+            {
+                return Err(format!(
+                    "the owner of start {last} opened and no pattern record stands"
+                ));
+            }
+            pattern.unstarted = true;
         }
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         let (pattern, changed) = super::returned::patterned(exercise, pattern)?;

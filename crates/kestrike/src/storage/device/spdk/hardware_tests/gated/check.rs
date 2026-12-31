@@ -10,7 +10,7 @@
 //!   requires, and no completed write under a landed hold stayed unjudged. A cycle that held no unit
 //!   reads `check:held-unit`.
 //! - ONE-DIRECTORY: Under an instant the case opens the state directory once, ahead of the cell's check, as
-//!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. It reads the last
+//!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. For the reading verdict it reads the last
 //!   start, the cell's check report, the reading's report, the writes record, the trip record and the start
 //!   and tenure records through that descriptor alone, whatever the configured path names later. It judges
 //!   a reading only where
@@ -62,11 +62,13 @@ pub(crate) fn checked_for(var: Var<'_>, caller: (u32, (u32, &Host)), out: &mut i
         return usage(&why);
     }
     let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
-        let base = Exercise::read(var).map(|exercise| exercise.base);
-        let answers = listened(seen, base, answering);
-        let calls = connected(seen, remote);
-        let seams = (answers, calls);
-        super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
+        let exercise = match commands::stated_as(var, caller) {
+            Ok(exercise) => exercise,
+            Err(why) => return commands::usage(&why),
+        };
+        let admitted = (caller.0, exercise);
+        let seams = (answering, remote, seen);
+        super::covered::checked(var, admitted, seams, remote, &mut clock_us, printed)
     };
     check_under(var, caller.0, cell, out)
 }
@@ -131,11 +133,43 @@ struct Seen {
 /// the refusal of a cycle that a takeover arms.
 #[derive(Default)]
 pub(crate) struct Witness {
+    instant: Option<Instant>,
     noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
     armed: std::cell::RefCell<Option<String>>,
 }
 
 impl Witness {
+    /// Only the first start's confirmed, recorded pre-open hold admits a missing pattern on the
+    /// second start. The cell checks this evidence through its own held directory. A record written
+    /// after the open contradicts the hold even where the open record itself is gone.
+    pub(super) fn before_open(&self, base: &Base, ordinal: u64) -> bool {
+        let Some(instant) = self.instant.filter(|instant| instant.opens()) else {
+            return false;
+        };
+        if ordinal != 2 {
+            return false;
+        }
+        let dir = &base.state;
+        let absent = |kind| {
+            std::fs::symlink_metadata(dir.join(record_name(kind, 1)))
+                .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+        };
+        if !["open", "ready", "check", "reuse"]
+            .into_iter()
+            .chain(super::instants::witnesses())
+            .all(absent)
+        {
+            return false;
+        }
+        let by = Start {
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal,
+        };
+        replay_for(base, &by, instant, base.bytes)
+            .is_some_and(|replay| matches!(reading::tripped(dir, &replay), Ok(Some(_))))
+    }
+
     /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]). An
     /// owner states the form of its start ahead of its open record, so behind the check's choice of an open the form of
     /// that open's start stands. A refusal stays here, and [`check_by`] ends with 2 for it.
@@ -212,7 +246,10 @@ pub(crate) fn check_by(
     };
     let held = instant.map(|instant| (instant, Held::admitted(var, owner)));
     let mut printed = Vec::new();
-    let seen = Witness::default();
+    let seen = Witness {
+        instant,
+        ..Witness::default()
+    };
     let exit = cell(&mut printed, &seen);
     if let Some(why) = seen.armed.take() {
         return usage(&why);
@@ -397,12 +434,8 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     let launch = &held.launch;
     // The reading that made the report held each line of the record to the bytes of its exercise; the check
     // holds the report to the record by its digest, and so takes the record's lines as that reading did.
-    let replayed = reading::record(&dir, by, u64::MAX).ok().filter(|replay| {
-        let writer = Armed::Later(instant, replay.header.ordinal);
-        replay.header.instant == instant
-            && !replay.pointed
-            && written(writer, &base).is_ok()
-            && report.writes.as_ref() == Some(&replay.sha256)
+    let replayed = replay_for(&base, by, instant, u64::MAX).filter(|replay| {
+        report.writes.as_ref() == Some(&replay.sha256)
             && launch.is_some()
             && report.started == *launch
     });
@@ -414,6 +447,14 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
         line: report.line(),
         fact,
     }
+}
+
+/// The writes of this cycle's first tenure, tied to its start record and the check's observed instant.
+fn replay_for(base: &Base, by: &Start, instant: Instant, cap: u64) -> Option<reading::Replay> {
+    reading::record(&base.state, by, cap).ok().filter(|replay| {
+        let writer = Armed::Later(instant, replay.header.ordinal);
+        replay.header.instant == instant && !replay.pointed && written(writer, base).is_ok()
+    })
 }
 
 /// The one line of `tag` in `text`, the output of the cell's check.

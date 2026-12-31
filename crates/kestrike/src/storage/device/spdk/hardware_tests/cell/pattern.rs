@@ -1,4 +1,4 @@
-//! `class`, `fate` and `content` derive each key's class, fate and bytes from the seed and key. `steps` schedules every fill at `base` before processing fates, and `acts` collects that schedule. `steps` invalidates `Twice` and `Invalidated` keys at `base` and refills `Twice` keys at `base + 1`. Because `fate` draws separately for each key, a small pattern may represent only a subset of fates.
+//! `class`, `fate` and `content` derive each key's class, fate and bytes from the seed and key. `steps` schedules every fill at `base` before processing fates, and `acts` collects that schedule. `steps` invalidates `Twice` and `Invalidated` keys at `base` and refills `Twice` keys at `base + 1`. A pattern marked `unstarted` keeps its keys and classes for reads and yields zero acts. Because `fate` draws separately for each key, a small pattern may represent only a subset of fates.
 
 #[cfg(test)]
 use super::ops::content;
@@ -30,6 +30,8 @@ pub(crate) struct Act {
 pub(crate) struct Pattern {
     pub(crate) seed: u64,
     pub(crate) keys: u64,
+    /// A confirmed hold before the first open left the GET keys but no possible fill act.
+    pub(super) unstarted: bool,
     base: u64,
     former: Option<(u64, usize)>,
     classes: Vec<Class>,
@@ -66,6 +68,7 @@ impl Pattern {
         Ok(Self {
             seed,
             keys,
+            unstarted: false,
             base: 1,
             former: None,
             classes,
@@ -182,8 +185,9 @@ impl Pattern {
     fn round(&self, first: u64) -> impl Iterator<Item = Act> + '_ {
         let second = first + 1;
         let act = |op, key, version| Act { op, key, version };
-        let fills = (0..self.keys).map(move |key| act(Op::Fill, key, first));
-        let fates = (0..self.keys).flat_map(move |key| {
+        let keys = if self.unstarted { 0 } else { self.keys };
+        let fills = (0..keys).map(move |key| act(Op::Fill, key, first));
+        let fates = (0..keys).flat_map(move |key| {
             let gone = Some(act(Op::Invalidate, key, first));
             let later = match self.fate(key) {
                 Fate::Once => [None, None],
