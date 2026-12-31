@@ -262,11 +262,6 @@ impl Control {
     }
 }
 
-pub struct Path<S> {
-    pub stream: S,
-    pub control: Control,
-}
-
 /// What the visits of one turn share.
 pub struct Pass {
     pub cutoff: Instant,
