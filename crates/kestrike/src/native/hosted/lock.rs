@@ -507,14 +507,7 @@ impl<T: Timer> Shared<T> {
             return Taken::Pending { deadline_us };
         }
         let mut table = self.lock();
-        let had = table.waiting();
-        let taken = table.take(ticket, self.timer.now_us());
-        self.note_changed(&table, had);
-        let done = matches!(taken, Taken::Done(_));
-        if done {
-            self.mark(&table, ticket.entry);
-        }
-        let parked = done && self.entry_parked(&table, ticket.entry);
+        let (taken, parked) = self.timed_take(&mut table, ticket);
         drop(table);
         self.taken(ticket, taken, parked)
     }
@@ -523,23 +516,28 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn wait(&self, ticket: Ticket) -> Taken {
         let mut table = self.lock();
         loop {
-            let had = table.waiting();
-            match table.take(ticket, self.timer.now_us()) {
-                Taken::Pending { deadline_us } => {
+            match self.timed_take(&mut table, ticket) {
+                (Taken::Pending { deadline_us }, _) => {
                     table = self.park(table, ticket.entry, deadline_us);
                 }
-                taken => {
-                    self.note_changed(&table, had);
-                    let done = matches!(taken, Taken::Done(_));
-                    if done {
-                        self.mark(&table, ticket.entry);
-                    }
-                    let parked = done && self.entry_parked(&table, ticket.entry);
+                (taken, parked) => {
                     drop(table);
                     return self.taken(ticket, taken, parked);
                 }
             }
         }
+    }
+
+    /// The table's answer to `ticket` at this call's clock read, inside the section that holds `table`, with what that section owes for the answer ahead of its release: the word, written where a request that ended at its deadline was the last work the table held for the polling side, and the entry's mark, written where a terminal left the table. Returns the answer with whether the section read a caller parked on the entry of a terminal that left, for [`taken`](Self::taken). A [`take`](Self::take) that asks the table and each look of a [`wait`](Self::wait) are this one step.
+    fn timed_take(&self, table: &mut MutexGuard<'_, Table>, ticket: Ticket) -> (Taken, bool) {
+        let had = table.waiting();
+        let taken = table.take(ticket, self.timer.now_us());
+        self.note_changed(table, had);
+        let done = matches!(taken, Taken::Done(_));
+        if done {
+            self.mark(table, ticket.entry);
+        }
+        (taken, done && self.entry_parked(table, ticket.entry))
     }
 
     /// NO LOST WAKE for a removed terminal: every other waiter of the ticket wakes and reads `Gone`. `parked` is whether the section that removed it read a caller parked on the entry.
