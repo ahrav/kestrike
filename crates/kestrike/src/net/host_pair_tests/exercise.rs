@@ -191,10 +191,12 @@
 //! (the line's tenure is not above the former owner's, by the generation and then by the activated
 //! epoch), `check:one-pair` (the two registrant files do not read as two registrant lines whose `local=`
 //! digests differ, or one of them names another volume or incarnation than the open file of its own
-//! owner) and, where the former owner's record is given, `check:former-owner`: the record holds no start
-//! of the former open's volume and incarnation, or the record's
-//! reader (`bind::supervise::read`) shows no end, a newest end whose exit label is neither `deposed` nor
-//! `rerun`, or a start behind that end that reached `Serving`. So a pass of a takeover's check is of one
+//! owner) and, where the former owner's record is given, `check:former-owner`, by three clauses over the
+//! record's children as its reader gives them (`bind::supervise::runs`): the record holds no start
+//! of the former open's volume and incarnation; or the newest child of that volume and incarnation has
+//! no end of its own, or an end whose exit label is neither `deposed` nor `rerun`; or a child behind it
+//! reached `Serving`. The end is that child's own: the end of a later child stands for none of the
+//! former open's, and a later child that never served fails nothing. So a pass of a takeover's check is of one
 //! run's files: a file of another volume or of another run fails the rule of its own file. Behind a takeover `ok` is true where
 //! the line reads `opened warm` or `opened cold` at a tenure above the former owner's last and every key
 //! read with exact bytes or as a miss. A file that does not read fails its rule: no value that the case
@@ -203,8 +205,9 @@
 //! printed and no reading of the device's registrants.
 //!
 //! Where the former owner's record is given, the case writes one line more behind the `RESULT` line, in
-//! the same write: `WITHDRAWAL <label>`, the withdrawal label that reader returns for the former owner, in
-//! the report's spelling, or `none`. The label decides nothing of `ok`: a former owner that stood down on
+//! the same write: `WITHDRAWAL <label>`, the withdrawal label that the record's reader
+//! (`bind::supervise::read`) returns, in the report's spelling, or `none`. It is the label ahead of the
+//! record's newest end, whichever child that end is of: the reader gives no label by a child. The label decides nothing of `ok`: a former owner that stood down on
 //! a Report or on a later shard record passes by the three clauses of `check:former-owner`. `Conflict`
 //! and `PreemptAborted` are the labels of a former owner whose command the device refused or aborted.
 //! The `RESULT` object keeps its six members.
@@ -1068,19 +1071,28 @@ impl Former {
             _ => return Some("one-pair"),
         }
         let record = self.record.as_deref()?;
+        let runs = crate::bind::supervise::runs(record);
+        // The rule's three clauses, each with its own end.
+        // 1. The record holds a run of the former open's volume and incarnation: the newest such run
+        //    is the one the rule judges.
         let ran = |run: &crate::bind::supervise::Run| {
             run.start.volume.as_str() == was.0 && run.start.incarnation.get() == was.1
         };
-        if !crate::bind::supervise::runs(record).iter().any(ran) {
+        let Some(at) = runs.iter().rposition(ran) else {
             return Some("former-owner");
-        }
-        let reading = crate::bind::supervise::read(record);
-        let label = reading.end.map(|end| end.label);
+        };
+        // 2. That run's own end is labeled `deposed` or `rerun`.
+        let label = runs[at].end.as_ref().map(|end| &end.label);
         let stood_down = matches!(
             label,
             Some(EndLabel::Known(Some(Exit::Deposed | Exit::Rerun)))
         );
-        (!stood_down || reading.served).then_some("former-owner")
+        if !stood_down {
+            return Some("former-owner");
+        }
+        // 3. No run behind it reached `Serving`.
+        let served = |run: &crate::bind::supervise::Run| run.serving_us.is_some();
+        runs[at + 1..].iter().any(served).then_some("former-owner")
     }
 
     /// The line `check` prints behind its result where it was given the former owner's record: the
@@ -2769,20 +2781,27 @@ type Taken = (
 /// former open's volume and incarnation. Each row that carries a file of another volume or of another
 /// run fails the rule of that file, and a check that read no volume and no incarnation of its carried
 /// files passes all six.
+/// The record's rule judges the newest child of the former open by that child's own end, and fails
+/// where a child behind it served: the last four rows. A rule that asked the record for some child of
+/// the former open and then took the record's newest end, whichever child's, passes a former child
+/// that was stopped, and one with no end, ahead of another child's `rerun`, passes a later child that
+/// served and ended, and fails a later child that never served and ended under another label.
 #[test]
 fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end() {
     let above = (Opened::Warm, (3, 6));
     let end =
         |label: &str| format!("end volume=vol-0a incarnation=7 at_us=120 exit=3 label={label}\n");
-    let served_again = concat!(
-        "start volume=vol-0a incarnation=8 at_us=130 pid=42 started=9 command=/bin/owner run\n",
-        "status volume=vol-0a incarnation=8 at_us=140 phase=Serving\n",
-    );
+    let later =
+        "start volume=vol-0a incarnation=8 at_us=130 pid=42 started=9 command=/bin/owner run\n";
+    let served_again =
+        format!("{later}status volume=vol-0a incarnation=8 at_us=140 phase=Serving\n");
+    let later_end =
+        |label: &str| format!("end volume=vol-0a incarnation=8 at_us=150 exit=3 label={label}\n");
     let recorded = |behind: &str| Former {
         record: record_of(behind),
         ..former()
     };
-    let rows: [Taken; 22] = [
+    let rows: [Taken; 26] = [
         ("each rule holds", above, former(), None),
         ("a cold open", (Opened::Cold, (3, 6)), former(), None),
         (
@@ -2941,6 +2960,38 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
                 ..former()
             },
             Some("check:former-owner"),
+        ),
+        (
+            "a former child that was stopped, ahead of another child's rerun",
+            above,
+            recorded(&format!("{}{later}{}", end("stopped"), later_end("rerun"))),
+            Some("check:former-owner"),
+        ),
+        (
+            "a former child with no end, ahead of another child's rerun",
+            above,
+            recorded(&format!("{later}{}", later_end("rerun"))),
+            Some("check:former-owner"),
+        ),
+        (
+            "a later child that served and ended",
+            above,
+            recorded(&format!(
+                "{}{served_again}{}",
+                end("deposed"),
+                later_end("rerun")
+            )),
+            Some("check:former-owner"),
+        ),
+        (
+            "a later child that never served",
+            above,
+            recorded(&format!(
+                "{}{later}{}",
+                end("deposed"),
+                later_end("refused")
+            )),
+            None,
         ),
     ];
     let reads = [(Read::Miss, 30), (Read::Exact, 70)];
