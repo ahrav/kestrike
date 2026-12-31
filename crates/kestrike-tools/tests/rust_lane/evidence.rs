@@ -8,6 +8,7 @@ use std::process::Command;
 use crate::pre_push_checks::push::{top, which};
 use crate::restart::{executable, shell_word};
 use crate::rust_lane_deadline::{cut, lane_script};
+use crate::rust_lane_hosts::uname;
 
 use super::Lane;
 use super::commit::{SCRIPT, checkout, moving, record, tooled};
@@ -294,6 +295,9 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
     ] {
         executable(&lane.bin().join(program), &failing);
     }
+    // The lanes `tsan` and `litmus` ask `uname -m` for an AArch64 host ahead of their first tool and end
+    // there on any other, so the stand-in answers `aarch64` on every host.
+    uname(&lane.bin(), "aarch64");
     let launcher = format!(
         "#!/bin/bash\ncase \"$1 ${{2-}}\" in\n  'lane-read evidence') exit 0 ;;\n  \
          'lane-read provisioned-apart') exit 0 ;;\n  \
