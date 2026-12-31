@@ -32,7 +32,14 @@
 //! A play whose two lookups differ is made again on a new holder. On a
 //! run without those capabilities, a case whose first holder's directory
 //! another process looked up between the exit and the release asserts the
-//! refusal on both holders, and the walker's answer on neither.
+//! refusal on both holders, and the walker's answer on neither. On a run
+//! with one of those capabilities, or on a kernel whose lookup between
+//! the exit and the release leaves the directory to the task's user, the
+//! test process may search the second holder's directory as it may the
+//! first's: a case then asserts the walker's answer on both holders and
+//! the refusal on neither, and [`played`] reports the refusal as not run
+//! through [`not_run`], which fails the case where the environment
+//! requires its body.
 //!
 //! A case that forks runs its body in a fresh child of the test
 //! executable, where it is the one test with open descriptors and locks.
@@ -47,7 +54,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::super::fixture::Fixture;
+use super::super::fixture::{Fixture, not_run};
 use super::super::host::Host;
 use super::{
     Directory, Facts, Node, Os, Procfs, Queue, Unanswered, Walker, answer, boot_ticks,
@@ -241,6 +248,16 @@ impl Holder {
 /// would pass unseen. The loop has no bound of its own:
 /// [`CHILD_DEADLINE`] bounds the case. Returns `None` behind the `not run`
 /// diagnostic of [`refuses`].
+///
+/// Where the two lookups agree that this process may search a directory
+/// [`Exited::LookedUp`], the case asserts the walker's answer on that
+/// holder, and the walker's refusal on it goes unasserted. `played`
+/// reports that refusal as not run through [`not_run`].
+///
+/// # Panics
+///
+/// Through [`not_run`], where the environment requires the case's body
+/// and this process may search a directory [`Exited::LookedUp`].
 fn played<T>(
     target: &Path,
     exited: Exited,
@@ -255,6 +272,12 @@ fn played<T>(
         let ahead = holder.searchable();
         let played = play(&os, &holder);
         if holder.searchable() == ahead {
+            if ahead && matches!(exited, Exited::LookedUp) {
+                not_run(
+                    "the walker's refusal on a holder of a directory that was looked up between \
+                     its process's exit and release: this process may search that directory",
+                );
+            }
             return Some((ahead, played));
         }
     }
