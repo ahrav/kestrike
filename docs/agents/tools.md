@@ -5290,9 +5290,13 @@ pair the samples file that `measure-pair` reads is written by the cache crate's 
 `crates/kestrike/Cargo.toml` names), which runs the measuring driver over a hosted client; it is no tool
 of the launcher, so the table holds no row for it. The hosted client's runtime turns the client's
 poll on a thread of its own, so at each phase's bound the program's adapter reads that thread's CPU
-time from the thread's own CPU-time clock, and it takes the count of that thread's turns and the
-longest turn of the phase from one snapshot of the handle's counters, whose span of turns the
-phase's opening snapshot began. The phase lines state them: `poll_turns`
+time through the handle, from the thread's own CPU-time clock, and it takes the count of that
+thread's turns and the longest turn of the phase from one snapshot of the handle's counters, whose
+span of turns the phase's opening snapshot began. A bound can wait for a read of the port, and what
+the thread runs in that wait is in no phase: an opening bound takes the count from its last
+snapshot and reads the clock behind it, and a closing bound reads the clock ahead of its first
+snapshot and takes the count and the longest turn from that one, or from the first whose last
+counted turn has returned from its call. The phase lines state them: `poll_turns`
 and `poll_cpu_us` on each opening and closing line and `poll_longest_us` on each closing line,
 each absent where it was not read and never 0 in its place.
 [The raw measure tools](#the-raw-measure-tools) states
@@ -6330,7 +6334,10 @@ open's, or the stamps do not run in order on the owner's clock. No such cause re
 moves a `MEASURE` line. Its member `poll` states, for each of a driver's three phases, the CPU time
 that the thread that turns the client's poll took in the phase, the count of its turns in it and
 its longest turn of it, as the phase's two lines state `poll_cpu_us`, `poll_turns` and
-`poll_longest_us`, each `null` where a reading is missing or the count fell and never 0. Behind
+`poll_longest_us`. Each of the three is `null` by itself where it is unknown, and never 0: `turns`
+where a line of the phase lacks its count or the count fell over the phase, `cpu_us` where a line
+lacks its CPU time, and `longest_us` where the closing line states none. A CPU time that does not
+move over a phase is a reading and is stated as 0. Behind
 the phases stands `longest_span`, the fixed word `turn-call`: a longest turn is the call of one
 turn of the polling thread. It opens at the turn's own time, which the thread reads as the turn
 takes the table's work, and ends at one reading of the same clock as the call returns, behind the
@@ -6341,10 +6348,14 @@ time in which the system had the thread off its processor; it is taken over each
 phase's two lines count between them; and it is no bound on the wait of a datagram
 ([The longest turn](hosted-client.md#the-longest-turn)). In a file of
 which any phase line states `poll_cpu_us` or `poll_longest_us`, each opening and closing line of
-the three phases has to state the first and each of their closing lines the second: behind the
-form's own refusals `read` refuses such a file at the first phase line, in the file's order, that
-lacks one or whose `poll_cpu_us` stands under its opening line's. A file that states neither reads
-with both `null`.
+the three phases has to state the first and each of their closing lines the second, but for a
+phase whose two lines state equal counts of turns: it counted no turn, so its closing line states
+no longest turn, and one stated there is refused. Behind the form's own refusals `read` refuses
+such a file at the first phase line, in the file's order, that breaks this or that closes a phase
+or the read-back with a `poll_cpu_us` under its opening line's. A file that states neither reads
+with both `null`, and a header whose `members` name one of the three readings is refused. The two
+times leave the form's number at 2, and a `measure-pair` built before it read them refuses a file
+that states either as no phase line of the form.
 
 The cases stand beside the tool's files and run in the library's test executable
 (`cargo test -p kestrike-tools --lib -- tools::measure_pair::`). They make a driver's file from the tape
