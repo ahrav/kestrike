@@ -4590,7 +4590,7 @@ fn a_put_above_the_store_s_narrower_limit_is_refused_for_size_and_replaces_nothi
     });
 }
 
-/// A get of a key behind an upload that stays one fragment short: the producer, a put of two fragments whose wait is `producer_us`, loses its last fragment and its own cancel on the link, so the owner's wait for it ends the fill; the reader, a get of the same key with a wait of `reader_us`, is submitted once the owner holds the fill open. Returns the reader's terminal and its deadline.
+/// A get of a key behind an upload that stays one fragment short: the producer, a put of two fragments whose wait is `producer_us`, loses its last fragment and its own cancel on the link, so the owner's wait for it ends the fill; the reader, a get of the same key with a wait of `reader_us`, is submitted once the owner holds the fill open. Ahead of either ending the owner holds one parked get: it took the reader's get and parked it behind the producer's open fill. Returns the reader's terminal and its deadline.
 fn parked_behind_a_short_producer(producer_us: u64, reader_us: u64) -> (Terminal, u64) {
     let mut read = None;
     scene(0x9A2C, |mut scene| {
@@ -4625,6 +4625,12 @@ fn parked_behind_a_short_producer(producer_us: u64, reader_us: u64) -> (Terminal
         assert!(
             matches!(scene.take(reader), Taken::Pending),
             "the get is parked behind the open fill"
+        );
+        let owner = scene.owner.as_ref().expect("an owner stands");
+        assert_eq!(
+            owner.parked_count(),
+            1,
+            "the owner took the reader's get and parked it behind the producer's open fill, ahead of either ending"
         );
         let terminal = scene.end(reader, 2_000);
         let unpublished = scene.end(producer, 2_000);
@@ -4665,6 +4671,8 @@ fn a_get_parked_behind_a_fill_ends_failed_with_the_producer_s_timeout() {
 }
 
 /// A get parked behind a fill whose own deadline comes first ends `Expired` there, with no status, no endpoint, no object and no byte: the reader's wait is 20 milliseconds and the producer's 60.
+///
+/// The case rejects a reader whose get never stood parked at the owner: a driver that sends none of the get's frames, or an owner that parks no get behind an open fill, ends the reader at its own deadline with the same answer, and the helper holds the owner's count of parked gets at one ahead of that ending.
 #[test]
 fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
     let (terminal, deadline_us) = parked_behind_a_short_producer(60_000, 20_000);
