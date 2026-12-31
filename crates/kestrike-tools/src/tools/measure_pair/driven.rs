@@ -1,7 +1,10 @@
 //! [`read`] reads a measuring driver's samples file, form 2, and refuses the whole file at the
 //! first fault it detects. A fault in a line is reported with that line's number, and a file
 //! that ends ahead of its closing line without one. A row that ends past its phase's
-//! `end_us` is detected at the phase's closing line and reported at the row's line.
+//! `end_us` is detected at the phase's closing line and reported at the row's line. In a file
+//! whose phase lines state counters, a phase's count of the poll's turns is held behind the
+//! file's last line, once every line stands in its form, and a fault of it is reported at the
+//! phase line that holds it.
 //!
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
 //! ...},"zero_unix_us":Z,"patches":P,"caller":C,"debug_assertions":B}`. The file holds
@@ -45,8 +48,8 @@
 //! command's marks is refused, so a line holds a member of a mark's name only as its mark.
 //!
 //! The phases `load`, `steady` and `saturation` follow in that order, each opened by
-//! `{"phase":NAME,"begin_us":N,"counters":C,"handle_counters":H}` and closed by the same
-//! line with `end_us` in the place of `begin_us`, with
+//! `{"phase":NAME,"begin_us":N,"counters":C,"handle_counters":H,"poll_turns":T}` and closed by
+//! the same line with `end_us` in the place of `begin_us`, with
 //! rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner,order,
 //! in_flight,engine_us]` between the two. `C` is what the client counted of its port at that
 //! bound, read outside the phase's span: an array of six members, the port's five allowance
@@ -54,17 +57,26 @@
 //! link-local traffic, and then the receiving port's count of missed frames, each a whole
 //! number or `null` where the client gave none. `H` is the client's own counters at that
 //! bound, an object of whole numbers under the names the client gives them; a counter the
-//! client does not have is absent, and the reader takes every name. Behind those a phase line
-//! may state `poll_turns`, a whole number, the cumulative count of turns of the thread that
-//! turns the client's poll, read at the line's bound: a line that has no count states no such
-//! member, and a header whose `members` name it is refused, since the count belongs to a
-//! phase's bound. The reader holds the member to a whole number and keeps it for nothing: it
-//! requires it of no line and holds it to no order. Between the closing line
+//! client does not have is absent, and the reader takes every name. `T`, the member
+//! `poll_turns`, is a whole number, the cumulative count of turns of the thread that
+//! turns the client's poll, read at the line's bound: a line whose driver has no count states
+//! no such member, and a header whose `members` name it is refused, since the count belongs to
+//! a phase's bound. The reader holds the member to a whole number where a line states it. A
+//! file whose phase lines state counters is one offered for a candidate, and the kind's rule
+//! refuses a candidate's file that lacks
+//! the count at either bound of a phase or whose count falls: the reader refuses the file at
+//! the first line, in the file's order, that is the opening or the closing line of `load`, of
+//! `steady` or of `saturation` and states no count, or is a closing line whose count stands
+//! under its opening line's. Equal counts are taken, 0 is a count, and no order is held
+//! between two phases. The counts are held once every line stands in its form, so a fault of
+//! a line's form is named ahead of a fault of a count. Between the closing line
 //! of `steady` and the opening line of `saturation` stand an opening and a closing line of the
-//! word `read_back`, of the same members, with no row between them: the two lines bound the
+//! word `read_back`, of the same members but that neither needs a `poll_turns`, with no row
+//! between them: the two lines bound the
 //! read-back's checks and open no phase. The reader holds their stamps to the file's order,
 //! the opening one at or behind the end of `steady`, the closing one at or behind the opening
-//! one and the begin of `saturation` at or behind the closing one, and keeps nothing of them.
+//! one and the begin of `saturation` at or behind the closing one, and keeps nothing of them:
+//! it requires no count of the poll's turns of them and holds a count there to no order.
 //!
 //! In a file that states counters one group of page lines may stand directly ahead of the
 //! opening line of `saturation`, behind the read-back's pair, and one directly behind its
@@ -94,7 +106,8 @@
 //! line of `read_back` and one that states counters and holds no such pair are each refused at
 //! the first line outside its form. A file of the earlier form reads as that form: its phases
 //! carry no counters, so the record's `counters` is `null` and the rise of every counter is
-//! unknown.
+//! unknown. Its phase lines state no count of the poll's turns and none is asked of them: the
+//! file stands for no candidate.
 //!
 //! The last line is `{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`.
 //! Each line holds one JSON value and ends in a line feed, and an object's members stand in any
@@ -135,7 +148,8 @@
 //! reads: `attempted_us`, `owner`, `order`,
 //! `in_flight`, `engine_us` and the `failed` line. No `MEASURE` line reads a phase line's
 //! members either: the record reads `counters`, the note beside a latency line reads the
-//! `fetch.get_retries` of `handle_counters`, and nothing reads `poll_turns` or the two lines
+//! `fetch.get_retries` of `handle_counters`, the reader holds `poll_turns` to the rule on a
+//! phase's two counts and keeps it for nothing else, and nothing reads the two lines
 //! of `read_back`. The record of `--record` reads three of the six,
 //! `attempted_us` through its `lag_us`, `owner` through its `owners` and the steady rows'
 //! `in_flight` through its steady count in flight; `schedule` holds `order` and `in_flight` to
@@ -317,7 +331,11 @@ impl Driven {
 /// member `debug_assertions` or no member `patches` is named as that, and one whose `patches`
 /// state no build that vouches for its lines with the digests they state. `the file holds no
 /// closing
-/// line` for a file that ends ahead of it.
+/// line` for a file that ends ahead of it. Behind those, for a file whose every line stands in
+/// the form and whose phase lines state counters, what [`turned`] refuses: a phase's opening
+/// or closing line that states no count of
+/// the poll's turns and a closing line whose count stands under its opening line's, each with
+/// its line and its phase.
 pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
     let mut lines = bytes.split_inclusive(|&byte| byte == b'\n').enumerate();
     let header = lines.next().map(|(_, line)| value(line, 1)).transpose()?;
@@ -329,6 +347,9 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
     // the file then does; whether the read-back's pair has closed; and the end of the last
     // section that closed.
     let (mut counted, mut read_back, mut closed_us) = (None::<bool>, false, 0);
+    // What each of the three phases' two lines state of the poll's turns, in the file's order,
+    // and the line and the count of the opening line read last.
+    let (mut turns, mut opening) = (Vec::with_capacity(Stage::ALL.len()), (0, None));
     while let Some((at, line)) = lines.next() {
         let number = at + 1;
         let refuse = |what: &str| format!("line {number}: {what}");
@@ -396,11 +417,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                     let edge =
                         |key| section.and_then(|(word, _)| edge(&members, word, key, counted));
                     match (edge("begin_us"), edge("end_us"), open.take()) {
-                        (Some((begin_us, ahead)), None, None) => {
+                        (Some((begin_us, ahead, stated)), None, None) => {
                             if begin_us < closed_us {
                                 return Err(refuse("begins before the end of the phase before it"));
                             }
                             counted = Some(ahead.is_some());
+                            opening = (number, stated);
                             open = Some(Span {
                                 line: number,
                                 begin_us,
@@ -409,7 +431,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                                 counters: ahead.map(|ahead| [ahead, Snapshot::default()]),
                             });
                         }
-                        (None, Some((end_us, behind)), Some(mut span)) => {
+                        (None, Some((end_us, behind, stated)), Some(mut span)) => {
                             let late = |row: &Entry| row.end_us > end_us;
                             if let Some(at) = span.entries.iter().position(late) {
                                 let line = span.line + 1 + at;
@@ -421,6 +443,18 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                             (span.end_us, closed_us) = (end_us, end_us);
                             if let (Some(counters), Some(behind)) = (&mut span.counters, behind) {
                                 counters[1] = behind;
+                            }
+                            // The count of the poll's turns is held for the three phases of a
+                            // file whose phase lines state counters: the earlier form states
+                            // none and stands for no candidate.
+                            if counted == Some(true)
+                                && let Some((word, Some(_))) = section
+                            {
+                                turns.push(Turns {
+                                    word,
+                                    opens: opening,
+                                    closes: (number, stated),
+                                });
                             }
                             // The read-back's pair bounds no phase of rows and is kept for
                             // nothing behind its form and its stamps.
@@ -437,7 +471,51 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
         }
     }
     driven.closing = closing.ok_or("the file holds no closing line")?;
+    turned(&turns)?;
     Ok(driven)
+}
+
+/// What the two lines of one phase state of the poll's turns: the phase's word, and for its
+/// opening and for its closing line the line's number and its count, `None` where the line
+/// states none.
+struct Turns {
+    word: &'static str,
+    opens: (usize, Option<u64>),
+    closes: (usize, Option<u64>),
+}
+
+/// Holds the phases of a file that stands in its form and states counters to the kind's rule
+/// on a candidate's
+/// count of the poll's turns: each opening and each closing line states the count, and the
+/// count does not fall from a phase's opening line to its closing line. Equal counts are
+/// taken, and no order is held between two phases.
+///
+/// # Errors
+///
+/// The first fault in the file's order, as `line N: <what>` with the phase's name: an opening
+/// line that states no count, a closing line that states none, and a closing line whose count
+/// stands under its opening line's, with both counts.
+fn turned(phases: &[Turns]) -> Result<(), String> {
+    for phase in phases {
+        let (word, (opening, ahead), (closing, behind)) = (phase.word, phase.opens, phase.closes);
+        let Some(ahead) = ahead else {
+            return Err(format!(
+                "line {opening}: is the opening line of the phase {word} and states no {POLL_TURNS}"
+            ));
+        };
+        let Some(behind) = behind else {
+            return Err(format!(
+                "line {closing}: is the closing line of the phase {word} and states no {POLL_TURNS}"
+            ));
+        };
+        if behind < ahead {
+            return Err(format!(
+                "line {closing}: is the closing line of the phase {word} whose {POLL_TURNS}, \
+                 {behind}, stands under the {ahead} of its opening line"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The group of page lines that `first` opens, with its two lines of bins taken from `lines`
@@ -699,11 +777,12 @@ fn formed(members: &[(String, Value)]) -> Option<Driven> {
     })
 }
 
-/// The stamp of the phase line of the section `word` under `key` and, where the line states
-/// them, the client's counters at that bound. A line of the earlier form is
+/// The stamp of the phase line of the section `word` under `key`, where the line states
+/// them the client's counters at that bound, and where it states one its count of the poll's
+/// turns. A line of the earlier form is
 /// `{"phase":WORD,KEY:N}`, and a line that states counters holds the members `counters` and
-/// `handle_counters` beside those two, with or without [`POLL_TURNS`], a whole number that the
-/// reader keeps for nothing. `counted` is whether the file's phase lines state
+/// `handle_counters` beside those two, with or without [`POLL_TURNS`], a whole number.
+/// `counted` is whether the file's phase lines state
 /// counters, as its first one decided, and `None` for that first line, which either form
 /// takes: every later line holds the same members as the first or is no phase line.
 fn edge(
@@ -711,27 +790,26 @@ fn edge(
     word: &str,
     key: &str,
     counted: Option<bool>,
-) -> Option<(u64, Option<Snapshot>)> {
+) -> Option<(u64, Option<Snapshot>, Option<u64>)> {
     let named =
         |phase: &Value, stamp: &Value| (text(phase) == Some(word)).then(|| integer(stamp))?;
     if counted != Some(true)
         && let Some([phase, stamp]) = fields(members, ["phase", key])
     {
-        return Some((named(phase, stamp)?, None));
+        return Some((named(phase, stamp)?, None, None));
     }
     if counted == Some(false) {
         return None;
     }
     let keys = ["phase", key, "counters", "handle_counters"];
     let turned = ["phase", key, "counters", "handle_counters", POLL_TURNS];
-    let [phase, stamp, port, handle] = match fields(members, turned) {
+    let ([phase, stamp, port, handle], turns) = match fields(members, turned) {
         Some([phase, stamp, port, handle, turns]) => {
-            integer(turns)?;
-            [phase, stamp, port, handle]
+            ([phase, stamp, port, handle], Some(integer(turns)?))
         }
-        None => fields(members, keys)?,
+        None => (fields(members, keys)?, None),
     };
-    Some((named(phase, stamp)?, Some(snapshot(port, handle)?)))
+    Some((named(phase, stamp)?, Some(snapshot(port, handle)?), turns))
 }
 
 /// A whole number, or `None` for `null`; `None` for every other value.
