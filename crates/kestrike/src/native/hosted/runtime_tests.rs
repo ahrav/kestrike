@@ -16,8 +16,8 @@ use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{
-    self, Script, hosted_public_start, hosted_start, hosted_unwatched, process_latch,
-    run_in_scratch,
+    self, Script, hosted_public_start, hosted_start, hosted_start_under, hosted_unwatched,
+    process_latch, run_in_scratch,
 };
 use super::super::dataplane::DataplaneError;
 use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
@@ -659,11 +659,13 @@ fn parked_waiter(
     (waiter, read)
 }
 
-/// One scripted process: the latch its starts share, the gate of its polling threads, the starts whose polling thread reached its stages, and what the script of the last such start recorded.
+/// One scripted process: the latch its starts share, the gate of its polling threads, the starts whose polling thread reached its stages, the calls of its starts' reserve, and what the script of the last such start recorded.
 struct Scripted {
     latch: &'static AtomicBool,
     gate: Arc<Gate>,
     reached: Arc<AtomicUsize>,
+    /// The calls of the reserve a start of this process is given, each counted ahead of its take of the latch, so a take that a drop followed is counted too.
+    reserves: Arc<AtomicUsize>,
     recorded: Arc<Mutex<Option<Arc<bringup_tests::Steps>>>>,
     /// The command register the scripted network function of each start reads from the environment's stage on, where a case sets one.
     function: Option<u16>,
@@ -689,6 +691,7 @@ impl Scripted {
             latch: process_latch(),
             gate: Arc::default(),
             reached: Arc::default(),
+            reserves: Arc::default(),
             recorded: Arc::default(),
             function: None,
             refuses: None,
@@ -699,6 +702,21 @@ impl Scripted {
             supervisor: None,
             made: None,
         }
+    }
+
+    /// The reserve of one start of this process: it counts its call and then takes the process's latch.
+    fn reserve(&self) -> impl FnOnce() -> Option<Reservation<'static>> + use<> {
+        let (latch, reserves) = (self.latch, Arc::clone(&self.reserves));
+        move || {
+            reserves.fetch_add(1, Ordering::SeqCst);
+            Reservation::of(latch)
+        }
+    }
+
+    /// The calls of the reserve and the starts whose polling thread reached its stages, so far.
+    fn counts(&self) -> (usize, usize) {
+        let reserves = self.reserves.load(Ordering::SeqCst);
+        (reserves, self.reached.load(Ordering::SeqCst))
     }
 
     /// What the script of the last start whose polling thread reached its stages recorded: the opens of the scripted network function for a clear of its bus mastering, and that function's command register as the start's stages left it, among it.
@@ -726,7 +744,7 @@ impl Scripted {
         on_polling_thread: impl FnOnce() + Send + 'static,
     ) -> Result<Runtime, StartError> {
         let scripted = self.scripted(&config, fail, plant, on_polling_thread);
-        hosted_start(config, self.latch, scripted)
+        hosted_start_under(config, self.latch, self.reserve(), scripted)
     }
 
     /// `unwatched` waits for the polling thread to finish, then returns the shell's final `Option<Told>`.
@@ -1308,18 +1326,22 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
                 Err(error) => assert_eq!((at > 0, error), (true, StartError::Started), "{stage:?}"),
             }
         }
-        // The driver's stage: the engine's client refuses fetch boxes below one fetch window, on the polling thread, and the port goes back to the ordered release with its proof. Boxes above the receive view's data capacity are the driver's own to refuse, ahead of the client's build.
+        // The driver's stage: the request driver's build refuses fetch boxes above the receive view's data capacity, on the polling thread, and the port goes back to the ordered release with its proof. Boxes below one fetch window reach no stage: the configuration's checks refuse them ahead of the reservation.
         let scene = Scripted::new();
         let mut unheld = config();
-        unheld.clients[0].fetch.boxes = unheld.clients[0].fetch.window - 1;
+        let (receive, reserve) = {
+            let dataplane = unheld.dataplane.config();
+            (dataplane.receive, dataplane.reserve)
+        };
+        unheld.clients[0].fetch.boxes = receive - reserve + 1;
         let refused = scene.start(unheld, None, None).err();
         let Some(StartError::Stage(refusal)) = refused else {
             panic!("the driver's stage refuses the start: {refused:?}");
         };
-        // The line of the refusal the start returned words the engine client's own refusal under the driver's stage.
+        // The line of the refusal the start returned words the request driver's own refusal under the driver's stage.
         assert_eq!(
             refusal.to_string(),
-            "the stage Driver refused: the engine client refused its build: the fetch boxes, `clients.fetch.boxes`, hold fewer than one fetch window, `clients.fetch.window` as the engine clamps it; the release ran to its end"
+            "the stage Driver refused: the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve`; the release ran to its end"
         );
         let StageRefusal {
             stage,
@@ -1327,7 +1349,7 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
             release,
             times,
         } = *refusal;
-        let boxes = DriverError::Client(ClientError::Fetch(FetchCoreError::Boxes));
+        let boxes = DriverError::Boxes;
         assert_eq!((stage, cause), (Stage::Driver, Failure::Driver(boxes)));
         assert_eq!(
             times.len(),
@@ -1563,6 +1585,56 @@ fn a_refused_configuration_names_its_field_acquires_no_stage_and_its_corrected_v
     }
     let runtime = (scene.start(config(), None, None)).expect("the corrected value starts");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// A configuration that starts but for one value, which `change` sets, is refused by the start ahead of its reservation, naming `field`, and the corrected value starts and stops in the same process. On a scripted process of its own, the start's first half refuses the value as the configuration's, naming exactly `field`, with the reserve not called; the whole start refuses it the same way, with the reserve not called and no polling thread at a stage. With that member corrected, the start then comes up under the same latch, with one call of the reserve and one arrival at the stages, and its stop ends behind the whole release.
+///
+/// The case that calls this rejects a load that does not judge its member, a refusal made behind the reservation, which a latch that reads clear at the return does not show where a drop followed the take, and a refusal that names another field.
+fn refused_ahead_of_the_reservation(field: &str, change: fn(&mut Config)) {
+    let scene = Scripted::new();
+    let mut refused = config();
+    change(&mut refused);
+    let first_half = reserved(refused.clone(), scene.reserve()).err();
+    let (reserves, _) = scene.counts();
+    assert_eq!(
+        reserves, 0,
+        "{field}: the first half took the reservation and returned {first_half:?}"
+    );
+    let whole = scene.start(refused, None, None).err();
+    for refusal in [first_half, whole] {
+        match refusal {
+            Some(StartError::Config(error)) => assert_eq!(error.field(), field, "{error:?}"),
+            other => panic!("{field} is refused as a configuration: {other:?}"),
+        }
+    }
+    assert_eq!(
+        scene.counts(),
+        (0, 0),
+        "{field}: no reservation was taken and no stage ran"
+    );
+    let runtime = scene.start(config(), None, None);
+    let runtime = runtime.unwrap_or_else(|error| {
+        panic!("{field} corrected, the start comes up under the same latch: {error:?}")
+    });
+    assert_eq!(scene.counts(), (1, 1), "{field} corrected");
+    let StopReport { outcome, release } = runtime.stop();
+    assert_eq!(outcome, Outcome::Stopped, "{field} corrected");
+    let release = release.expect("the stop joined its polling thread");
+    let release = release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE, "{field} corrected");
+}
+
+/// The client's fetch boxes one below its fetch window, through the start: refused ahead of the reservation naming `clients.fetch.boxes`, and the corrected value starts and stops under the same latch.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn fetch_boxes_below_the_fetch_window_are_refused_ahead_of_the_reservation_and_the_corrected_value_starts()
+ {
+    refused_ahead_of_the_reservation("clients.fetch.boxes", |config| {
+        config.clients[0].fetch.boxes = config.clients[0].fetch.window - 1;
+    });
 }
 
 /// The session policy's two values through the start, at their bounds. A backoff ceiling at the client's opening time starts, and one microsecond below it is refused naming `backoff_ceiling_us`. A silence floor at the larger retry interval of fetch and upload starts, with each of the two the larger in turn, and one microsecond below it is refused naming `silence_floor_us`. A bootstrap retry time of zero, and bootstrap values whose opening time passes the range of a count of microseconds, are each refused naming `clients.bootstrap_retry_us`, with the ceiling at its largest value. Each refusal is the configuration's, with no stage called and no start spent, so a corrected value starts in the same process; and each value the checks admit starts, so the driver's build, which runs the policy's bound again behind the stages, refuses none of them.

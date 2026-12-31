@@ -42,8 +42,9 @@ read of fio 3.32 alone: it keeps standard input as inherited, by processes and b
 with open(2). Such a fio-run opens the node's name twice more and writes through neither open: directly ahead of
 fio's start and behind an exit 0 of fio. Where the name shows another file there or none, or is not read, it exits 1
 with no receipt. Neither that exit nor RECORD's cut shows whether fio wrote: at every end of this command but
-exit 2, take what stood at the name at the tools' first open of it as written, and, where it is not known that the
-tools that ran are the ones checked, whatever stood at the name up to fio's own opens as well. No check reads the
+exit 2, take whatever could have stood at the name at the tools' first open of it as written. Unless the tools that
+ran are known to have handed fio the name of a descriptor that they held of --device, take whatever could have
+stood at the name at any of fio's own opens as written as well. No check reads the
 serial of what fio writes. A regular file at the tools' first open can be written, but its receipt is refused.
 Another volume that stood at the name for the tools' opens alone, with the named volume at the name again behind
 fio-run, can stay unseen, and the lines can then print.

@@ -1285,9 +1285,48 @@ Missing or inconsistent evidence leaves the reference in place. Investigate
 a failed update without delaying a fully gated landing.
 
 A reader fetches the commit, checks the record named in the log and pins
-that commit for the run. Keep existing pins. The branch can lag `main`.
+that commit for the run. The [simulation publisher](sim-hosts.md#prepare-the-publisher)
+is the exception to the reader's record check. It relies on the build
+lead's check before the branch advances. It reads neither the publication
+log nor the worker record. It pins the fetched commit for one pass.
+Keep existing pins. The branch can lag `main`.
 It reports only the landing gate. Check other required lanes separately.
 A later failure still follows [the lane evidence rules](#lane-evidence-and-flaky-tests).
+
+### Publishing a batch
+
+From 03:00 UTC on 31 December 2026, the driver uses the external
+`push-free.sh` for the final update of `main`. Pass the repository URL,
+reserved base and tested tip, with both commits in full. Keep the
+[landing checks](../DECISIONS.md#landing) ahead of that call.
+Use the copies of `push-free.sh` and `hold.sh` the build lead supplies.
+Check both against the digests the lead gives the driver. If either
+is missing or differs, stop and notify the build lead.
+
+For a frozen path the campaign driver still checks the approvals and
+merges by hand in a separate batch. The driver runs the same locked
+push by hand to publish that merge.
+
+Each campaign records who reviewed each of its heads, the commit they
+read and each lane's result. After its checks pass, the campaign sets
+`refs/free/<campaign>/<tip>` to the tested tip. Never approve a draft.
+The build lead covers independent branches. Include campaigns with an
+open head inside another merge. An approval for a lower merge cannot
+stand for approval of the batch.
+
+The program reads open pull requests once. Keep their heads, branch
+names, draft status and membership fixed through publication. If one
+must change, set a hold with `hold.sh` first and check whether the
+batch already landed. The push checks the expected base and the
+hold record, advances `main` and consumes the approvals atomically.
+
+- On exit 0, read back the branch and record the landing.
+- On exit 5, resolve the refusal and check the reservation again.
+- On any other result, including exit 6 or a lost reply, stop automatic
+  retries. Read the remote first-parent history and the publication log.
+  If the tip landed,
+  recover its record. Otherwise establish the outcome and recheck the
+  base, approvals and holds before another attempt.
 
 ### A landing gate outside the workflow
 
@@ -5293,8 +5332,11 @@ change. A skipped proof lane is not proof credit.
 Each start of the tool `verify-receipts` that judges the atomic-site census, `admit` and every `credit`,
 starts `classify-atomics check` from its own image through the tool `bounded-start`, under
 60 seconds and 1 MiB of standard output, with the catalog cut to its
-shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
-path. That start runs the verifier's own image, so it needs no toolchain and builds nothing. The
+shape-valid records and the committed inventory in two temporary files whose removal the verifier
+attempts on every path. It passes over a removal that fails and leaves an entry that it did not
+make. The check reads the checkout's workflow file as well, for the architecture of each lane, and its
+test registry, over which it declares the inventory. That
+start runs the verifier's own image, so it needs no toolchain and builds nothing. The
 credit step's own `bash scripts/tool.sh verify-receipts credit` needs `rustup` with the workflow's
 pinned stable, so the `rc11` job installs it ahead of its `Judge build` step and the `quint` job ahead
 of its judgment step, each under `always()`; without it the step's launcher exits 127 before the
@@ -5303,7 +5345,7 @@ the tools binary into `target/tools`: from an empty `target/tools` on an aarch64
 processors, one run each on 2026-12-28, that build took 328 s at two Cargo jobs and 193 s at four, with
 largest processes of 4,664 and 5,306 MiB; a hosted runner's own time is read once the workflow is
 enabled. A built tool's `check` over
-the committed census takes about 5 s.
+the committed census took 8 s on an aarch64 host of 16 processors in one run on 2026-12-30.
 
 ## Cases that read the host sources
 
@@ -7707,9 +7749,11 @@ this repository and
 `fetch the destination with pruning so that its remote-tracking refs bound the range`
 in another.
 COUNT is the line's range where that alone passes the bound, and otherwise
-the push's commits up to and with that line. A push of 200 commits is scanned:
-200 scans take about 50 s at the 0.251 s
-that one scan of this repository's `main` took on an aarch64 worker. Each
+the push's commits up to and with that line.
+A push of 200 commits is scanned: 200 scans take about 7 minutes at the 2.18 s
+that one scan of this repository's `main` took on an aarch64 host of 16
+processors, the scan's `git grep` on one thread.
+Each
 refusal ends the push as a failed read of the plan does: the later ref lines
 of the same push are not planned, and no scan and no check starts. The
 reference hook, the script pre-push-checks.py of the repository's history at
