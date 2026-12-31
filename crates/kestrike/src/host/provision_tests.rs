@@ -66,6 +66,43 @@ fn no_draw(_: &mut [u8; 16]) -> Result<(), EntropyError> {
     panic!("a run that keeps the host key draws nothing")
 }
 
+/// PROVISION-LOADS, for a rig whose provision of `config` wrote its three files from [`draws`]: the key
+/// source loads the key file into each client's lab key, `lock` verifies the assignment under the host key
+/// for this host's instance and the volume of the mappings, and the host key holds the two draws. Returns
+/// the verified assignment.
+fn held_to_the_loaders(
+    rig: &Rig,
+    config: &Config,
+    lock: &OwnerLock,
+) -> crate::failover::assignment::AuthenticatedAssignment {
+    let principals: Vec<u32> = config
+        .clients
+        .iter()
+        .map(|client| client.principal)
+        .collect();
+    let keys = PrincipalKeys::load(&config.keys, &principals, &config.put)
+        .expect("the key source accepts the key file");
+    let loaded: Vec<(u32, Vec<u8>)> = keys.with_view(|view| {
+        let entry = |entry: &crate::net::KeyEntry<'_>| (entry.principal, entry.key.to_vec());
+        view.entries.iter().map(entry).collect()
+    });
+    let lab: Vec<(u32, Vec<u8>)> = (principals.iter())
+        .map(|principal| (*principal, lab_key(*principal).to_vec()))
+        .collect();
+    assert_eq!(loaded, lab);
+    let verified = lock
+        .verified_assignment()
+        .expect("the host key verifies the assignment");
+    let fields = verified.fields();
+    assert_eq!(
+        (&*fields.instance, &*fields.volume, &*fields.owner),
+        (INSTANCE, VOLUME, INSTANCE)
+    );
+    let host_key = fs::read(rig.state.path("host.key")).unwrap();
+    assert_eq!(host_key, [[1; 16], [2; 16]].concat(), "the two draws");
+    verified
+}
+
 /// The regular files of `dir` by name, mode and bytes, in name order; a directory or a link among the entries
 /// is listed by its name with no bytes.
 fn listed(dir: &Path) -> Vec<(OsString, u32, Vec<u8>)> {
@@ -157,21 +194,7 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
     let (provision, config) = rig.provision();
     let lock = rig.lock();
     assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
-    let principals: Vec<u32> = config
-        .clients
-        .iter()
-        .map(|client| client.principal)
-        .collect();
-    let keys = PrincipalKeys::load(&config.keys, &principals, &config.put)
-        .expect("the key source accepts the key file");
-    let loaded: Vec<(u32, Vec<u8>)> = keys.with_view(|view| {
-        let entry = |entry: &crate::net::KeyEntry<'_>| (entry.principal, entry.key.to_vec());
-        view.entries.iter().map(entry).collect()
-    });
-    let lab: Vec<(u32, Vec<u8>)> = (principals.iter())
-        .map(|principal| (*principal, lab_key(*principal).to_vec()))
-        .collect();
-    assert_eq!(loaded, lab);
+    let verified = held_to_the_loaders(&rig, &config, &lock);
     // The derivation by known answers, computed outside this crate: SHA-256 over the label and the principal's
     // four little-endian bytes.
     let hex = |key: [u8; 32]| -> String { key.iter().map(|byte| format!("{byte:02x}")).collect() };
@@ -183,14 +206,6 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
         hex(lab_key(0x0102_0304)),
         "9eeb6a41c99f04250d1e9a78eae69358246fd25a1f525ac373f6e69c3f8ba74c"
     );
-    let verified = lock
-        .verified_assignment()
-        .expect("the host key verifies the assignment");
-    let fields = verified.fields();
-    assert_eq!(
-        (&*fields.instance, &*fields.volume, &*fields.owner),
-        (INSTANCE, VOLUME, INSTANCE)
-    );
     // Admission takes the assignment for a shared volume where the zone it is given is the zone the
     // assignment was signed for, and refuses it for another zone.
     let zone = |az: &'static str| move || Ok(az.to_owned());
@@ -198,8 +213,6 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
     assert!(admit(&verified, INSTANCE, zone(HOST.az), shared).is_ok());
     let elsewhere = admit(&verified, INSTANCE, zone("lab-1b"), shared);
     assert_eq!(elsewhere.err(), Some(AdmissionError::Az));
-    let host_key = fs::read(rig.state.path("host.key")).unwrap();
-    assert_eq!(host_key, [[1; 16], [2; 16]].concat(), "the two draws");
     let written = [
         config.keys.clone(),
         rig.state.path("host.key"),
@@ -2848,7 +2861,10 @@ fn a_host_key_that_fails_to_read_ends_the_provision_unremoved_over_a_staged_assi
 /// REMOVES-RECORDS-ALONE: the provision does nothing of its own at a record's displaced name. A whole host
 /// key of the calling thread's user with one link stands under `host.key.displaced`, the name an exchanging
 /// write of the host key would leave a displaced entry under, in a state directory that holds no staged
-/// entry. The provision writes its three files, as it does in a state directory that holds no such file. A
+/// entry. The provision writes its three files, as it does in a state directory that holds no such file, and
+/// the loaders read them as they read the files of a provision with no such entry: the key source loads each
+/// client's lab key, the owner lock verifies the assignment under the host key, and the host key holds the
+/// provision's own two draws, none of the entry's bytes. A
 /// watch on the file, read ahead of the case's own read, shows that the provision opens it for no data. The
 /// file holds its bytes, and its name links the file laid there, by a descriptor the case holds across the
 /// provision, with its one name.
@@ -2870,6 +2886,10 @@ fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_
         (Some(Ok([true; 3])), Ok([true; 3])),
         "(beside the file, without it): the three files are written"
     );
+    for rig in [&beside, &plain] {
+        let (_, config) = rig.provision();
+        held_to_the_loaders(rig, &config, &rig.lock());
+    }
     assert_eq!(
         (fs::read(&displaced).ok(), laid(&displaced, &held)),
         (Some(vec![7; 32]), Some((true, 1))),

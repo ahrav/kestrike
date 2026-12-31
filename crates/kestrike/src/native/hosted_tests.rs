@@ -7213,20 +7213,35 @@ fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records
 
 /// A start leaves a record's displaced name alone. A whole record of the start's user with one link stands
 /// under `ready.displaced` and under `end.displaced`, the names an exchanging write of those records would
-/// leave a displaced entry under, in a state directory that holds no staged record. The start is admitted, so
+/// leave a displaced entry under, in a state directory that holds no staged record. Each is the record of
+/// another run than the start's. The start is admitted, so
 /// its sweep keeps no entry and it is refused for none; behind the admission it runs, and publishes its ready
-/// and its end beside the two files, so neither write is denied for the entry at its record's displaced name
-/// or consumes it. Behind the admission and again behind the run, each file holds its bytes, and its name
+/// and its end beside the two files: each published record names the start's own run, so neither write is
+/// denied for the entry at its record's displaced name, takes that entry's bytes or consumes it.
+/// Behind the admission and again behind the run, each file holds its bytes, and its name
 /// links the file laid there, with its one name: the case holds a descriptor of each across the start, so
 /// no later file can take the inode it compares.
 #[test]
 fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_beside_it() {
+    // The run of the records laid at the displaced names, another than the start's.
+    const EARLIER: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+    let earlier = |record: Vec<u8>| {
+        let record = String::from_utf8(record).unwrap();
+        assert!(
+            record.contains(&format!("run={RUN}\n")),
+            "premise: {record}"
+        );
+        record.replace(RUN, EARLIER).into_bytes()
+    };
     let [(_, ready), (_, end)] = published_records();
     let client = Client::new("serve", false);
     mappings(false)
         .write(&client.bound.join("mappings"))
         .unwrap();
-    let entries = [("ready.displaced", ready), ("end.displaced", end)];
+    let entries = [
+        ("ready.displaced", earlier(ready)),
+        ("end.displaced", earlier(end)),
+    ];
     let laid = entries.each_ref().map(|(name, bytes)| {
         let path = client.state.join(name);
         staged_record(&path, bytes);
@@ -7269,14 +7284,13 @@ fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_besi
     );
     drop(locks);
     let published = ["ready", "end"].map(|name| {
-        let path = client.state.join(name);
-        let text = std::fs::read_to_string(path).ok();
-        text.map(|text| text.contains(&format!("run={RUN}\n")))
+        let stands = std::fs::read(client.state.join(name)).is_ok();
+        stands.then(|| value(&record(&client.state, name), "run"))
     });
     assert_eq!(
         (shown.ok, shown.reported, published),
-        (true, true, [Some(true); 2]),
-        "the start behind the admission: it ran, it reported, and its ready and its end hold its run: {:?}",
+        (true, true, [Some(RUN.to_owned()), Some(RUN.to_owned())]),
+        "the start behind the admission: it ran, it reported, and its ready and its end name its own run: {:?}",
         shown.said
     );
     assert_eq!(
