@@ -34998,6 +34998,8 @@
         "net::takeover_history_tests::a_tenure_that_read_every_object_before_a_damage_row_passes_the_premise",
         "net::takeover_history_tests::an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_key_of",
         "net::takeover_history_tests::a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_retained_set",
+        "net::takeover_history_tests::hold_order::an_acknowledged_invalidate_of_a_key_with_no_object_keeps_the_cut_that_its_tenure_drops",
+        "net::takeover_history_tests::hold_order::an_acknowledged_invalidate_of_an_object_keeps_the_cut_that_its_tenure_dropped_ahead_of_it",
         "host::agent_composed_tests::a_lost_owners_standby_takes_over_and_serves_the_retained_set",
         "host::agent_composed_tests::an_isolated_owner_is_deposed_and_no_object_is_served_by_both_tenures_after_the_preempt"
       ],
