@@ -34244,7 +34244,12 @@
       "tests": [
         "storage::weak_memory_tests::miri_weak_memory_credit_return_and_scan_keep_credit_visible"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::weak_memory_tests::miri_weak_memory_negative_control_a_relaxed_park_leaves_its_credit_unflagged",
+          "violation": "a record holding a credit is unflagged"
+        }
+      ],
       "reference": "the one credit parked"
     },
     {
@@ -34256,7 +34261,12 @@
       "tests": [
         "storage::weak_memory_tests::miri_weak_memory_publication_keeps_visible_candidate_initialized"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::weak_memory_tests::miri_weak_memory_negative_control_an_uncounted_anchor_leaves_a_visible_candidate_without_one",
+          "violation": "a visible candidate without its anchor"
+        }
+      ],
       "reference": "the publisher's initialized field values"
     },
     {
@@ -34268,7 +34278,12 @@
       "tests": [
         "storage::weak_memory_tests::miri_weak_memory_seqlock_accepts_only_coherent_copies"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "storage::weak_memory_tests::miri_weak_memory_negative_control_a_relaxed_sequence_accepts_a_torn_copy",
+          "violation": "an accepted copy at sequence"
+        }
+      ],
       "reference": "the stable value the copy started from"
     },
     {
