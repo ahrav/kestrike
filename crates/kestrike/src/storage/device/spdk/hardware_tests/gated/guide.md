@@ -1809,9 +1809,11 @@ check report is admitted, so a `check` may run again. The ledger must be absent 
 only its matching header; even a partial row contradicts the empty history. The check reads every key and sends
 no refill. Any hit fails rule 1, even the exact bytes of the first fill. The second open still owes rule 3:
 a cold open needs an explicit negative checkpoint note and no clean stop or owner file. The held unit is judged
-as below. On either verdict the command prints one `RESULT` and exits 0; missing or contradictory evidence of
-the pre-open hold leaves the missing-pattern refusal in place, and a ledger that holds a row or a part of one
-is refused by name; either ends at exit 2 with no `RESULT`.
+as below. On either verdict the command prints one `RESULT` and exits 0. Where the evidence of the pre-open
+hold is missing or contradicted, the check keeps its refusal `the owner of start 2 opened and no pattern record
+stands`, and a ledger that holds a row or a part of one is refused with `the ledger holds bytes of an act behind
+a pre-open hold`; each ends at exit 2 with no `RESULT`. A refusal that the check reaches ahead of these keeps
+its own words, as a ledger row that does not parse keeps the parser's.
 
 A status other than 0 of the cell's check passes through, and the case then prints no line. The case reads
 the two words as the writes record's reader does: an arm's word that is neither `event` nor `control` exits 2
@@ -1821,8 +1823,10 @@ that holds a state of the write path; a crash's instant names none, and read as 
 the check with no hold and no reading, the cell's pass standing as an event check's verdict. Under `control`
 the case reads no instant's word, so a word that ends a gated `start`
 there, by the crash's reader, which knows no arm, ends no `check`. A `cell-writes` of another instant
-than the check's word, which a `start` under that word refuses with 2, is judged here: it reads
-`check:reading`. Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
+than the check's word, which a `start` under that word refuses with 2, is judged here where the cell's check
+ends 0 with a passing result: it reads `check:reading`. A cycle that needs that record to admit a missing
+`cell-pattern` is refused with 2 instead, since the admission holds the record's instant to the check's word.
+Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
 with nothing printed where the cell's output holds no one `RESULT` line and one `CLOCK` line or its result is
 no object with a format version and a verdict, and where a line does not print. The cell's report
 `cell-check.<ordinal>` keeps the cell's object.
@@ -1838,8 +1842,8 @@ reads the reading's fact then, and that fact changes the printed result only whe
 It opens that directory once, ahead of the cell's check, by the
 cell's own rule (a directory that is no link, of mode 0700, that the command's user owns), and reads the records
 for the reading verdict through that descriptor: the last start, the cell's report `cell-check.<ordinal>`, `cell-reading`,
-`cell-writes`, `cell-trip` and the start and tenure records. A path that names another directory behind that open changes
-nothing in that verdict. The cell's check opens the directory for itself and reads the evidence for the
+`cell-writes`, `cell-trip` and the start and tenure records. A path that names another directory behind that open moves
+none of those reads: the descriptor pins where the case reads from, and no more. The cell's check opens the directory for itself and reads the evidence for the
 missing-pattern exception there before its first request. The case ties the two checks in two ways.
 First, by what the cell's own invocation was seen to judge: the command hands the cell's check its
 two seams, the look for the owner's socket and the connect, each behind one note, and from inside the
