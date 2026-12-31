@@ -582,6 +582,19 @@ impl Behind {
         judged
     }
 
+    /// The first fill on the damaged unit that is its key's last row in the ledger and that no record of a suffix makes
+    /// again: the owner behind the step misses it, and its bytes are those that a hit has to hold.
+    fn victim(&self) -> (u64, u64) {
+        let damage = self.record.damage.as_ref().expect("damage");
+        let lines = self.cycle.ledger().lines;
+        let alone = |&&(key, version): &&(u64, u64)| {
+            let last = lines.iter().rfind(|line| line.key == key).unwrap();
+            let refilled = damage.refilled.iter().any(|fill| fill.0 == key);
+            (last.op, last.version) == (Op::Fill, version) && !refilled
+        };
+        *damage.takes.iter().find(alone).expect("such a fill")
+    }
+
     /// The text of the status record of start `ordinal` with its status changed by `edit`.
     fn status(&self, ordinal: u64, edit: impl Fn(&mut Status, &mut bool)) -> Option<String> {
         let base = self.cycle.base();
@@ -1645,6 +1658,25 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
     for (what, edit) in edits {
         unformed(&unit, what, &|record| edit(record.damage.as_mut().unwrap()));
     }
+    let one = &|record: &mut Damaged| record.units = 2;
+    let target = unit.record.damage.as_ref().unwrap().target;
+    assert_eq!(target, Target::Unit(1), "premise");
+    unformed(&unit, "no data unit beside the damaged one", one);
+    let (key, version) = unit.victim();
+    let mut again = unit.served.clone();
+    again.held.insert(key, again.acts.content(key, version));
+    let refilled = |certified: Option<u64>| {
+        let mut record = unit.record.clone();
+        record.certified = certified;
+        record.damage.as_mut().unwrap().refilled = vec![(key, version)];
+        unit.changed(&[("damage", 2, &|_| Some(line(&record)))], &again)
+    };
+    assert_eq!(
+        refilled(unit.record.certified),
+        (0, Some("opened warm".to_owned())),
+        "control: a refill by a record of the suffix"
+    );
+    assert_eq!(refilled(None), (2, None), "a refill beside no suffix");
     let unattempted = unit.changed(&[("struck", 2, &|_| None)], &unit.served);
     assert_eq!(unattempted, (2, None), "damage with no attempt");
     let attempt = unit.cycle.dir().join("cell-struck.2");

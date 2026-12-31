@@ -296,8 +296,12 @@ impl Damaged {
         let below = |lsn| self.certified.is_some_and(|certified| lsn < certified);
         // A slot's unit stands no lower than behind the units of the same slot ahead of it.
         let (placed, lowest) = match (self.word, damage.target) {
+            // Another fill of the pattern stands on other data units alone, so the slot holds a second one, and a
+            // refill is a record of a suffix.
             (Word::CheckpointUnit, Target::Unit(unit)) => {
-                (unit > 0 && unit < self.units, u64::from(unit))
+                let within = unit > 0 && unit < self.units && self.units > 2;
+                let refilled = self.certified.is_some() || damage.refilled.is_empty();
+                (within && refilled, u64::from(unit))
             }
             // The block holds a whole record of the pattern, so it takes one fill at the least. A block above the
             // certified end can be a pad with no record behind it.
