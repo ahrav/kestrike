@@ -1,0 +1,53 @@
+# 2026-12-31. The selector knows a documentation path by the lane's `step` form
+
+`bash scripts/tool.sh select-tests check` leaves a path of `host` or of
+`storage` in `scripts/rust-lane.sh` unread as a documentation case's name on
+a line of either of two forms, and reads the path on every other line.
+
+- The lane's step: `step`, a name, `deadline` and a limit; `cargo`,
+  `cargo "+$NAME"` or `"${NAME[@]}"`, where NAME is of ASCII letters, digits
+  and `_`; `test`; options; `--doc`; and words to the line's end, the path in
+  one of them. Every other word is plain: letters, digits and `_:-.=/+,@`. No
+  word ahead of `--doc` is `--` or `--doc`.
+- A literal entry of a list: one quoted text of a Rust file's path, ` - `, the
+  path, a colon and a count, on its line alone or glued to the list's name and
+  parentheses, with no expansion.
+
+`documented` of `crates/kestrike-tools/src/selector/check.rs` holds both forms
+and matches them against the words that the reader of a lane line already
+splits. A line with the text `--lib` in its code has neither form, as before.
+Each path that the check read before is read now.
+
+This replaces two sentences of the entry of 2026-12-21 in
+[Decisions](../DECISIONS.md) that opens "`bash scripts/tool.sh select-tests
+check` judges each path": the one that opens "For a filter, the first word
+`--doc` or `--`" and the one that opens "A quoted text of the counted form".
+The two forms are read ahead of the check's table and by one line's text
+alone, as that entry says of the readings they replace.
+
+Reason: the reading of 2026-12-21 asked what the text ahead of `--doc` must
+hold, and a line could always put one more word, option or expansion there.
+Seven lines passed the check while Bash handed a path of `host` to another
+command than a documentation run. One more condition would have closed one
+line; a form of the whole line leaves the three limits below. The form runs
+to the line's end since Bash hands a path on behind the step as well: in
+`step extra deadline 1m cargo test -p kestrike --doc host::exit_tests::; TSAN_FILTERS[3]=$_`
+the ThreadSanitizer run gets the path as a filter.
+
+A decision panel ruled in the owner's place that the selector knows the shape
+of the lane's step. The cost: a documentation step of the kernel package that
+takes such a path as its filter in another form, for example with no deadline,
+is refused until its writer extends the form in `documented` in the same
+change. That is the safe side: the author of a refused line sees it, and
+nobody sees a line that passes wrongly.
+
+Three limits stand:
+
+- The check sees nothing that passes between two lines through a variable, an
+  array or a function: neither what another line puts into one, nor what a
+  later line takes from this one, as by `$_` on the line behind a step.
+- It reads a command continued over two physical lines as two lines, and so a
+  list, a quote or a here-document that an earlier line opens.
+- It leaves the path of a line of the step's form unread behind an array that
+  holds a `--` behind its `cargo test`, where the word `--doc` is no option of
+  Cargo's.

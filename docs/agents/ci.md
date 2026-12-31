@@ -322,7 +322,19 @@ Pull requests and pushes to `main` run, in dependency order:
    of another package it places nothing, and one whose command the check does
    not read is refused; the entry of 2026-12-21 on `select-tests check` in
    `docs/DECISIONS.md` gives examples of the commands the check reads, what
-   it reads as no path, and its limits.
+   it reads as no path, and its limits. The path of a documentation step is
+   left unread where its line is `step`, a name, `deadline`, a limit, then
+   `cargo`, `cargo "+$NAME"` or `"${NAME[@]}"`, then `test`, options, `--doc`
+   and words to the line's end, every word but those two quoted ones of
+   letters, digits and `_:-.=/+,@`, with no `--` ahead of `--doc` and no
+   `--lib` in the line's code, and the path of a documentation step of another
+   form is read and judged as the sentence ahead of this one states, so a
+   step of the kernel package that takes a path of `host` or `storage` as its
+   filter in another form is refused until its writer extends the form in
+   `documented` of `crates/kestrike-tools/src/selector/check.rs`, whose
+   comment and
+   [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
+   state that form, the one of a list's entry and their limits.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
