@@ -2,10 +2,13 @@ use std::collections::HashSet;
 
 use super::capture::CaptureEntry;
 use super::delta::{Cause, Record, UNIT_LEN, identity_of, name_of};
-use super::delta_replay_oracle::replay;
+use super::delta_replay::{Fate, Seek};
+use super::delta_replay_oracle::alike;
 use super::delta_tests::{SESSION, remove, shard, wide};
 use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
-use super::suffix_tests::{layout, opened, opened_as, take};
+use super::suffix_tests::{layout, opened, take};
+use crate::failover::records::Suffix;
+use crate::storage::device::BlockWrite::{self, Atomic, Sealed};
 use crate::storage::record::Crc32c;
 
 const FLUSH_NS: u64 = 2_000_000;
@@ -121,24 +124,36 @@ fn a_block_of_invalidates_alone_waits_past_its_interval_only_while_the_door_is_s
 fn the_kept_blocks_take_54_invalidates_each_and_158_or_120_in_the_short_form_and_a_replay_reads_each()
  {
     let rows = [
-        (false, SESSION, 54),
-        (true, SESSION, 158),
-        (true, SESSION - 2, 120),
+        (Atomic, false, SESSION, 54),
+        (Atomic, true, SESSION, 158),
+        (Atomic, true, SESSION - 2, 120),
+        (Sealed, false, SESSION, 52),
+        (Sealed, true, SESSION, 154),
+        (Sealed, true, SESSION - 2, 116),
     ];
-    for (short_removals, session, a_block) in rows {
-        the_kept_blocks_take(short_removals, session, a_block);
+    for (write, short_removals, session, a_block) in rows {
+        the_kept_blocks_take(write, short_removals, session, a_block);
     }
 }
 
-fn the_kept_blocks_take(short_removals: bool, session: u64, a_block: usize) {
+fn the_kept_blocks_take(write: BlockWrite, short_removals: bool, session: u64, a_block: usize) {
     const J: u64 = 16_387;
     const RESIDENTS: usize = 6_400;
     let resident = |n| CaptureEntry {
         session,
         ..resident(n)
     };
-    let mut log = opened_as(short_removals, (limits(2_048), J), (J - 39, J), 0);
-    let start = log.head();
+    let start = J - 39;
+    let mut log = SuffixLog::under(short_removals);
+    log.seals(write);
+    let suffix = Suffix {
+        session: SESSION,
+        start,
+        certified: start,
+        end: J,
+    };
+    let own = (Crc32c::detect(), shard());
+    assert!(log.open(own, (limits(2_048), &layout(J)), suffix, 0));
     let mut region = vec![[0_u8; UNIT_LEN]; J as usize];
     let written = |log: &mut SuffixLog, region: &mut [[u8; UNIT_LEN]]| {
         while let Some((lsn, unit)) = take(log) {
@@ -155,7 +170,7 @@ fn the_kept_blocks_take(short_removals: bool, session: u64, a_block: usize) {
     }
     assert_eq!(J - log.head(), 33, "the line with no grant");
     log.flush_due(FLUSH_NS);
-    let evictions = next;
+    let (evictions, blocks) = (next, (J - log.head()) as usize);
     let refused = loop {
         let now = (next as u64) * 2 * FLUSH_NS;
         let gone = remove(&resident(next), Cause::Invalidate);
@@ -167,10 +182,11 @@ fn the_kept_blocks_take(short_removals: bool, session: u64, a_block: usize) {
         next += 1;
     };
     assert_eq!(refused, SuffixRefusal::Capacity);
-    assert!(
-        (32 * a_block..=33 * (a_block + 1)).contains(&(next - evictions)),
-        "{} INVALIDATEs behind {evictions} evictions",
-        next - evictions
+    let taken = next - evictions;
+    assert_eq!(
+        taken / blocks,
+        a_block,
+        "{write:?}: {taken} INVALIDATEs in {blocks} blocks behind {evictions} evictions"
     );
     log.seal();
     written(&mut log, &mut region);
@@ -181,10 +197,10 @@ fn the_kept_blocks_take(short_removals: bool, session: u64, a_block: usize) {
     let mut bounds = super::delta_replay_tests::limits();
     bounds.slot_count = RESIDENTS;
     let reader = (Crc32c::detect(), shard(), SESSION + 2);
-    let loaded = replay(
+    let (live, report, patch, _) = alike(
+        write,
         reader,
-        (&layout(J), &bounds),
-        base.clone(),
+        (&layout(J), &bounds, None),
         start,
         &[log.recorded()],
         |lsn, unit| {
@@ -193,12 +209,16 @@ fn the_kept_blocks_take(short_removals: bool, session: u64, a_block: usize) {
         },
     )
     .expect("the region reads whole");
-    assert!(loaded.installable(), "{:?}", loaded.report);
-    let live: HashSet<_> = loaded.entries.iter().map(|entry| entry.key).collect();
-    assert_eq!((loaded.entries.len(), live), (RESIDENTS - next, kept));
-    let long = loaded.report.excluded.iter().map(name_of);
+    assert!(report.installable(), "{report:?}");
+    let mut seek = Seek::default();
+    let left: HashSet<_> = (base.iter())
+        .filter(|entry| patch.fate(&mut seek, &identity_of(entry), &entry.extents) == Fate::Kept)
+        .map(|entry| entry.key)
+        .collect();
+    assert_eq!((live, left), (Vec::new(), kept));
+    let long = report.excluded.iter().map(name_of);
     let read: HashSet<_> = long
-        .chain(loaded.report.short.iter().map(|gone| gone.name))
+        .chain(report.short.iter().map(|gone| gone.name))
         .collect();
     assert!(
         (base[..next].iter()).all(|gone| read.contains(&name_of(&identity_of(gone)))),
