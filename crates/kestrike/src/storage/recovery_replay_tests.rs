@@ -12,11 +12,11 @@
 //! | `Fill(l, u)` | a fill's begin and reservation under label `l`'s key, its whole payload received, its write commands held at the device |
 //! | `Land(w)` | the commands released, then device steps until the fill is ready |
 //! | `Publish(r)` | the fill's publication, then a capture pass and its checkpoint, written, and the pass ended |
-//! | `RequestExclude(r)` | none: the driver marks the request |
+//! | `RequestExclude(r)` | none: the driver marks the request from the step alone |
 //! | `Exclude(r)` | the storage's invalidation of the key of `r`'s label, then the write of `r`'s key and version to the store's coverage page, whose reply the driver keeps |
 //! | `Ack(r)` | the tenure's fencing takes that reply and must answer `Done` |
-//! | `LiveInvalidate(l)` | the storage's invalidation of label `l`'s key; the driver keeps the record it removed as the feed's next event |
-//! | `FreshAck(c)` | none: no production item holds the floor |
+//! | `LiveInvalidate(l)` | the storage's invalidation of label `l`'s key, with no advance of the applied position, which the model counts in a replay alone; the driver keeps the record it removed as the feed's next event |
+//! | `FreshAck(c)` | none: no production item acknowledges a feed position or holds the floor |
 //! | `Crash` | the volume and its storage dropped; the control half of the simulated device outlives them |
 //! | `OldLand(w)` | the dead tenure's commands of `w` released, then a device tick that takes them |
 //! | `OldDrop(w)` | the same, each command first marked for the device to lose it with no byte moved |
@@ -25,27 +25,37 @@
 //! | `Reuse(u)` | one reservation, kept to the end |
 //!
 //! Each tenure fences the store's two coverage pages ahead of its attach, and the second tenure's warm source takes the
-//! coverage that its own fence read.
+//! coverage that its own fence read. The store is a double in memory that commits each write and answers it at once. No
+//! owner runs: the order of the removal, the page's write and its answer is the driver's, and no cache client gets a
+//! reply.
 //!
-//! Behind a recovery the driver ends the storage's hold on fills by hand, once, ahead of the first reservation, which
-//! the storage refuses until then, with no suffix log open. In production the open of the tenure's suffix log ends that
-//! hold where no data unit of the load's slot failed its check or was lost, as in each load here; behind such a unit
-//! the hold stands until the tenure's first committed or confirmed Publish. The model has no such step, and the replay
-//! shows nothing of when an owner opens.
+//! The driver ends each capture pass without the proof that a host's Publish takes, so the first tenure requires no
+//! suffix log and its removals leave no record there. A host's removal behind a published checkpoint is recorded in the
+//! tenure's suffix or refused, and a load that reads such a record leaves the entry out with no coverage and no
+//! redelivery; no load here reads one.
+//!
+//! In a behavior that reserves behind its recovery the driver ends the storage's hold on fills by hand, once, ahead of
+//! the first reservation, which the storage refuses until then, with no suffix log open. In production the open of the
+//! tenure's suffix log ends that hold where no data unit of the load's slot failed its check or was lost, as in each
+//! load here; behind such a unit the hold stands until the tenure's first committed or confirmed Publish. The model has
+//! no such step, and the replay shows nothing of when an owner opens.
 //!
 //! Ahead of the one redelivery the driver opens the second tenure's suffix log by hand, which is no step of the model
-//! either. A warm load requires that log, and until it is open the storage refuses with `History` to end the binding of
-//! a restored key, which `a_warm_loaded_volume_captures_the_entries_it_restored` holds. A host opens the log only once
-//! readiness reads `Live`, so `invalidateRedeliver` shows the storage's part under an open log and nothing of a host's
-//! replay. The driver advances the position only behind the redelivery's `Ok`: the storage takes the advance on its
-//! caller's word, and the position would move behind a refusal too.
+//! either and ends that hold as well. A warm load requires that log, and until it is open the storage refuses with
+//! `History` to end the binding of a restored key; `a_warm_loaded_volume_captures_the_entries_it_restored` holds that
+//! refusal at `Live`. A host opens the log only once readiness reads `Live`, and it completes a replay with no event
+//! delivered, so `invalidateRedeliver` shows the storage's part under an open log and nothing of a host's replay. The
+//! driver advances the position only behind the redelivery's `Ok`. The storage takes the advance and the replay's end
+//! on its caller's word: the position would move behind a refusal too. The redelivery ends the binding at `Replay`,
+//! where the model leaves the label out at `Recover`; no restored label has a lease between the two, so no compared
+//! value tells them apart.
 //!
 //! # What is compared
 //!
 //! A label is a key; a generation is the identity its fill took, the allocation and the tenure's session; a unit is the
 //! extent that the first reservation named for it took. After each step, and at the initial state, each of these equals
 //! the model's value, read from the storage, the volume, the medium, the control half of the simulated device or the
-//! store, or kept by the driver from what a call returned:
+//! store, or kept by the driver as the last two of the list say:
 //!
 //! - the binding of each label, as a granted lease, the identity it names and the extent that its slot names
 //!   (`vol.index`);
@@ -56,11 +66,14 @@
 //!   is named (`per.roots`);
 //! - the write commands of the dead tenure that the device holds (`old.q`);
 //! - the exclusions, as the keys and versions that the store's coverage pages hold (`excl`);
-//! - the observation of each exclusion, as the driver's mark of the request and the fencing's `Done` (`obs`);
-//! - the feed with its last position, as the records whose bindings the storage's live invalidations returned as removed
-//!   (`fresh.feed`, `fresh.top`);
 //! - the phase (`done`): `running` while the first tenure is live; `crashed` with no volume attached or a second tenure
-//!   below live; `Recovered` and `Withheld` with the second tenure live, with and without a granted label.
+//!   below live; `Recovered` and `Withheld` with the second tenure live, with and without a granted label;
+//! - the observation of each exclusion, as the driver's mark of the request and of the fencing's `Done` (`obs`);
+//! - the feed with its last position, as the driver's list of the records whose bindings the storage's live
+//!   invalidations returned as ended (`fresh.feed`, `fresh.top`).
+//!
+//! The marks and the list outlive the death in the driver alone. A call that answers otherwise ends the step ahead of
+//! their comparison, so what they show of the code is that answer.
 //!
 //! With no volume attached the driver reads the medium, the control half and the store alone, and takes no binding, no
 //! open fill, no reservation and feed position 0. Ahead of the first `Publish` it holds no checkpoint's name, and ahead
@@ -78,11 +91,11 @@
 //! No behavior ends `Withheld`, publishes a second record of one label, dies behind a recovery, or loads a checkpoint
 //! that omits an entry, has a damaged slot or stands ahead of a suffix with records. None takes a `Recover` below the
 //! floor or a `Reuse` beside a write of the model's old queue. None observes or loses an acknowledgment, ends a
-//! protection, dies between an exclusion and its acknowledgment, meets a coverage page's write that the store refuses
-//! or leaves unknown, or reuses the extent of an excluded or an invalidated record. The death is a drop inside one
-//! process: the buffers that the held commands name stay mapped and out of the pools, which the death of a process does
-//! not give (OPEN-COMMAND-MEMORY of `docs/storage-assumptions.md`). The section of `tla/README.md` names the six
-//! actions left out, and the records `recovery-trace-correspondence` and
+//! protection, dies between a removal, its page's write and that write's answer, meets a coverage page's write that the
+//! store refuses or leaves unknown, or reuses the extent of an excluded or an invalidated record. The death is a drop
+//! inside one process: the buffers that the held commands name stay mapped and out of the pools, which the death of a
+//! process does not give (OPEN-COMMAND-MEMORY of `docs/storage-assumptions.md`). The section of `tla/README.md` names
+//! the six actions left out, and the records `recovery-trace-correspondence` and
 //! `recovery-exclusion-and-redelivery-correspondence` of `verification/obligations.json` what holds these parts.
 //!
 //! # Threads
@@ -100,7 +113,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::allocation::{ExtentReservation, describes};
-use super::checkpoint::SuffixLimits;
 use super::checkpoint::tests::{load_limits, whole_entries};
 use super::device::sim::{Fault, Media, SimControl, media};
 use super::device::{BufferArena, CommandToken};
@@ -109,7 +121,7 @@ use super::keyops_replay_tests::altered;
 use super::lookup::LookupError;
 use super::lookup_tests::lookup;
 use super::owner_fixture::{captured_writes_from, writes_logged_from};
-use super::page_coverage::{Cover, Fencing, Interval, PageReply, decode_entries};
+use super::page_coverage::{Cover, Entry, Fencing, Interval, PageReply, decode_entries};
 use super::publication_tests::DEADLINE;
 use super::publish_tests::{TRIES, budget, key};
 use super::record::{Crc32c, RecordIdentity, ValidRecordConfig, claim_header};
@@ -132,6 +144,8 @@ use super::{
     ServingAuthority, Storage, WarmSource, WritableFill,
 };
 use crate::failover::records::{NamedCheckpoint, ShardRecord, Suffix};
+use crate::failover::restart::FENCE_ROUNDS;
+use crate::host::plan::{INTERVALS, SUFFIX};
 
 const MODEL: &[u8] = include_bytes!("../../../../tla/Recovery.tla");
 /// The device steps one wait of [`Tenure::turn`] may take; the cold bootstrap and the checkpoint's write have bounds of
@@ -139,18 +153,6 @@ const MODEL: &[u8] = include_bytes!("../../../../tla/Recovery.tla");
 const TURNS: usize = 256;
 /// The slots of the storage, which bound the entries of a checkpoint.
 const SLOTS: usize = 64;
-/// The intervals of one key that a coverage page may hold; no behavior gives a key a second one.
-const INTERVALS: usize = 4;
-/// The passes over the shard's pages that a tenure's fence may take.
-const FENCE_ROUNDS: usize = 4;
-/// The bounds of the suffix log that the driver opens, under which the log takes the one record of a behavior.
-const LOG_LIMITS: SuffixLimits = SuffixLimits {
-    flush_ns: 0,
-    queue_blocks: 8,
-    oldest_ns: 1 << 40,
-    uncertified: 16,
-    rest_ns: 50_000_000,
-};
 
 /// A committed behavior: its name, its file, and the recipe that the file must hold.
 type Committed = (&'static str, &'static str, &'static [&'static str]);
@@ -427,7 +429,7 @@ enum Driver {
     HoldSkipsRestore,
     /// The second tenure's warm source takes a coverage that names no key, whatever the store's pages hold.
     CoversNothing,
-    /// A `Replay` advances the position over an event that it did not deliver again.
+    /// A `Replay` opens the suffix log and advances the position, and does not deliver the event again.
     SkipsRedelivery,
 }
 
@@ -443,6 +445,13 @@ fn extent(locator: ExtentLocator) -> Extent {
 fn identity(format: &ValidRecordConfig, bytes: &[u8]) -> Option<RecordIdentity> {
     let claimed = claim_header(Crc32c::detect(), format, bytes).ok()?;
     Some(claimed.identity)
+}
+
+/// The coverage entry that excludes the version of its key that the fill of `of` took, and no other.
+fn exclusion(of: &RecordIdentity) -> Entry {
+    let version = CacheVersion(of.version);
+    let versions = Interval::new(version, version).expect("an interval of one version");
+    (of.key, versions)
 }
 
 /// What a dead tenure leaves at the device: its control half and the commands of each write it had not seen land.
@@ -464,8 +473,8 @@ struct World {
     dead: Option<Dead>,
     /// The store of the shard's coverage pages, which outlives a tenure.
     store: Shared,
-    /// The model's observation of each exclusion that a client asked for.
-    observed: BTreeMap<Record, &'static str>,
+    /// The model's observation of each exclusion that a client asked for, by the record as TLC prints it.
+    observed: BTreeMap<String, String>,
     /// The record whose binding each live invalidation ended, in the order of the feed, whose first position is 1.
     feed: Vec<Record>,
 }
@@ -557,19 +566,20 @@ impl World {
         waiting.map(|command| written(command.token)).collect()
     }
 
-    /// The records that the store's coverage pages exclude, each by its key and its one version; `None` where a page is
-    /// saturated or excludes what is no record of the model.
+    /// The records that the store's coverage pages exclude; `None` where a page is saturated or holds an entry that is no
+    /// record's [`exclusion`].
     fn excluded(&self) -> Option<BTreeSet<Record>> {
         let mut excluded = BTreeSet::new();
         for at in 0..record().pages.get() {
             let page = page(&self.store, at);
-            for (key, versions) in decode_entries(&page.entries).filter(|_| !page.saturated)? {
+            if page.saturated {
+                return None;
+            }
+            for entry in decode_entries(&page.entries)? {
                 let mut named = self.records.iter();
-                let (record, _) = named.find(|(_, (held, _))| {
-                    let version = CacheVersion(held.version);
-                    held.key == key && (versions.low(), versions.high()) == (version, version)
-                })?;
-                excluded.insert(*record);
+                excluded.insert(named.find_map(|(record, (held, _))| {
+                    (exclusion(held) == entry).then_some(*record)
+                })?);
             }
         }
         Some(excluded)
@@ -620,6 +630,7 @@ struct Tenure<'s, 'a> {
     /// Whether the storage admits a reservation: from the attach in the first tenure, and in the second from the
     /// driver's end of the hold on fills.
     admits: bool,
+    /// The tenure's client of the store that holds the coverage pages.
     client: Client<Shared, MemLog>,
     /// The tenure's fence on the store's coverage pages, with the coverage it read there.
     fencing: Fencing,
@@ -641,7 +652,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let mut client = client(&world.store);
         let fencing = Fencing::fenced(&mut client, &record(), &session, INTERVALS, FENCE_ROUNDS);
         let fencing = fencing.map_err(|error| format!("fence {error:?}"))?;
-        let covered = match world.driver {
+        let coverage = match world.driver {
             Driver::CoversNothing => fenced(&[]),
             _ => fencing.shared().ok_or("a tenure with no coverage")?.clone(),
         };
@@ -651,7 +662,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
                 checkpoint: world.named,
                 ..record()
             };
-            WarmSource::new(&record, layout(), &session, &covered)
+            WarmSource::new(&record, layout(), &session, &coverage)
         });
         let authority = ServingAuthority::fixture_under(session);
         let authority = match source {
@@ -726,7 +737,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
             }
             Step::Publish(record) => self.publish(world, record),
             Step::RequestExclude(record) => {
-                world.observed.insert(record, "requested");
+                world.observed.insert(record.printed(), "requested".into());
                 Ok(())
             }
             Step::Exclude(record) => self.exclude(world, record),
@@ -736,7 +747,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
                     Ok(Cover::Done) => {}
                     other => return Err(format!("ack {other:?}")),
                 }
-                world.observed.insert(record, "emitted");
+                world.observed.insert(record.printed(), "emitted".into());
                 Ok(())
             }
             Step::LiveInvalidate(l) => {
@@ -744,7 +755,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
                 world.feed.push(ended);
                 Ok(())
             }
-            // No production item holds the floor.
+            // The floor is what the model's client observed, and nothing here stands for it.
             Step::FreshAck => Ok(()),
             Step::Replay => self.replay_next(world),
             // A tenure that attached cold is live from its start and has no replay to complete.
@@ -849,35 +860,32 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let ended = ended.map_err(|error| format!("invalidation of label {l} {error:?}"))?;
         let removed = ended.removed.map(|(id, _)| id.record_tag());
         let mut named = world.records.iter();
-        let named =
-            named.find(|(_, (held, _))| held.key == object && Some(held.allocation) == removed);
-        let (record, _) = named.ok_or("an invalidation that ended no record's binding")?;
-        Ok(*record)
+        let named = named.find_map(|(record, (held, _))| {
+            (held.key == object && Some(held.allocation) == removed).then_some(*record)
+        });
+        named.ok_or_else(|| "an invalidation that ended no record's binding".into())
     }
 
-    /// Ends the binding of `record`'s label and has the store commit the exclusion of the record's version to the
-    /// label's coverage page. The store's reply waits for the `Ack`.
+    /// Ends the binding of `record`'s label and has the store commit the record's [`exclusion`] to the label's coverage
+    /// page. The store's reply waits for the `Ack`.
     fn exclude(&mut self, world: &World, record: Record) -> Result<(), String> {
         self.invalidate(world, record.l)?;
-        let version = CacheVersion(u64::from(record.g));
-        let versions = Interval::new(version, version).expect("an interval of one version");
-        let request = self.fencing.cover_begin(&[(key(record.l), versions)]);
+        let (identity, _) = &world.records[&record];
+        let request = self.fencing.cover_begin(&[exclusion(identity)]);
         let request = request.map_err(|error| format!("exclude {error:?}"))?;
         let request = request.ok_or("exclude ahead of the tenure's fence")?;
         self.reply = Some(request.run(&mut self.client));
         Ok(())
     }
 
-    /// Delivers the feed's event at the next position again, where the feed holds one, and then advances the applied
-    /// position over it. The storage takes the advance on its caller's word, so an event that the storage refuses ends
-    /// the step here, ahead of the advance.
+    /// Delivers the feed's event at the next position again, where the feed holds one, and advances the applied position
+    /// over it. An event that the storage refuses ends the step ahead of the advance.
     fn replay_next(&mut self, world: &World) -> Result<(), String> {
         let applied = self.applied();
-        let event = world.feed.get(applied as usize);
-        if let Some(event) = event.filter(|_| world.driver != Driver::SkipsRedelivery) {
+        if let Some(event) = world.feed.get(applied as usize) {
             self.open_log()?;
-            if self.invalidate(world, event.l)? != *event {
-                return Err("the redelivery ended another record's binding".into());
+            if world.driver != Driver::SkipsRedelivery {
+                self.invalidate(world, event.l)?;
             }
         }
         match self.storage.advance_coverage(applied + 1) {
@@ -886,8 +894,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         }
     }
 
-    /// Opens the tenure's suffix log by hand, as an owner's open does behind the store's record of the suffix. A warm
-    /// load requires the log, and until it is open the storage refuses to end a restored key's binding.
+    /// Opens the tenure's suffix log by hand, at most once a tenure, with room for one block.
     fn open_log(&self) -> Result<(), String> {
         let own = Suffix {
             session: self.volume.tenure_session(),
@@ -898,7 +905,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let identity = (Crc32c::detect(), self.volume.tenure().shard());
         let opened = self
             .storage
-            .with_suffix(|log| log.open(identity, (LOG_LIMITS, &layout()), own, 0));
+            .with_suffix(|log| log.open(identity, (SUFFIX.limits, &layout()), own, 0));
         match opened {
             Ok(true) => Ok(()),
             other => Err(format!("open of the suffix log {other:?}")),
@@ -1019,11 +1026,7 @@ fn agree(
         return Err("exclusions".into());
     }
     let asked = state.obs.iter().filter(|(_, held)| *held != "none");
-    let observed = world.observed.iter();
-    if !asked
-        .map(|(record, held)| (record.clone(), held.as_str()))
-        .eq(observed.map(|(record, held)| (record.printed(), *held)))
-    {
+    if !asked.eq(&world.observed) {
         return Err("observations".into());
     }
     let feed = (1..).zip(&world.feed).map(|(at, r)| Event { r: *r, at });
@@ -1187,8 +1190,8 @@ fn state(fixture: &mut Value, n: usize) -> &mut Value {
 /// of the checkpoint's is at a state that neither `Publish` nor `Recover` gives, and the second puts another entry in
 /// the place of the recorded one; the second of the old writes puts back the write that `OldDrop` took out. The second
 /// of the open fills gives the fill of that state another generation, and the second of the headers gives an empty unit
-/// a label. The exclusion is taken out behind the death, its acknowledgment is put ahead of the store's reply, and the
-/// feed's event gives its label another generation.
+/// a label. The exclusion is taken out behind the death, its acknowledgment is put ahead of the fencing's `Done`, the
+/// feed's event gives its label another generation, and the feed's last position is lowered behind the death.
 #[test]
 fn an_altered_recovery_behavior_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
@@ -1251,7 +1254,8 @@ fn an_altered_recovery_behavior_fails_at_the_state_it_changes() {
 /// A behavior pinned to another text of the model, one whose head states another step count or whose states are not one
 /// more, and one whose recipe or whose printed action is another are refused by name, ahead of any step; so are a state
 /// and an action that count another step, a file that ends a step early in each of its parts, and the first seven steps
-/// of another behavior.
+/// of another behavior. The first three edits, of the head alone, are made on the files of the exclusion and of the
+/// invalidation too.
 #[test]
 fn a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused() {
     type Edit = fn(&mut Value);
@@ -1260,6 +1264,9 @@ fn a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused() {
             fixture["model_sha256"] = json!("0".repeat(64));
         }),
         ("fixture steps", |fixture| fixture["steps"] = json!(6)),
+        ("fixture recipe", |fixture| {
+            fixture["recipe"][6] = json!("Reuse(1)");
+        }),
         ("fixture steps", |fixture| {
             printed(fixture, "state").as_array_mut().unwrap().pop();
         }),
@@ -1271,9 +1278,6 @@ fn a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused() {
         }),
         ("fixture steps", |fixture| {
             state(fixture, 3)["at"] = json!(4);
-        }),
-        ("fixture recipe", |fixture| {
-            fixture["recipe"][6] = json!("Reuse(1)");
         }),
         ("fixture recipe", |fixture| {
             printed(fixture, "action")[4][1]["name"] = json!("TakeRecover");
@@ -1292,11 +1296,10 @@ fn a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused() {
             printed(fixture, "state").as_array_mut().unwrap().pop();
         }),
     ];
-    // The last edit puts a whole other behavior in the place of one that is as long.
     for ((name, json, recipe), rows) in [
         (RECOVER_REUSE, &rows[..]),
-        (EXCLUDE_ACK, &rows[..9]),
-        (INVALIDATE_REDELIVER, &rows[..9]),
+        (EXCLUDE_ACK, &rows[..3]),
+        (INVALIDATE_REDELIVER, &rows[..3]),
     ] {
         for (error, edit) in rows {
             let refused = replay(&altered(json, *edit), recipe, Driver::Faithful);
