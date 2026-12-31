@@ -829,3 +829,15 @@ fn a_new_marker_takes_mode_0666() {
     assert_eq!(mode("control"), 0o666);
     assert_eq!(mode("made.json"), 0o666);
 }
+
+/// The marker's open, which keeps `O_NOFOLLOW` and its own errors, holds the rule of an open
+/// that does not wait, for a read and for a write.
+#[test]
+fn the_marker_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
+    crate::hardware_host::within::waits_for_no_end("the marker's open for a read", |path| {
+        super::opened(path, fs::OpenOptions::new().read(true)).is_ok()
+    });
+    crate::hardware_host::within::waits_for_no_end("the marker's open for a write", |path| {
+        super::opened(path, fs::OpenOptions::new().write(true)).is_ok()
+    });
+}

@@ -264,13 +264,14 @@ fn closing(closed: &Cell<usize>, failing: usize) -> impl Fn(File) -> io::Result<
     }
 }
 
-/// The directory opens and its read fails, so its rows reach the close behind a failed read.
+/// A log gives its receipt where its scan and its close both succeed, and the close that the
+/// caller hands in takes the log's file once. A directory at the log's name is no regular file:
+/// the opener gives no file of it, so its rows name no receipt and reach no close.
 #[test]
 fn a_log_gives_its_receipt_only_where_its_scan_and_its_close_both_succeed() {
     let scratch = Scratch::new("fis-log-close");
     let log = scratch.0.join("case.log");
     fs::write(&log, b"receipt: /a\n").expect("the log is written");
-    assert!(fs::read(&scratch.0).is_err(), "a directory's read fails");
     for (path, fails, expected) in [
         (&log, false, Some("/a")),
         (&log, true, None),
@@ -281,30 +282,32 @@ fn a_log_gives_its_receipt_only_where_its_scan_and_its_close_both_succeed() {
         let found = receipt_line(path, closing(&closed, fails.into()));
         let row = format!("{}, a failing close: {fails}", path.display());
         assert_eq!(found, expected.map(Text::from), "{row}");
-        assert_eq!(closed.get(), 1, "{row}");
+        assert_eq!(closed.get(), usize::from(path == &log), "{row}");
     }
 }
 
+/// A receipt reads where its read and its close both succeed, and the close that the caller
+/// hands in takes the receipt's file once. A directory at the receipt's name is no regular
+/// file: the opener gives no file of it, so its rows give no reading and reach no close.
 #[test]
 fn a_receipt_reads_only_where_its_read_and_its_close_both_succeed() {
     let scratch = Scratch::new("fis-receipt-close");
     let path = scratch.0.join("receipt.json");
     let receipt = br#"{"hardware": {"credited": true}}"#;
     fs::write(&path, receipt).expect("the receipt is written");
-    assert!(fs::read(&scratch.0).is_err(), "a directory's read fails");
-    for (path, fails, reads) in [
+    for (at, fails, reads) in [
         (&path, false, true),
         (&path, true, false),
         (&scratch.0, false, false),
         (&scratch.0, true, false),
     ] {
-        let name = Text::from_os(path.as_os_str());
+        let name = Text::from_os(at.as_os_str());
         let closed = Cell::new(0);
         let reading = read_receipt(Some(&name), closing(&closed, fails.into()));
         let found = reading.map(|reading| (reading.data, reading.credited));
-        let row = format!("{}, a failing close: {fails}", path.display());
+        let row = format!("{}, a failing close: {fails}", at.display());
         assert_eq!(found, reads.then(|| (receipt.to_vec(), true)), "{row}");
-        assert_eq!(closed.get(), 1, "{row}");
+        assert_eq!(closed.get(), usize::from(at == &path), "{row}");
     }
 }
 
@@ -537,8 +540,12 @@ fn release(path: &Path, worker: &thread::JoinHandle<()>) {
     }
 }
 
+/// A receipt's path that holds no regular file is refused as invalid input and gives no reading,
+/// inside the row's deadline: a FIFO with no writer, a directory and a device. The opener gives
+/// no file of such an entry, so the close that the caller hands in is reached for the regular
+/// file alone.
 #[test]
-fn a_receipt_path_that_is_no_regular_file_is_refused_on_its_open_descriptor() {
+fn a_receipt_path_that_is_no_regular_file_is_refused_and_reaches_no_close() {
     let scratch = Scratch::new("fis-receipt-kind");
     let receipt = br#"{"hardware": {"credited": true}}"#;
     for kind in [Named::Regular, Named::Fifo, Named::Directory, Named::Device] {
@@ -561,7 +568,8 @@ fn a_receipt_path_that_is_no_regular_file_is_refused_on_its_open_descriptor() {
         let (read, closed, reading) =
             found.unwrap_or_else(|_| panic!("{kind:?}: the read returns within its deadline"));
         reader.join().expect("the reader returns");
-        assert_eq!(closed, 1, "{kind:?}: the descriptor is closed once");
+        let regular = usize::from(kind == Named::Regular);
+        assert_eq!(closed, regular, "{kind:?}: the caller's close");
         if kind == Named::Regular {
             assert_eq!(read, Ok(receipt.to_vec()), "{kind:?}");
             assert_eq!(reading, Some(receipt.to_vec()), "{kind:?}");

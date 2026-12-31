@@ -149,3 +149,49 @@ fn a_release_reaches_a_probe_that_blocks_behind_the_bound() {
         "the probe's read returned before the case failed"
     );
 }
+
+/// The rule of an open of a run's file that does not wait, held to `open`, which says whether it
+/// gave a file. Beside a FIFO with no other end the open returns within [`BOUND`] and gives no
+/// file: an open that waits for the FIFO's other end fails the case there, and is released by a
+/// reader and a writer of the FIFO. A directory gives no file, and a regular file gives the
+/// file. `what` names the open in a failure. Each open of a run's file that does not go through
+/// [`open_regular`](crate::ownership::open_regular) has a case that calls this, and the row of
+/// the opener in "Rules held twice" of `docs/agents/tools.md` names them.
+pub(crate) fn waits_for_no_end(what: &str, open: impl Fn(&Path) -> bool + Send + Sync + 'static) {
+    let scratch = crate::paths::tests::Scratch::new("no-wait-open");
+    let (pipe, directory, file) = (
+        scratch.0.join("fifo"),
+        scratch.0.join("directory"),
+        scratch.0.join("file"),
+    );
+    fifo(&pipe);
+    std::fs::create_dir(&directory).expect("the directory is made");
+    std::fs::write(&file, "bytes\n").expect("the file is written");
+    let open = std::sync::Arc::new(open);
+    let (probe, at, held) = (std::sync::Arc::clone(&open), pipe.clone(), pipe.clone());
+    let gave = released(
+        &format!("{what} beside a FIFO with no other end"),
+        move || probe(&at),
+        move || {
+            let reader = File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&held);
+            partner(&held);
+            drop(reader);
+        },
+    );
+    assert!(!gave, "{what} gives a FIFO with no other end as a file");
+    assert!(!open(&directory), "{what} gives a directory as a file");
+    assert!(open(&file), "{what} gives no file of a regular file");
+}
+
+/// The opener of the tools crate, which the lane's reads of a run's files go through, holds the
+/// rule by itself.
+#[test]
+fn the_shared_opener_waits_for_no_end_and_gives_a_regular_file_alone() {
+    use crate::ownership::{Opened, open_regular};
+    waits_for_no_end("open_regular", |path| {
+        matches!(open_regular(path), Ok(Opened::File(_)))
+    });
+}
