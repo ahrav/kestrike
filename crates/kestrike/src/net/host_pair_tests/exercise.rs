@@ -5856,7 +5856,8 @@ impl Kept<'_> {
 /// manager's answer to
 /// `show --property=ControlGroup`, `control` with its status, and `text`, the read of a file: none where
 /// the unit has no control group, where the group is gone, and where its `cgroup.procs` holds no
-/// line, and its lines otherwise. `None` where the answer did not end at 0, where the file
+/// line, and its lines otherwise. `None` where the answer did not end at 0, where it names no path
+/// from the tree's root, a name that does not open with `/`, where the file
 /// did not read for another cause than its absence, and where it is absent and the tree at
 /// `/sys/fs/cgroup` does not read as a unified hierarchy, by its `cgroup.controllers`: on such a host
 /// every group's path is absent, and an absent path says nothing of the group.
@@ -5870,6 +5871,9 @@ fn group_processes(
     }
     if group.is_empty() {
         return Some(Vec::new());
+    }
+    if !group.starts_with('/') {
+        return None;
     }
     match text(&format!("/sys/fs/cgroup{group}/cgroup.procs")) {
         Ok(members) => Some(members.lines().map(str::to_owned).collect()),
@@ -8190,6 +8194,21 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     assert_eq!(
         group_processes((Some(0), "/system.slice/owner.service\n"), &procs),
         Some(two)
+    );
+    // An answer that is no path from the tree's root names no group: on a unified hierarchy the
+    // file under such a name is absent, and a read that took that absence for a group that is gone
+    // gives no process, behind which the readiness line follows.
+    let unified = |path: &str| match path {
+        "/sys/fs/cgroup/cgroup.controllers" => Ok("cpu memory\n".to_owned()),
+        _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+    };
+    assert_eq!(
+        group_processes((Some(0), "system.slice/owner.service\n"), &unified),
+        None
+    );
+    assert_eq!(
+        group_processes((Some(0), "/system.slice/owner.service\n"), &unified),
+        Some(Vec::new())
     );
 
     // Behind the kill the unit's end is waited for under a bound ([`unit_ended`]): a read that
