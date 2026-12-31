@@ -1222,6 +1222,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    #[inline]
     pub(super) fn return_ended_lent(&mut self) {
         let ended = self.storage.unlent.load(Ordering::Acquire);
         if ended == self.lending.seen {
@@ -1231,6 +1232,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             );
             return;
         }
+        self.return_lent(ended);
+    }
+
+    #[inline(never)]
+    fn return_lent(&mut self, ended: u64) {
         self.lending.seen = ended;
         let mut held = self.lending.live;
         for pair in 0..self.lending.pairs.len() {
