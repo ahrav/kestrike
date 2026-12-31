@@ -454,8 +454,8 @@ configuration, and no command ends by that signal.
   earlier rule names another. No alarm fires for it while that host goes on
   reporting that its owner serves. `shard-unserved` pages once its clock has
   passed the default bound of 1,083 s. The clock starts with the first status
-  that reads the shard down, three ticks behind the last of those reports, so at
-  a `tick_us` of 10 s the page is the 113th status behind that report. So read
+  that reads the shard down. At a `tick_us` of 10 s the last of those reports still reads fresh at 30 s, so that status is the fourth behind it, at 40 s, and the 113th
+  is the first past the bound: an example, for a zone whose surveys all read and a shard with no clock from before. An unread survey pauses the clock, and one kept from an earlier outage pages sooner (`Clocks` in `crates/kestrike/src/failover/zone_loop/unserved.rs`). So read
   the shard records that name the host owner ahead of the retirement, as
   [RB-host-replacement](../runbooks/failover/RB-host-replacement.md) step 4
   does.
