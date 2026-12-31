@@ -5869,7 +5869,9 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     assert!(latched(&mut agent, REPORT_US, &[held], None));
     // The agent keeps the latch in memory only: one that starts again behind that seal, with no sync, holds none until
     // a final status reaches it.
+    drop(agent);
     let mut restarted = self::agent();
+    assert!(restarted.latched.is_empty(), "an agent that starts again");
     assert!(
         !latched(&mut restarted, REPORT_US, &[], None),
         "ahead of the final status"
@@ -6116,6 +6118,11 @@ fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_c
     assert!(
         latched(&mut agent, 4 * REPORT_US, &[held(8)]),
         "the successor's own final status"
+    );
+    assert_eq!(
+        agent.latched,
+        [held(8)],
+        "in the place of its predecessor's"
     );
     let mut agent = synced(&records, &[starting(7)]);
     let closing = Status::idle(shard, volume, run(7), Phase::Closing);
@@ -6487,7 +6494,8 @@ fn the_plant_that_credits_a_final_held_entry_leaves_a_held_restart_s_entry_uncre
 }
 
 /// `VolumeEntry::held_restart` takes one held shape alone, that of a restart held after a bump whose reply is unknown
-/// (`HeldShape::BumpUnknown`): it takes the entry `held_status` builds for one and refuses each departure from it.
+/// (`HeldShape::BumpUnknown`): it takes the entry `held_status` builds for one and refuses each departure from it,
+/// and the well-formed entry of a restart held on a bump that was not sent.
 #[test]
 fn the_held_restart_predicate_refuses_each_departure_from_its_shape() {
     use crate::failover::report::{
@@ -6623,6 +6631,11 @@ fn the_held_restart_predicate_refuses_each_departure_from_its_shape() {
     for (name, departed) in departures {
         assert!(!departed.held_restart(), "{name}");
     }
+    let unsent = held_unsent_final(&record(1, OWN, None), run(7))
+        .entry
+        .unwrap();
+    assert!(unsent.held_unsent(), "a well-formed entry of another shape");
+    assert!(!unsent.held_restart(), "a bump that was not sent");
 }
 
 /// The hand-over's retry loop: a publication refused once and then accepted takes two calls, and one always
@@ -7213,8 +7226,8 @@ fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_h
     let next = 11 * STALE_US;
     let after = of_shard(sealed_entries(&mut agent, next, &[starting(8)], None));
     assert_eq!(
-        after.len(),
-        1,
+        after,
+        [held.entry.unwrap()],
         "the next incarnation's Starting status keeps the latch"
     );
     let ended = of_shard(sealed_entries(
@@ -9659,34 +9672,36 @@ fn a_latch_that_adds_a_listing_takes_no_other_volume_s_place_in_a_full_report() 
     }
 }
 
-/// A latch whose final status took its volume's row keeps its pass once that row is stale. [`MAX_ENTRIES`] - 1
-/// listed rows and one unlisted row stay fresh, and the listed role of shard [`MAX_ENTRIES`] holds the row of a held
-/// restart's final status, which latches. Read past the freshness bound behind that row's receipt, the report holds
-/// the listed rows' entries in their order, then the latch's final entry, and leaves the unlisted row's out: the
-/// latch stands behind the rows of the listed pass and ahead of every unlisted row. A seal that puts the latch ahead
-/// of its pass's rows holds the same shards in another order.
+/// A latch whose final status took its volume's row keeps its pass once that row is stale. Of [`MAX_ENTRIES`] listed
+/// roles, the one in the middle holds the row of a held restart's final status, which latches; the other listed rows
+/// and one unlisted row stay fresh. Read past the freshness bound behind the held row's receipt, the report holds
+/// the other listed rows' entries in their order, then the latch's final entry, and leaves the unlisted row's out:
+/// the latch stands behind the rows of the listed pass and ahead of every unlisted row. A seal that puts the latch
+/// ahead of its pass's rows, or at the stale row's own place, holds the same shards in another order.
 #[test]
 fn a_held_restart_s_latch_keeps_its_listed_pass_once_its_row_is_stale() {
-    let latched = MAX_ENTRIES as u32;
-    let unlisted = latched + 1;
-    let records: Vec<ShardRecord> = (1..=latched)
+    let listed = MAX_ENTRIES as u32;
+    let (latched, unlisted) = (listed / 2, listed + 1);
+    let records: Vec<ShardRecord> = (1..=listed)
         .map(|shard| record(shard, OWN, Some(11)))
         .collect();
     let held = held_final(&records[latched as usize - 1], run(latched));
-    let fresh: Vec<Status> = (1..latched)
-        .chain([unlisted])
-        .map(reporting_status)
-        .collect();
-    let rows: Vec<Status> = fresh.iter().copied().chain([held]).collect();
+    let mut rows: Vec<Status> = (1..=unlisted).map(reporting_status).collect();
+    rows[latched as usize - 1] = held;
     let mut agent = wide_agent();
     sync_at(&mut agent, 0, &records, &rows);
-    let entries = sealed_entries(&mut agent, STALE_US + REPORT_US, &fresh, None);
+    rows.remove(latched as usize - 1);
+    let entries = sealed_entries(&mut agent, STALE_US + REPORT_US, &rows, None);
     let sealed: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
     assert_eq!(
         sealed,
-        (1..=latched).collect::<Vec<_>>(),
-        "the listed rows, then the listed latch, and not the unlisted row"
+        (1..latched)
+            .chain(latched + 1..=listed)
+            .chain([latched])
+            .collect::<Vec<_>>(),
+        "the other listed rows, then the listed latch, and not the unlisted row"
     );
+    assert_eq!(entries.last().copied(), held.entry, "the final entry");
 }
 
 fn first_report(record: &ShardRecord, pid: u32) -> Status {
