@@ -399,9 +399,14 @@ fn second_turn(
             }
         }
     }
-    if let Some(digest) = view.tools_registry() {
-        let digest = Value::String(digest.into());
-        taken.inputs.insert(judge_tlc::REGISTRY, digest);
+    match view.tools_registry() {
+        Ok(digest) => {
+            let digest = Value::String(digest.into());
+            taken.inputs.insert(judge_tlc::REGISTRY, digest);
+        }
+        Err(error) if judged.ending.code == 0 => return Err(error),
+        // The first turn's refusal stands.
+        Err(_) => {}
     }
     taken.constants = runner
         .constants

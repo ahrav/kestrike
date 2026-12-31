@@ -1329,3 +1329,30 @@ fn a_read_that_finds_no_room_leaves_its_note_only_behind_a_good_close() {
     assert_eq!(read.unwrap_err().raw_os_error(), Some(libc::EIO));
     assert!(!unreserved(), "a failed close leaves no note");
 }
+
+/// An empty temporal name leaves a case its invariant, in its own command as in the jar that the judge asks of it,
+/// and a typecheck checks no property that it names.
+#[test]
+fn a_case_with_an_empty_temporal_name_checks_its_invariant() {
+    for family in ["following", "rewrite", "tail"] {
+        let mut fields = forms::safety(family).unwrap().fields().clone();
+        fields.temporal = Some(String::new());
+        let case = Case::try_from(fields).unwrap();
+        assert_eq!(case.fields().temporal(), None, "{family}");
+        let argv = DISPATCH.command(
+            &case,
+            OsStr::new("quint"),
+            Path::new("d"),
+            Some(40_000),
+            None,
+        );
+        let argv = argv.unwrap();
+        let checked = argv.windows(2).find(|pair| pair[0] == "--invariant");
+        assert_eq!(checked.expect("an invariant")[1], "safety", "{family}");
+        assert!(!argv.iter().any(|word| word == "--temporal"), "{argv:?}");
+    }
+    let mut fields = forms::typecheck("following").unwrap().fields().clone();
+    fields.temporal = Some("progress".to_owned());
+    let case = Case::try_from(fields).unwrap();
+    assert_eq!(case.fields().temporal(), None);
+}
