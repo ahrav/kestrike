@@ -1,4 +1,5 @@
-//! Starts of an owner whose power cut came `LEFT` blocks before the end of its delta region.
+//! Starts of an owner behind a power cut: one that came `LEFT` blocks before the end of the delta region, and several in
+//! a row over the smallest region, each ahead of the tenure's first checkpoint.
 
 use super::*;
 use crate::storage::test_platform::{LOADS, plant_checkpoint, plant_journal, replayed_live};
@@ -310,4 +311,92 @@ fn a_start_behind_a_log_cut_at_the_end_of_its_region_takes_each_record_ahead_of_
              {words}"
         );
     });
+}
+
+/// A tenure's log starts at the reserved end of the one before it, so a cut gives up the blocks between that one's head
+/// and its reserved end. Over the smallest region that a plan makes, 259 blocks, two warm tenures in a row write 31 blocks
+/// each, 30 PUTs one at a time and an INVALIDATE, and are cut once a step certified them, ahead of any checkpoint. The
+/// third publishes its first PUT and answers its INVALIDATE ahead of its own first checkpoint.
+///
+/// The capacity leaves less than four steps of 64 blocks at either certification, so each step leaves the reserved end where
+/// the open set it, 33 blocks past the head. A step that raised it there would end the two tenures at 159 and 254. The
+/// third would start five blocks below the capacity, where its log cannot open, and its PUT would wait for a checkpoint.
+#[test]
+fn a_put_is_published_ahead_of_a_checkpoint_behind_two_cuts_over_the_smallest_region() {
+    let _block = super::BlockAChange::held();
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 64,
+        volume_bytes: 1 << 27,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let region = delta_blocks(&plan.layout());
+    assert_eq!((region, plan.suffix.step), (259, 64), "premise");
+    let mut volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1_024];
+    let mut sent = 0_u32;
+    let mut ends = Vec::new();
+    for (life, puts) in [4_u32, 30, 30, 1].into_iter().enumerate() {
+        let named = volume.shard().checkpoint;
+        let (mut upload, mut published) = (None, 0_u32);
+        // The first tenure sends no INVALIDATE, so its log holds no record.
+        let (mut asked, mut answered) = (life == 0, life == 0);
+        let mut cut = None::<(Volume, Suffix, bool)>;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            if cut.is_some() {
+                return;
+            }
+            if published < puts {
+                let key = (turning_key(sent % 8), u64::from(1 + sent / 8));
+                if let Some(end) =
+                    put(&mut round.clients[0], &mut upload, key, &object, round.now).0
+                {
+                    assert_eq!(end, UploadOutcome::Published, "tenure {life}, PUT {sent}");
+                    (published, sent) = (published + 1, sent + 1);
+                }
+                return;
+            }
+            let client = &mut round.clients[0];
+            let (key, version) = (turning_key((sent - 1) % 8), u64::from(1 + (sent - 1) / 8));
+            asked = asked || client.invalidate(key, 0, version).is_ok();
+            answered |= client.take_invalidated().is_some();
+            let log = round.storage.with_suffix(|log| {
+                let settled = log.idle() && log.recorded().certified == log.head();
+                (log.is_open() && settled, log.recorded())
+            });
+            let (settled, own) = log.expect("the log");
+            let checkpoint = volume.shard().checkpoint;
+            if settled && checkpoint.is_some() && answered {
+                round.control.cut(7);
+                cut = Some((volume.copied(), own, checkpoint == named));
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let role = match life {
+            0 => Role::Fresh,
+            _ => Role::Restart,
+        };
+        let stepping = Stepping {
+            store_us: 20_000,
+            ..LAB
+        };
+        let held = (role, &volume);
+        let (_, warm) = tenure_under(
+            &plan,
+            config.volume_bytes,
+            held,
+            (1, Some(stepping)),
+            script,
+        );
+        let (behind, own, unpublished) = cut.expect("the tenure answers its requests");
+        assert_eq!((warm, unpublished), (life > 0, life > 0), "tenure {life}");
+        ends.push((own.start, own.certified, own.end));
+        volume = behind;
+    }
+    assert_eq!(
+        ends[..3],
+        [(0, 0, 64), (64, 95, 128), (128, 159, 192)],
+        "premise: 31 blocks in each of the two tenures, and what each leaves: {ends:?}"
+    );
 }

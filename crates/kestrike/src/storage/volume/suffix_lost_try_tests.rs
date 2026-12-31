@@ -153,7 +153,11 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     let read = host.read::<ShardRecord>(record()).unwrap();
     let own = Own::of(read.value());
     let bounds = match applied {
-        Applied::Certified => bounds(0),
+        // Fewer than four steps of 6 blocks lie below the capacity of 22, so a certification makes no extension due.
+        Applied::Certified => SuffixBounds {
+            step: 6,
+            ..bounds(0)
+        },
         Applied::CertifiedAndExtended => bounds(21),
         Applied::Continued => bounds(1),
     };
@@ -170,7 +174,7 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     .unwrap();
     assert!(opened, "{applied:?}: premise: the log opened");
     match applied {
-        // Head 1 and durable 1 over the reservation [0, 2): the certified end 0 is due, and the reserved end 2
+        // Head 1 and durable 1 over the open's reservation of one step: the certified end 0 is due, and the reserved end
         // where the head lies within the margin of it.
         Applied::Certified | Applied::CertifiedAndExtended => append(storage, 1),
         // A Publish whose cut reached the reserved end 2 drops the tenure's suffix from the record.
@@ -242,7 +246,7 @@ fn lost_then_landed(applied: Applied, hold: bool) {
                 certification: 1,
                 ..LostTries::default()
             };
-            (tried, (0, 2), (1, 2), 1)
+            (tried, (0, 6), (1, 6), 1)
         }
         Applied::CertifiedAndExtended => {
             let tried = LostTries {

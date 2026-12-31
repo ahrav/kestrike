@@ -55,7 +55,7 @@
 
 use std::collections::VecDeque;
 
-use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
+use crate::failover::records::{Ancestry, Layout, MAX_CHAIN, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
 use crate::index::KeyHasher;
 use crate::net::ownership::{Shard, session_of};
@@ -1480,10 +1480,11 @@ struct Sampled {
 /// One store step of an open suffix, run off the publication path: tells the log whether `read` still names a
 /// checkpoint or a suffix of another tenure (`SuffixLog::inherits`), raises the log's capacity to the floor `read`
 /// settles, records a continuation of the tenure's suffix from the cut when a Publish whose cut reached the reserved
-/// end dropped it and the cut lies below the tenure's bound (`SuffixLog::bound`), certifies the durable prefix once it passed the certified end, then records a reserved end
-/// `bounds.step` blocks past the head, at most the capacity, once the head lies within `bounds.margin` of the
-/// reserved end; each write reaches the log only after the store committed it, so the log never admits past what
-/// the store records. When certification and reservation are both due, one record write raises both ends.
+/// end dropped it and the cut lies below the tenure's bound (`SuffixLog::bound`), certifies the durable prefix once it passed the certified end and, in the same record write, raises the reserved end to
+/// `bounds.step` blocks past the head where `MAX_CHAIN - 1` whole steps stay free between that end and the capacity. Any
+/// step raises it so, at most to the capacity, once the head lies within `bounds.margin` of it, once a certification is
+/// due within that margin (`SuffixLog::certification_due`), or for a PUT that asks for room past it. Each write reaches the
+/// log only after the store committed it, so the log never admits past what the store records.
 /// When a dropped suffix's cut reaches the tenure's bound, the step returns `read` unchanged.
 /// The step returns the last committed read or the first [`WriteRefused`]. On refusal, earlier writes remain committed, and the log refuses appends at its reserved and certified ends.
 /// The step returns the signals the log raised before the writes alongside either result.
@@ -1608,9 +1609,19 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         let (head, durable) = SUBMITTED
             .with(std::cell::Cell::take)
             .unwrap_or((head, durable));
+        let suffix = log.recorded();
+        // BOTH-ENDS: a step that certifies writes the shard record in any case, so it raises the reserved end wherever
+        // `bounds.step` blocks past the head lie above it. The log then has that many blocks, and not `bounds.margin`,
+        // to last through the store calls that the lane runs ahead of the next step. The next tenure's log starts at that
+        // end, and a record holds MAX_CHAIN suffixes ahead of a new checkpoint. So the certification alone raises the end
+        // only where a whole step stays free below the capacity for each of the MAX_CHAIN - 1 tenures behind this one.
+        let room = log.headroom().map_or(0, |(room, _)| room);
+        let chain = bounds.step.saturating_mul(MAX_CHAIN as u64);
+        let early = durable > suffix.certified && room >= chain;
+        let margin = if early { bounds.step } else { bounds.margin };
         Some(Ok(Sampled {
-            suffix: log.recorded(),
-            extension: log.extension_at((head, durable), bounds.step, bounds.margin),
+            suffix,
+            extension: log.extension_at((head, durable), bounds.step, margin),
             durable,
             due: SuffixDue {
                 handoff: log.handoff_due(bounds.margin),
