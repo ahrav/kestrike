@@ -4814,8 +4814,16 @@ fn named_again_beside_a_confirm(case: &Case, confirm_ms: u64) -> (Running, Strin
     case.wait_for("the confirm", |case| {
         !case.events("confirm", "start").is_empty()
     });
+    // The build's second `campaign` is the launcher with a comment behind
+    // it, which the shell never reads: 150,000 numbered lines of 15 bytes
+    // each. It is longer than two of the chunks of 1 MiB the host digests
+    // a file in and no whole number of them, and no two lines are equal,
+    // so a digest that skips or repeats a chunk names another build than
+    // the one-piece digest of the record.
     let mut binary = fake::launcher().to_vec();
-    binary.push(b'\n');
+    for line in 0..150_000 {
+        binary.extend_from_slice(format!("# {line:012}\n").as_bytes());
+    }
     case.put(
         &format!("builds/{build}/archive.tar"),
         &case.archive_tar("one", "worker"),
