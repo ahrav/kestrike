@@ -366,6 +366,80 @@ fn a_removal_unpublish_panic_poisons_capture_serialization_even_during_unwinding
     }
 }
 
+/// A replacement with no pass in flight and no suffix required copies no entry: under the capture mutex the incumbent leaves the membership, the candidate joins it, and the index store and the commit follow. A panic between the first of these and the last leaves the change part way, so no capture starts behind it, in a plain call and in a publication made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop. The first row and the last panic at the change's start, in `capture_rows` as the incumbent leaves; the middle row panics at its end, between the index store and the commit.
+#[test]
+fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unwinding() {
+    use super::held::DIRECT_UNITS;
+    use super::publication::{CUT, Cut};
+    use super::publication_tests::{DEADLINE, drain, filled, publish, ready_with};
+    use super::volume_fixture::{Device, arena_with};
+    use std::cell::RefCell;
+    const NEITHER: &str = "a member's locator names neither an extent nor a sequence";
+    struct PublishesOnDrop<'a>(Option<Box<dyn FnOnce() + 'a>>, &'a RefCell<String>);
+    impl Drop for PublishesOnDrop<'_> {
+        fn drop(&mut self) {
+            let publish = self.0.take().unwrap();
+            self.1.replace(super::attempt_tests::refusal(publish));
+        }
+    }
+    let rows = [
+        ("fill, incumbent leaves", true, None, NEITHER),
+        (
+            "fill, ahead of the commit",
+            true,
+            Some(Cut::MidStores),
+            "publication cut at MidStores",
+        ),
+        ("test build, incumbent leaves", false, None, NEITHER),
+    ];
+    let mut usable = Vec::new();
+    for (row, fills, cut, text) in rows {
+        for unwinding in [false, true] {
+            let s = ready_with(4, 16, 8);
+            let buffers = arena_with(4, 5);
+            let mut dev = Device::new(&s, &buffers);
+            let incumbent = publish(&s, &mut dev, &key(1), &[1; 20]).unwrap();
+            drain(&s);
+            let replace: Box<dyn FnOnce() + '_> = if fills {
+                let fill = filled(&s, &mut dev, &key(1), &[2; 20]);
+                let volume = &mut dev.volume;
+                Box::new(move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget())))
+            } else {
+                let owner = completed(&s, key(1));
+                Box::new(move || drop(owner.replace(TRIES, &mut budget())))
+            };
+            super::lookup_tests::ticks(&s, &[Some(1)]);
+            let record = &s.pool().records()[incumbent.id().slot_index()];
+            let intact = record.locator();
+            if cut.is_none() {
+                let neither = super::ExtentLocator::new(intact.start_unit(), DIRECT_UNITS + 1);
+                record.set_locator(neither.unwrap());
+            }
+            CUT.with(|at| at.set(cut));
+            let panicked = RefCell::new(String::new());
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let publisher = PublishesOnDrop(Some(replace), &panicked);
+                if unwinding {
+                    panic!("an unrelated panic with a live publisher");
+                }
+                drop(publisher);
+            }));
+            record.set_locator(intact);
+            assert_eq!(outcome.is_err(), unwinding, "premise");
+            assert_eq!(panicked.take(), text, "premise: {row}");
+            let started = s.start_capture(8, true, 8);
+            if started != Err(CaptureError::Poisoned) {
+                usable.push((row, unwinding, started));
+            }
+        }
+    }
+    assert_eq!(
+        usable,
+        [],
+        "(row, unwinding, start) of each capture that a publication's panic did not refuse"
+    );
+}
+
 /// The removal ends its mapping under the key's shard gate, so the same panic poisons that gate as well (`gate.rs`: "A holder that panics poisons the gate on release"), on a thread that is not unwinding and in a removal made by a destructor while its thread unwinds from another panic: the shard guard, taken during the unwind, would release open on drop.
 #[test]
 fn a_removal_walk_panic_poisons_the_shard_gate_even_during_unwinding() {

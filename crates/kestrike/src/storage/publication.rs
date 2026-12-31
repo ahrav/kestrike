@@ -783,25 +783,28 @@ fn install<'s, P: Platform>(
         });
     match admitted {
         Ok((mut capture, saved, recorded)) => {
+            // A panic from here through the commit leaves the membership change part way; the guard poisons the capture as that panic unwinds, also when a thread that was already unwinding took the mutex.
+            let walk = PoisonOnUnwind(&mut capture);
             match saved {
-                Some((step, Ok((entry, captured)))) => capture.removed(step, entry, captured.place),
-                Some((_, Err(_))) => capture.abandon(),
+                Some((step, Ok((entry, captured)))) => walk.0.removed(step, entry, captured.place),
+                Some((_, Err(_))) => walk.0.abandon(),
                 None => {}
             }
             if let Some(incumbent) = placement.incumbent {
                 let left = pool.tail_places().unpend(incumbent.slot_index());
-                pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded || left);
+                pool.capture_unpublish(walk.0, incumbent.slot_index(), recorded || left);
             }
             if paged {
                 pool.tail_places().pend(id.slot_index());
             } else {
-                pool.capture_insert(&capture, id.slot_index());
-                capture.joined(recorded);
+                pool.capture_insert(walk.0, id.slot_index());
+                walk.0.joined(recorded);
             }
             store(&tables.hold, &route, id, &placement);
             custody.advance(phase::STORED);
             cut(Cut::MidStores);
             let sequence = commit(control, busy, &placement);
+            walk.returned();
             drop(capture);
             custody.advance(phase::COMMITTED);
             probe::event(Event::Committed { sequence });
