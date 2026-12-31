@@ -1,6 +1,8 @@
 use super::*;
-use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
-use crate::failover::report::{HeldShape, HostReport, Members, RecoveryCheck, VolumeEntry};
+use crate::failover::report::alarm_tests::{catalog, report_rows_over};
+use crate::failover::report::{
+    BuildIdentity, HeldShape, HostReport, Members, RecoveryCheck, VolumeEntry,
+};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 use crate::storage::warm_sim::on_case_threads;
 
@@ -31,14 +33,21 @@ struct Watcher {
 }
 
 impl Watcher {
+    /// Watches `world`'s owner by an agent that seals each `period_us` and reports the build
+    /// [`NEW`](crate::failover::rollout::tests::NEW), the target of a restart that a rollout fixture admits.
     fn over(world: &World, period_us: u64) -> Self {
         let own = shard_now(&world.store).owner;
+        let (writer, build, instance) = reporting(own, period_us);
+        let build = BuildIdentity {
+            digest: Some(crate::failover::rollout::tests::NEW),
+            ..build
+        };
         let agent = Agent::new(
             (&HostGate::qualified(), &Source::INITIAL),
             (own, boot_of(own), 1_000),
             watch_bounds(),
             keys(own),
-            reporting(own, period_us),
+            (writer, build, instance),
         )
         .unwrap();
         Self {
@@ -103,21 +112,7 @@ fn policy() -> Policy {
 
 /// Each report row that fires over `reports`, read as the agent sealed them, with its count of firings.
 fn fired(reports: &[Sealed]) -> Vec<(String, usize)> {
-    let inputs: Vec<Input> = (reports.iter())
-        .map(|sealed| Input::Record {
-            at_us: sealed.at_us,
-            source: "report",
-            view: crate::failover::report::tests::view(&sealed.report),
-        })
-        .collect();
-    let catalog = catalog();
-    (catalog["rows"].as_array().unwrap().iter())
-        .filter(|row| row["source"] == "report")
-        .filter_map(|row| {
-            let count = evaluate(row, &inputs, Deltas::ResetAware).len();
-            (count > 0).then(|| (row["id"].as_str().unwrap().to_owned(), count))
-        })
-        .collect()
+    report_rows_over(reports.iter().map(|sealed| (sealed.at_us, &sealed.report)))
 }
 
 #[derive(Clone)]
@@ -427,13 +422,13 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
 /// the page `hold-recorded-holder` fires once, on route `device`. The planner takes the sealed bytes through the
 /// loop's own intake and names the blocker `DeviceFailureHold` and the status class `blocked`. The grader reads the
 /// last decoded report in the place of the zone fixture's for that host, and a restart that a rollout admitted over
-/// the record grades `RestartRefused`. The reports of the same agent from ahead of the first refusal, which hold no
-/// entry of the shard, give no blocker, the class `silent` and an inconclusive grade.
+/// the record, to the build that the reports name, grades `RestartRefused`. The reports of the same agent from ahead of
+/// the first refusal, which hold no entry of the shard, give no blocker, the class `silent` and an inconclusive grade.
 #[test]
 fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_report() {
     use crate::failover::report::Recovery;
     use crate::failover::report::status::Class;
-    use crate::failover::rollout::{Grade, Reason, grade, tests as zone};
+    use crate::failover::rollout::{ActionKind, Grade, Reason, grade, tests as zone};
     use crate::failover::zone_loop::status::{Blocker, ShardState};
     use crate::failover::zone_loop::tests::deploy::ticked_behind;
     let full = Fault {
@@ -504,6 +499,11 @@ fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_repo
     assert_eq!(planned(ahead), silent);
 
     let (mut around, _, restart) = super::drop_record::restart_admitted(read);
+    let ActionKind::Restart { digest, .. } = restart.kind else {
+        panic!("a restart: {restart:?}");
+    };
+    let on_target = |sealed: &Sealed| sealed.report.host.build.digest == Some(digest);
+    assert!(reports.iter().all(on_target), "the admitted build reports");
     around.later(20);
     let mut graded = |sealed: &Sealed| {
         let mut observation = around.observation();

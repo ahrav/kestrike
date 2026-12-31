@@ -2004,7 +2004,9 @@ impl VolumeEntry {
     /// Whether this is the diagnostic entry of a restart held after a bump whose reply is unknown (HELD-RESTART): role
     /// `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, the recovery part of
     /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flip, exit
-    /// request, count or duration. Its tenure is [`held_tenure`] of the `(g, owner, E)` the restart read: the shard
+    /// request or count. Two parts are exempt from that: the recovery's age, and the exit that an incarnation ahead of
+    /// this one ended with, which the agent can lay beside the entry.
+    /// Its tenure is [`held_tenure`] of the `(g, owner, E)` the restart read: the shard
     /// record stands at `E` or, when the bump committed, at `E + 1`. That tenure names no session of the held
     /// incarnation and can equal the tenure of the earlier session whose bump set `E`, so a reader that keys a series
     /// or a join on an entry's tenure tells this entry apart by this predicate. A decoded entry of phase `Held` beside

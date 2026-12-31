@@ -6444,22 +6444,23 @@ fn a_latched_held_unsent_entry_counts_its_owned_role_missing() {
 
 /// The final entry of a held load behind a restart through the lineage arm, whose recovery part is a completed one of
 /// kind `lineage`: the agent seals it past the status's freshness bound, the reader decodes it in the held load's
-/// shape and no other, and it credits no owned role in the producer-missing gauge. Of the report rows `load-refused`
-/// fires on it, once, and `hold-recorded-holder`, which reads the kind `lineage` too, stays quiet.
+/// shape and no other, and it credits no owned role in the producer-missing gauge. The alarm evaluator reads the
+/// agent's own decoded reports. On the first, `load-refused` fires alone; over four of them it has fired once and
+/// `producer-missing` once. `hold-recorded-holder`, which reads the kind `lineage` too, stays quiet.
 #[test]
 fn a_held_load_behind_a_lineage_restart_seals_in_its_shape_and_pages_no_recorded_holder() {
-    use crate::failover::report::alarm_tests::report_rows_firing;
+    use crate::failover::report::alarm_tests::report_rows_over;
     use crate::failover::report::{HeldShape, Recovery, RecoveryKind, RecoveryOutcome};
     let records = [record(1, OWN, None)];
     let held = load_final_behind(RecoveryKind::Lineage, &records[0], run(7), unreadable());
     let mut agent = synced(&records, &[held]);
-    let out = at(&mut agent, 10 * STALE_US, &[]);
-    let report = Reader::default()
-        .accept(out.report.as_ref().unwrap(), reader_key)
-        .unwrap();
-    let [entry] = report.entries[..] else {
-        panic!("one entry: {:?}", report.entries);
-    };
+    let mut reader = Reader::default();
+    let reports = [0, 1, 2, 3].map(|period| {
+        let now = 10 * STALE_US + period * REPORT_US;
+        let out = at(&mut agent, now, &[]);
+        let sealed = out.report.expect("a report each period");
+        (now, reader.accept(&sealed, reader_key).unwrap())
+    });
     let part = Recovery {
         kind: Some(RecoveryKind::Lineage),
         outcome: Some(RecoveryOutcome::Completed),
@@ -6467,15 +6468,25 @@ fn a_held_load_behind_a_lineage_restart_seals_in_its_shape_and_pages_no_recorded
         age_us: Some(5),
         ..Recovery::UNAVAILABLE
     };
-    assert_eq!(entry.recovery, part);
-    assert_eq!(entry.held_shape(), Some(HeldShape::Load));
-    assert!(entry.held_load() && !entry.held_restart() && !entry.held_unsent());
-    assert_eq!(
-        report.host.producer_missing,
-        Members::Known { used: 1, limit: 1 }
-    );
-    let (fired, _) = report_rows_firing(entry);
-    assert_eq!(fired, [("load-refused".to_owned(), 1)]);
+    for (now, report) in &reports {
+        let [entry] = report.entries[..] else {
+            panic!("at {now}: one entry: {:?}", report.entries);
+        };
+        assert_eq!(entry.recovery, part, "at {now}");
+        assert_eq!(entry.held_shape(), Some(HeldShape::Load), "at {now}");
+        assert!(entry.held_load() && !entry.held_restart() && !entry.held_unsent());
+        let missing = Members::Known { used: 1, limit: 1 };
+        assert_eq!(report.host.producer_missing, missing, "at {now}");
+    }
+    let fired = |reports: &[(u64, HostReport)]| {
+        report_rows_over(reports.iter().map(|(at_us, report)| (*at_us, report)))
+    };
+    let refused = ("load-refused".to_owned(), 1);
+    assert_eq!(fired(&reports[..1]), std::slice::from_ref(&refused));
+    let missing = ("producer-missing".to_owned(), 1);
+    let mut both = fired(&reports);
+    both.sort();
+    assert_eq!(both, [refused, missing]);
 }
 
 /// The control: under the plant `held-credit` the gauge credits the final held entry of a restart whose bump was

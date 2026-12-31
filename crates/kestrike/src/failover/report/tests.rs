@@ -6831,7 +6831,8 @@ fn a_held_lineage_refusal_decodes_only_in_the_arm_s_shape() {
 /// A held load's final entry carries the recovery of the sequence that acquired its tenure, which completed, so a held
 /// load's shape never carries a refused recovery. An entry of metadata `unloadable` with the load's
 /// refusal has no held shape beside a part refused at a named check, by the lineage arm or by a plain restart, and
-/// neither the codec nor a seal takes it. Beside a completed part of either kind the same entry is a held load's.
+/// neither the codec nor a seal takes it. Beside a completed part of either kind, or one that still runs, the same
+/// entry is a held load's: the predicate leaves out a refusal and asks for no completion.
 /// Beside a refused part whose next step is a rerun it has no held shape either, and it decodes, since the decoder
 /// reserves a refusal whose next step is `hold` alone.
 #[test]
@@ -6871,6 +6872,7 @@ fn a_held_load_s_shape_carries_no_refused_recovery() {
             ..load
         };
         assert_eq!(both.held_shape(), None, "{kind:?}");
+        assert!(!both.held_load(), "{kind:?}");
         assert_eq!(
             VolumeEntry::decode(&entry_bytes(&both)),
             Err(ReportError::Field),
@@ -6897,7 +6899,15 @@ fn a_held_load_s_shape_carries_no_refused_recovery() {
         ..load
     };
     assert_eq!(rerun.held_shape(), None, "a refusal that reruns");
+    assert!(!rerun.held_load(), "a refusal that reruns");
     assert_eq!(VolumeEntry::decode(&entry_bytes(&rerun)), Ok(rerun));
+    let running = VolumeEntry {
+        recovery: part(RecoveryKind::Restart, RecoveryOutcome::Running, None),
+        ..load
+    };
+    assert!(running.held_load(), "a recovery that runs is not refused");
+    assert_eq!(running.held_shape(), Some(HeldShape::Load));
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&running)), Ok(running));
 }
 
 #[test]
