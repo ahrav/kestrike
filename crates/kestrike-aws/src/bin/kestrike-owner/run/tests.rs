@@ -803,6 +803,43 @@ fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead
     removed([files, state]);
 }
 
+/// A start of one owner makes no first records. The seed word is their one writer in the table, and the
+/// road of several owners alone makes its own, in the file store (`raised` of `ranges.rs`). Each source of
+/// `run` but that one is read as tokens, so a name in a comment or in a literal counts for nothing, and
+/// none names the ranges' store, its creator, the seed or a first create of the reconciler. A start of one
+/// owner that made a volume's first records again, behind its assignment's admission or elsewhere, would
+/// name one of them.
+#[test]
+fn the_sources_of_a_start_of_one_owner_name_no_creator_of_first_records() {
+    let creators = [
+        "LabRangesStore",
+        "first_records",
+        "lab_seed",
+        "create_first",
+        "provision_first",
+        "create_shard",
+    ];
+    let sources = [
+        ("clock.rs", include_str!("clock.rs")),
+        ("exits.rs", include_str!("exits.rs")),
+        ("hold.rs", include_str!("hold.rs")),
+        ("lines.rs", include_str!("lines.rs")),
+        ("mod.rs", include_str!("mod.rs")),
+        ("relayed.rs", include_str!("relayed.rs")),
+        ("stage.rs", include_str!("stage.rs")),
+        ("start.rs", include_str!("start.rs")),
+        ("tenure.rs", include_str!("tenure.rs")),
+    ];
+    for (name, source) in sources {
+        let mut named = tokens(source);
+        named.retain(|token| creators.contains(token));
+        assert_eq!(named, [""; 0], "{name}");
+    }
+    let ranges = tokens(include_str!("ranges.rs"));
+    let premise = "premise: the road of several owners names its creator, and the reader finds it";
+    assert!(ranges.contains(&"first_records"), "{premise}");
+}
+
 #[test]
 fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let _locks = locking();

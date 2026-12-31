@@ -260,6 +260,7 @@ LAB_CASES=(
   run::tests::the_environment_of_the_running_host_names_no_builder
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead_of_the_owner_lock
+  run::tests::the_sources_of_a_start_of_one_owner_name_no_creator_of_first_records
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
   run::tests::a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_lock_the_lift_and_the_table
