@@ -107,7 +107,7 @@
 //! commands than the tenure had read of it, as a rebased one has,
 //! or other damage rows behind its `Activate` row than those of its lies, which `activate` wrote there first: the
 //! first damage rows, a whole-volume row among them, ahead of the next `Activate`, `Restore` or `Read` row of any
-//! tenure and of the first row the tenure wrote behind its load, its own `LoadRefused` or `Dropped` row or a
+//! tenure and of the first row the tenure wrote behind its load, its own `LoadRefused`, `Dropped` or `Loaded` row or a
 //! `Publish` or `Invalidate` row tagged with it. Each is a fault of the history's own bookkeeping, as a row
 //! rewritten by hand leaves it, and no figure of a report passes behind one. The installed leg needs the note's one
 //! `Activate` row and nothing else of these: the judge holds it for every noted load ahead of the failed-units leg of
@@ -573,17 +573,17 @@ impl Load {
             return Err(format!("{NO_RECORD}: {tenure:?} of {cut:?}"));
         }
         // The rows behind the `Activate` row, up to the first that ends the load's bootstrap: an `Activate`,
-        // `Restore` or `Read` row of any tenure, or a row the tenure wrote behind its load, its own `LoadRefused` or
-        // `Dropped` row or a `Publish` or `Invalidate` row tagged with it. The damage rows among them open with the
+        // `Restore` or `Read` row of any tenure, or a row the tenure wrote behind its load, its own `LoadRefused`,
+        // `Dropped` or `Loaded` row or a `Publish` or `Invalidate` row tagged with it. The damage rows among them open with the
         // noted lies, which `activate` writes ahead of them all. A whole-volume row is a damage row here as it is in
         // the window: it names no unit, so one in a lie's place is not that lie's row.
         let behind = events.iter().skip(at + 1);
         let behind = behind.take_while(|event| {
             let later = match event {
                 Event::Activate { .. } | Event::Restore { .. } | Event::Read { .. } => true,
-                Event::LoadRefused { tenure: by, .. } | Event::Dropped { tenure: by, .. } => {
-                    *by == tenure
-                }
+                Event::LoadRefused { tenure: by, .. }
+                | Event::Dropped { tenure: by, .. }
+                | Event::Loaded { tenure: by, .. } => *by == tenure,
                 Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
                     *by == Some(tenure)
                 }
@@ -1928,8 +1928,8 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
     // the matched lie row it changes nothing, and with the lie row found the one in the window leaves the leg
     // unjudged.
     let lost = || Event::VolumeLost;
-    // A row the tenure wrote behind its load ends the rows the lie rows are looked for in: its own `LoadRefused` or
-    // `Dropped` row and a `Publish` or `Invalidate` row tagged with it. With the lie row taken out, a later damage
+    // A row the tenure wrote behind its load ends the rows the lie rows are looked for in: its own `LoadRefused`,
+    // `Dropped` or `Loaded` row and a `Publish` or `Invalidate` row tagged with it. With the lie row taken out, a later damage
     // row of the lied unit behind such a row is not the lie's row. The same rows of another tenure, and an untagged
     // row, are rows of another kind and are passed over.
     let dropped = |tenure| Event::Dropped {
@@ -1948,7 +1948,16 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
         cut: CUT,
         unit: 20,
     };
+    let committed = |tenure| Event::Loaded {
+        tenure,
+        cut: CUT,
+        left_out: 0,
+    };
     let unmatched = [
+        (
+            "a damage row behind the tenure's own Loaded row",
+            [vec![], vec![], vec![committed(tenure), damaged(unit)]],
+        ),
         (
             "a damage row behind the tenure's own LoadRefused row",
             [vec![], vec![], vec![refused(tenure), damaged(unit)]],
@@ -1985,6 +1994,11 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
         assert!(stop.starts_with(NO_LIE_ROWS), "{name}: {stop}");
     }
     let matched = [
+        (
+            "another tenure's Loaded row ahead of the lie row",
+            [vec![], vec![], vec![committed(earlier), damaged(unit)]],
+            Some(1),
+        ),
         (
             "another tenure's LoadRefused row ahead of the lie row",
             [vec![], vec![], vec![refused(earlier), damaged(unit)]],
