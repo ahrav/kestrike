@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone",
+  "kind": "contract-change",
+  "changed": "The record a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone claimed I2 over removals that no coverage page holds. Its invariant opened with the clause \"I1, a hit returns only verified bytes of a version that was published for the requested key and that no acknowledged invalidation covers, and I2, an acknowledged invalidation holds across restarts, are tested here by the following same-host observations.\" It now opens with \"Tested here, of I1: a hit returns the bytes of a version that was published for the requested key. I2 is not tested: each INVALIDATE here is a local removal that the volume's journal records under no coverage page, so it is no acknowledged invalidation. The same-host observations:\" Its property reads I1 in the place of I1 and I2. An invalidation is acknowledged where the owner adopts its coverage write, as docs/durability-guarantees.md states, and the cases remove an object by a local call that writes no coverage. The observations behind the clause, the cases and the control stay as they were, and no code changes with this row.",
+  "property_action": {
+    "action": "none",
+    "reason": "The row takes a claim out and states no new property: I1 stands with the observations that its cases make, and I2 is named no more where no case makes an acknowledged invalidation."
+  }
+}
