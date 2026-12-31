@@ -210,31 +210,62 @@ pub(super) fn expiring<'s, 'a>(
 }
 
 /// Ticks at most eight times and reads the journal cell behind each tick. At the first reading that holds the
-/// command of the block of LSN `lsn`, staged or submitted, returns the token of the last write in the device's
-/// capture, of any region. Returns `None` when none of the eight readings holds that command; a tick can stage the
-/// command and clear it ahead of its reading, where its submit is refused for another reason than a full command
-/// table or device queue. In a capture that has not overflowed, that write is the last the device accepted. Where
-/// the device accepted no write of the block before the call, the unit that write names shows whether it is the
-/// block's first write, still pending; the callers outside this module check it.
+/// command of the block of LSN `lsn` submitted, returns the token of the last write the device accepted at that
+/// command's own place. A command that a full command table or device queue refused stays staged with its buffer and
+/// is no such reading. Returns `None` when none of the eight readings holds the command submitted; a tick can stage
+/// the command and clear it ahead of its reading, where its submit is refused for another reason.
 ///
 /// # Panics
 ///
-/// When the journal cell holds the block's command and the capture holds no write.
+/// When the journal cell holds the block's command submitted and the capture holds no write at its place.
 pub(in crate::storage::volume) fn first_write(
     dev: &mut Device<'_, '_>,
     lsn: u64,
 ) -> Option<super::super::super::device::CommandToken> {
     for _ in 0..8 {
         tick(&mut dev.volume, &dev.control);
-        let staged = dev.volume.metadata.commands[JOURNAL]
-            .as_ref()
-            .map(|c| c.target);
-        if staged == Some(Target::Delta(lsn)) {
-            let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
-            return Some(token);
+        let place = (dev.volume.metadata.commands[JOURNAL].as_ref())
+            .filter(|command| command.target == Target::Delta(lsn) && command.outstanding())
+            .map(|command| command.recorded.range.start());
+        if let Some(place) = place {
+            let writes = submitted(&dev.control, Operation::Write);
+            let own = writes.iter().rfind(|&&(_, start)| start == place);
+            return Some(
+                own.expect("the capture holds the submitted command's write")
+                    .0,
+            );
         }
     }
     None
+}
+
+/// A full device queue refuses the first submit of a removal's block, which leaves the command staged while the
+/// capture's last write is still the earlier block's. The token is that of the block's own write, which the device
+/// accepted behind the refusal.
+#[test]
+fn first_write_returns_the_block_s_own_write_behind_a_busy_refusal() {
+    use super::super::super::device::sim::Origin;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head, _) = one_resident(&storage, &buffers);
+    let removed = storage.invalidate(&key(1), 4, &mut WorkBudget::new(1 << 20));
+    assert!(
+        removed.unwrap().removed.is_some(),
+        "premise: the log's head block records the removal"
+    );
+    let earlier = submitted(&dev.control, Operation::Write).len();
+    (dev.control).refuse_next(super::super::volume_tests::queue_full());
+    let token = first_write(&mut dev, head).expect("the block's write is submitted");
+    assert_eq!(
+        dev.control.refused(Origin::Script),
+        1,
+        "premise: the device refused a submit ahead of the write"
+    );
+    assert_eq!(
+        submitted(&dev.control, Operation::Write)[earlier..],
+        [(token, (DELTA + head) * IO_UNIT as u64)],
+        "the token names the one write accepted behind the call, at the block's own unit"
+    );
 }
 
 /// Ticks until the block of LSN `lsn` is submitted, then faults that first write.
