@@ -86,13 +86,24 @@ Each step is a heading `### Step N: <name>` followed by these fields:
 
 - **Effect**: READ-ONLY, REVERSIBLE or IRREVERSIBLE, with any overlay
   (TWO-PERSON-REQUIRED, HIGH-BLAST-RADIUS, EMERGENCY-BYPASS).
-- **Precondition**: what holds before the step.
+- **Precondition**: what holds before the step. A reader whom a step of
+  another page sends enters with that step's reading in the place of an
+  entry point that has not fired: he records the page, the step and the
+  reading, and goes on where the rest of the Precondition holds. Where it
+  does not hold, he escalates to the owner that the sending step names, or
+  to `{escalation_owner}`, with that reading.
 - **Target proof**: the observation that shows the step acts on the right
   shard, volume, host or zone.
 - **Action**: the command or the observation. A command no production binary
   provides reads `TBD - BLOCKS EXECUTION` and names the function it would drive.
 - **Expected invariant**: what stays true and what the operator should see.
-- **Timeout**: how long to wait, as a parameter or a code constant.
+- **Timeout**: how long to wait, as a parameter or a code constant. A step that derives its wait states the
+  number at the defaults beside the rule: a reader takes a number from a page more surely than he works one out.
+  Where the step states no start, it counts from the return of the Action's last command. Where no line of an
+  acting step says what follows its end: change nothing, take each read of the Expected invariant once more one
+  tick period later, leave every edit as it stands, release each lock that the step took, also one that it holds
+  until an event that has not come, and escalate with both readings. A step that keeps a lock past its Timeout
+  says so in its Timeout or its Deviation.
 - **Deviation**: what to do when the expected result does not appear.
 - **Retry or reconcile**: whether the step may repeat, and what to read first.
 - **Rollback or roll-forward**: how the step is undone, or why it cannot be.
@@ -853,8 +864,14 @@ sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow 
 A host report entry carries the fields of
 `crates/kestrike/src/failover/report/contract.json` (`entries.recovery.*`,
 `entries.flip`, `entries.withdrawal`, `entries.registrants`, `entries.exit.status`
-and the rest), one entry per owner process and volume. An alarm names the
-series (writer host, shard, volume) whose entry fired. The tool that shows an
+and the rest), one entry for each volume. On a drive that several owners share,
+each owner has an entry of its own, under its range's name and its own shard,
+and each alarm row reads it
+([RB-hold-device](RB-hold-device.md#one-owner-of-several-that-share-a-drive)).
+The contract also holds `second_owners`, for a volume that two owners serve
+under one name: no alarm row reads it, and no program of this tree writes one,
+so the word `report` prints it empty. An alarm
+names the series (writer host, shard, volume) whose entry fired. The tool that shows an
 operator a host report (`{report_viewer}`) is the word `report` of the
 reconciler's program
 ([the reconciler guide](../../agents/reconciler.md#commands)):
@@ -871,7 +888,14 @@ bytes to the report reader under the report key that the directory file
 holds for the host in the report's header, and prints the report as JSON
 under the contract's field names and labels: the header, the host part
 and each entry under `entries`, so `entries.exit.status` reads
-`jq '.entries[] | .exit.status'`. It prints no key, takes no file lock and
+`jq '.entries[] | .exit.status'`. It prints the members that its own build
+names. A program whose reader ends at schema 15 refuses a report of schema 16:
+exit 1, with `Schema { found: 16 }` in the parentheses. A program that reads
+schema 16 and was built before the word printed its new members prints such a
+report with exit 0 and leaves out `get_refusals`, `unanswered` and
+`second_owners`. So read a report with a program at least as new as the build
+that sealed it.
+It prints no key, takes no file lock and
 writes nothing. It runs as `{reconciler_user}` on `{reconciler_host}`,
 since the directory file holds the keys: the command line needs a sudo
 rule of its own there, which allows exactly that line as
@@ -902,9 +926,10 @@ report exists outside a lab build, whose supervisor, where it built its host
 agent, seals one each second into the file `report` of its state directory,
 and the reconciler's report source answers `Unreachable` for every host
 (`crates/kestrike-reconciler/src/sources.rs`). That file is the report of one
-state directory's lab store, under that directory's host number, shard and
-key: a reader merges no two directories' files and reads none as a whole
-host's. It holds the last report installed, which stays behind a stop, a
+state directory's lab store, under that directory's host number and key, with
+its volume's entry under the lab store's shard or, on a drive of several
+owners, each range's under a shard of its own: a reader merges no two
+directories' files and reads none as a whole host's. It holds the last report installed, which stays behind a stop, a
 `reset`, a start that built no agent and a failed install, so a reader judges
 whether it is current by the writer boot, the sequence and the stamp its bytes
 carry. One sign that another host report gives of a child on another link
@@ -940,6 +965,61 @@ neither an entry, nor its absence, nor a quiet alarm shows that the running
 child's statuses are accepted. The supervisor says one line on its error
 stream for each child's first status that it refuses for its link version,
 and a stream that refuses the line drops it.
+
+**Why an owner refused gets.** `get_refusals` of an entry counts the refusals
+of gets with status 7 (`RequestPressure`) since the owner's tenure began,
+under six causes. A report of schema 16 carries the counts. Under a lower
+schema each reads null, which is an unknown count and never 0. A restart and a
+handover each start a new tenure, whose counts begin at 0, so take a
+difference only between two entries that read the same `tenure`. A count that
+reads 4,294,967,294 stands for that many or more, so a difference with it is
+unknown. The owner writes the last counts of a tenure, whole, into the journal
+of its unit, in the line `get-refusals`
+([the hosted client's guide](../../agents/hosted-client.md)).
+A client may ask a refused get again, and an owner at its limit refuses by
+design, so no alarm reads these counts. The counts `reads` and `table` are the
+exception by their meaning and have no alarm either: where a client reports
+status 7, read both in the entry and take the row below.
+
+| Count | What was at its limit | What to do |
+| --- | --- | --- |
+| `deadline` | The host's network allowance: the owner sends at a rate held to it, and the get's bytes could not leave in time. | Give the host more allowance or fewer owners, or let the service wait longer. |
+| `peer` | The gets that the owner gives one client. A get that waited for a place counts here once its first repeat found none. A drive that stops or answers slowly counts here as well: it holds the owner's gets, and each further get finds no place. | Where `entries.served` rose more slowly between two reports of one tenure while this count rose, look at the drive first. Else lower the gets that this client keeps in flight, or give the owner more: on `ebs`, provision more operations and bytes a second on the volume and state them as the owner's `volume_iops` and `volume_bytes_per_sec`, which set its gets. |
+| `reads`, `table` | The owner's reads and read buffers, or its request table. A planned owner reaches `peer` first and should read 0 here. | Send the entry to `{escalation_owner}`. |
+| `busy` | The get's wire slot, which another request of its client still held. A get sent again while the slot is held counts again. | Nothing at the owner. |
+| `followers` | The gets that may wait for one put of a missing key. | Nothing at the owner. |
+
+**Why an owner refused puts.** `put_refusals` of an entry counts the refused
+puts of the tenure under seven causes, by the rules of `get_refusals` above, in
+a report of schema 15 or later. No alarm reads them. The status is what the client read.
+
+| Count | Status | What was at its limit |
+| --- | --- | --- |
+| `journal` | 5, or 3 where the check of the room finds the tenure's log not yet open | The journal's room, or the bound of the tenure's log. Where the log stands at its bound, `entries.roll_due` reads true and `handoff-due` fires. The flag reads true behind a failed write of the metadata area as well ([RB-route-deploy](RB-route-deploy.md)). |
+| `slots` | 9 | The object slots. `volume-slot-bound` fires where units stand free beside it; read `entries.holdings`. |
+| `runs` | 9 | The runs of free units of the put's size. A sound owner at its planned load reads above 0. |
+| `retired` | 9 | The units of removed objects that no journal record has given back. No owner of the tests came there: send the entry to `{escalation_owner}`. |
+| `class`, `client` | 7 | The puts of one size class, or of one client. A sound owner at its planned load reads above 0. |
+| `other` | 3, 5, 7, 9 or 25, and the status of any other end ahead of the put's reservation | A cause with no count of its own. A full key chain reads 5 here and not in `journal`; the contract's note of the field lists the rest. |
+
+The seven count refusals ahead of the owner's grant. A put that the owner
+granted and that fails at its publication counts in none of them, and no other
+field of the report counts it: one that waited for the journal's room behind its
+written body ends with status 5 at the end of that wait, or 3 under a log that never
+opened, while `journal` stands still.
+
+**Three more counts that no alarm of their own reads.** `entries.fills_waiting`
+is a level: the puts that the owner has taken and that wait for room. By its plan
+and its store a sound owner reads above 0 in none or in nearly all of its
+reports. The level shows no refusal: `put_refusals.runs` counts the puts that
+waited for units and got none in time. `entries.store_silent` counts asks that
+stand in `entries.store.unknown` as well, which `store-unknown-rate` reads: go by
+[RB-store-degraded](RB-store-degraded.md). `entries.exceeded` holds the four
+times that the provider held I/O back over a limit, since the volume was
+attached. Take the difference of two reports of one tenure that stand two
+seconds or more apart. A rise of a `volume_` time asks for more provisioned
+operations or bytes a second on the volume, a rise of an `instance_` time for a
+larger instance or fewer volumes on it.
 
 ### Reading a store record
 
@@ -1655,7 +1735,18 @@ file and records them. No runbook step writes the first line.
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
 names of the persons who acted. Never copy key material: for a key in the
 directory file, record its host and the SHA-256 of the key's 32 bytes, the
-value that `check` prints for it. A step that takes a
+value that `check` prints for it.
+
+Open an acting step's entry ahead of its act, with the object, its ids and the time,
+and write what followed behind it: each wait that a step counts from its act counts
+from that time. A person who takes a step over reads the last entry first. Where no
+entry stands, the state reads show the act neither made nor open, and nobody can say
+which it is, he treats the act as made and counts from his own first read, a time that
+is never too early. A step with a rule of its own for a missing time, as
+[step 2 of RB-handoff](RB-handoff.md#step-2-request-the-handoff) and
+[step F2 of RB-retirement](RB-retirement.md#step-f2-force-the-detach-of-a-fenced-instance), goes by that rule.
+
+A step that takes a
 proof of [editing the directory file](#editing-the-directory-file) records
 its readings as read: each reply of the unit, for each document its `tick`, its `run` and `directory_read`
 members and its whole seconds with their time in UTC, which of them was a baseline, and the count of seconds that
@@ -1771,7 +1862,10 @@ try again, for at most three tick periods, and then escalate. A unit whose build
 baseline, so no edit has a proof under it: escalate for the upgrade.
 
 The **deadline** is three tick periods of elapsed time behind the read of the baseline. No later document, reply or
-restart starts it again, and it holds in the place of the calling step's timeout. A document's `tick` is the loop's
+restart starts it again, and it holds in the place of the calling step's timeout. In a zone whose ticks run over, count
+each of these three periods, and those of the baseline, as the `<d>` of the last line
+`tick <n> took <d> us, longer than tick_us (<t> us)` in the journal behind the unit's last `Started` line, since the
+next tick starts at once behind such a tick; read that line with the baseline and record it. A document's `tick` is the loop's
 count of its ticks in one run, so it orders two documents of one run on no clock. The tick one above the baseline can
 have read the file ahead of the lock or of the rename; a tick two or more above it, in the same run, read the file as
 it stands. Record the count that `date` prints in part 5 and each document's whole seconds with their time in UTC, as

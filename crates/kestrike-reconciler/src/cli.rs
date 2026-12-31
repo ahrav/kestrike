@@ -1,7 +1,7 @@
-//! The command line, `kestrike-reconciler <command> --config <file>`, `kestrike-reconciler marks <file>` or
-//! `kestrike-reconciler format-set`, and the process's exit codes. `sealed` takes an optional `--field <name>`
-//! behind its configuration and `report` the path of a host report file; [`parse`] judges both ahead of any
-//! read.
+//! The command line, `kestrike-reconciler <command> --config <file>`, `kestrike-reconciler marks <file>`,
+//! `kestrike-reconciler format-set` or `kestrike-reconciler running-file [--kept <file>]...`, and the process's
+//! exit codes. `sealed` takes an optional `--field <name>` behind its configuration, `report` the path of a host
+//! report file and `running-file` the path of each kept executable; [`parse`] judges each ahead of any read.
 
 use std::fmt;
 use std::io::Write;
@@ -14,17 +14,17 @@ use crate::part::Field;
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
 /// the zone's volumes complete, whatever the verdicts it printed, `sealed` printed the zone part of a sealed
-/// status its reader accepted, `report` printed a host report its reader accepted, or `format-set` printed the
-/// set its build declares.
-/// `init`, `verdict`, `check`, `install`, `sealed` and `report` return [`EXIT_OK`] only if the report write
-/// succeeds ([`reported`]).
+/// status its reader accepted, `report` printed a host report its reader accepted, `format-set` printed the
+/// set its build declares, or `running-file` read every digest it names.
+/// `init`, `verdict`, `check`, `install`, `sealed`, `report` and `running-file` return [`EXIT_OK`] only if the
+/// report write succeeds ([`reported`]).
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
 /// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
 /// For `sealed`, the state directory's `status.sealed` is absent, could not be read or was refused, or the
 /// accepted status holds no part of the configuration's zone. For `report`, the report file is absent, could not
-/// be read or was refused.
+/// be read or was refused. For `running-file`, a digest reads `unread` on its line.
 /// The program sets the core limit and the file size signal's action at its start: where either fails, every
 /// command, `format-set` among them, first writes that step's line to standard error and ends here once that
 /// write returns, with no set.
@@ -50,7 +50,7 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n       kestrike-reconciler running-file [--kept <file>]...\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -136,6 +136,12 @@ pub enum Command {
     Report {
         config: PathBuf,
         file: PathBuf,
+    },
+    /// Prints which file the unit's main process executes at the word's read and the SHA-256 of each executable
+    /// the deployment can start: the file at the unit's path and each file of `kept`, in the command line's
+    /// order (`running_file`). It starts no file that it names and writes nothing.
+    RunningFile {
+        kept: Vec<PathBuf>,
     },
 }
 
@@ -281,6 +287,29 @@ fn sealed(args: &[String]) -> Result<Command, String> {
     })
 }
 
+/// The `running-file` command of `args`, the arguments behind the word: `--kept <file>` any number of times.
+/// Each path is held to an absolute one that no earlier `--kept` names, two spellings that are equal as paths
+/// among them, here, ahead of any read.
+fn running_file(mut args: &[String]) -> Result<Command, String> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    while let [flag, path, rest @ ..] = args {
+        let path = PathBuf::from(path);
+        if flag != "--kept" || !path.is_absolute() || kept.contains(&path) {
+            break;
+        }
+        kept.push(path);
+        args = rest;
+    }
+    match args {
+        [] => Ok(Command::RunningFile { kept }),
+        _ => Err(
+            "expected `--kept <file>` any number of times after running-file, each path absolute and \
+             none given twice"
+                .to_owned(),
+        ),
+    }
+}
+
 /// The command `args`, the arguments after the program name, name.
 ///
 /// # Errors
@@ -288,7 +317,8 @@ fn sealed(args: &[String]) -> Result<Command, String> {
 /// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `format-set` takes
 /// no argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
 /// `--config <file>`. It forwards errors from `check`. For `sealed` it reports the expected words or a `--field`
-/// name that names no field, and for `report` the expected `--config <file> <report file>`.
+/// name that names no field, for `report` the expected `--config <file> <report file>`, and for `running-file`
+/// the expected `--kept <file>` words.
 /// If any argument contains a control character, `parse` returns the fixed error
 /// `an argument holds a control character`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -334,6 +364,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 _ => Err("expected `--config <file> <report file>` after report".to_owned()),
             };
         }
+        "running-file" => return running_file(&args[1..]),
         other => return Err(format!("unknown command {other:?}")),
     };
     match &args[1..] {

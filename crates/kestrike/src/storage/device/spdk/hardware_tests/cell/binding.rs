@@ -468,6 +468,10 @@ macro_rules! forward_write_list {
             self.disk.long_write()
         }
 
+        fn long_read(&self) -> u32 {
+            self.disk.long_read()
+        }
+
         unsafe fn submit_write_list(
             &mut self,
             token: crate::storage::CommandToken,
@@ -483,9 +487,7 @@ macro_rules! forward_write_list {
             // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
             unsafe { self.disk.submit_write_list(token, device, pieces) }?;
             commanded(1);
-            (self.out).sent(token, device.byte_len(), || {
-                self.disk.geometry().queue_depth
-            });
+            (self.out).sent(token, device, || self.disk.geometry().queue_depth);
             Ok(())
         }
 
@@ -517,6 +519,16 @@ macro_rules! dry_ring {
     };
 }
 pub(crate) use dry_ring;
+
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_reaping_pick!`.
+macro_rules! forward_reaping_pick {
+    () => {
+        fn pick_arrived(&mut self, sink: &mut crate::storage::CompletionSink<'_>) -> usize {
+            self.disk.pick_arrived(sink)
+        }
+    };
+}
+pub(crate) use forward_reaping_pick;
 
 #[cfg(test)]
 mod forward_tests;
@@ -2487,6 +2499,13 @@ pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
     Ok(planned(kind, rated)?.kept_tails().is_some())
 }
 
+pub(crate) fn shares(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(false);
+    };
+    Ok(planned(kind, rated)?.shares_tails())
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`].
@@ -2713,7 +2732,8 @@ pub(crate) fn product<D: crate::storage::Disk>(
     use crate::storage::{AttachShape, DriverGrant, ReadShape};
     let reads = volume.read_shape();
     let table = volume.table_mut();
-    let kind = table.attach_facts()?.kind;
+    let facts = table.attach_facts()?;
+    let (kind, most) = (facts.kind, facts.open_writes());
     let limits = table.reservation_limits();
     let plan = planned(kind, rated).ok()?;
     let driver = DriverGrant::of(table.geometry(), limits);
@@ -2741,7 +2761,7 @@ pub(crate) fn product<D: crate::storage::Disk>(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_commands: shaped.write_commands,
-        open_writes: shaped.open_writes,
+        open_writes: shaped.open_writes.min(most),
         write_join: shape.write_join,
         buffer_bytes: shape.buffer_bytes,
         read_buffers: shaped.read_buffers,

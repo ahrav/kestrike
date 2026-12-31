@@ -1,7 +1,7 @@
 # Measuring the shipped owner in the cell
 
 Read this before you measure a row with the product's owner on a cell, or change a file that such a run reads:
-`counted.rs`, `shipped.rs`, `loads.rs`, `loads_tape.rs`, `memory.rs`, `peer.rs` and `ahead.rs` in this directory.
+`counted.rs`, `counted/sealed.rs`, `shipped.rs`, `loads.rs`, `loads_tape.rs`, `memory.rs`, `peer.rs` and `ahead.rs` in this directory.
 
 The run starts the owner that the owner program starts: `host::incarnate` over the bound device, with the product's
 plan, storage, checking threads, duties and store lane. Four things stand in for what a served host has outside the
@@ -12,8 +12,12 @@ memory that answers behind a stated time, and a listing of the volume's attachme
 
 ```sh
 RUSTFLAGS="--cfg kestrike_lab -C target-feature=+lse" KESTRIKE_LAB_SETTER=<your name> \
+  KESTRIKE_LAB_INSTANCE="$(cat /sys/devices/virtual/dmi/id/board_asset_tag)" \
   cargo build --release -p kestrike --features measure --bin kestrike-measure
 ```
+
+Build it on the host that runs it. The program keeps the instance that the build named, and with `KESTRIKE_CELL_OWNER=product` it
+refuses another host, and a build that named none, ahead of the device.
 
 Leave the target feature out on x86-64. On aarch64 the variable takes the place of the flags in `.cargo/config.toml`, so
 it carries them itself.
@@ -73,10 +77,12 @@ name and its rule, and the device stays with its driver.
 | the workload's tape | `PLAYS=tape:<raw hits a second>`, one life. `gets_left_out` counts the gets of a tape of new keys alone, which plays its fills |
 | the tape of a full volume | the same word over a workload file with the member `composition`. The lay goes on with new keys until the owner evicts, and each phase of fills has to evict |
 | a restart held to what was answered | `PLAYS=restart:<fills>`: two lives with a planned stop between them. The second fails where a key that the first answered is gone and no eviction accounts for it |
+| the sealed order with the measures of a targets file | `PLAYS=sealed:<gets>`: three lives, as [the sealed order's guide](sealed-order.md) states |
 | sends at their instants on a host whose processors stand still at a tick | `WATCH=second` or `WATCH=<processor>`: one thread hands each datagram over at its instant |
 | the plan of a volume with stated rates | `VOLUME_IOPS` and `VOLUME_BYTES_PER_SEC`, both or neither |
 | every byte of every hit compared | `COMPARE=whole`. Unset, the peer compares the first and the last 64 bytes of each hit and one hit in 64 whole, and `CLASS` has to be `characterization` |
 | each answer on its own | `ANSWERS=<dir>`, 56 bytes a send. The last 8 hold the reading of the clock ahead of the send's first write |
+| gets of the same keys for more than an hour | `TTL_S=<seconds>`, the life of each object that the peers put, 3600 where unset. A get behind its end misses |
 | an attachment listing that takes its time | `LISTING_MS=<ms>`, 0 to 1000 |
 | the owner's check of a body that lay in its buffers | `CHANGED_BYTE=1`: one fill of each paced phase carries one changed byte. `changed_byte` states how the owner dropped it, and no phase of the run is a row |
 | 2 to 8 owners of one local drive in one process | `OWNERS=<n>` with `OWNERS_STATE`, `OWNERS_SEATS` and `OWNERS_RECORD`. Each owner's life ends in its `cell-shipped`, and the line `cell-owners` states the process |
@@ -96,12 +102,22 @@ Read these first:
 - `exit`, `cut` and each phase's `failed`;
 - `selected`: true where the counts of the started owner equal the plan's;
 - `store_ms` and `store`: the store's time as the owner's lane met it;
-- `journal`: the log's state at each phase's begin and end, from the owner;
+- `journal`: the log's state at each phase's begin and end, from the owner. `blocks_in_use` and `blocks_free` together are
+  its region;
+- `phases[i].journal_least_room`: the fewest free blocks of the log in the phase. The owner's hook looks once in a
+  millisecond and holds the head against the end of the look before, so the figure is never above the true one;
+- `phases[i].command_waits`: how often in the phase the owner left received bytes of a PUT waiting since no write command
+  was free for them. It counts looks, so one PUT may stand in it many times;
 - `phases[i].thread`: the owner's thread. `busy_ns` holds each turn that moved a datagram, a drive command, a verdict, an
   upkeep call or the journal's pass, and `own_ns` the cell's own readings. `left_out` states the other turns, and
   `left_out.over_shortest_ns` bounds the work that they may hold: a row adds it to the busy time;
 - `phases[i].late_by_peer` and `waited_for_a_place`: sends that began late by the peer's fault, and sends that fell due
   while the owner's places for them were taken. The wait of the second kind stands in their latency;
+- `phases[i].gets_asked_again`: the gets that the owner refused for want of a place, a buffer or a read's record, each
+  asked again as a new request under its own planned instant 3 ms behind the refusal, so that the wait stands in its
+  latency. More than 1 in 1,000 of 10,000 gets or more fail the phase;
+- `phases[i].dropped_by`: the datagrams that the owner dropped in the phase, each under the first check that it failed. The
+  peer sends the request of a get once, so a dropped request is a get with no answer, which fails the phase;
 - `phases[i].begins`: the late begins by both readings of the clock, `wrote` ahead of a send's first write and `sent` behind
   its hand-over. The phase is judged by `sent`;
 - `phases[i].laid_ahead`: what stood in the owner's buffers ahead of the fills' instants;
@@ -116,7 +132,7 @@ Read these first:
 ### What a phase that fails says
 
 A late phase and the last six rows leave the phases and the life behind them running. Every other failure ends the life
-at once.
+at once. Under `PLAYS=sealed` a life with a failed phase is the last one of its run, whatever the row.
 
 | `failed` | What it means |
 | --- | --- |
@@ -129,7 +145,7 @@ at once.
 | `<n> fills stayed refused through 8 rounds` | A lay did not finish. |
 | `the owner hashed <a> bytes and summed <b> of the <c> that the phase's hits ask` | Hits left the owner unchecked. |
 | `the owner's journal was closed at the phase's begin or end` | Fills of the phase were acknowledged with no journal. |
-| `a fresh life keeps each laid key: the owner evicted <n> objects and <m> gets of laid keys missed` | The volume did not hold what the tape laid. This row fails the one life of `PLAYS=tape` and `PLAYS=flood` on a volume that is not full. |
+| `a fresh life keeps each laid key: the owner evicted <n> objects and <m> gets of laid keys missed` | The volume did not hold what the tape laid. This row fails the one life of `PLAYS=tape` and `PLAYS=flood` on a volume that is not full, and life 1 of `PLAYS=sealed`. |
 | `<n> of the <m> keys that the owner answered ahead of its stop are gone, ...` | More of them are gone than the two owners evicted. |
 | `the client was turned away <n> times and the owner counts <m>, ...` | The refusals of the two sides part, so the counts of the phase hold nothing. |
 | `a phase of fills on a full volume evicted nothing` | The volume was not full, so the row is none of a full volume. |

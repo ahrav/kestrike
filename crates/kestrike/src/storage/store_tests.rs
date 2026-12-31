@@ -15,8 +15,8 @@ use super::store::{Enrolled, Read, Resends};
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::records::{
     ATTEMPTS_MAX, Ancestry, CodecError, CoveragePage, CreationSource, Host, Layout, Lineage,
-    NamedCheckpoint, Record, ShardRecord, SuccessorRule, Suffix, VolumeId, VolumeRecord,
-    VolumeState,
+    NamedCheckpoint, PageFormat, Record, ShardRecord, SuccessorRule, Suffix, VolumeId,
+    VolumeRecord, VolumeState,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -2734,6 +2734,10 @@ fn create_shard_refuses_a_written_page() {
             entries: vec![1],
             ..CoveragePage::default()
         },
+        CoveragePage {
+            saturated: true,
+            ..CoveragePage::default()
+        },
     ];
     for found in written {
         let store = Shared::new();
@@ -2825,6 +2829,206 @@ fn create_shard_passes_an_empty_first_version_page_it_holds_no_mark_for() {
         1,
         "the call writes nothing over the page it passed"
     );
+}
+
+/// The bytes of a page stored in format `version`, built by hand from the layout: the magic, the version, the
+/// fence, the saturation flag, the length of the entry bytes and the bytes. A case that plants them holds a page
+/// in the format it names, whatever the encoder writes.
+pub(crate) fn stored_page(version: u16, fence: u64, saturated: bool, entries: &[u8]) -> Vec<u8> {
+    let mut bytes = b"PAGE".to_vec();
+    bytes.extend(version.to_be_bytes());
+    bytes.extend(fence.to_be_bytes());
+    bytes.push(u8::from(saturated));
+    bytes.extend((entries.len() as u32).to_be_bytes());
+    bytes.extend(entries);
+    bytes
+}
+
+/// An empty page blocks nothing under either page format, so `create_shard` passes the empty page of format 1 that
+/// a build of that format created at [`Version::FIRST`], as it passes its own: it commits the shard record and
+/// leaves the page's bytes as it found them. A page of format 1 that is not blank at its first version refuses the
+/// call on the page's condition, as a written page of format 2 does: one that holds an entry, one under a fence
+/// and one that reads saturated, each with the other two fields as the blank page has them. A predicate that read
+/// the entry bytes alone would pass the last two.
+#[test]
+fn create_shard_passes_an_empty_first_version_page_of_format_1_and_refuses_a_written_one() {
+    let page = Key::Page(shard(), 1);
+    let rows = [
+        (0, false, Vec::new(), true),
+        (0, false, vec![1], false),
+        (3, false, Vec::new(), false),
+        (0, true, Vec::new(), false),
+    ];
+    for (fence, saturated, entries, passes) in rows {
+        let store = Shared::new();
+        let found = stored_page(1, fence, saturated, &entries);
+        let planted = store.clone().write(&page, &Write::Create(found.clone()));
+        assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+        let created = client(&store).create_shard(record()).map(drop);
+        let refused = Err(StoreError::Refused(Refusal::Condition));
+        assert_eq!(created, if passes { Ok(()) } else { refused });
+        let store = store.0.borrow();
+        assert_eq!(
+            store.commit_count(&Key::Shard(shard())),
+            usize::from(passes)
+        );
+        assert_eq!(
+            (
+                store.current(&page).unwrap().value.clone(),
+                store.commit_count(&page)
+            ),
+            (found, 1),
+            "the call leaves the page as it found it"
+        );
+    }
+}
+
+/// PAGE-WRITES: a create of a page that names format 1 returns `Version` before any request, a replacement that
+/// names format 1 over a page of format 2 breaks the page's successor rule before any request, and the same page
+/// under format 2 commits. A writer that carried a format-1 page's format into the value it writes would otherwise
+/// store format 1, which this build declares it never writes.
+#[test]
+fn a_page_that_names_format_1_is_refused_before_any_request() {
+    let key = Key::Page(shard(), 0);
+    let named = |format| CoveragePage {
+        fence: 3,
+        format,
+        ..CoveragePage::default()
+    };
+    let refused = Err(StoreError::Codec(CodecError::Version));
+    let store = Shared::new();
+    let mut writer = client(&store);
+    let created = writer.create(key, named(PageFormat::Prefix));
+    assert_eq!(created.map(drop), refused);
+    assert_eq!(store.0.borrow().requests(&key), 0);
+    let read = writer.create(key, named(PageFormat::Hashed)).unwrap();
+    let sent = store.0.borrow().requests(&key);
+    let next = CoveragePage {
+        fence: 4,
+        ..named(PageFormat::Prefix)
+    };
+    let blocked = Err(StoreError::Successor(SuccessorRule::Blocked));
+    assert_eq!(writer.replace(&read, next).map(drop), blocked);
+    assert_eq!(store.0.borrow().requests(&key), sent);
+    let next = CoveragePage {
+        fence: 4,
+        ..named(PageFormat::Hashed)
+    };
+    let written = writer.replace(&read, next.clone()).unwrap();
+    assert_eq!(written.value(), &next);
+    assert_eq!(page(&store, 0), next);
+}
+
+/// PAGE-WRITES: a replacement names the format of the page it replaces, so no caller of `replace` or `replace_all`
+/// changes a stored page's format. Page 0 of a shard of two pages stands in format 1, planted as bytes. Each row
+/// offers a page of format 2 over it, alone and in a batch beside a write of page 1 that the rule takes. The
+/// page's successor rule refuses the offer both times, no request names page 0, the page stands as planted, and
+/// page 1's write commits. The key `0, 1, ..., 31` lies on page 0 of 2 under format 1 and on page 1 under format
+/// 2. The two rows under a tenure's fence, an activated session, offer the stored page's twin in format 2. A client
+/// that took the saturated twin would leave a page that the next tenure's fence takes beside its valid sibling,
+/// and behind that fence the versions of that key, which the stored page blocks and format 2 places on page 1,
+/// would be admitted. The twin with the entry would hold that key on a page it does not lie on under format 2,
+/// which the next start refuses as `Withdraw::Malformed`. The three rows under fence 3 hold the rule alone: 3 is
+/// no activated session, and each of their stored pages is a format-1 page of a two-page shard that is not empty,
+/// which a tenure's fence refuses as `Withdraw::Placement`, by the table of the formats, ahead of its test of the
+/// fence. The last row is the offer of a writer outside a tenure that names format 2 of its own, a seal over an
+/// empty page. A rule that compared the fence, the saturation and the entries alone took all six. A replacement
+/// that keeps the format it read passes the rule and is refused by the encoder, as `Version`, with no request
+/// either. The fence's own write converts a page that the table of the formats takes, which
+/// `storage::cache::coverage::format_tests` holds.
+#[test]
+fn a_replacement_that_names_another_format_than_its_basis_is_refused_before_any_request() {
+    // One entry in the page's layout: the key, then the interval's two bounds as little-endian words.
+    let mut entry: Vec<u8> = (0u8..32).collect();
+    entry.extend(3u64.to_le_bytes());
+    entry.extend(5u64.to_le_bytes());
+    let seal: u64 = 3 << 32;
+    let tenure: u64 = seal + 2;
+    assert!(
+        crate::storage::Session::is_activated(tenure) && !crate::storage::Session::is_activated(3)
+    );
+    let rows = [
+        (
+            "an entry under a tenure's fence by its twin",
+            (tenure, false, entry.clone()),
+            (tenure, false, entry.clone()),
+        ),
+        (
+            "a saturated page under a tenure's fence by its twin",
+            (tenure, true, vec![]),
+            (tenure, true, vec![]),
+        ),
+        (
+            "a saturated page by its twin",
+            (3, true, vec![]),
+            (3, true, vec![]),
+        ),
+        (
+            "an entry by its twin",
+            (3, false, entry.clone()),
+            (3, false, entry.clone()),
+        ),
+        (
+            "an entry by a saturated page",
+            (3, false, entry.clone()),
+            (3, true, vec![]),
+        ),
+        (
+            "an empty page by a sealed one",
+            (0, false, vec![]),
+            (seal, false, vec![]),
+        ),
+    ];
+    let (zero, one) = (Key::Page(shard(), 0), Key::Page(shard(), 1));
+    for (row, (fence, saturated, entries), offered) in rows {
+        let store = Shared::new();
+        let found = stored_page(1, fence, saturated, &entries);
+        let planted = store.clone().write(&zero, &Write::Create(found.clone()));
+        assert!(
+            matches!(planted, Outcome::Committed(_)),
+            "{row}: {planted:?}"
+        );
+        let mut writer = client(&store);
+        let beside = writer.create(one, CoveragePage::default()).unwrap();
+        let read = writer.read::<CoveragePage>(zero).unwrap();
+        assert_eq!(read.value().format, PageFormat::Prefix, "{row}");
+        let next = CoveragePage {
+            fence: offered.0,
+            saturated: offered.1,
+            entries: offered.2,
+            format: PageFormat::Hashed,
+        };
+        let sent = store.0.borrow().requests(&zero);
+        let blocked = StoreError::Successor(SuccessorRule::Blocked);
+        assert_eq!(
+            writer.replace(&read, next.clone()).map(drop),
+            Err(blocked),
+            "{row}"
+        );
+        let kept = CoveragePage {
+            fence: seal.max(read.value().fence),
+            ..read.value().clone()
+        };
+        let version = StoreError::Codec(CodecError::Version);
+        assert_eq!(writer.replace(&read, kept).map(drop), Err(version), "{row}");
+        let fenced = CoveragePage {
+            fence: 4,
+            ..CoveragePage::default()
+        };
+        let written = writer.replace_all([(&read, next), (&beside, fenced.clone())]);
+        let written: Vec<_> = (written.into_iter())
+            .map(|written| written.map(|read| read.value().clone()))
+            .collect();
+        assert_eq!(written, [Err(blocked), Ok(fenced)], "{row}");
+        let store = store.0.borrow();
+        assert_eq!(
+            store.requests(&zero),
+            sent,
+            "{row}: no request names the page"
+        );
+        let held = store.current(&zero).unwrap().value.clone();
+        assert_eq!((held, store.commit_count(&zero)), (found, 1), "{row}");
+    }
 }
 
 /// A write arm scheduled on a read fails the test.
@@ -6715,4 +6919,82 @@ fn a_page_commit_that_regresses_beside_a_record_write_leaves_the_later_commits_o
     assert_eq!(led, Err(StoreError::Unknown));
     assert_eq!(sizes(&calls), [3]);
     assert!(owner.withdrawn());
+}
+
+/// A shard of `pages` pages whose page `prefix` stands empty in format 1 at its first version, as a build of that
+/// format created it, and a client that read every page and the shard record.
+fn beside_a_prefix_page(store: &Shared, pages: u16, prefix: u16) -> Beside {
+    let found = stored_page(1, 0, false, &[]);
+    let key = Key::Page(shard(), prefix);
+    let planted = store.clone().write(&key, &Write::Create(found));
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+    let held = beside(store, pages);
+    let formats = held.2.iter().map(|read| read.value().format);
+    let prefixed: Vec<_> = formats
+        .enumerate()
+        .filter(|(_, format)| *format == PageFormat::Prefix)
+        .map(|(page, _)| page)
+        .collect();
+    assert_eq!(prefixed, [usize::from(prefix)], "one page read in format 1");
+    held
+}
+
+/// Each read page under fence 5 in format 2, whatever format it was read in.
+fn hashed(
+    reads: &[Read<CoveragePage>],
+) -> impl Iterator<Item = (&Read<CoveragePage>, CoveragePage)> {
+    fenced(reads).map(|(read, next)| {
+        let next = CoveragePage {
+            format: PageFormat::Hashed,
+            ..next
+        };
+        (read, next)
+    })
+}
+
+/// The results of `hashed` page writes beside a record write, one for each page offered: page `refused` is refused
+/// by the page's successor rule with no request and stands at its first version, and every other page and the
+/// record commit.
+fn refused_alone(store: &Shared, held: Beside, refused: usize) {
+    let (mut owner, keys, reads, record, calls, _) = held;
+    let sent = store.0.borrow().requests(&keys[refused]);
+    let (pages, led) = owner.replace_beside(hashed(&reads), |client| {
+        client.replace(&record, *record.value()).map(drop)
+    });
+    let blocked = StoreError::Successor(SuccessorRule::Blocked);
+    assert_eq!(pages.len(), reads.len(), "one result for each page offered");
+    for (page, written) in pages.into_iter().enumerate() {
+        let written = written.map(|read| read.value().fence);
+        let expected = if page == refused { Err(blocked) } else { Ok(5) };
+        assert_eq!(written, expected, "page {page}");
+    }
+    assert_eq!(led, Ok(()), "the record's write commits");
+    let named = (calls.borrow().iter()).any(|(keys_sent, _)| keys_sent.contains(&keys[refused]));
+    assert!(!named, "no store call names the refused page");
+    let store = store.0.borrow();
+    assert_eq!(store.requests(&keys[refused]), sent, "no request names it");
+    assert_eq!(store.commit_count(&keys[refused]), 1, "its version stands");
+}
+
+/// PAGE-WRITES: `replace_beside` holds the writes it stages ahead of the lead to the page's whole successor rule.
+/// Page 1 of three stands in format 1 and is offered in format 2 among the writes that leave with the lead: the
+/// rule refuses it before any request, and the two pages beside it and the record commit. Fails where the staged
+/// writes are held to the fence's rule, which leaves the format out.
+#[test]
+fn a_format_2_page_over_a_format_1_basis_staged_ahead_of_the_lead_is_refused_with_no_request() {
+    let store = Shared::new();
+    let held = beside_a_prefix_page(&store, 3, 1);
+    refused_alone(&store, held, 1);
+}
+
+/// PAGE-WRITES: `replace_beside` holds the writes that follow the lead to the page's whole successor rule. Fifteen
+/// writes leave with the lead, so the last of seventeen pages goes with the rest. It stands in format 1 and is
+/// offered in format 2: the rule refuses it before any request, and the sixteen pages ahead of it and the record
+/// commit. Fails where the writes behind the lead are held to the fence's rule, which leaves the format out.
+#[test]
+fn a_format_2_page_over_a_format_1_basis_behind_the_lead_s_run_is_refused_with_no_request() {
+    let store = Shared::new();
+    let pages = AT_ONCE as u16 + 1;
+    let held = beside_a_prefix_page(&store, pages, pages - 1);
+    refused_alone(&store, held, usize::from(pages - 1));
 }

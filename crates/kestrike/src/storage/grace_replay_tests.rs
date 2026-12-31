@@ -20,6 +20,7 @@ use super::grace::{
     ERA_TERMINAL, INACTIVE, PassCursor, PinRefused, Sequential, bump, pin, releasable, unpin,
 };
 use crate::bind::fixture::ReplayScratch;
+use crate::replay_trace;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/grace.qnt");
 const STATE: &str = "graceCase::grace::st";
@@ -303,26 +304,13 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
 /// The line of the model's `step`: the eleven choices that `committed_grace_traces_replay_against_the_grace_words` lists with their outcomes. The line names the actions and no outcome.
 const STEP: &str = "  action step = any {somePin, someObserve, someUnpin, remove, retire, elsewhere, begin, visit, complete, release, reuse}";
 
-/// Requires the model's `step` line to match the choices the replay drives.
-///
-/// The `actionstep` count ignores whitespace and includes comments, so a copy of [`STEP`] in a block comment counts as a second match beside a live `action step` declaration. The count reads no comment as one: a live declaration whose two words a comment parts is not counted, so a text that holds such a declaration beside a copy of [`STEP`] on a comment's line of its own passes.
-///
-/// # Errors
-///
-/// Returns `Err` unless a line equals [`STEP`] exactly and the model contains exactly one `actionstep` after whitespace removal. Comments count toward both checks.
-fn step_line(model: &str) -> Result<(), &'static str> {
-    let dense: String = model.split_whitespace().collect();
-    if model.lines().any(|line| line == STEP) && dense.matches("actionstep").count() == 1 {
-        Ok(())
-    } else {
-        Err("the model's step chooses among other actions than the replay drives")
-    }
-}
-
 /// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for.
 #[test]
 fn committed_grace_traces_replay_against_the_grace_words() {
-    assert_eq!(step_line(std::str::from_utf8(MODEL).unwrap()), Ok(()));
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
+    );
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
         let steps =
@@ -631,43 +619,10 @@ fn negative_control_a_negative_release_stamp_fails_at_its_step() {
     }
 }
 
-/// A text of the model whose `step` holds one more choice, the model's own `init` ahead of its first or behind its last, is refused by the function that holds the committed text to its `step` line. So is a text that keeps the committed line, byte for byte, in a line comment or in a block comment above that grown `step`.
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed line in a comment.
 #[test]
 fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
-    let model = std::str::from_utf8(MODEL).unwrap();
-    let refused = Err("the model's step chooses among other actions than the replay drives");
-    assert!(
-        model.contains("\n  action init = ") && !STEP.contains("init"),
-        "premise: the model defines `init`, which its step does not choose"
-    );
-    for (at, grown) in [("any {", "any {init, "), ("}", ", init}")] {
-        let grown = STEP.replacen(at, grown, 1);
-        let text = model.replacen(STEP, &grown, 1);
-        assert_ne!(text, model, "premise: the text holds the step line");
-        assert_eq!(step_line(&text), refused);
-        for kept in [
-            format!("//{STEP}\n{grown}"),
-            format!("/*\n{STEP}\n*/\n{grown}"),
-        ] {
-            let text = model.replacen(STEP, &kept, 1);
-            assert!(text.contains(STEP), "premise: the committed line stays");
-            assert_eq!(step_line(&text), refused, "{kept}");
-        }
-        let verdicts = ["  ", "\t", "\n  "].map(|between| {
-            let parted = grown.replacen("action step", &format!("action{between}step"), 1);
-            assert_ne!(parted, grown, "premise: the grown step names both words");
-            let text = model.replacen(STEP, &format!("/*\n{STEP}\n*/\n{parted}"), 1);
-            assert!(
-                text.lines().any(|line| line == STEP),
-                "premise: the committed line stays whole"
-            );
-            step_line(&text)
-        });
-        assert_eq!(
-            verdicts, [refused; 3],
-            "the grown step parted by two spaces, by a tab, by a line's end"
-        );
-    }
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// The steps of a trace that `grace_fixtures` writes under a seed.

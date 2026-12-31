@@ -4748,6 +4748,7 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         fence: fence(tenure),
         saturated,
         entries,
+        ..CoveragePage::default()
     };
     let own_key = |low| {
         move |_: &Cell| {
@@ -4832,6 +4833,7 @@ fn a_saturated_page_excludes_a_captured_object_at_every_version() {
             fence: super::degraded::fence_of(T),
             saturated,
             entries,
+            ..CoveragePage::default()
         };
         client.replace(&read, value).expect("the page commits");
         cell.unsettled.push((1, page, T));

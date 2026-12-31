@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Config, DeviceKind, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome, Volume,
-    configured, domain, fresh_tests, get, journal_at_rest, numbered, object_key, planned,
+    Config, DeviceKind, ENGINE_BYTES, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome,
+    Volume, configured, domain, fresh_tests, get, journal_at_rest, numbered, object_key, planned,
     planned_on, put, rated, tenure, turning_key, volume_record,
 };
 use crate::failover::records::{Layout, VolumeRecord};
@@ -159,6 +159,61 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
     }
 }
 
+/// A fence is known to end 186 open writes on a volume whose driver keeps 192 commands, and every plan of the
+/// three kinds stays under that count: at most 172 open writes, in a table of at most 192. An `ebs` plan of
+/// 32 PUTs at 32,000 stated operations a second or more and every `nvme` plan ask the 192. The greatest count
+/// of open writes is that of the `ebs` plan of 32 PUTs at 64,000 operations and 4,194,304,000 bytes a second:
+/// its 61 write slots and its metadata slot.
+///
+/// A plan whose open writes take every idle read slot, with no bound by its PUTs' commands, lets 189 stand
+/// open, and an `ebs` driver asked for a queue of 256 gives a table of 195.
+#[test]
+fn no_plan_of_a_kind_asks_over_192_commands_or_lets_over_172_writes_stand_open() {
+    const RATES: [u64; 9] = [
+        356, 1_000, 2_834, 16_000, 32_000, 64_000, 172_856, 256_000, 2_000_000,
+    ];
+    const BYTES: [Option<u64>; 4] = [None, Some(131_072_000), Some(4_194_304_000), Some(1 << 40)];
+    let mut stated = vec![(None, None)];
+    stated.extend((RATES.iter()).flat_map(|&rate| BYTES.map(|bytes| (Some(rate), bytes))));
+    let reached = |kind, rates: &[(Option<u64>, Option<u64>)]| {
+        let mut greatest = (0, 0);
+        for &(volume_iops, volume_bytes_per_sec) in rates {
+            for keys_max in [1_024, KEYS, 978_405] {
+                for (object_bytes, deadline_us) in
+                    [(1_024, 100_000), (253_888, 100_000), (253_888, 1_000_000)]
+                {
+                    let limits =
+                        ReservationLimits::new(8, RESERVATION_COMMANDS, deadline_us, 200_000);
+                    let config = Config {
+                        keys_max,
+                        object_bytes,
+                        volume_bytes: 1 << 40,
+                        engine_bytes: 32 * ENGINE_BYTES,
+                        volume_iops,
+                        volume_bytes_per_sec,
+                        limits: limits.expect("the limits validate"),
+                        ..configured()
+                    };
+                    let Ok(plan) = planned_on(&config, kind) else {
+                        continue;
+                    };
+                    let (asked, open) = (plan.spdk().queue_depth, plan.shaped().open_writes);
+                    assert!(
+                        asked <= 192 && open <= 172,
+                        "{kind}: {asked} and {open}: {config:?}"
+                    );
+                    greatest = (greatest.0.max(asked), greatest.1.max(open));
+                }
+            }
+        }
+        greatest
+    };
+    let unstated = &stated[..1];
+    assert_eq!(reached(DeviceKind::Ebs, &stated), (192, 62));
+    assert_eq!(reached(DeviceKind::Nvme, unstated), (192, 24));
+    assert_eq!(reached(DeviceKind::Hdd, unstated), (48, 29));
+}
+
 #[test]
 fn the_port_s_receive_ring_and_a_batch_fit_the_reserve_of_every_kind_and_stated_rate() {
     let stated = |keys_max, volume_iops| Config {
@@ -217,7 +272,7 @@ fn forty_eight_puts_in_flight_are_each_published_and_the_forty_ninth_is_refused_
     let caps = (plan.owner.put.puts, plan.owner.put.peer_puts);
     assert_eq!(
         (plan.shaped().puts, caps, plan.depth()),
-        (48, (48, 24), 179)
+        (48, (48, 24), 192)
     );
     SLOTS.set(Some(EACH as u32 + 1));
     let volume = Volume::fresh(&plan, config.volume_bytes);
@@ -448,13 +503,6 @@ const LAID: Layout = Layout {
     entries: 98_304 + 6_144,
 };
 
-/// A volume laid out and filled under the plan of no stated rate starts warm under the plan of 48 PUTs with
-/// every resident, and warm under the plan of no rate again. Both plans hold the layout written out above,
-/// which the earlier plan gave the same keys, and both admit a volume record of it. The first tenure, of 4
-/// PUTs in a table of 16, publishes ten objects and is cut. The second, of 48 PUTs in a table of 179, installs
-/// ten entries, reads each object, names a checkpoint of its own and is cut. The third, of 4 PUTs again,
-/// installs ten entries and reads each object, and no tenure evicts or expires one.
-///
 /// A plan that kept more spare slots for its 48 PUTs holds another layout than the one written out, and its
 /// start refuses the volume's record.
 #[test]
@@ -468,7 +516,7 @@ fn a_volume_laid_out_under_no_rate_starts_warm_under_48_puts_and_under_no_rate_a
     let old = planned(&unrated).expect("no rate plans");
     let new = planned(&rated).expect("the rate plans");
     assert_eq!((old.shaped().puts, old.depth()), (4, 16));
-    assert_eq!((new.shaped().puts, new.depth()), (48, 179));
+    assert_eq!((new.shaped().puts, new.depth()), (48, 192));
     assert_eq!((old.layout(), new.layout()), (LAID, LAID));
     let record = VolumeRecord {
         layout: LAID,

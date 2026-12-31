@@ -173,6 +173,8 @@ pub struct PortReport {
     pub rx_offloads: u64,
     pub tx_offloads: u64,
     pub rx_ring: u16,
+    /// The receive ring wanted from the pool ([`rx_ring_for`]), before the device's maximum bounds it.
+    pub rx_wanted: u16,
     pub tx_ring: u16,
     /// Segments one transmit packet may have.
     pub segments: u16,
@@ -582,7 +584,7 @@ pub(crate) fn unkept(marked: bool, mark: &str) -> Option<String> {
     lacking(
         marked,
         mark,
-        "its start, which on a failure may free queue memory the device still holds",
+        "its start and its stop, which may free queue memory the device still holds",
     )
 }
 
@@ -789,6 +791,7 @@ impl<'e> EnaPort<'e> {
                 rx_offloads: RX_OFFLOADS,
                 tx_offloads: TX_OFFLOADS,
                 rx_ring: rx_ring_for(config.rx_buffers, info.rx_desc_lim.nb_max),
+                rx_wanted: rx_ring_for(config.rx_buffers, u16::MAX),
                 tx_ring: TX_RING,
                 segments: CHAIN_SEGMENTS,
                 data_room: 0,
@@ -1160,6 +1163,9 @@ pub(crate) fn unstopped(
     contained: bool,
 ) {
     let act = match (supervisor.leaves(), contained) {
+        _ if supervisor.shares() => {
+            "one owner of several in this process keeps the memory that the function can write, and that owner's own line behind this one states the act"
+        }
         (true, _) => LEFT,
         (false, true) => {
             "this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process"
@@ -1575,6 +1581,7 @@ impl EnaPort<'_> {
                 rx_offloads: RX_OFFLOADS,
                 tx_offloads: TX_OFFLOADS,
                 rx_ring: 0,
+                rx_wanted: 0,
                 tx_ring: TX_RING,
                 segments: CHAIN_SEGMENTS,
                 data_room: 0,

@@ -12,6 +12,7 @@ use crate::bind::{
     BudgetsRefusal, DEVICE_LOCKS, DeviceKind, Host, NvmeBinding, OwnerBudgets, Seating, Short,
 };
 use crate::failover::identity::Split;
+use crate::failover::records::VolumeId;
 use crate::failover::report::Ended;
 use crate::host::config::Config;
 use crate::host::link::Incarnation;
@@ -20,7 +21,9 @@ use crate::host::owners::{Ending, Pulse, Start};
 use crate::host::plan::tests::{configured, cpus, shared_by};
 use crate::host::plan::{Plan, Refused};
 use crate::host::recover_reach_tests::mapped;
-use crate::native::{ArenaRegistration, DeviceLease, Environment, Watchdog, registration_tests};
+use crate::native::{
+    ArenaRegistration, DeviceLease, DmaObserved, Environment, Watchdog, registration_tests,
+};
 use crate::storage::device::assume_supplies;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BufferArena, EngineBudget, HostShare, Slice, Storage};
@@ -28,6 +31,7 @@ use crate::storage::{BufferArena, EngineBudget, HostShare, Slice, Storage};
 const DRIVE: &str = "vol-0123456789abcd";
 const CAPACITY: u64 = 5_625_000_000_000;
 const HUGEPAGE: u64 = 2 << 20;
+const NEXT_END: &str = "each other owner serves until its own next end and starts no more";
 
 fn entry(kind: DeviceKind, name: &str) -> NvmeBinding {
     NvmeBinding {
@@ -43,6 +47,34 @@ pub(crate) fn ranges(owners: u8) -> Several {
         Ok(Road::Ranges(several)) => several,
         other => panic!("{owners} owners plan the ranges of the drive: {other:?}"),
     }
+}
+
+#[test]
+fn a_supervisor_s_ranges_are_the_drive_s_name_with_the_count_and_each_index_and_a_drive_that_splits_into_none_is_refused_under_owners()
+ {
+    let drive = entry(DeviceKind::Nvme, DRIVE);
+    assert_eq!(
+        super::volumes(&configured(), &drive),
+        Ok(Vec::new()),
+        "a file of one owner names no range"
+    );
+    let names = [
+        "vol-0123456789abcd30",
+        "vol-0123456789abcd31",
+        "vol-0123456789abcd32",
+    ];
+    let ranges = names.map(|name| VolumeId::new(name).expect("a range's name is a volume's"));
+    assert_eq!(super::volumes(&shared_by(3), &drive), Ok(ranges.to_vec()));
+    let whole = entry(DeviceKind::Nvme, "vol-0b");
+    let refused = super::volumes(&shared_by(2), &whole).expect_err("the entry names no drive");
+    assert_eq!(refused.keys, ["owners"]);
+    let words = refused.to_string();
+    assert!(
+        words.starts_with(
+            "the values of owners are refused: the mapped entry names no drive that splits into 2 ranges"
+        ),
+        "{words}"
+    );
 }
 
 #[test]
@@ -249,6 +281,19 @@ fn unbound(_: u32) -> std::io::Result<Option<std::io::Error>> {
     Ok(None)
 }
 
+pub(crate) const UNCONTAINED: DmaObserved = DmaObserved {
+    guest_iommu: Some(false),
+    vfio_no_iommu: Some(true),
+    movable: None,
+};
+
+pub(crate) fn admitted_listed(owners: u8) -> super::Admitted {
+    super::Admitted {
+        ground: Ground::Files,
+        ..admitted(owners)
+    }
+}
+
 pub(crate) fn admitted(owners: u8) -> super::Admitted {
     let (setup, several) = (Setup::new(), ranges(owners));
     let cost = several.cost().unwrap();
@@ -264,7 +309,7 @@ pub(crate) fn admitted(owners: u8) -> super::Admitted {
         bind: &unbound,
     };
     several
-        .admitted(setup.host(), &locks, &seating, Ok(()))
+        .admitted(setup.host(), &locks, &seating, Ok(()), UNCONTAINED)
         .unwrap()
 }
 
@@ -285,6 +330,42 @@ fn entries(locks: &Path) -> Vec<String> {
     };
     let names = listed.map(|entry| entry.unwrap().file_name().into_string().unwrap());
     names.filter(|name| name != "budgets.lock").collect()
+}
+
+/// Each byte of the root's name takes four in the entry's line, which is above the entry's 4,096 bytes and below the
+/// kernel's bound on a path.
+#[test]
+fn a_process_whose_owners_names_exceed_an_entry_s_line_is_refused_ahead_of_the_host_s_table() {
+    let setup = Setup::new();
+    let config = crate::host::config::Config {
+        state: PathBuf::from(format!("/{}", "\u{e9}".repeat(600))),
+        ..shared_by(2)
+    };
+    let two = match road(&config, cpus(), &entry(DeviceKind::Nvme, DRIVE)) {
+        Ok(Road::Ranges(several)) => several,
+        other => panic!("two owners plan the ranges of the drive: {other:?}"),
+    };
+    let cost = two.cost().unwrap();
+    let permitted: Vec<u32> = (0..cost.processors() as u32).collect();
+    let locks = stated(setup.host(), cost.memory(), cost.hugepages() + 8);
+    let seating = Seating {
+        permitted: &permitted,
+        standing: 64,
+        controller: None,
+        arena: 0,
+        checks: 0,
+        bind: &unbound,
+    };
+    let long = two.admitted(setup.host(), &locks, &seating, Ok(()), UNCONTAINED);
+    let long = long.map(drop).expect_err("the second owner's own entry");
+    assert_eq!(
+        long.to_string(),
+        format!(
+            "the host's table of owner budgets in {}: the owner's name is empty or its line exceeds 4096 bytes",
+            locks.display()
+        )
+    );
+    assert!(!locks.join("budgets.lock").exists());
 }
 
 #[test]
@@ -309,14 +390,19 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         Box::leak((0..count as u32).collect::<Vec<u32>>().into_boxed_slice())
     };
     let four = seating(processors(2 * own));
-    let refused =
-        |locks: &Path, seating: &Seating<'_>| match two.admitted(host, locks, seating, Ok(())) {
-            Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
-            other => panic!(
-                "a process of two owners is refused whole: {:?}",
-                other.map(|_| ())
-            ),
-        };
+    let refused = |locks: &Path, seating: &Seating<'_>| match two.admitted(
+        host,
+        locks,
+        seating,
+        Ok(()),
+        UNCONTAINED,
+    ) {
+        Err(Unfit::Host(BudgetsRefusal::Owners { owners: 2, short })) => short,
+        other => panic!(
+            "a process of two owners is refused whole: {:?}",
+            other.map(|_| ())
+        ),
+    };
     let locks = stated(host, memory - 1024, pages);
     let short = refused(&locks, &four);
     assert!(
@@ -353,7 +439,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
     );
     let locks = stated(host, memory, pages + 1 + heap.div_ceil(HUGEPAGE));
     let older = crate::native::unkept(false, spdk_sys::ENA_START_MARK).map_or(Ok(()), Err);
-    let lacking = match two.admitted(host, &locks, &four, older) {
+    let lacking = match two.admitted(host, &locks, &four, older, UNCONTAINED) {
         Err(unfit @ Unfit::Rings(_)) => unfit.to_string(),
         other => panic!(
             "a driver that frees a ring its card addresses starts no owner: {:?}",
@@ -372,7 +458,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
     let older = crate::native::unkept(false, spdk_sys::ENA_START_MARK).map_or(Ok(()), Err);
     assert!(
         matches!(
-            two.admitted(host, &locks, &four, older),
+            two.admitted(host, &locks, &four, older, UNCONTAINED),
             Err(Unfit::Rings(_))
         ),
         "the driver is asked ahead of the host's table"
@@ -383,7 +469,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         "the refusal wrote no entry"
     );
     let locks = stated(host, memory, pages + 1 + heap.div_ceil(HUGEPAGE));
-    let admitted = two.admitted(host, &locks, &four, Ok(())).ok();
+    let admitted = two.admitted(host, &locks, &four, Ok(()), UNCONTAINED).ok();
     assert_eq!(admitted.map(|admitted| admitted.cost()), Some(cost));
     assert_eq!(
         entries(&locks),
@@ -602,7 +688,7 @@ fn the_entries_of_an_ended_process_count_against_every_start_while_its_ranges_fi
         OwnerBudgets::enter(host, &locks, name, 1, &seating)
     };
     let refused = other().expect_err("the host's memory holds the ended process alone");
-    let next = two.admitted(host, &locks, &seating, Ok(()));
+    let next = two.admitted(host, &locks, &seating, Ok(()), UNCONTAINED);
     let next = next.expect_err("the process's next start asks the memory that its files hold");
     for said in [refused.to_string(), next.to_string()] {
         for owner in 0..2 {
@@ -612,11 +698,11 @@ fn the_entries_of_an_ended_process_count_against_every_start_while_its_ranges_fi
         }
     }
     stated(host, 2 * cost.memory(), 1_000);
-    two.admitted(host, &locks, &seating, Ok(()))
+    two.admitted(host, &locks, &seating, Ok(()), UNCONTAINED)
         .expect("the memory holds both, and no thread runs on an ended entry's processor");
     stated(host, cost.memory(), 1_000);
     held.clear_behind(true).unwrap();
-    two.admitted(host, &locks, &seating, Ok(()))
+    two.admitted(host, &locks, &seating, Ok(()), UNCONTAINED)
         .expect("no file stands, so the ended entries count nothing");
     other().expect("nor against another start");
 }
@@ -724,7 +810,7 @@ impl Framed {
             pulse: &pulse,
             proof,
         };
-        let ending = body(self, start);
+        let ending = body(self, start, &|| false);
         let end = self
             .ends
             .lock()
@@ -839,6 +925,8 @@ impl Owner for Framed {
             client: None,
             returned: None,
             proof: None,
+            stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -959,6 +1047,10 @@ impl crate::host::owners::Holding for Counts {
         }
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> crate::storage::Turn {
+        self.turn(now_us)
+    }
+
     fn close(&mut self, _: u64) {}
 
     fn ended_proof(&mut self, _: usize) -> Option<crate::native::DeviceStopped> {
@@ -1035,6 +1127,10 @@ impl crate::host::owners::Holding for Lends {
             true => crate::storage::Turn::Stopped,
             false => crate::storage::Turn::Lending,
         }
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> crate::storage::Turn {
+        self.turn(now_us)
     }
 
     fn close(&mut self, _: u64) {
@@ -1137,6 +1233,8 @@ impl Owner for Crowd {
             client: None,
             returned: None,
             proof: None,
+            stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -1233,6 +1331,7 @@ fn eight_owners_of_one_process_each_serve_behind_their_own_port_and_hold_a_proce
         },
         ranges: &ranges,
         policy: Policy::new(terms, None).unwrap(),
+        ended: None,
         time: &Source::INITIAL,
         stop: &stop,
         now_us: &mut now_us,
@@ -1321,12 +1420,17 @@ fn a_held_end_and_a_contained_panic_say_first_that_the_others_serve_then_the_ran
             "IOMMU",
         ),
     ] {
-        for line in [stays(5, 8, ground), unwound(5, 8, ground)] {
+        for (line, neighbours) in [
+            (stays(5, 8, false, ground), "the other owners serve on"),
+            (unwound(5, 8, false, ground), "the other owners serve on"),
+            (stays(5, 8, true, ground), NEXT_END),
+            (unwound(5, 8, true, ground), NEXT_END),
+        ] {
             let at = |words: &str| {
                 line.find(words)
                     .unwrap_or_else(|| panic!("{ground:?} lacks {words:?}: {line}"))
             };
-            let serves = at("the other owners serve on");
+            let serves = at(neighbours);
             let out = at("range 5 of the drive's 8 is out until this process starts again");
             let never = at("the owner starts no more in this process");
             let act = at("stop this process at its next planned restart");
@@ -1344,11 +1448,11 @@ fn a_held_end_and_a_contained_panic_say_first_that_the_others_serve_then_the_ran
         }
     }
     assert_eq!(
-        (ranges(2).ground(), Ground::of(true), Ground::of(false)),
+        (admitted(2).ground(), Ground::of(true), Ground::of(false)),
         (Ground::Iommu, Ground::Files, Ground::Iommu),
         "a plan that admits no host without an IOMMU stands on the IOMMU"
     );
-    let next = stays(0, 2, Ground::Files);
+    let next = stays(0, 2, false, Ground::Files);
     assert!(
         next.ends_with("its next start proves the device quiet or asks for a reboot"),
         "{next}"
@@ -1410,4 +1514,74 @@ fn a_serving_that_unwinds_past_the_hook_counts_against_its_owner_with_no_note() 
         let (_, end, _) = served.ran();
         assert!(!end.struck, "a whole tenure counts none: {end:?}");
     });
+}
+
+struct Closes {
+    undrained: Option<usize>,
+    failed: Option<usize>,
+}
+
+impl crate::host::owners::Holding for Closes {
+    type Seat = ();
+
+    fn lend(&mut self, _: usize) -> Option<()> {
+        None
+    }
+
+    fn turn(&mut self, _: u64) -> crate::storage::Turn {
+        crate::storage::Turn::Closing
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> crate::storage::Turn {
+        self.turn(now_us)
+    }
+
+    fn close(&mut self, _: u64) {}
+
+    fn undrained(&self) -> Option<usize> {
+        self.undrained
+    }
+
+    fn failed(&self) -> Option<usize> {
+        self.failed
+    }
+
+    fn ended_proof(&mut self, _: usize) -> Option<crate::native::DeviceStopped> {
+        None
+    }
+}
+
+#[test]
+fn a_drive_that_closes_for_one_owner_is_said_once_with_that_owner_s_index_and_its_cause() {
+    use crate::host::owners::Holding;
+
+    let (two, four) = (Some(2), Some(4));
+    for (undrained, failed, silent, expected) in [
+        (two, None, None, vec![super::unanswered(2)]),
+        (None, four, None, vec![super::unwritten(4)]),
+        (None, None, Some(1), vec![super::silent(1)]),
+        (None, None, None, vec![]),
+    ] {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let said = |line: String| lines.borrow_mut().push(line);
+        let (closing, behind) = (std::cell::Cell::new(false), super::Behind::of(8));
+        let holder = Closes { undrained, failed };
+        let mut watched = super::Watched {
+            holder,
+            closing: &closing,
+            said: &said,
+            behind: &behind,
+            cause: &|_| None,
+        };
+        silent.into_iter().for_each(|range| watched.silent(range));
+        watched.turn(1);
+        watched.turn(2);
+        assert_eq!(*lines.borrow(), expected);
+        for line in &expected {
+            assert!(
+                line.contains("the drive closes") && line.contains("every owner of this process"),
+                "{line}"
+            );
+        }
+    }
 }

@@ -54,6 +54,7 @@ mod alarm_histories;
 #[cfg(test)]
 test_module! { mod cleared_start; }
 mod closed_end;
+mod cut_owner;
 pub(crate) mod cycles;
 mod deposed_commands;
 mod failed_tail;
@@ -7485,6 +7486,16 @@ fn the_owner_entry_reads_the_last_reports_registrant_judgment_and_hold() {
                 false
             ),
             "a Report with nobody holding"
+        );
+        let published = crate::failover::report::VolumeEntry {
+            phase: Some(crate::failover::report::Phase::Withdrawn),
+            ..held
+        };
+        let (firing, _) = crate::failover::report::alarm_tests::report_rows_firing(published);
+        assert_eq!(
+            firing,
+            [("hold-no-holder-serving".to_owned(), 1)],
+            "the alarm rows over the held tenure's entry"
         );
     });
 }
