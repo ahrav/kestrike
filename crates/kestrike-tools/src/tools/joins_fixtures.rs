@@ -11,7 +11,8 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::fixtures::{Model, OutputPolicy, PoolStyle, Pooled, Style, accept, write_pooled};
+use crate::fixtures::{Model, OutputPolicy, PoolStyle, Pooled, Style, Trace, write_pooled};
+use crate::json::{self, Object, Value};
 use crate::quint_check::join;
 
 pub const NAME: &str = "joins_fixtures";
@@ -23,6 +24,21 @@ const MODEL: Model = Model {
     style: Style::Format,
     limit: Some(Duration::from_secs(60)),
 };
+
+/// Refuses a run that records another joint turn at a state than the state's index. Quint compares the witness with the
+/// turn, so it passes a last step that leaves the turn as it was.
+fn numbered(run: &Object, _: &Trace) -> Result<(), String> {
+    let Some(Value::Array(states)) = run.get("states") else {
+        return Err("the run holds no states".into());
+    };
+    for (i, state) in states.iter().enumerate() {
+        let own = Some(format!("{{\"#bigint\":\"{i}\"}}"));
+        if !matches!(state, Value::Object(state) if state.get("turn").map(json::text) == own) {
+            return Err(format!("state {i} records another turn"));
+        }
+    }
+    Ok(())
+}
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (replay, args) = match args.split_first() {
@@ -40,6 +56,6 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         top,
         args,
         |joins| replay.writer_traces(joins),
-        accept,
+        numbered,
     )
 }

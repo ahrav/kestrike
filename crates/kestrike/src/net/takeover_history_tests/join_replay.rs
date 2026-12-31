@@ -676,6 +676,12 @@ fn first_of(map: &mut Value) -> &mut Value {
     &mut map["#map"][0][1]
 }
 
+macro_rules! rows {
+    ($($witness:ident, $i:literal, $component:literal: $edit:expr;)*) => {
+        &[$(($witness, $i, $component, $edit)),*]
+    };
+}
+
 fn empty() -> Value {
     set(&[])
 }
@@ -688,121 +694,48 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
     const ACKED: &str = "witnessAckedExcludedRetained";
     const REFUSES: &str = "witnessSuccessorRefusesAcked";
-    let rows: &[(&str, usize, &str, Edit)] = &[
-        (ACKED, 1, "turn", |st| st["turn"] = int(2)),
-        (ACKED, 7, "the world took commit", |st| {
-            st["act"] = "apply".into()
-        }),
-        (ACKED, 7, "page 0", |st| {
-            first_of(of(st, "C::pages"))["entries"] = empty()
-        }),
-        (ACKED, 7, "commits of page 0", |st| {
-            first_of(of(st, "C::results"))["ok"] = false.into()
-        }),
-        (ACKED, 3, "fenced pages of tenure 1", |st| {
-            *first_of(of(st, "C::fenced")) = empty()
-        }),
-        (ACKED, 8, "known pages of tenure 1", |st| {
-            first_of(first_of(of(st, "C::known")))["ver"] = int(1);
-        }),
-        (ACKED, 6, "covered set of tenure 1", |st| {
-            first_of(of(st, "C::cov"))["entries"] = empty();
-        }),
-        (ACKED, 6, "requests in flight", |st| {
-            *of(st, "C::inflight") = empty()
-        }),
-        (ACKED, 7, "requests awaiting a reply", |st| {
-            *of(st, "C::pending") = empty()
-        }),
-        (ACKED, 8, "acknowledgments", |st| {
-            *of(st, "C::acks") = empty()
-        }),
-        (ACKED, 8, "adoptions", |st| {
-            *of(st, "C::adoptions") = empty()
-        }),
-        (ACKED, 8, "count of requests", |st| {
-            *of(st, "C::nextId") = int(5)
-        }),
-        (ACKED, 1, "admitted fill", |st| {
-            *of(st, "C::resident") = empty()
-        }),
-        (ACKED, 1, "withdrawal of tenure 1", |st| {
-            of(st, "C::withdrawn")["#set"] = serde_json::json!([int(1)]);
-        }),
-        (ACKED, 6, "re-reads behind a size rejection", |st| {
-            *of(st, "C::oversized") = of(st, "C::inflight").clone();
-        }),
-        (
-            "witnessLostReplyExcluded",
-            8,
-            "re-reads behind a failed condition",
-            |st| {
-                *of(st, "C::stale") = empty();
-            },
-        ),
-        (REFUSES, 19, "refused fills", |st| {
-            *of(st, "C::refused") = empty()
-        }),
-        (ACKED, 7, "acknowledged and covered entries", |st| {
-            of(st, "P::st")["covered"] = empty()
-        }),
-        (ACKED, 8, "acknowledged and covered entries", |st| {
-            of(st, "P::st")["acked"] = empty()
-        }),
-        (ACKED, 8, "quarantined payload units", |st| {
-            of(st, "P::st")["quar"] = empty()
-        }),
-        (ACKED, 3, "capture event", |st| {
-            *of(st, "P::ev") = "captureRefused".into()
-        }),
-        (ACKED, 18, "recovered entries, {1} read", |st| {
-            of(st, "P::st")["recovered"] = empty();
-        }),
-        (REFUSES, 18, "free row slots", |st| {
-            of(st, "P::st")["free"] = empty()
-        }),
-        (ACKED, 8, "journal position", |st| {
-            of(st, "P::st")["lsn"] = int(1)
-        }),
-        (ACKED, 8, "journal position", |st| {
-            of(st, "P::st")["lsn"] = int(i64::MAX)
-        }),
+    const LOST: &str = "witnessLostReplyExcluded";
+    let rows: &[(&str, usize, &str, Edit)] = rows![
+        ACKED, 1, "turn": |st| st["turn"] = int(2);
+        ACKED, 7, "the world took commit": |st| st["act"] = "apply".into();
+        ACKED, 7, "page 0": |st| first_of(of(st, "C::pages"))["entries"] = empty();
+        ACKED, 7, "commits of page 0": |st| first_of(of(st, "C::results"))["ok"] = false.into();
+        ACKED, 3, "fenced pages of tenure 1": |st| *first_of(of(st, "C::fenced")) = empty();
+        ACKED, 8, "known pages of tenure 1": |st| first_of(first_of(of(st, "C::known")))["ver"] = int(1);
+        ACKED, 6, "covered set of tenure 1": |st| first_of(of(st, "C::cov"))["entries"] = empty();
+        ACKED, 6, "requests in flight": |st| *of(st, "C::inflight") = empty();
+        ACKED, 7, "requests awaiting a reply": |st| *of(st, "C::pending") = empty();
+        ACKED, 8, "acknowledgments": |st| *of(st, "C::acks") = empty();
+        ACKED, 8, "adoptions": |st| *of(st, "C::adoptions") = empty();
+        ACKED, 8, "count of requests": |st| *of(st, "C::nextId") = int(5);
+        ACKED, 1, "admitted fill": |st| *of(st, "C::resident") = empty();
+        ACKED, 1, "withdrawal of tenure 1": |st| *of(st, "C::withdrawn") = set(&[1]);
+        ACKED, 6, "re-reads behind a size rejection": |st| *of(st, "C::oversized") = of(st, "C::inflight").clone();
+        LOST, 8, "re-reads behind a failed condition": |st| *of(st, "C::stale") = empty();
+        REFUSES, 19, "refused fills": |st| *of(st, "C::refused") = empty();
+        ACKED, 7, "acknowledged and covered entries": |st| of(st, "P::st")["covered"] = empty();
+        ACKED, 8, "acknowledged and covered entries": |st| of(st, "P::st")["acked"] = empty();
+        ACKED, 8, "quarantined payload units": |st| of(st, "P::st")["quar"] = empty();
+        ACKED, 3, "capture event": |st| *of(st, "P::ev") = "captureRefused".into();
+        ACKED, 18, "recovered entries, {1} read": |st| of(st, "P::st")["recovered"] = empty();
+        REFUSES, 18, "free row slots": |st| of(st, "P::st")["free"] = empty();
+        ACKED, 8, "journal position": |st| of(st, "P::st")["lsn"] = int(1);
+        ACKED, 8, "journal position": |st| of(st, "P::st")["lsn"] = int(i64::MAX);
         // The model then leaves no entry out, and the storage still holds the unit of the one it left out.
-        (ACKED, 18, "free bytes", |st| {
-            of(st, "P::st")["covered"] = empty()
-        }),
-        (ACKED, 14, "a step of the preservation model", |st| {
-            of(st, "P::st")["free"] = empty()
-        }),
-        (REFUSES, 19, "a step of the preservation model", |st| {
-            *first_of(&mut of(st, "P::st")["live"]) = int(1);
-        }),
-        (ACKED, 12, "fenced pages of tenure 2", |st| {
-            of(st, "C::fenced")["#map"][1][1] = set(&[0]);
-        }),
-        (ACKED, 16, "fenced pages of tenure 2", |st| {
-            of(st, "C::fenced")["#map"][1][1] = empty();
-        }),
-        (ACKED, 17, "covered set of tenure 2", |st| {
-            of(st, "C::cov")["#map"][1][1]["entries"] = empty();
-        }),
-        (ACKED, 12, "covered set of tenure 1", |st| {
-            first_of(of(st, "C::cov"))["entries"] = empty();
-        }),
-        (
-            "witnessLostReplyExcluded",
-            12,
-            "re-reads behind a failed condition",
-            |st| {
-                *of(st, "C::stale") = empty();
-            },
-        ),
-        (ACKED, 6, "inflight holds a request twice", |st| {
+        ACKED, 18, "free bytes": |st| of(st, "P::st")["covered"] = empty();
+        ACKED, 14, "a step of the preservation model": |st| of(st, "P::st")["free"] = empty();
+        REFUSES, 19, "a step of the preservation model": |st| *first_of(&mut of(st, "P::st")["live"]) = int(1);
+        ACKED, 12, "fenced pages of tenure 2": |st| of(st, "C::fenced")["#map"][1][1] = set(&[0]);
+        ACKED, 16, "fenced pages of tenure 2": |st| of(st, "C::fenced")["#map"][1][1] = empty();
+        ACKED, 17, "covered set of tenure 2": |st| of(st, "C::cov")["#map"][1][1]["entries"] = empty();
+        ACKED, 12, "covered set of tenure 1": |st| first_of(of(st, "C::cov"))["entries"] = empty();
+        LOST, 12, "re-reads behind a failed condition": |st| *of(st, "C::stale") = empty();
+        ACKED, 6, "inflight holds a request twice": |st| {
             let requests = &mut of(st, "C::inflight")["#set"];
             let mut other = requests[0].clone();
             other["at"] = int(9);
             requests.as_array_mut().unwrap().push(other);
-        }),
+        };
     ];
     let mut failed = Vec::new();
     for (witness, i, component, edit) in rows {

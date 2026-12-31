@@ -100,20 +100,28 @@ fn raw(text: &str) -> String {
     json::dump(&Value::Object(trace))
 }
 
-/// Writes the traces of `projection`, holds each to its committed bytes and each run's directory to its three models, and
-/// returns the scratch directory with the runs' output under `out`.
-fn written(projection: &Projection) -> Scratch {
+/// The writer's run for `projection` over a stand-in Quint that answers each witness with `reply` of its committed trace
+/// and steps. The runs' output lies under `out`.
+fn answered(projection: &Projection, reply: impl Fn(String, usize) -> String) -> (Scratch, Output) {
     let scratch = Scratch::new("joins-writer");
     let (quint, output) = (scratch.0.join("quint"), scratch.0.join("out"));
     write_script(
         &quint,
         &STAND_IN.replace("FILES", &projection.files.join(" ")),
     );
-    for (witness, _) in projection.witnesses {
-        let reply = scratch.0.join(format!("{witness}.reply"));
-        fs::write(reply, raw(&committed(projection, witness))).unwrap();
+    for (witness, steps) in projection.witnesses {
+        let told = reply(raw(&committed(projection, witness)), *steps);
+        fs::write(scratch.0.join(format!("{witness}.reply")), told).unwrap();
     }
     let done = write(&top(), projection, quint.as_os_str(), &output);
+    (scratch, done)
+}
+
+/// Writes the traces of `projection`, holds each to its committed bytes and each run's directory to its three models, and
+/// returns the scratch directory with the runs' output under `out`.
+fn written(projection: &Projection) -> Scratch {
+    let (scratch, done) = answered(projection, |committed, _| committed);
+    let output = scratch.0.join("out");
     assert_eq!(
         done.status.code(),
         Some(0),
@@ -174,6 +182,24 @@ fn each_committed_joint_trace_is_written_byte_for_byte_beside_its_three_models()
         .replacen("  const BOUND: int\n", "  pure val BOUND = 11\n", 1);
     let case = fs::read_to_string(output.join("witnessLostMidPass/case.qnt")).unwrap();
     assert!(case == module + LOST_MID_PASS, "{case}");
+}
+
+/// A run of full length whose last state repeats the turn ahead of it ends the writer, and no trace is published.
+#[test]
+fn a_run_whose_last_step_leaves_the_turn_is_refused() {
+    let turn = |at: usize| format!("\"turn\":{{\"#bigint\":\"{at}\"}}");
+    for projection in [&CAPTURE_SUFFIX, &COVERAGE_PRESERVE] {
+        let (scratch, ended) = answered(projection, |committed, steps| {
+            assert_eq!(committed.matches(&turn(steps)).count(), 1);
+            committed.replace(&turn(steps), &turn(steps - 1))
+        });
+        let (witness, steps) = projection.witnesses[0];
+        let told = String::from_utf8(ended.stderr).unwrap();
+        let error = format!("joins_fixtures: {witness}: state {steps} records another turn\n");
+        assert_eq!((ended.status.code(), told), (Some(1), error));
+        let trace = format!("out/{witness}.itf.json");
+        assert!(!scratch.0.join(trace).exists());
+    }
 }
 
 /// A source that the checkout lacks or that is no UTF-8, and a text of `joins.qnt` that does not hold the projection's
