@@ -921,11 +921,13 @@ the least value of the build before such a move is refused at its next
 start, which ends with status 2, and its supervisor starts it no more. The
 charge that an admitted plan prints is that of the layout it chose, and under
 a smaller `engine_bytes` the plan can choose a layout of fewer entries: the
-`requested` of a refusal is the least value that holds. `plan` plans a new
-volume and reads no record. Where the `layout:` line of the volume's record
-states more `entries` than the `layout` line that `plan` prints under the
-file's values, the budget does not hold the recorded layout, and the exit
-says nothing of that volume; fewer `entries` in the record are no stop. Leave
+`requested` of a refusal is the least value that holds. Without
+`--layout`, `plan` plans a new volume, and its exit says nothing of one that
+stands. With it, and the words that `kestrike-record` prints behind `layout:`
+of the volume's record, it plans as the owner's start does, by the record:
+the charge and the start's allowance are those of the recorded layout, and a
+`keys_max`, an `object_bytes` or an `engine_bytes` that does not hold that
+layout is refused. Leave
 1,048,576 bytes above the `requested` that a refusal printed: that holds
 65,536 moves of 16 bytes, and the host holds that much more for the owner. A build that changes
 what it charges for an entry moves the charge by that change for each entry,
