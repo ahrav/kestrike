@@ -26,6 +26,10 @@ const BUILD: Duration = Duration::from_secs(1800);
 /// The bound of the `rustc -vV` that names the host target.
 const PROBE: Duration = Duration::from_secs(60);
 
+/// The longest wait of [`warmed`]: the launcher's call and the probe behind it. A process that
+/// bounds a test process of its own counts this wait into the bound.
+pub(crate) const WARM: Duration = BUILD.saturating_add(PROBE);
+
 /// The launcher's last line where it exits 127 for a missing `rustup` or pinned toolchain.
 const MISSING: &str = r"\Atool\.sh: (?:no rustup on PATH|the pinned toolchain \S+ is not installed; install it with: rustup toolchain install \S+)\z";
 
