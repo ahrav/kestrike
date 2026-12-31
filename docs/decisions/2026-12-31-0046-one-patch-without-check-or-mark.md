@@ -19,12 +19,17 @@ The patch is
 Its hunks name `dpdk/config/meson.build` alone, and it leaves the
 build nothing to read in an archive. On a host that holds none of the
 five libraries that script looks up, an install built without the
-patch is built from the same answers as one built with it. On a host
-that holds one, its `rte_build_config.h` differs, and the header
-digest of the install's record refuses it, in a debug and in a release
-build alike;
+patch is built from the same answers as one built with it and digests
+alike, so a header digest that matches is no proof that the patch was
+applied. On a host that holds one, its `rte_build_config.h` differs,
+and the header digest refuses it against a record taken from an
+install with none of the five lines, as each shipped record is, in a
+debug and in a release build alike;
 `the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s`
 of the same file holds that refusal for a further line of that header.
+A record that a builder regenerates in a private checkout from such an
+install holds that install's digest and accepts it: the refusal covers
+what a record holds and no more.
 
 The list holds the name and the digest of that one file; a change of
 the patch, or another patch with neither check nor mark, fails the
