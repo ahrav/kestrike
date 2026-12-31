@@ -2608,6 +2608,36 @@ fn drives_that_counted_for_unlike_times_give_no_joint_rate() {
     }
 }
 
+/// A drive's rates count over its longest size. The shortest size of the second drive ran as long as the
+/// first drive did.
+#[test]
+fn drives_whose_longest_sizes_counted_for_unlike_times_give_no_joint_rate() {
+    let ran = |late: &str| {
+        let cell = Cell::new("measure-raw-apart-sizes");
+        cell.write("behavior", late);
+        let drives = format!("{} {}", cell.drive(0), cell.drive(1));
+        let shape = "--load mixed-95-5 --depth 2 --queues 1 --rate 20010";
+        let line = format!("{drives} {COMMON} --workload {} {shape}", workload());
+        let ran = cell.run(Word::Point, &line);
+        (ran, cell.record())
+    };
+    let (even, record) = ran("");
+    even.expect("the point is taken");
+    let sizes = items(of(&record, "rungs.0.parts")).len();
+    for (longest, taken) in [(11_110, true), (11_111, false)] {
+        let short = (0..sizes)
+            .map(|at| format!("[{at}]=-1 "))
+            .collect::<String>();
+        let last = 2 * sizes - 1;
+        let (ran, _) = ran(&format!("late=({short}[{last}]={})\n", longest - 10_000));
+        assert_eq!(ran.is_ok(), taken, "9999 beside {longest} ms: {ran:?}");
+        if let Err(why) = ran {
+            let cause = "one drive counted 9999 ms and another 11111";
+            assert!(why.contains(cause), "{why}");
+        }
+    }
+}
+
 #[test]
 fn a_drive_whose_shortest_queue_ran_under_nine_tenths_of_its_longest_gives_no_rate() {
     for (longest, taken) in [(11_110, true), (11_111, false)] {

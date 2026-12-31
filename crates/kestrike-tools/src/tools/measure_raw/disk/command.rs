@@ -12,10 +12,10 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::super::NAME;
 use super::super::bounded::{unfinished, within};
 use super::super::image::IMAGE_MAX_BYTES;
 use super::super::run::{RELEASE, helped, said};
+use super::super::{NAME, together};
 use super::asked::{
     self, Asked, Condition, DEPTH_MAX, Length, MIB, Point, SIZE_LEAST, Word, processors,
 };
@@ -44,7 +44,6 @@ const RELEASE_WITHIN: Duration = Duration::from_secs(10);
 const RUNG_S: (u64, u64) = (2, 10);
 const COUNTED_LEAST_MS: u64 = 5_000;
 const ROUNDED_WITHIN: f64 = 0.01;
-const TOGETHER: u64 = 9;
 const LOOK: Duration = Duration::from_millis(50);
 const LOAD_AHEAD_OF_REPEAT_S: u64 = 30;
 const _: () = assert!(3 * (RUNG_S.0 + RUNG_S.1) >= LOAD_AHEAD_OF_REPEAT_S);
@@ -116,6 +115,7 @@ struct Rung {
     bytes_per_s: u64,
     payload_bytes_per_s: Option<u64>,
     ran_ms: u64,
+    longest_ms: u64,
     rates: String,
     text: String,
 }
@@ -171,15 +171,6 @@ fn timed(point: Point) -> (u64, u64) {
         Some(Length::Seconds { all, burst }) => (burst, all - burst),
         Some(Length::Bytes { .. }) => (0, 0),
         None => RUNG_S,
-    }
-}
-
-fn together(what: &str, least: u64, most: u64) -> Result<(), String> {
-    match u128::from(least) * 10 < u128::from(most) * u128::from(TOGETHER) {
-        true => Err(format!(
-            "one {what} counted {least} ms and another {most}, so no rate is of them together"
-        )),
-        false => Ok(()),
     }
 }
 
@@ -838,18 +829,18 @@ impl Command<'_> {
             };
             rung(drive, point, &setting, split, &parts, groups)
         });
-        each.collect()
+        let rungs = each.collect::<Result<Vec<_>, _>>()?;
+        let longest = || rungs.iter().map(|rung| rung.longest_ms);
+        let (least, most) = (longest().min(), longest().max());
+        together("drive", least.unwrap_or(0), most.unwrap_or(0))?;
+        Ok(rungs)
     }
 
     fn rungs(&self, point: Point, timed: (u64, u64), load_s: u64) -> Result<Vec<Rung>, String> {
         let jobs = self.jobs(Road::Kernel, point, timed)?;
         let groups = self.ran(&jobs)?;
         let load_s = load_s + timed.0;
-        let rungs = self.read(Road::Kernel, (point, load_s), &jobs, &groups)?;
-        let ran = || rungs.iter().map(|rung| rung.ran_ms);
-        let (least, most) = (ran().min().unwrap_or(0), ran().max().unwrap_or(0));
-        together("drive", least, most)?;
-        Ok(rungs)
+        self.read(Road::Kernel, (point, load_s), &jobs, &groups)
     }
 
     fn waited(&self, start_us: u64) -> Result<(), String> {
@@ -1362,6 +1353,7 @@ fn rung(
         bytes_per_s,
         payload_bytes_per_s,
         ran_ms: ran.min().unwrap_or(0),
+        longest_ms: longest,
         rates,
         text,
     })

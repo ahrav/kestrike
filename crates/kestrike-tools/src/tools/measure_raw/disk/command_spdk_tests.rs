@@ -664,6 +664,27 @@ fn a_bind_whose_record_is_gone_gives_no_drive_back() {
 }
 
 #[test]
+fn drives_that_counted_for_unlike_times_through_spdk_give_no_joint_rate() {
+    for (longest, taken) in [(11_111, true), (11_112, false)] {
+        let cell = seated("measure-raw-apart-spdk");
+        let late = format!("{ENGINE}late=([1]={})\n", longest - 10_000);
+        cell.write("behavior", &late);
+        let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
+        let ran = ran(&cell, Word::Point, "spdk", &line);
+        assert_eq!(ran.is_ok(), taken, "10000 beside {longest} ms: {ran:?}");
+        if let Err(why) = ran {
+            let cause =
+                "one drive counted 10000 ms and another 11112, so no rate is of them together";
+            assert_eq!(why, cause);
+        }
+        let record = cell.record();
+        for stands in ["drives.0.spdk.stands", "drives.1.spdk.stands"] {
+            assert_eq!(*of(&record, stands), text("kernel"), "{stands}");
+        }
+    }
+}
+
+#[test]
 fn the_queue_map_of_the_record_is_the_one_that_the_returned_drive_has() {
     let cell = seated("measure-raw-remapped");
     let swapped = "returning='map=$dir/bound$minor/mq; mv \"$map/0/cpu0\" \"$map/1/\"; \

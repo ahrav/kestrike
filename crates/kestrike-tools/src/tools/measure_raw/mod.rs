@@ -6,6 +6,21 @@
 
 pub const NAME: &str = "measure-raw";
 
+#[cfg(target_os = "linux")]
+const TOGETHER_TENTHS: u64 = 9;
+
+/// `together` refuses to rate over `most` milliseconds what ran for `least` of them, under nine tenths. Each reader of a
+/// record holds it to this bound, by which `measure-raw` took it.
+#[cfg(target_os = "linux")]
+pub(super) fn together(what: &str, least: u64, most: u64) -> Result<(), String> {
+    match u128::from(least) * 10 < u128::from(most) * u128::from(TOGETHER_TENTHS) {
+        true => Err(format!(
+            "one {what} counted {least} ms and another {most}, so no rate is of them together"
+        )),
+        false => Ok(()),
+    }
+}
+
 #[cfg(all(
     target_os = "linux",
     target_pointer_width = "64",
