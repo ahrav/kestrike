@@ -109,7 +109,8 @@
 //!    the fixture clock's module once, out of line, under
 //!    `cfg(any(test, feature = "measure", kestrike_lab))` as its one attribute, and `bind/mod.rs` declares the
 //!    supervisor's shell once, out of line, under `cfg(any(test, kestrike_lab))` as its one attribute, so a build
-//!    with neither `test` nor the lab cfg compiles no supervisor of an owner process. What a build with neither
+//!    with neither `test` nor the lab cfg compiles no supervisor of an owner process; `host/mod.rs` declares
+//!    the owner's store session, `owner_store`, in the same way, so such a build compiles no seed either. What a build with neither
 //!    `test` nor the feature `measure` compiles of the fixture's file holds neither name of
 //!    [`FIXTURE`], no module and no `include!`, by that name, under one an import gives the macro, or as the
 //!    word `include` inside a macro's input, where a macro can take the name and call it, one
@@ -547,6 +548,10 @@ const PROVIDED: [&str; 3] = ["lab_clock", "read", "scale"];
 /// The declaration of the supervisor's shell in [`BIND_MOD`]: the module compiles for tests and under the lab
 /// cfg alone.
 const SHELL_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub mod supervise;";
+
+/// The declaration of the owner's store session in [`HOST_MOD`]: the module compiles for tests and under the
+/// lab cfg alone, so a build with neither compiles no seed and no session over an owner's store.
+const SESSION_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod owner_store;";
 
 /// The manifests that declare the lab cfg to the compiler's cfg check.
 const DECLARING: [&str; 2] = [
@@ -2875,6 +2880,11 @@ fn item_findings(files: &Reading) -> Vec<String> {
             "clause 7: {BIND_MOD} declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
         ));
     }
+    if !once(HOST_MOD, SESSION_DECLARED, "owner_store") {
+        found.push(format!(
+            "clause 7: {HOST_MOD} declares the owner's store session otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
+        ));
+    }
     let fixture = || {
         let mut found = Vec::new();
         let untested = without(&map[SCRIPTED], excludes_non_test);
@@ -3205,6 +3215,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const FIXTURE_FINDING: &str = r#"clause 7: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = "measure", kestrike_lab)) as its one attribute"#;
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
     const SHELL_FINDING: &str = "clause 7: crates/kestrike/src/bind/mod.rs declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
+    const SESSION_FINDING: &str = "clause 7: crates/kestrike/src/host/mod.rs declares the owner's store session otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles a module or an include of the fixture's file";
@@ -3223,7 +3234,13 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 174] = [
+    let plants: [(&str, &str, &str, &str); 175] = [
+        (
+            HOST_MOD,
+            SESSION_DECLARED,
+            "pub(crate) mod owner_store;",
+            SESSION_FINDING,
+        ),
         (
             OWNER_STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(",

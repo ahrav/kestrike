@@ -702,7 +702,7 @@ impl Offer {
 }
 
 /// The open writer of the harness. It keeps each `write` call it was given as an [`Offer`], ahead of its
-/// answer, with the count of bytes it took of the call, and the bytes it took. With `refuses` it refuses the offers of the open line's tag in that way, each
+/// answer, with the count of bytes it took of the call, and the bytes it took. With `refuses` it refuses the offers of its `tag`, the open line's unless a case names another ([`Opens::turning_down`]), in that way, each
 /// of them or the first alone as the way states, and takes text of another tag whole. The driver calls no
 /// flush: the writer counts each, and [`one_line`] refuses a count above none.
 struct Opens {
@@ -711,6 +711,7 @@ struct Opens {
     flushes: usize,
     order: Rc<RefCell<Vec<&'static str>>>,
     refuses: Option<Refusing>,
+    tag: &'static str,
     /// Counts the drops of the errors a souring writer answered.
     soured: Arc<AtomicUsize>,
 }
@@ -723,8 +724,14 @@ impl Opens {
             flushes: 0,
             order: Rc::clone(order),
             refuses,
+            tag: OPEN,
             soured: Arc::default(),
         }
+    }
+
+    /// The writer with its way of refusing turned on the offers of `tag` in the open line's place.
+    fn turning_down(self, tag: &'static str) -> Self {
+        Self { tag, ..self }
     }
 }
 
@@ -735,9 +742,11 @@ impl std::io::Write for Opens {
             bytes: line.to_vec(),
             taken: 0,
         };
-        let refuses = self.refuses.filter(|_| offer.opens());
+        let tag = self.tag.as_bytes();
+        let refuses = self.refuses.filter(|_| offer.bytes.starts_with(tag));
         self.offered.push(offer);
-        let opens = self.offered.iter().filter(|offer| offer.opens()).count();
+        let tagged = |offer: &&Offer| offer.bytes.starts_with(tag);
+        let opens = self.offered.iter().filter(tagged).count();
         let part = match refuses {
             Some(Refusing::Errs) => return Err(std::io::ErrorKind::BrokenPipe.into()),
             Some(Refusing::Interrupted) if opens == 1 => {
@@ -11149,6 +11158,64 @@ fn a_writer_that_unwinds_at_the_registrant_line_is_still_offered_the_open_line()
     );
     let taken = "open volume=vol-0123456789abcdef0 incarnation=3 opened cold tenure=5.4\n";
     assert_eq!(opens.0, [registrant, taken.to_owned()]);
+}
+
+/// A writer that turns the registrant line down, in each of the seven ways a writer turns the open's line
+/// down, is offered the registrant line once and the open's line once behind it, and takes the open's line
+/// whole: a driver that offered the registrant line again behind `Interrupted`, a full pipe or a count of
+/// zero, or that gave the open's line up with the registrant line, fails the case. In six ways the stream
+/// holds the open's line alone. Behind a part taken of the registrant line it holds that part and, on the
+/// same line, the open's text: no reader by tag finds that open, which is the loss a part taken of the open's
+/// own line is, and the driver offers neither line a second time.
+#[test]
+fn a_writer_that_turns_the_registrant_line_down_is_offered_each_line_once() {
+    let digests = RegistrantDigests {
+        local: [0x01; 32],
+        own: None,
+        holder: None,
+    };
+    let generation = ShardGeneration::new(5).expect("a generation");
+    let epoch = ActivatedEpoch::new(4).expect("an even epoch");
+    let open = Opening::Cold(generation, epoch, Some(digests));
+    let registrant = format!(
+        "registrant volume=vol-0123456789abcdef0 incarnation=3 local={} own=none holder=none\n",
+        "01".repeat(32)
+    );
+    let taken = "open volume=vol-0123456789abcdef0 incarnation=3 opened cold tenure=5.4\n";
+    let ways = [
+        Refusing::Errs,
+        Refusing::Interrupted,
+        Refusing::Unwinds,
+        Refusing::Part,
+        Refusing::Sours,
+        Refusing::Full,
+        Refusing::Zero,
+    ];
+    for way in ways {
+        let line = OpenLine {
+            volume: inputs().holder().volume,
+            incarnation: run(2).1,
+            state: std::path::Path::new("/srv/state"),
+            open: &open,
+        };
+        let mut opens = Opens::new(&Rc::default(), Some(way)).turning_down(REGISTRANT);
+        written(&mut opens, line);
+        let calls: Vec<(&[u8], usize)> = (opens.offered.iter())
+            .map(|offer| (&offer.bytes[..], offer.taken))
+            .collect();
+        let part = match way {
+            Refusing::Part => registrant.len() - 2,
+            _ => 0,
+        };
+        let offered = [
+            (registrant.as_bytes(), part),
+            (taken.as_bytes(), taken.len()),
+        ];
+        assert_eq!(calls, offered, "{way:?}");
+        let stream = [&registrant.as_bytes()[..part], taken.as_bytes()].concat();
+        assert_eq!(opens.bytes, stream, "{way:?}");
+        assert_eq!(opens.flushes, 0, "{way:?}");
+    }
 }
 
 /// Control of [`one_line`]'s clause on the registrant line, over the record of an accepted warm open and of a

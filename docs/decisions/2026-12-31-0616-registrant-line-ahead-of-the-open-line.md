@@ -20,4 +20,10 @@ line's own tag keeps every count of opens by the open line's tag, and its
 place ahead of the open's line keeps that line directly ahead of the call
 that tells the caller of the open.
 
+Limit: each line is offered once, in a call of its own. A writer that
+takes a part of the registrant line leaves the open's text behind that
+part on one line of the stream, where no reader by tag finds it. That is
+the loss a part taken of the open's own line already is, and no second
+offer is made for either.
+
 This replaces no decision.
