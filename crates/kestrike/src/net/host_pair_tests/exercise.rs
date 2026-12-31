@@ -4646,21 +4646,35 @@ fn minute_of(text: &str) -> Option<u64> {
     (hour < 24 && minute < 60 && stamped(second) == read_back).then_some(second)
 }
 
+/// The most seconds behind a kill form's start at which the minute of its signal may begin: the
+/// figure under which each kill row's deadline holds, as the row's text states it.
+const MINUTE_AHEAD_SECONDS: u64 = 2_100;
+
+/// The last seconds of a kill's minute in which no signal's acts begin: a signal whose acts began in
+/// them could return behind the minute.
+const MINUTE_MARGIN_SECONDS: u64 = 10;
+
 /// The minute of a kill form's signal, as its first second of UTC: the one that the word
 /// [`KILL_MINUTE`] names, as `word` gives it, held to a minute whose last second `now`, the second of
-/// UTC at the call, has not passed.
+/// UTC at the call, has not passed, and that begins no more than [`MINUTE_AHEAD_SECONDS`] behind it.
 ///
 /// # Errors
 ///
 /// The line of a kill that is skipped, `kill skipped: no minute is given`, where the word is unset or
 /// holds no character, and `kill skipped: the minute has passed`; the refusal's line, by the word's
-/// name, for a value in any other form than the word's one.
+/// name, for a value in any other form than the word's one and for a minute that begins later than
+/// the case's deadline holds.
 fn minute_named(word: &dyn Fn(&str) -> Option<String>, now: u64) -> Result<u64, String> {
     let text = word(KILL_MINUTE).filter(|text| !text.is_empty());
     let text = text.ok_or("kill skipped: no minute is given")?;
     let minute = minute_of(&text).ok_or_else(|| {
         format!("{KILL_MINUTE}={text} is no minute of UTC in the form 2026-12-31T18:40Z")
     })?;
+    if minute > now + MINUTE_AHEAD_SECONDS {
+        return Err(format!(
+            "{KILL_MINUTE}={text} begins more than {MINUTE_AHEAD_SECONDS} s behind the case's start"
+        ));
+    }
     match now > minute + 59 {
         true => Err("kill skipped: the minute has passed".to_owned()),
         false => Ok(minute),
@@ -4687,24 +4701,33 @@ enum Unsent {
     /// The signal's command ended otherwise than at 0, with its words: a signal may have been sent,
     /// and the cycle is not met.
     Unknown(String),
+    /// The signal was sent and its command returned outside the minute: the signal's row and the
+    /// words of the end. The cycle is not met.
+    Outside(String, String),
 }
 
 /// Sends a kill's one signal inside the minute whose first second is `minute`, and gives the signal's
 /// row with the second of UTC read right behind it. `now` reads the second of UTC and `pause` waits
 /// the seconds it is given. The wait ends where a reading of the clock stands inside the minute.
 /// Inside the minute `checks` runs every check that stands ahead of a kill, in their order, and ends
-/// the case itself where one refuses. The clock is read once more behind them, and only inside the
-/// minute `signal` makes the signal's acts.
+/// the case itself where one refuses. The minute is held at one read of the clock behind them, the
+/// last ahead of the signal's acts: only where it stands inside the minute, ahead of the minute's
+/// last [`MINUTE_MARGIN_SECONDS`], `signal` makes the signal's acts. The row's second is read behind
+/// the signal's command: it is the time of that command's return, and no time of a delivery.
 ///
 /// # Errors
 ///
 /// [`Unsent::Skipped`] with the line `kill skipped: the minute has passed`, with no signal sent: where
 /// the minute's last second has passed when the wait would start or at a later look of the wait, with
-/// no check run; and where the checks end behind that second, behind `unmark`, which ends the
-/// reservation that the checks made. [`Unsent::Skipped`] with the words of an act ahead of the signal's
+/// no check run; and where the checks end in the minute's last [`MINUTE_MARGIN_SECONDS`] or behind
+/// them, behind `unmark`, which ends the reservation that the checks made. [`Unsent::Skipped`] with a
+/// line of its own, behind `unmark` as well, where the read behind the checks stands ahead of the
+/// minute, as behind a clock that stepped back and behind a read that failed. [`Unsent::Skipped`]
+/// with the words of an act ahead of the signal's
 /// command that ended otherwise than at 0, behind `unmark` as well. [`Unsent::Unknown`] with the words
 /// of a signal's command that ended otherwise than at 0: a signal may have been sent, and the
-/// reservation stays.
+/// reservation stays. [`Unsent::Outside`] where the read behind a signal's command that ended at 0
+/// stands outside the minute: the signal was sent, the reservation stays, and the cycle does not count.
 fn signal_in(
     minute: u64,
     now: &mut dyn FnMut() -> u64,
@@ -4725,12 +4748,33 @@ fn signal_in(
         pause(minute - at);
     }
     checks();
-    if now() > minute + 59 {
+    let at = now();
+    if at < minute {
+        unmark();
+        return Err(Unsent::Skipped(format!(
+            "kill skipped: the clock reads {} behind the checks, ahead of the minute",
+            stamped(at)
+        )));
+    }
+    if at > minute + 59 - MINUTE_MARGIN_SECONDS {
         unmark();
         return Err(passed());
     }
     match signal() {
-        Sent::Signalled => Ok(row("RUN", &["signal", "9", &stamped(now())])),
+        Sent::Signalled => {
+            let at = now();
+            let sent = row("RUN", &["signal", "9", &stamped(at)]);
+            match (minute..=minute + 59).contains(&at) {
+                true => Ok(sent),
+                false => Err(Unsent::Outside(
+                    sent,
+                    format!(
+                        "the signal's command returned outside its minute, at {}",
+                        stamped(at)
+                    ),
+                )),
+            }
+        }
         Sent::Held(why) => {
             unmark();
             Err(Unsent::Skipped(format!("kill skipped: {why}")))
@@ -4766,11 +4810,13 @@ fn minute_given() -> u64 {
 ///
 /// # Panics
 ///
-/// With the line `kill skipped: ...`, printed first: the minute has passed, or an act ahead of the
+/// With the line `kill skipped: ...`, printed first: the minute has passed, the clock read behind the
+/// checks stands ahead of it, or an act ahead of the
 /// signal's command ended otherwise than at 0. No signal was sent, and the host stands as a case that
 /// ends ahead of its kill leaves it. Where the signal's command itself ended otherwise than at 0, a
 /// signal may have been sent: behind the row `RUN signal unread`, with the end of a cycle that is not
-/// met ([`unmet_end`]).
+/// met ([`unmet_end`]). Where that command ended at 0 and returned outside the minute, the signal was
+/// sent: behind its row, with the same end.
 fn signalled(
     minute: u64,
     (binary, config, state): (&str, &str, &std::path::Path),
@@ -4795,6 +4841,10 @@ fn signalled(
         }
         Err(Unsent::Unknown(what)) => {
             eprintln!("{}", row("RUN", &["signal", "unread"]));
+            unmet_end("kill", &what, binary, config, state);
+        }
+        Err(Unsent::Outside(sent, what)) => {
+            eprintln!("{sent}");
             unmet_end("kill", &what, binary, config, state);
         }
     }
@@ -6975,23 +7025,43 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
     if std::env::var_os("KESTRIKE_SERVE_SECONDS").is_none() {
         assert_eq!(serve_seconds(), serve);
     }
-    // The latest second behind a kill form's start at which its minute may begin, as each row's
-    // text states it, and the minute's last second behind that.
-    let latest = 2_100;
+    // The latest second behind a kill form's start at which its minute may begin, which the cases
+    // refuse a later minute by, and the figures that each row's text states for it.
+    let latest = MINUTE_AHEAD_SECONDS;
+    let stated = |case: &str, ahead: &str| {
+        let line = manifest.lines().find(|line| line.contains(case));
+        let behind = line.and_then(|line| line.split_once(ahead));
+        let behind = behind
+            .unwrap_or_else(|| panic!("the row of {case} states {ahead}"))
+            .1;
+        let digits = behind.split(|letter: char| !letter.is_ascii_digit());
+        digits.take(1).collect::<String>().parse::<u64>().unwrap()
+    };
+    let cases = [
+        (
+            "the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_volume",
+            "the mask, the kill and the release ",
+            owner.0 - (latest + 59 + UNIT_STATE_SECONDS + HOLD_SECONDS),
+        ),
+        (
+            "the_supervised_owner_restarts_behind_a_kill_and_releases_its_volume",
+            "the restart, the stop and the release ",
+            killed.0 - (latest + 59 + serve / 2),
+        ),
+    ];
+    for (case, kept, left) in cases {
+        assert_eq!(
+            stated(case, "the minute begins no later than "),
+            latest,
+            "{case}"
+        );
+        assert_eq!(stated(case, kept), left, "{case}");
+    }
     assert!(
         CLEARED_SECONDS < latest,
         "the read of the volume ends ahead of the latest minute"
     );
-    assert_eq!(
-        owner.0 - (latest + 59 + UNIT_STATE_SECONDS + HOLD_SECONDS),
-        61,
-        "what the takeover's owner keeps for its mask, its kill and its release"
-    );
-    assert_eq!(
-        killed.0 - (latest + 59 + serve / 2),
-        841,
-        "what the supervised form keeps for its restart, its stop and its release"
-    );
+    assert_eq!((cases[0].2, cases[1].2), (61, 841));
 }
 
 /// A takeover case's release gives its witness line where the bind tool ended at 0 with the one verdict
@@ -8989,12 +9059,15 @@ fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
 /// so that the case waits for nothing. The wait pauses to the minute's first second and looks at the
 /// clock again, so a clock that stepped back is waited out; the checks run inside the minute, the
 /// signal behind them, and the row holds the second read behind the signal. A minute that has passed
-/// when the wait would start sends nothing and runs no check. Checks that end behind the minute's last
-/// second send nothing, and the reservation they made is ended. A signal behind checks that ended in
-/// the minute's last second is sent, and its row says the second that the clock then read.
+/// when the wait would start sends nothing and runs no check. Checks that end in the minute's last
+/// 10 s or behind it send nothing, and the reservation they made is ended; so do checks behind which
+/// the clock reads ahead of the minute. A signal whose command returns outside the minute gives its
+/// row and the words of a cycle that is not met.
 ///
 /// A wait that paused once and trusted it runs its checks ahead of the minute behind a clock that
-/// stepped back; a signal with no look at the clock behind the checks is sent behind the minute; and a
+/// stepped back; a signal with no look at the clock behind the checks is sent behind the minute; one
+/// that held the minute's upper end alone is sent ahead of it; one that read no clock behind its
+/// command counts a signal that returned outside the minute; and a
 /// word read with no refusal takes a date that the calendar does not hold for another day's.
 #[test]
 fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
@@ -9037,7 +9110,19 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
     let none = Err("kill skipped: no minute is given".to_owned());
     assert_eq!(named(None, 0), none);
     assert_eq!(named(Some(""), 0), none);
-    assert_eq!(named(Some("2026-12-31T18:40Z"), minute - 3_000), Ok(minute));
+    // The minute begins at the most 2,100 s behind the case's start: a later one is refused by the
+    // word's name ahead of every act, since the case's deadline holds no later minute.
+    assert_eq!(named(Some("2026-12-31T18:40Z"), minute - 2_100), Ok(minute));
+    let late =
+        "KESTRIKE_KILL_MINUTE=2026-12-31T18:40Z begins more than 2100 s behind the case's start";
+    assert_eq!(
+        named(Some("2026-12-31T18:40Z"), minute - 2_101),
+        Err(late.to_owned())
+    );
+    assert_eq!(
+        named(Some("2026-12-31T18:40Z"), minute - 3_000),
+        Err(late.to_owned())
+    );
     assert_eq!(named(Some("2026-12-31T18:40Z"), minute + 59), Ok(minute));
     let passed = "kill skipped: the minute has passed";
     assert_eq!(
@@ -9102,15 +9187,53 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
         kill(&[minute - 5, minute + 60]),
         (passed(), "pause 5".to_owned())
     );
-    // Checks that end behind the minute's last second.
+    // Checks that end behind the minute's last second, and checks that end in its last 10 s: no
+    // signal's acts begin there, since their command could return behind the minute.
     assert_eq!(
         kill(&[minute + 10, minute + 60]),
         (passed(), "checks, unmark".to_owned())
     );
-    // Checks that end in the minute's last second: the signal is sent, and its row says its second.
+    for late in [50, 59] {
+        assert_eq!(
+            kill(&[minute + 1, minute + late, minute + late]),
+            (passed(), "checks, unmark".to_owned()),
+            "{late}"
+        );
+    }
+    // The last second in which the signal's acts begin, and its row.
     assert_eq!(
-        kill(&[minute + 59, minute + 59, minute + 60]),
-        (row("2026-12-31T18:41:00Z"), "checks, signal".to_owned())
+        kill(&[minute + 1, minute + 49, minute + 49]),
+        (row("2026-12-31T18:40:49Z"), "checks, signal".to_owned())
+    );
+    // A clock that stepped back during the checks, and a read behind them that failed, which reads
+    // as 0: the read stands ahead of the minute, and no signal is sent.
+    let ahead = |stamp: &str| {
+        let line =
+            format!("kill skipped: the clock reads {stamp} behind the checks, ahead of the minute");
+        (Err(Unsent::Skipped(line)), "checks, unmark".to_owned())
+    };
+    assert_eq!(
+        kill(&[minute + 1, minute - 5]),
+        ahead("2026-12-31T18:39:55Z")
+    );
+    assert_eq!(kill(&[minute + 1, 0]), ahead("1970-01-01T00:00:00Z"));
+    // A signal whose command returned outside the minute was sent and does not count: its row, and
+    // the words of a cycle that is not met. The reservation stays.
+    let outside = |stamp: &str| {
+        let what = format!("the signal's command returned outside its minute, at {stamp}");
+        let sent = format!("RUN\tsignal\t9\t{stamp}");
+        (
+            Err(Unsent::Outside(sent, what)),
+            "checks, signal".to_owned(),
+        )
+    };
+    assert_eq!(
+        kill(&[minute + 1, minute + 49, minute + 60]),
+        outside("2026-12-31T18:41:00Z")
+    );
+    assert_eq!(
+        kill(&[minute + 1, minute + 2, minute - 1]),
+        outside("2026-12-31T18:39:59Z")
     );
     // An act ahead of the signal's command that ended above 0: no signal was sent, the reservation
     // ends, and the kill is skipped with the act's words.
