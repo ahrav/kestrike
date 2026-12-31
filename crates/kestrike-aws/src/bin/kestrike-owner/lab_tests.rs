@@ -3068,10 +3068,13 @@ const MADE: &str = "vol-0a";
 const STRAY: &str = "vol-0b";
 const OTHERS: &str = "vol-0c";
 
-/// `shard` prints the version of the shard's record at one read, the owner it names, its attempt counter
-/// and the configuration's own host, and writes nothing. Behind a seed the record stands at version 1,
+/// `shard` prints the version of the shard's record at one read, the owner it names, its attempt counter,
+/// the configuration's own host and the record's active volume, and writes nothing. Behind a seed the
+/// record stands at version 1,
 /// its first commit, and names host 7, the configuration's own, at `E = 0`, as the seed's own line states
-/// of it ([`SEEDED`]). Behind one write that names host 9 at `E = 3`, version 2 names host 9. Each of
+/// of it ([`SEEDED`]). Behind one write that names host 9 at `E = 3` over another active volume, version
+/// 2 names host 9 and that volume, which this host's mappings do not bind: a word that printed its own
+/// host's volume fails the row. Each of
 /// the two runs sends the table one read and no write beside a held owner lock, and changes no entry of
 /// the two directories: a word that took the lock ends on the held one, and one that read through a
 /// store client records a watermark log. The word ends at status 1 by name and prints no line over a
@@ -3105,12 +3108,15 @@ fn shard_prints_the_record_s_version_and_owner_at_one_read_beside_a_held_lock_an
     let read = |line: &str| (Some(DONE), line.to_owned(), String::new());
     assert_eq!(
         nominate(&words),
-        read("shard version=1 owner=7 attempts=0 host=7\n")
+        read(&format!(
+            "shard version=1 owner=7 attempts=0 host=7 active={SERVED}\n"
+        ))
     );
     let (key, mut raw) = (Key::Shard(shard(1)), Dynamo(table.clone()));
     let item = raw.read(&key).expect("a read").expect("the seed's record");
     let mut record = ShardRecord::decode(&item.value).expect("the seed's record");
     (record.owner, record.attempts) = (OwnerHost::new(9).expect("a host"), 3);
+    record.active = volume(STRAY);
     let moved = StoreWrite::Exact {
         expect: item.version,
         value: record.encode(),
@@ -3118,7 +3124,7 @@ fn shard_prints_the_record_s_version_and_owner_at_one_read_beside_a_held_lock_an
     assert!(matches!(raw.write(&key, &moved), Outcome::Committed(_)));
     assert_eq!(
         nominate(&words),
-        read("shard version=2 owner=9 attempts=3 host=7\n")
+        read("shard version=2 owner=9 attempts=3 host=7 active=vol-0b\n")
     );
     let sent = (before.1.0 + 3, before.1.1 + 1);
     assert_eq!(

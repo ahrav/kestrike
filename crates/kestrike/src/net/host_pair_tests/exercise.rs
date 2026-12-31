@@ -1466,10 +1466,11 @@ struct Former {
 }
 
 impl Former {
-    /// The former owner's files as the environment names them: `None` where `KESTRIKE_FORMER_OPEN_LINE` is
+    /// The former owner's files as the environment names them, beside `serving`, the bytes of the
+    /// serving owner's open file as `check` read them: `None` where `KESTRIKE_FORMER_OPEN_LINE` is
     /// unset, which is a check of no takeover.
-    fn stated() -> Option<Self> {
-        Self::read(&|name| {
+    fn stated(serving: Option<&[u8]>) -> Option<Self> {
+        Self::read(serving, &|name| {
             let path = std::env::var_os(name)?;
             Some(Self::carried(name, std::path::Path::new(&path)))
         })
@@ -1490,14 +1491,17 @@ impl Former {
     /// The former owner's files as `file` gives them by an input's name: `None` for an input that is
     /// unset, and `Some(None)` for one whose file did not read. `None` where `file` gives no
     /// `KESTRIKE_FORMER_OPEN_LINE`. A former open file that is named and did not read is a takeover's
-    /// with no line, which fails its rule.
-    fn read(file: &dyn Fn(&str) -> Option<Option<Vec<u8>>>) -> Option<Self> {
+    /// with no line, which fails its rule. `serving` is the serving owner's open file as `check`'s one
+    /// read of it gave its bytes: `file` is asked for no file of that owner's open.
+    fn read(
+        serving: Option<&[u8]>,
+        file: &dyn Fn(&str) -> Option<Option<Vec<u8>>>,
+    ) -> Option<Self> {
         let line = file("KESTRIKE_FORMER_OPEN_LINE")?;
         let registrant =
             |name| file(name).unwrap_or_else(|| panic!("set {name}; see the module docs"));
-        let serving = file("KESTRIKE_OPEN_LINE").flatten();
         Some(Self {
-            opens: [&line, &serving].map(|file| file.as_deref().and_then(opened_as)),
+            opens: [line.as_deref(), serving].map(|file| file.and_then(opened_as)),
             line: line.as_deref().and_then(OpenLine::of),
             registrants: [
                 registrant("KESTRIKE_FORMER_REGISTRANT"),
@@ -1577,30 +1581,38 @@ impl Former {
 
     /// The fact of the first rule that fails under the form of a former owner that ran at the nomination,
     /// behind the rules of [`Former::fact`]: the former owner's record is required, with a withdrawal
-    /// label of its newest end, and the two carried lines show the store's order ([`store_ordered`]).
-    /// `None` where each holds, and for a check of another form.
+    /// label of its newest end, and the two carried lines show the store's order of this takeover
+    /// ([`store_ordered`]), which needs both opens. `None` where each holds, and for a check of another
+    /// form.
     fn ran_fact(&self) -> Option<&'static str> {
         let [nominated, shard] = self.ran.as_ref()?;
         let withdrew = |record: &Vec<u8>| crate::bind::supervise::read(record).withdrawal.is_some();
         if !self.record.as_ref().is_some_and(withdrew) {
             return Some("former-owner");
         }
+        let [Some(was), Some(is)] = &self.opens else {
+            return Some("store-order");
+        };
         let lines = nominated.as_deref().zip(shard.as_deref());
-        let ordered = lines.and_then(|(nominated, shard)| store_ordered(nominated, shard));
+        let ordered =
+            lines.and_then(|(nominated, shard)| store_ordered(nominated, shard, [was, is]));
         ordered.is_none().then_some("store-order")
     }
 }
 
 /// Whether the store's counter orders the former owner ahead of the takeover's write, by two carried
 /// lines: `nominated`, the standby's report line `nominate ... witness=G.H.E ended=S1 owned=S2`, and
-/// `shard`, the line `shard version=S owner=O attempts=E host=H0` that the former host read behind its
-/// withdrawal, each alone on its line or behind `observe: `. It holds where the former host's record
+/// `shard`, the line `shard version=S owner=O attempts=E host=H0 active=V` that the former host read
+/// behind its withdrawal, each alone on its line or behind `observe: `. The two lines are held to this
+/// takeover by `was` and `is`, the volume and the incarnation of the former owner's open and of the
+/// serving owner's: the nominate line names the serving open's volume and incarnation, and `V` is the
+/// former open's volume. `E` is compared with nothing. It holds where the former host's record
 /// named that host owner (`O` is `H0`), that host is the `H` of the witness, and `S` and `S1` each stand
 /// below `S2`: the takeover's write lies above `S1` and at or below `S2`, and at `S` the record still
 /// named the former host. `S` and `S1` are versions of reads on two hosts, both between the end's write
 /// and the takeover's, and the store orders neither read against the other: the rule holds no order
 /// between them. `None` where a line or a word is absent or is no number, `ended=none` among them.
-fn store_ordered(nominated: &[u8], shard: &[u8]) -> Option<()> {
+fn store_ordered(nominated: &[u8], shard: &[u8], [was, is]: [&(String, u64); 2]) -> Option<()> {
     fn words<'f>(file: &'f [u8], tag: &str) -> Option<impl Fn(&str) -> Option<&'f str>> {
         let mut lines = std::str::from_utf8(file).ok()?.lines();
         let line = lines.find_map(|line| {
@@ -1615,7 +1627,9 @@ fn store_ordered(nominated: &[u8], shard: &[u8]) -> Option<()> {
     let (ended, owned) = (number(nominated("ended="))?, number(nominated("owned="))?);
     let (owner, host) = (number(shard("owner="))?, number(shard("host="))?);
     let version = number(shard("version="))?;
-    (owner == host && host == named && version < owned && ended < owned).then_some(())
+    let child = (nominated("volume=")?, number(nominated("incarnation="))?) == (&*is.0, is.1);
+    let held = child && shard("active=")? == was.0;
+    (held && owner == host && host == named && version < owned && ended < owned).then_some(())
 }
 
 /// The volume and the incarnation of a line of an owner's, from its first two words behind its tag:
@@ -1853,10 +1867,12 @@ fn carried(index: usize) -> (u32, [u8; crate::net::KEY_LEN]) {
 
 /// The open line of the carried open file at `path`, read as a regular file of [`OPEN_BYTES`] at the
 /// most, opened without a wait; `None` for a path that is no such file, a FIFO among them, for a longer
-/// file and for one that holds no line ([`OpenLine::of`]). `check` calls this ahead of its bring-up.
-fn open_line_at(path: &std::path::Path) -> Option<OpenLine> {
-    let bytes = crate::bind::Host::bytes_of(path, OPEN_BYTES)?;
-    OpenLine::of(&bytes)
+/// file and for one that holds no line ([`OpenLine::of`]). Beside the line, the bytes that were read:
+/// `check` calls this once, ahead of its bring-up, and a takeover's check takes the serving owner's
+/// open from these bytes.
+fn open_line_at(path: &std::path::Path) -> (Option<OpenLine>, Option<Vec<u8>>) {
+    let bytes = crate::bind::Host::bytes_of(path, OPEN_BYTES);
+    (bytes.as_deref().and_then(OpenLine::of), bytes)
 }
 
 /// A client of the lab owner with an active session, for the principal and the key `who` that the
@@ -2010,7 +2026,7 @@ fn check() {
     let who = carried(client_index());
     let file = std::env::var_os("KESTRIKE_OPEN_LINE")
         .expect("set KESTRIKE_OPEN_LINE; see the module docs");
-    let line = open_line_at(std::path::Path::new(&file));
+    let (line, open) = open_line_at(std::path::Path::new(&file));
     let (mappings, lock) = mappings();
     eprintln!("check: {load:?}");
     let mut owners: Vec<_> = (peers().into_iter())
@@ -2020,7 +2036,7 @@ fn check() {
         matches!(owners.len(), 1 | 2),
         "KESTRIKE_PEER names one owner, or the two owner hosts of a pair"
     );
-    let mut former = Former::stated();
+    let mut former = Former::stated(open.as_deref());
     // Under the form of a former owner that ran, the keys are read through the other owner alone.
     if let Some(former) = former.as_mut().filter(|former| former.ran.is_some()) {
         let hop = |peer| stations(&mappings, CLIENT_PORT, &[peer]).map(|_| peer);
@@ -2563,22 +2579,22 @@ fn the_open_file_is_read_as_a_bounded_regular_file_without_a_wait() {
     let file = dir.join("open");
     std::fs::write(&file, line_of("opened warm", (5, 4))).unwrap();
     let warm = OpenLine::Accepted(Opened::Warm, (5, 4));
-    assert_eq!(open_line_at(&file), Some(warm));
+    assert_eq!(open_line_at(&file).0, Some(warm));
     let mut refused = b"open volume=vol-0a incarnation=3 refused restart::Check::Held ".to_vec();
     refused.resize(4_096, b'x');
     refused.push(b'\n');
     std::fs::write(&file, &refused).unwrap();
     let held = OpenLine::Refused("restart::Check::Held".to_owned());
-    assert_eq!(open_line_at(&file), Some(held));
+    assert_eq!(open_line_at(&file).0, Some(held));
     refused.insert(4_096, b'x');
     assert_eq!(refused.len(), 4_098);
     std::fs::write(&file, &refused).unwrap();
-    assert_eq!(open_line_at(&file), None, "one byte past the bound");
+    assert_eq!(open_line_at(&file).0, None, "one byte past the bound");
     let fifo = dir.join("fifo");
     crate::bind::fixture::make_fifo(&fifo);
     let (told, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = told.send(open_line_at(&fifo));
+        let _ = told.send(open_line_at(&fifo).0);
     });
     let read = heard.recv_timeout(Duration::from_secs(5));
     assert_eq!(read, Ok(None), "a FIFO with no writer");
@@ -3927,13 +3943,12 @@ fn a_check_of_a_former_owner_that_ran_holds_its_record_and_the_store_s_order_of_
         "version=5 owner=1 attempts=4 host=1",
     );
     let carried = |head: &str, words: &str| Some(format!("{head} {words}\n").into_bytes());
+    let child = "nominate volume=vol-0a incarnation=2 serving_us=9";
     let ran = |record: Option<Vec<u8>>, line: Option<&str>, read: Option<&str>| Former {
         record,
         ran: Some([
-            line.and_then(|line| {
-                carried("nominate volume=vol-0b incarnation=2 serving_us=9", line)
-            }),
-            read.and_then(|read| carried("observe: shard", read)),
+            line.and_then(|line| carried(child, line)),
+            read.and_then(|read| carried("observe: shard", &format!("{read} active=vol-0a"))),
         ]),
         ..former()
     };
@@ -3977,6 +3992,30 @@ fn a_check_of_a_former_owner_that_ran_holds_its_record_and_the_store_s_order_of_
             "{line:?} {read:?}"
         );
     }
+    // The nominate line is of the serving open's child and the shard line of the former open's volume:
+    // a line of another volume or of another child, a shard line of another volume or of none, and a
+    // check with no serving open each fail.
+    let other = |head: &str, active: &str| Former {
+        ran: Some([
+            carried(head, line),
+            carried("observe: shard", &format!("{read}{active}")),
+        ]),
+        ..ran(record_of(&stood), None, None)
+    };
+    for (head, active) in [
+        (&*child.replace("0a", "0b"), " active=vol-0a"),
+        (&*child.replace("=2 ", "=3 "), " active=vol-0a"),
+        (child, " active=vol-0b"),
+        (child, ""),
+    ] {
+        let failed = (false, "check:store-order".to_owned());
+        assert_eq!(found(&other(head, active)), failed, "{head}{active}");
+    }
+    let unopened = Former {
+        opens: [opened_in("vol-0a", 7), None],
+        ..other(child, " active=vol-0a")
+    };
+    assert_eq!(unopened.ran_fact(), Some("store-order"));
     assert_eq!(found(&former()), passes);
 }
 
@@ -4101,7 +4140,9 @@ fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_o
     assert_eq!(ended(vec![late]), ("hit", None, "opened"));
 }
 
-/// The former owner's files reach a takeover's `check` through one lookup of an input's name. With no
+/// The former owner's files reach a takeover's `check` through one lookup of an input's name, and the
+/// serving owner's open as the bytes of `check`'s one read of it: the lookups here hold no file of
+/// `KESTRIKE_OPEN_LINE`, so a reader that asked them for one reads no serving open. With no
 /// `KESTRIKE_FORMER_OPEN_LINE` the check is of no takeover. With that input named and its file unread,
 /// the check is a takeover's with no former line: it ends at `check:former-open-line` with no key read. A
 /// reader that took an unread former file for no takeover passes the check of a takeover whose files
@@ -4117,15 +4158,14 @@ fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_o
 fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_read() {
     let registrant = registrant_of('a');
     let unset = |_: &str| None;
-    assert_eq!(Former::read(&unset), None);
+    assert_eq!(Former::read(None, &unset), None);
     let serving = b"open volume=vol-0a incarnation=2 opened warm tenure=3.6\n".to_vec();
     let unread = |name: &str| match name {
         "KESTRIKE_FORMER_OPEN_LINE" => Some(None),
-        "KESTRIKE_OPEN_LINE" => Some(Some(serving.clone())),
         "KESTRIKE_FORMER_REGISTRANT" | "KESTRIKE_REGISTRANT" => Some(registrant.clone()),
         _ => None,
     };
-    let former = Former::read(&unread).expect("a takeover's files");
+    let former = Former::read(Some(&serving), &unread).expect("a takeover's files");
     assert_eq!((&former.line, &former.record), (&None, &None));
     assert_eq!(former.opens, [None, opened_in("vol-0a", 2)]);
     for other in [
@@ -4159,17 +4199,16 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
     // the check passes over them.
     let was = b"open volume=vol-0a incarnation=7 opened warm tenure=3.4\n".to_vec();
     let named = |record: Option<Option<Vec<u8>>>| {
-        let (was, serving) = (was.clone(), serving.clone());
+        let was = was.clone();
         move |name: &str| match name {
             "KESTRIKE_FORMER_OPEN_LINE" => Some(Some(was.clone())),
-            "KESTRIKE_OPEN_LINE" => Some(Some(serving.clone())),
             "KESTRIKE_FORMER_REGISTRANT" => Some(registrant_in("vol-0a", 'a', 7)),
             "KESTRIKE_REGISTRANT" => Some(registrant_in("vol-0a", 'b', 2)),
             "KESTRIKE_FORMER_RECORD" => record.clone(),
             _ => None,
         }
     };
-    let carried = Former::read(&named(None)).expect("a takeover's files");
+    let carried = Former::read(Some(&serving), &named(None)).expect("a takeover's files");
     let placed = Former {
         line: Some(OpenLine::Accepted(Opened::Warm, (3, 4))),
         opens: [opened_in("vol-0a", 7), opened_in("vol-0a", 2)],
@@ -4197,7 +4236,7 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
     assert_eq!(judge(&carried), (true, "opened warm".to_owned()));
     // The same lookup with the former owner's record named and unread: the record is a takeover's with no
     // bytes, which fails its rule.
-    let unrecorded = Former::read(&named(Some(None))).expect("a takeover's files");
+    let unrecorded = Former::read(Some(&serving), &named(Some(None))).expect("a takeover's files");
     let empty = Former {
         record: Some(Vec::new()),
         ..placed

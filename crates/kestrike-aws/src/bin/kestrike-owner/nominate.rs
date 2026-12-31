@@ -224,8 +224,9 @@ With --former-runs the premise line reads, in the place of its clause on the los
 /// The words of the word `shard`, ahead of the premise.
 const SHARD: &str = ".
 shard loads FILE as kill does, opens its table, makes one read of the shard's record through the store \
-and prints `shard version=S owner=H attempts=E host=H0`: the record's version at that read, the owner it \
-names, its attempt counter and the configuration's own host. It takes no owner lock, opens no file of \
+and prints `shard version=S owner=H attempts=E host=H0 active=V`: the record's version at that read, the \
+owner it names, its attempt counter, the configuration's own host and the record's active volume. It \
+takes no owner lock, opens no file of \
 the store session's log, writes nothing and makes one request under the configuration's deadline of one \
 request, so it runs beside a unit's child. It ends at status 0 with that line and at status 1 by name, \
 with no such line, over a record that is absent or does not decode and over a store that does not \
@@ -355,16 +356,17 @@ impl<S: Store> Nominate<'_, S> {
     /// The word `shard`: one read of the shard's record through the configuration's store, and its line.
     fn shard(&mut self, config: &Config) -> u8 {
         let read = (self.store)(config).and_then(|mut store| lab_shard(&mut store));
-        let (version, owner, attempts) = match read {
+        let (version, owner, attempts, active) = match read {
             Ok(read) => read,
             Err(failed) => {
                 said(self.err, format_args!("shard: {failed}"));
                 return FAILED;
             }
         };
-        let (owner, host) = (owner.get(), config.host.get());
-        let line =
-            format!("shard version={version} owner={owner} attempts={attempts} host={host}\n");
+        let (owner, host, active) = (owner.get(), config.host.get(), active.as_str());
+        let line = format!(
+            "shard version={version} owner={owner} attempts={attempts} host={host} active={active}\n"
+        );
         self.told("shard", &line)
     }
 
