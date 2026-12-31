@@ -1404,6 +1404,7 @@ too and stand in the first table.
 | `--lib` | `bind::authority_tests::an_attach_authority_is_built_by_the_preparation_and_the_restart_alone` |
 | `--lib` | `bind::kind_guard_tests::` |
 | `--lib` | `bind::supervise::tests::a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone` |
+| `--lib` | `bind::supervise::tests::the_gate_of_the_supervisor_s_agent_is_made_once_in_the_function_that_calls_the_agent_s_constructor` |
 | `--lib` | `bind::tool_tests::the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_the_installer_alone` |
 | `--lib` | `native::dma::tests::one_place_registers_memory_with_the_native_libraries_and_none_sends_a_raw_command` |
 | `--lib` | `oracle::guard_tests::` |
@@ -1426,14 +1427,18 @@ too and stand in the first table.
 | `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other` |
 
 Add a case here when it starts to read sources outside its own module's
-directory, or to call `oracle::guard_tests::workspace`. These scans wait
-for the full gate because the short gate does not build their programs.
+directory, or to call `oracle::guard_tests::workspace`. Follow each
+helper to all the cases that call it. These scans wait for the full
+gate because the short gate does not build their programs.
 
 - `net::world_tests::narrate::rules::tests::` of `net_unit` judges the
   texts of the simulation's rules.
 - `net::world_tests::bundle::tests::the_test_executable_links_the_control_mark`
   of `net_unit` looks for one mark in the crate's files.
 - `choke_point_tests::` of `campaign-supervisor` reads its own crate.
+- In `kestrike-owner`,
+  `run::tests::both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word`
+  reads the production sources of the binary.
 - In `kestrike-reconciler`,
   `status::tests::the_service_opens_no_deploy_phase_and_calls_no_actuation`
   reads the crate's sources. The case
@@ -1445,7 +1450,7 @@ for the full gate because the short gate does not build their programs.
 A deferred test of another crate reads the text of each file below. Use
 the full gate first for a change to one. Search the tests of the other
 crates again before listing a class, for `include_str!` and for paths
-that lead out of their crate.
+that lead out of their crate. Follow the input lists in data files too.
 
 | Files | Reader |
 | --- | --- |
