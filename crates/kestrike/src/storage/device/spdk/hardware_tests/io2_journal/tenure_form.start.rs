@@ -1,0 +1,98 @@
+//! The tenure's calls of what the tree of the kind's start commit lacks, in that commit's form: each function does what the start commit's storage and cell offer in the place of the call that `tenure_form.rs` makes. No `mod` line names this file: a lay of the module over the start commit puts it in the place of `tenure_form.rs`, which holds the same functions with the same signatures and the same type names in this tree's form. A case of `tenure_tests` holds the two files to one list of functions, signatures and type names.
+
+use std::path::Path;
+use std::sync::MutexGuard;
+
+use super::super::cell::ops::Outcome;
+use crate::failover::records::{Layout, ShardRecord};
+use crate::failover::retire::Target;
+use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits, WriteRefused};
+use crate::storage::owner::Pool;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::Capture;
+use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::{Client, Read};
+use crate::storage::warm_cycle::RigVolume;
+use crate::storage::{
+    Disk, FillPublishError, FillReserveError, GateError, ServingAuthority, Storage,
+};
+
+/// What a rig of the start commit's cell answers for its device directory: its path alone.
+pub(super) type AdmittedDevice<'d> = &'d Path;
+
+/// What the open keeps of the device directory for the retirement of its authorization: the start commit's cell retires by the path.
+pub(super) type HeldDevice = std::path::PathBuf;
+
+/// The path of the device directory that `admitted` names, and what the open keeps of it.
+pub(super) fn device_parts(admitted: AdmittedDevice<'_>) -> (&Path, HeldDevice) {
+    (admitted, admitted.to_owned())
+}
+
+/// Retires the device's authorization of `serial` in the directory that `held` names.
+pub(super) fn revoked(held: &HeldDevice, serial: &str) -> std::io::Result<()> {
+    super::super::cell::owner::revoke(held, serial)
+}
+
+/// The authority a cold open attaches under. The start commit's attach binds no layout, so this form hands the authority on as it stands.
+pub(super) fn cold_authority(authority: ServingAuthority, layout: Layout) -> ServingAuthority {
+    let _ = layout;
+    authority
+}
+
+/// The outcome of a get whose bytes, length, split, key or version are not the requested object's. The start commit's cell holds no outcome of its own for it and ends such a get with the error, as this form does.
+pub(super) fn mismatched() -> Outcome {
+    Outcome::Error
+}
+
+/// Whether a publication's `error` is one of the causes that read `Refused`: the index, a contended gate, the budget or the suffix log. The start commit's history cause carries no value.
+pub(super) fn publish_refused(error: &FillPublishError) -> bool {
+    matches!(
+        error,
+        FillPublishError::IndexFull
+            | FillPublishError::Contended
+            | FillPublishError::BudgetExhausted
+            | FillPublishError::History
+    )
+}
+
+/// Whether a reservation's `error` is a cause of the suffix log. The start commit's reservation has none.
+pub(super) fn reserve_unasked(error: &FillReserveError) -> bool {
+    let _ = error;
+    false
+}
+
+/// The limits of the tenure's log over `journal` blocks, which is its uncertified bound. The start commit's limits hold no rest time.
+pub(super) fn limits(
+    flush_ns: u64,
+    queue_blocks: usize,
+    oldest_ns: u64,
+    journal: u64,
+) -> SuffixLimits {
+    SuffixLimits {
+        flush_ns,
+        queue_blocks,
+        oldest_ns,
+        uncertified: journal,
+    }
+}
+
+/// One try at the capture mutex of `pool` by the try a membership change makes, which settles a poisoned mutex.
+pub(super) fn membership(pool: &Pool) -> Result<MutexGuard<'_, Capture>, GateError> {
+    pool.capture_membership_lock()
+}
+
+/// Asks for the opening of the suffix log of `storage` over the record `held`, under `bounds`, by the start commit's own opening, and returns the record the store committed beside whether the log reads open.
+pub(super) fn suffix_opened(
+    client: &mut Client<Shared, MemLog>,
+    possible: &mut PossiblyNamed,
+    held: (Read<ShardRecord>, Target),
+    storage: &Storage<TestPlatform>,
+    bounds: SuffixBounds,
+) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
+    crate::storage::checkpoint::open_suffix(client, possible, held, (storage, &[]), bounds)
+}
+
+/// The start commit's volume holds no certified end of its own, so this form does nothing.
+pub(super) fn certified<D: Disk>(volume: &mut RigVolume<'_, '_, D>) {
+    let _ = volume;
+}

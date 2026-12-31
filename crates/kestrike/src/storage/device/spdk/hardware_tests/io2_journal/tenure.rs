@@ -19,9 +19,9 @@ use super::super::cell::owner::{
 use super::super::cell::state;
 use super::super::io2::tenure::held_form;
 use super::layout::Planned;
+use super::tenure_form;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
-use crate::storage::checkpoint::tests::open_suffix_under_refused_bounds;
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, publish,
 };
@@ -64,7 +64,7 @@ pub(super) enum Journal {
 
 /// The state of `storage`'s suffix log, or `None` where the storage is no longer live or one try of the capture mutex does not take it. The try is the one a membership change makes: on a poisoned mutex it closes the log, as that change would.
 pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<Journal> {
-    let capture = storage.live_pool()?.capture_membership_guard().ok()?;
+    let capture = tenure_form::membership(storage.live_pool()?).ok()?;
     Some(read(&capture.suffix).0)
 }
 
@@ -326,7 +326,8 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             return Err(Cut::new("state-directory"));
         }
         let dir = lock.map_or_else(|| Ok(dir.to_owned()), |lock| held_form(lock, dir))?;
-        let (device, held) = rig.device_dir().map_err(Cut::from)?;
+        let admitted = rig.device_dir().map_err(Cut::from)?;
+        let (device, held) = tenure_form::device_parts(admitted);
         if overlap(&dir, device) != Overlap::Apart {
             return Err(Cut::new("state-directory"));
         }
@@ -338,11 +339,11 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         admit()?;
         let authority = rig.authority().map_err(Cut::from)?;
         session = Some(authority.session().get());
-        revoke(held.as_ref(), rig.serial())
+        tenure_form::revoked(&held, rig.serial())
             .and_then(|()| state::retire(&dir, state::OWNER))
             .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
         // The cold tenure writes its checkpoint under the plan's layout, which its attach binds.
-        let authority = super::super::cell::binding::cold_authority(authority, plan.layout);
+        let authority = tenure_form::cold_authority(authority, plan.layout);
         let volume = cold(rig, storage, authority).map_err(Cut::from)?;
         Ok(Tenure {
             volume,
@@ -574,14 +575,12 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         checkpointed?;
         finished.map_err(|error| Cut::new(format!("capture-finish {error:?}")))?;
         let (set, held) = (&mut store.possible, (store.read, store.own));
-        let opened =
-            open_suffix_under_refused_bounds(&mut store.client, set, held, (storage, &[]), bounds)
-                .0;
+        let opened = tenure_form::suffix_opened(&mut store.client, set, held, storage, bounds);
         let (read, opened) = opened.map_err(|refused| Cut::new(format!("suffix {refused:?}")))?;
         self.record = Some(*read.value());
         // The tenure's store takes no step behind the opening, so the volume counts every durable block of the
         // log as certified: a replaced slot returns once the block of its record is written.
-        self.volume.certify_to(u64::MAX);
+        tenure_form::certified(&mut self.volume);
         match opened {
             true => Ok(()),
             false => Err(Cut::new("suffix: the log reads not open")),
@@ -641,7 +640,7 @@ fn drain<'a, R: CellRig<'a>>(rig: &R, volume: &RigVolume<'_, 'a, R::Disk>, busy:
         return Drain::Failed(Cut::new(format!("volume readiness {readiness:?}")));
     }
     let pool = volume.storage().live_pool();
-    let taken = pool.and_then(|pool| pool.capture_membership_guard().ok());
+    let taken = pool.and_then(|pool| tenure_form::membership(pool).ok());
     match (taken.as_deref().map(|capture| read(&capture.suffix)), busy) {
         (Some((Journal::Open, Some(log))), _) if log.sealed == log.written => Drain::Done,
         (Some((Journal::Open, Some(log))), _) => Drain::Going(Some(log.written)),

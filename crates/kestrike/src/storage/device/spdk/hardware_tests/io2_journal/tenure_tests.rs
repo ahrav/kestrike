@@ -15,6 +15,7 @@ use super::super::cell::state;
 use super::super::io2::tenure::held_path;
 // A state directory of the calling case alone: the io2 cases' fixture, which holds the directory's root by a descriptor, removes what the case left through that descriptor, and removes the root's name only where that name still holds the root.
 pub(super) use super::super::io2::tenure_tests::Dir;
+use super::super::io2::tenure_tests::{block_commented, doubled, form_functions, signature_tokens};
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::ops_tests::{Ends, drain_under, ready_reads};
@@ -236,7 +237,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Latching<'_, 'a, POLLS> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
+    fn device_dir(&self) -> Result<super::tenure_form::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 
@@ -1557,4 +1558,99 @@ fn a_reading_of_the_log_publishes_no_due_time() {
         },
     );
     assert_eq!((ended.exit(), ended.cut), (0, None));
+}
+
+/// The functions of a form, each with its signature, and the form's type names.
+type Forms = (Vec<(String, String)>, Vec<String>);
+
+/// The functions and the type names that one form of the tenure's calls holds: every top-level function with its signature, by the io2 cases' reading of a form, which refuses a function that is not `pub(super)` and a form that selects by `cfg`, and every type alias with its generic parameters. A form that holds an item of another kind than an import, a function and a type alias is refused, as is a name that stands twice and a type alias that is not `pub(super)`.
+fn tenure_forms(source: &str) -> Result<Forms, String> {
+    let functions = form_functions(source)?;
+    let file =
+        syn::parse_file(source).map_err(|error| format!("the form does not parse: {error}"))?;
+    let mut types = Vec::new();
+    for item in &file.items {
+        match item {
+            syn::Item::Use(_) | syn::Item::Fn(_) => {}
+            syn::Item::Type(alias) => {
+                let own = matches!(&alias.vis, syn::Visibility::Restricted(to)
+                    if to.in_token.is_none() && to.path.is_ident("super"));
+                if !own {
+                    return Err(format!("{}: a type other than `pub(super)`", alias.ident));
+                }
+                let generics = alias.generics.params.iter().map(|param| match param {
+                    syn::GenericParam::Lifetime(of) => format!("'{}", of.lifetime.ident),
+                    syn::GenericParam::Type(of) => of.ident.to_string(),
+                    syn::GenericParam::Const(of) => of.ident.to_string(),
+                });
+                let generics: Vec<String> = generics.collect();
+                types.push(match generics.is_empty() {
+                    true => alias.ident.to_string(),
+                    false => format!("{}<{}>", alias.ident, generics.join(", ")),
+                });
+            }
+            _ => return Err("the form holds an item that is no import, function or type".into()),
+        }
+    }
+    let names = functions.iter().map(|(name, _)| name.as_str());
+    let mut names: Vec<&str> = names.chain(types.iter().map(String::as_str)).collect();
+    names.sort_unstable();
+    match names.windows(2).find(|pair| pair[0] == pair[1]) {
+        Some(pair) => Err(format!("the form holds `{}` twice", pair[0])),
+        None => Ok((functions, types)),
+    }
+}
+
+/// The compiled form of the tenure's calls and its start form, which a lay over the kind's start commit puts in its place, hold the same functions with the same signatures in the same order, and the same two type names: a call of the module that compiles through one names nothing that the other lacks. Each type name stands for another type in each form, which is what the pair is for, so the types' right sides are not compared. Four controls hold the comparison: a start form that lacks a function, one that holds a function twice, one whose function takes another parameter type and one whose type has another name are each refused.
+#[test]
+fn the_two_forms_of_the_tenure_s_calls_hold_the_same_functions_and_type_names() {
+    let agreed = |compiled: &str, start: &str| -> Result<Vec<String>, String> {
+        let (compiled, start) = (tenure_forms(compiled)?, tenure_forms(start)?);
+        match compiled == start {
+            true => Ok((compiled.0.into_iter().map(|(name, _)| name))
+                .chain(compiled.1)
+                .collect()),
+            false => Err(format!("the forms differ:\n{compiled:?}\n{start:?}")),
+        }
+    };
+    let [compiled, start] = [
+        include_str!("tenure_form.rs"),
+        include_str!("tenure_form.start.rs"),
+    ];
+    let names = agreed(compiled, start).unwrap_or_else(|why| panic!("{why}"));
+    let held = [
+        "device_parts",
+        "revoked",
+        "cold_authority",
+        "mismatched",
+        "publish_refused",
+        "reserve_unasked",
+        "limits",
+        "membership",
+        "suffix_opened",
+        "certified",
+        "AdmittedDevice<'d>",
+        "HeldDevice",
+    ];
+    assert_eq!(names, held);
+    let signature = "fn limits(flush_ns: u64, queue_blocks: usize, oldest_ns: u64, journal: u64) -> SuffixLimits";
+    let limits = &tenure_forms(start).unwrap().0[6];
+    assert_eq!(Ok(&limits.1), signature_tokens(signature).as_ref());
+
+    let differ = |changed: String| {
+        let refused = agreed(compiled, &changed).unwrap_err();
+        refused.starts_with("the forms differ:")
+    };
+    assert!(
+        differ(block_commented(start, "certified")),
+        "a function less"
+    );
+    assert_eq!(
+        agreed(compiled, &doubled(start, "membership")),
+        Err("the form holds `membership` twice".to_owned())
+    );
+    let narrowed = start.replacen("flush_ns: u64,", "flush_ns: u32,", 1);
+    assert!(narrowed != start && differ(narrowed), "a parameter's type");
+    let renamed = start.replacen("type HeldDevice =", "type KeptDevice =", 1);
+    assert!(renamed != start && differ(renamed), "a type's name");
 }

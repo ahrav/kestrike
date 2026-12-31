@@ -11,6 +11,7 @@ use super::super::cell::ops::{
     content, key_bytes,
 };
 use super::tenure::{Journal, Logged, Tenure, journal, logged};
+use super::tenure_form;
 use crate::index::ShardIndex;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Rig, RigVolume};
@@ -270,9 +271,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
             ) => Some(Outcome::Refused),
             // A storage-level fill is not asked whether the suffix log can take its record, so neither history
             // cause reaches this reservation; either one reads as an error, as every cause below does.
-            Err(FillReserveError::HistoryUnready | FillReserveError::HistoryFull) => {
-                Some(Outcome::Error)
-            }
+            Err(error) if tenure_form::reserve_unasked(&error) => Some(Outcome::Error),
             Err(_) => Some(Outcome::Error),
         }
     }
@@ -301,12 +300,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                     drop(lease);
                     self.settling.push(id);
                 }
-                Err(
-                    FillPublishError::IndexFull
-                    | FillPublishError::Contended
-                    | FillPublishError::BudgetExhausted
-                    | FillPublishError::History(_),
-                ) => ended.push((id, Outcome::Refused)),
+                Err(error) if tenure_form::publish_refused(&error) => {
+                    ended.push((id, Outcome::Refused))
+                }
                 Err(_) => ended.push((id, Outcome::Error)),
             }
         }
@@ -424,7 +420,7 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
     if !reading.matched || reading.seen > length {
-        return Outcome::Mismatched;
+        return tenure_form::mismatched();
     }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
@@ -437,7 +433,7 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {
-        Outcome::Mismatched
+        tenure_form::mismatched()
     }
 }
 

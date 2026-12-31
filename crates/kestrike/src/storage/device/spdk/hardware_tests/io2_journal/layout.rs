@@ -102,13 +102,7 @@ impl Planned {
         };
         let journal = delta_blocks(&layout);
         let bounds = SuffixBounds {
-            limits: SuffixLimits {
-                flush_ns: FLUSH_NS as u32,
-                queue_blocks: QUEUE_BLOCKS,
-                oldest_ns: STALL_NS,
-                uncertified: journal,
-                rest_ns: 50_000_000,
-            },
+            limits: super::tenure_form::limits(FLUSH_NS, QUEUE_BLOCKS, STALL_NS, journal),
             step: journal,
             margin: 0,
         };
