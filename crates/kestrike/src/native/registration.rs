@@ -23,7 +23,7 @@ use crate::storage::{BufferArena, Platform, RegistrationHold};
 pub enum RegistrationStep {
     /// The observed IOVA, IOMMU and VFIO modes admit no posture under the policy.
     Mode,
-    /// The mode's step refused the host by [`frames_held`]: the posture is the
+    /// The mode's step refused the host by FRAME-HELD: the posture is the
     /// no-IOMMU one, and the kernel may move a huge page by itself.
     Frames(OpenRoads),
     /// No external memseg list is free, or the lock limit cannot cover an IOMMU mapping.
