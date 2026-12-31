@@ -73,14 +73,9 @@ fn a_product_is_reduced_by_the_field_s_polynomial() {
 /// A CRC-32C of the same input is 0x95fd04e1.
 #[test]
 fn a_block_has_the_published_word() {
-    let mut key = CellKey([0; KEY_WORDS]);
-    key.0.fill_with(draws(0x6b65_7374_7269_6b65));
     let mut next = draws(0x626f_7468_2063_7263);
     let bytes = block(|_| next());
-    assert_eq!(
-        agreed(&key, Lineage(*b"test-incarnation"), 0, 2, &bytes),
-        0x8f04_c11c
-    );
+    assert_eq!(agreed(&KEY, images::LINEAGE, 0, 2, &bytes), 0x8f04_c11c);
 }
 
 /// One bit at each end of the block and of the first and the last group of eight words. A weight of x^k moves bit `b` to `b + k`, and the fold adds the halves, so the word is that one bit modulo 32; past x^63 it is x^4 + x^3 + x + 1 moved up by the excess.

@@ -1,14 +1,34 @@
 //! The seal against a page folded by another program and a bit-at-a-time sum, and the refusals that every kind of page shares.
 
-use super::format::{Misfit, Object, Region, close, one_image, seal_of, sealed};
-use super::images::seal;
+use super::format::{
+    Lineage, Misfit, Object, Region, Twin, close, get64, one_image, put64, seal_of, sealed,
+    zero_until_seal,
+};
+use super::images::{self, seal};
 use super::layout::Step;
 use crate::storage::Crc32c;
 
 /// One step of 4 KiB laid from its table by one program and sealed by a second one.
 const PAGE: [u8; 4096] = *include_bytes!("fixtures/super-key.img");
 
-/// A range ends below 2^63, holds whole steps and starts at a multiple of one.
+/// The offsets are those of the page's table: the lineage at byte 16, the twin at 32 and the length of the place, 77 steps here, at 48. In this page the digest of the key ends at byte 376, and only zeros stand between it and the seal.
+#[test]
+fn a_laid_page_is_read_and_written_at_the_offsets_of_its_table() {
+    assert_eq!(Lineage::from_metadata(&PAGE), Some(images::LINEAGE));
+    assert_eq!(Lineage::from_metadata(&PAGE[..31]), None);
+    assert_eq!(get64(&PAGE, 32), Twin::First as u64);
+    assert_eq!(get64(&PAGE, 48), 77 * 4096);
+    let mut laid = PAGE;
+    laid[48..56].fill(0);
+    put64(&mut laid, 48, 77 * 4096);
+    assert_eq!(laid, PAGE);
+    assert!(zero_until_seal(&PAGE, 376), "the seal is no zero");
+    assert!(!zero_until_seal(&PAGE, 375), "the last byte of the digest");
+    laid[4091] = 1;
+    assert!(!zero_until_seal(&laid, 376), "the byte ahead of the seal");
+}
+
+/// A range ends below 2^63, holds whole steps and starts at a multiple of one. Its bytes count from its start on the device.
 #[test]
 fn a_region_is_whole_steps_that_end_below_2_to_the_63() {
     let four = |start, len| Region::new(start, len, Step::FourKiB);
@@ -25,6 +45,9 @@ fn a_region_is_whole_steps_that_end_below_2_to_the_63() {
         assert_eq!(four(start, len), None, "{start} and {len}");
     }
     assert_eq!(Region::new(4096, 8192, Step::EightKiB), None);
+    let region = Region::new(8192, 16384, Step::EightKiB).unwrap();
+    assert_eq!((region.bytes(), region.step()), (16384, Step::EightKiB));
+    assert_eq!((region.device(0), region.device(16384)), (8192, 24576));
 }
 
 /// A CRC-32C tells every single flipped bit of the step, its own four bytes among them. A seal that leaves the padding out, or that ends at the first 4 KiB of a longer step, passes some flip.
