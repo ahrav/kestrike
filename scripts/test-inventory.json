@@ -4842,6 +4842,7 @@
             "host::duties::step_tests::a_warm_publish_that_commits_with_a_lost_reply_settles_the_set_before_another_pass",
             "host::duties::step_tests::an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear",
             "host::duties::step_tests::lost_try_tests::a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next_view_s_read",
+            "host::duties::step_tests::lost_try_tests::a_certified_end_behind_a_step_whose_committed_write_answered_unknown_lands_from_the_next_view_s_read",
             "host::duties::step_tests::lost_try_tests::a_certified_end_whose_apply_and_two_repeats_lost_the_capture_mutex_lands_on_the_turn_behind_them",
             "host::duties::step_tests::lost_try_tests::a_continuation_s_cut_above_the_durable_prefix_stays_owed_behind_its_landed_apply_until_its_block_is_written",
             "host::duties::step_tests::lost_try_tests::a_continuation_s_ends_behind_a_lost_apply_land_the_reserved_end_at_once_and_the_cut_once_its_block_is_written",

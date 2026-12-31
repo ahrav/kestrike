@@ -138,7 +138,8 @@
 //! the shard record holds for the tenure's suffix, each a maximum over what is owed already. Three adoptions set
 //! them: a step that lost an apply, or whose continuation's apply landed with the log's certified end below the cut,
 //! and returned its committed read; a roll's acknowledged certify, whose read holds the certified end; and, behind a
-//! step that lost an apply and returned a refusal, the next view's read that the duties take for their read. While
+//! step that lost an apply and returned a refusal, or that ended in a store error, which can follow a write that
+//! committed with no apply made, the next view's read that the duties take for their read. While
 //! an end is owed, each turn of the owner thread that goes on past its adoption, the adopting one included, tries
 //! the capture mutex once ([`Duties::land`]) and raises the log's ends to the owed ones, with no lane job and no
 //! store write; a turn that returns an exit at or ahead of its adoption tries nothing. The ends stay owed until one
@@ -594,8 +595,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// and that the log may lack, each a maximum over what is owed already. [`Duties::owe`] sets them and
     /// [`Duties::land`] alone clears them.
     owed_ends: Option<(u64, u64)>,
-    /// A step lost an apply behind a commit and returned a refusal, so it handed back no committed read: the next
-    /// view's read that the duties take for their read supplies the owed ends.
+    /// A step handed back no committed read where the store can hold ends that the log lacks: it lost an apply
+    /// behind a commit and returned a refusal, or it ended in a store error, which can follow a write that committed
+    /// with no apply made behind it. The next view's read that the duties take for their read supplies the owed
+    /// ends.
     owed_from_view: bool,
     /// The last step adopted lost its sample, so the next step goes out whatever [`Duties::needed`] reads.
     sample_lost: bool,
@@ -1320,13 +1323,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let ended = write_withdrew(owner, &stepped, now);
         let adopted = stepped.as_ref().ok().map(|read| *read.value());
         // An apply that lost its try behind the commit left the log below the store, and so did a continuation's
-        // apply that landed above the log's durable prefix: the committed read holds the ends, and a step that
-        // returned a refusal leaves them to the next view's read.
-        if short || lost.continuation > 0 || lost.certification > 0 || lost.extension > 0 {
-            match &stepped {
-                Ok(read) => self.owe(owner, read.value()),
-                Err(_) => self.owed_from_view = true,
-            }
+        // apply that landed above the log's durable prefix: the committed read holds the ends. A step that returned
+        // a refusal behind such an apply leaves them to the next view's read, and so does a step that ended in a
+        // store error, whose write can have committed with no apply made behind it.
+        let unlanded =
+            short || lost.continuation > 0 || lost.certification > 0 || lost.extension > 0;
+        match &stepped {
+            Ok(read) if unlanded => self.owe(owner, read.value()),
+            Ok(_) => {}
+            Err(WriteRefused::Store(_)) => self.owed_from_view = true,
+            Err(_) => self.owed_from_view |= unlanded,
         }
         self.stepped(possible, stepped, due);
         lends(owner, adopted);

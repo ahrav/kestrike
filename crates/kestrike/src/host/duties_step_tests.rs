@@ -994,6 +994,13 @@ fn a_step_the_store_left_unanswered_is_sent_again_behind_one_view_and_a_second_f
     });
 }
 
+/// A step whose one write raises both ends and gets no answer from the store. The step ends in a store error ahead
+/// of its applies, so the unanswered write moves no end of the log, and the duties drop their read and view the
+/// record. Where the write did not commit (`commit` false), the view reads the ends the log holds, and the log's
+/// ends move with the acknowledged commit of the step behind the view. Where it committed with a lost reply, the
+/// view's read holds the raised ends, and the turn that adopts the view raises the log to them with no acknowledged
+/// commit between. On every turn the head and the log's ends stand at or below the ends of the last acknowledged
+/// commit or, behind the view, of the record it read.
 fn step_of_both_ends_left_unanswered(commit: bool) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
@@ -1037,10 +1044,18 @@ fn step_of_both_ends_left_unanswered(commit: bool) {
                 let (log, head) = storage
                     .with_suffix(|log| (log.recorded(), log.head()))
                     .unwrap();
-                let known = acknowledged(session);
+                if lost.is_some() && restored.is_none() {
+                    restored = duties.read.as_ref().map(|read| (read.version(), now));
+                }
+                // The log admits up to the ends of the last acknowledged commit and, behind the view that restored
+                // the duties' read, up to the ends that view read, which a write with a lost reply committed.
+                let known = match restored {
+                    Some(_) => own(&shard_record(&shared), session),
+                    None => acknowledged(session),
+                };
                 assert!(
                     head <= known.end && log.end <= known.end && log.certified <= known.certified,
-                    "the head {head} and the log's {log:?} past the last acknowledged {known:?}"
+                    "the head {head} and the log's {log:?} past the last acknowledged or viewed {known:?}"
                 );
                 let adopted = stepping && !duties.stepping;
                 let acknowledged = shared.0.borrow().acknowledged(&key).len();
@@ -1059,6 +1074,22 @@ fn step_of_both_ends_left_unanswered(commit: bool) {
                         );
                         lost = Some((ends, now, acknowledged, shard_version(&shared)));
                     }
+                    // A write that committed with a lost reply: the view's read holds its ends, and the turn that
+                    // adopts the view raises the log to them with no acknowledged commit between.
+                    Some((ends, _, before, _)) if settled.is_none() && commit && restored.is_some() => {
+                        let holds = own(&shard_record(&shared), session);
+                        assert_eq!(
+                            ((log.end, log.certified), acknowledged),
+                            ((holds.end, holds.certified), before),
+                            "the log's ends on the turn that adopts the view, with no acknowledged commit behind \
+                             the lost reply"
+                        );
+                        assert!(
+                            holds.end > ends.end && holds.certified > ends.certified,
+                            "{holds:?} raises one end of {ends:?} at most"
+                        );
+                        settled = Some(now);
+                    }
                     Some((ends, _, before, _)) if settled.is_none() && acknowledged > before => {
                         let holds = own(&shard_record(&shared), session);
                         assert_eq!(
@@ -1075,13 +1106,10 @@ fn step_of_both_ends_left_unanswered(commit: bool) {
                     Some((ends, ..)) if settled.is_none() => {
                         assert_eq!(
                             log, ends,
-                            "an end of the log moved ahead of an acknowledged commit"
+                            "an end of the log moved ahead of an acknowledged commit and of the view's read"
                         );
                     }
                     _ => {}
-                }
-                if lost.is_some() && restored.is_none() {
-                    restored = duties.read.as_ref().map(|read| (read.version(), now));
                 }
                 churn.step(owner, storage, now);
                 exit.or(settled.map(|_| Exit::Stopped))
@@ -1106,7 +1134,7 @@ fn a_step_of_both_ends_the_store_left_unanswered_moves_no_end_of_the_log_until_t
 }
 
 #[test]
-fn a_step_of_both_ends_that_committed_with_a_lost_reply_moves_no_end_of_the_log_until_the_step_behind_the_view_commits()
+fn a_step_of_both_ends_that_committed_with_a_lost_reply_moves_the_log_s_ends_on_the_turn_that_adopts_the_view()
  {
     step_of_both_ends_left_unanswered(true);
 }

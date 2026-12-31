@@ -4,16 +4,18 @@
 //! the suffix entry, which stands from that commit until the submitting turn returned, and in one case from the
 //! second try behind that commit, so that the step's first apply lands and its second loses. Two cases hand the
 //! duties a step's completion themselves, behind ends they committed to the record. One case holds an INVALIDATE
-//! on the turn that sends the step, so the step shares its lane job with a page write. One case takes no mutex: the
-//! apply of its step's continuation lands above the log's durable prefix, where the log's certified end stops. The
-//! property each case holds: the ends the store committed stand in the log on the turn that adopts the step that
-//! lost the try, or on the first turn whose try lands where the case holds the mutex across that turn as well, and
-//! the sample's own writes are made by a step that goes out with no step period between and where the log shows no
-//! need as well, on the first turn that comes to its step with the lane idle: one turn behind the adoption, that
-//! turn itself where the step period has passed, and the turn behind a view that went out ahead of the step; and
-//! the next PUT's reservation reads room in the log there. A certified end above the log's durable prefix stays owed
-//! until its block is written, and a poisoned mutex ends the debt. A control holds that an end the store did not
-//! commit moves no end of the log.
+//! on the turn that sends the step, so the step shares its lane job with a page write. Two cases take no mutex: in
+//! one the apply of the step's continuation lands above the log's durable prefix, where the log's certified end
+//! stops, and in one the store commits the step's write and the lane reads its outcome as unknown, so the step
+//! makes no apply. The property each case holds: the ends the store committed stand in the log on the turn that
+//! adopts the step that left them unlanded, on the first turn whose try lands where the case holds the mutex
+//! across that turn as well, or, behind a step that returned no committed read, on the turn that adopts the view
+//! behind it; and the sample's own writes are made by a step that goes out with no step period between and where
+//! the log shows no need as well, on the first turn that comes to its step with the lane idle: one turn behind the
+//! adoption, that turn itself where the step period has passed, and the turn behind a view that went out ahead of
+//! the step; and the next PUT's reservation reads room in the log there. A certified end above the log's durable
+//! prefix stays owed until its block is written, and a poisoned mutex ends the debt. A control holds that an end
+//! the store did not commit moves no end of the log.
 
 use super::super::cover_tests::{entry, hold, key_on, pages};
 use super::*;
@@ -67,6 +69,8 @@ enum Plant {
     BusyPastOne,
     /// The write is not sent: its outcome reads unknown and nothing commits.
     Unsent,
+    /// The write commits, and the lane reads its outcome as unknown.
+    Unanswered,
 }
 
 /// Leaves `act` with the storage, which runs it ahead of its next try at the suffix entry on this thread.
@@ -127,6 +131,10 @@ impl Store for Planted {
                 self.armed.set(None);
                 match plant {
                     Plant::Unsent => Outcome::Unknown,
+                    Plant::Unanswered => {
+                        let _ = self.inner.write(key, write);
+                        Outcome::Unknown
+                    }
                     Plant::Busy => {
                         let outcome = self.inner.write(key, write);
                         SUFFIX_BUSY.set(u32::MAX);
@@ -1206,6 +1214,80 @@ fn a_continuation_s_cut_above_the_durable_prefix_stays_owed_behind_its_landed_ap
             ((31, 39), (31, 39), recorded),
             "on the first turn that finds the cut's block written the log's certified end stands at the cut, \
              with no write of the shard record behind the continuation's"
+        );
+    });
+}
+
+/// A step's write that committed and answered unknown. One FILL's record is durable at 24 and the log's certified
+/// end stands at 23, with the head outside the margin of the reserved end 31, so the step certifies the durable
+/// prefix alone. The store commits that write and the lane reads its outcome as unknown: the step ends in a store
+/// error ahead of its apply, so it loses no try, and the log holds 23 under the store's 24. The duties drop their
+/// read and view the record on the turn that adopts the step. On the turn that adopts that view, the view's read
+/// of the tenure's record feeds the apply: the log's certified end stands at 24, with no write of the shard record
+/// behind the step's. Duties that leave the ends to the next view only behind a lost try leave the log at 23 on
+/// that turn.
+#[test]
+fn a_certified_end_behind_a_step_whose_committed_write_answered_unknown_lands_from_the_next_view_s_read()
+ {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let (store, armed, writes) = Planted::over(&stage.store);
+        let mut duties = step_duties_on(&stage, store, None, 1 << 40);
+        let (storage, shared) = (stage.storage, stage.store.clone());
+        let mut filling = None;
+        let (mut turn, mut filled, mut rested) = (0_u32, false, false);
+        let (mut stepped, mut viewing, mut viewed) = (None, None, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                let session = owner.tenure().get();
+                let idle = duties.lane.outstanding() == 0 && settled_end(storage).is_some();
+                let due = filled && stepped.is_none() && idle && rested;
+                rested = filled && idle;
+                if due {
+                    armed.set(Some((session, Plant::Unanswered)));
+                    duties.step_at = 0;
+                }
+                let views = duties.views;
+                let exit = duties.turn(owner, now);
+                if due && armed.get().is_none() {
+                    let behind = Reading::of((&shared, &writes), storage, session);
+                    stepped = Some((turn, behind));
+                } else if let Some((at, _)) = stepped {
+                    if viewing.is_none() && duties.views != views {
+                        viewing = Some((turn - at, owner.report().lane_lost));
+                    } else if viewing.is_some() && viewed.is_none() {
+                        viewed = Some(Reading::of((&shared, &writes), storage, session));
+                    }
+                }
+                if duties.open == Open::Opened && stepped.is_none() {
+                    tick_fills(storage, now);
+                    if !filled {
+                        let published = fill(owner, storage, &mut filling, (11, &content(11, 11)));
+                        filled = published == Some(Ok(()));
+                    }
+                }
+                exit.or((viewed.is_some() || turn > 4_000).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (_, behind) = stepped.expect("premise: a step wrote");
+        assert_eq!(
+            (behind.store, behind.log, behind.room),
+            ((24, 31), (23, 31), 1),
+            "premise: the store committed the certified end 24 and the log holds 23, with room for a record"
+        );
+        assert_eq!(
+            viewing,
+            Some((1, LostTries::default())),
+            "premise: the turn that adopts the step, which lost no try, sends the view behind its store error"
+        );
+        let landed = viewed.expect("the turn that adopts the view");
+        assert_eq!(
+            (landed.log, landed.store, landed.commits, landed.writes),
+            ((24, 31), (24, 31), behind.commits, behind.writes),
+            "on the turn that adopts the view behind the step, the log's certified end stands at the store's, \
+             with no write of the shard record behind the step's"
         );
     });
 }
