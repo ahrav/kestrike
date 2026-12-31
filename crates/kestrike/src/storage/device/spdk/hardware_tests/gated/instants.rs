@@ -893,12 +893,17 @@ const CRASH_CHECK: &str = "storage::device::spdk::hardware_tests::gated::crash::
 /// alone has that check write.
 pub(crate) const MISSED: &str = "missed";
 
+/// The kind of the claim of a second fill, which the crash exercise's `fill` of a successor alone lodges,
+/// ahead of its first act.
+pub(crate) const SECOND: &str = "second-fill";
+
 /// The kinds of the records that a crash exercise leaves at a start's ordinal: the armed record of a start
 /// that was given a crash's instant or point, the record that an owner writes at such a hold and at the ask
 /// of a crash exercise's command, the record of a `reuse`, that command's ask itself, which stands alone
-/// where the start was cut ahead of its owner's answer, and the record of the misses that the standing check
-/// of a crash exercise's `check` refilled.
-const CRASH_KINDS: [&str; 5] = ["armed", "instant", "reuse", "ask", MISSED];
+/// where the start was cut ahead of its owner's answer, the record of the misses that the standing check
+/// of a crash exercise's `check` refilled, and the claim of a second fill, which stands alone where that
+/// fill was cut ahead of its first act.
+const CRASH_KINDS: [&str; 6] = ["armed", "instant", "reuse", "ask", MISSED, SECOND];
 
 /// `crashless` holds the cycle in `dir` to no record of [`CRASH_KINDS`]. A record's name ends in a start's
 /// ordinal, which is above 0. The check of the reading exercise calls it: that check judges by the cell's rule and by a

@@ -24,7 +24,9 @@ use super::check::{
 };
 use super::commands_tests::rebooted;
 use super::crash::filled;
-use super::crash_tests::{Changing, Cycle, check_with, fill, tenure_over, untouched};
+use super::crash_tests::{
+    Changing, Cycle, check_with, fill, later, refuse, second_session, tenure_over, untouched,
+};
 use super::instants::{Given, crashless};
 use super::owner_tests::{Doubled, rig, shape};
 use super::reading::{UNREAD, UNSTORED};
@@ -388,7 +390,8 @@ fn laid(root: &Path, row: usize, entries: &[&str]) -> std::path::PathBuf {
 }
 
 /// NO-CRASH-CYCLE, by the listing. A state directory that holds `cell-armed`, `cell-instant`, `cell-reuse`,
-/// `cell-ask` or `cell-missed` at a start's ordinal ends the case with 2 and no line, with the cell's check
+/// `cell-ask`, `cell-missed` or `cell-second-fill` at a start's ordinal ends the case with 2 and no line, with
+/// the cell's check
 /// not run: under
 /// either arm, with a
 /// state's word, with a crash's word under the control arm and with none. The refusal names the record, the
@@ -418,7 +421,7 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
         "cell-reading",
         "cell-trip",
     ];
-    let rows: [(&str, &[&str], Option<String>); 12] = [
+    let rows: [(&str, &[&str], Option<String>); 13] = [
         ("an armed record", &["cell-armed.1"], stands("cell-armed.1")),
         (
             "an owner's record of a hold or of an ask",
@@ -439,6 +442,11 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
             "a record of the misses that a crash exercise's check refilled",
             &["cell-start.1", "cell-start.2", "cell-missed.2"],
             stands("cell-missed.2"),
+        ),
+        (
+            "the claim of a second fill that was cut ahead of its first act",
+            &["cell-start.1", "cell-start.2", "cell-second-fill.2"],
+            stands("cell-second-fill.2"),
         ),
         (
             "the first kind's lowest ordinal",
@@ -549,30 +557,48 @@ fn worded(
     }
 }
 
+/// What a case notes of the cell's check that [`composed`] runs: how often that check entered its listener's
+/// probe and its connector, each behind the command's seam, and the act and the key of each request it sent.
+#[derive(Default)]
+struct Noted {
+    probes: Cell<u32>,
+    connects: Cell<u32>,
+    sent: RefCell<Vec<(Op, u64)>>,
+}
+
 /// `composed` runs the gated check as its command composes it, over the cell's own check of `exercise` in the
 /// directory that check holds, with the command's two seams, where the owner's answer to a read of `miss` is
 /// a miss. The cell's check runs with no rule on its caller, so the case runs as any user in any PID
 /// namespace. It returns the exit, the lines, the lines that the cell's check wrote and how often that check
-/// ran, and notes in `sent` the act and the key of each request that the cell's check sent.
+/// ran, and notes in `noted` what the cell's check entered and sent behind the command's seams.
 fn composed(
     exercise: &Exercise,
     var: Var<'_>,
     miss: Option<u64>,
-    sent: Option<&RefCell<Vec<(Op, u64)>>>,
+    noted: Option<&Noted>,
 ) -> (i32, String, String, u32) {
     let (runs, lines) = (Cell::new(0), RefCell::new(Vec::new()));
     let cell = |_: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
         runs.set(runs.get() + 1);
         let connect = |exercise: &Exercise, acts: &Pattern, opening: &Opening| {
+            if let Some(noted) = noted {
+                noted.connects.set(noted.connects.get() + 1);
+            }
             let call = commands::remote(exercise, acts, opening)?;
             Ok(Changing {
                 call,
                 miss,
                 other: None,
-                sent,
+                sent: noted.map(|noted| &noted.sent),
             })
         };
-        let answers = listened(seen, Ok(exercise.base.clone()), commands::answering);
+        let probe = |dir: &Path| {
+            if let Some(noted) = noted {
+                noted.probes.set(noted.probes.get() + 1);
+            }
+            commands::answering(dir)
+        };
+        let answers = listened(seen, Ok(exercise.base.clone()), probe);
         let seams = (answers, connected(seen, connect));
         let booted = commands::Seen {
             boot: None,
@@ -672,9 +698,13 @@ fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exer
 /// does where the first open fails and its own succeeds. The cycle is the crash exercise's of the case above,
 /// and the owner answers the read of an owed key with a miss. The command's seams list the crash exercise's
 /// records in the directory that the cell's check holds, ahead of its connection: the composition exits 2
-/// with no line, the cell's check ran once and wrote none, no request was sent and no report stands. With no
+/// with no line, the cell's check ran once and wrote none, it entered neither its connector nor its
+/// listener's probe, so nothing reached the owner's socket, no request was sent and no report stands. With no
 /// listing in the seams the cell's check judges the cycle there: it prints a passing `RESULT` over the owed
-/// miss and leaves a report.
+/// miss and leaves a report. The second row stands behind the second tenure's end and a third start whose
+/// open was refused, with no owner that listens: the cell's check reaches the listener's seam and no
+/// connector, and the composition ends the same way, where a seam with no listing prints the cell's verdict
+/// on the refused open.
 #[test]
 fn the_case_exits_2_from_inside_the_cell_s_check_over_a_crash_exercise_s_cycle_that_its_first_look_did_not_open()
  {
@@ -699,28 +729,40 @@ fn the_case_exits_2_from_inside_the_cell_s_check_over_a_crash_exercise_s_cycle_t
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     let rigs = (&mut rig, &mut doubled);
-    let commands = |_: &std::sync::atomic::AtomicBool| {
-        let absent = dir.join("no-directory");
+    let absent = dir.join("no-directory");
+    // The composition over the cell's check of the last start, with the first look's answer, what the cell's
+    // check entered and sent behind the seams, and the report of that start.
+    let refused = |miss: Option<u64>, ordinal: u64| {
         let var = worded(exercise, &absent, (None, None));
         let first = Held::admitted(&var, own_euid()).map(|held| held.is_some());
-        let sent = RefCell::new(Vec::new());
-        let over = composed(exercise, &var, Some(key), Some(&sent));
-        let report = state::read(dir, &record_name("check", 2)).unwrap();
-        (first, over, sent.into_inner(), report)
+        let noted = Noted::default();
+        let over = composed(exercise, &var, miss, Some(&noted));
+        let entered = (noted.probes.get(), noted.connects.get());
+        let report = state::read(dir, &record_name("check", ordinal)).unwrap();
+        (first, over, entered, noted.sent.into_inner(), report)
     };
-    let (second, (first, over, sent, report), _) =
+    let commands = |_: &std::sync::atomic::AtomicBool| (refused(Some(key), 2), second_session(dir));
+    let (second, (connected, session), _) =
         tenure_over(&cycle, rigs, (2, &given), untouched(), commands);
     assert_eq!(second.open, Opened::Warm, "{second:?}");
-    assert_eq!(
-        first,
+    cycle.ended(2);
+    later(exercise, (3, session + 2), false);
+    refuse(dir, 3);
+    let listened = refused(None, 3);
+    // Each row: the first look's answer; the exit and the lines, the lines and the runs of the cell's check;
+    // its entries to the listener's probe and to the connector; the requests it sent; and the report.
+    let ended = (
         Ok(false),
-        "premise: the first look admits no directory and refuses nothing"
+        (2, String::new(), String::new(), 1),
+        (0, 0),
+        Vec::new(),
+        None,
     );
     assert_eq!(
-        (over, sent, report),
-        ((2, String::new(), String::new(), 1), Vec::new(), None),
-        "the exit and the lines, the lines and the runs of the cell's check, the requests it sent, and the \
-         report"
+        [connected, listened],
+        [ended.clone(), ended],
+        "behind the warm open of start 2, and behind the refused open of start 3 with no owner that listens: \
+         the first look admits no directory, and the seams end the cell's check ahead of its socket"
     );
 }
 

@@ -3126,9 +3126,9 @@ fn each_way_out_of_a_check_publishes_under_the_ledger_s_lock_and_lets_it_go_behi
     }
 }
 
-/// What [`judging`] returns: the rows of the file ahead of the check, the keys that the check's connection
-/// missed, the ledger that the crash's rules were handed, what the check returned, and the rows of the file
-/// behind the check and the release of its lock.
+/// What [`judging`] returns: the rows of the ledger's file ahead of the check, the keys that the check's
+/// connection missed, the ledger that the crash's rules were handed, what the check returned, and the rows of
+/// the file behind the check and the release of its lock.
 type Judging = (
     Ledger,
     Vec<u64>,
@@ -3138,7 +3138,7 @@ type Judging = (
 );
 
 /// `judging` runs `check` of start `ordinal` over a connection that misses the first `missed` filled keys of
-/// the ledger, two at most: one connection inside another, each with one key to miss.
+/// the ledger, two at most: one connection of the standing kind inside another, each with one key to miss.
 fn judging(exercise: &Exercise, ordinal: u64, missed: usize) -> Judging {
     let rows = || {
         let held = Book::open(&exercise.base.state, &exercise.header()).unwrap();
@@ -3175,8 +3175,8 @@ fn judging(exercise: &Exercise, ordinal: u64, missed: usize) -> Judging {
     (before, keys, judged.take(), checked, rows())
 }
 
-/// `appended` holds the rows that a check appended: a fill of each of `keys`, in their order, behind the rows
-/// that stood ahead of the check.
+/// `appended` holds the rows that a check appended to the ledger's file: a fill of each of `keys`, in their
+/// order, behind the rows that stood ahead of the check.
 fn appended(before: &Ledger, after: &Ledger, keys: &[u64]) {
     let grown = after.lines.strip_prefix(before.lines.as_slice());
     let grown = grown.expect("the rows that stood ahead of the check stand as its first rows");
@@ -3195,7 +3195,7 @@ fn appended(before: &Ledger, after: &Ledger, keys: &[u64]) {
 /// no refill: the control of the handoff, which holds whatever the rows of a refill are. In each the ledger
 /// that the rules are handed is, header and row for row, the ledger that the file holds behind the command
 /// and the release of its lock. A handed ledger that lacks an appended row differs from the file in the
-/// first.
+/// first cycle.
 #[test]
 fn the_crash_s_rules_judge_the_ledger_the_standing_check_read_with_the_row_of_each_refill_it_acknowledged()
  {
@@ -3241,7 +3241,7 @@ fn the_crash_s_rules_judge_the_ledger_the_standing_check_read_with_the_row_of_ea
 /// and an open whose records read cold ([`cold`]), meets the miss of a key whose fill the recovery owed and
 /// refills it: a row is appended, and the rules return their own report, `check:missed-fill` with the crash's
 /// members, and no pass-through of the standing lines. The ledger that they are handed is the file's, header
-/// and row for row, with the row of that refill.
+/// and row for row, with the row of that refill; a handed ledger that lacks that row differs from the file.
 #[test]
 fn the_crash_s_rules_judge_the_row_of_a_refill_behind_an_interruption_and_return_their_own_result()
 {

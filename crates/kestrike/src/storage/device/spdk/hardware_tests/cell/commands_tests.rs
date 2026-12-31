@@ -11201,10 +11201,20 @@ fn fill_and_check_refuse_a_workload_at_the_pattern_records_staging_name() {
     let alias = cell.exercise.workload.with_file_name("alias.json");
     std::os::unix::fs::symlink(&staged, &alias).unwrap();
     let outside = cell.exercise.workload.clone();
+    // The fill's refusal in its own words: its input lies at a path that is not outside the state directory.
+    let refusal = "KESTRIKE_CELL_WORKLOAD: a path outside the state directory";
     for path in [staged.clone(), alias] {
         cell.exercise.workload = path;
         let mut mem = Mem::new();
-        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0));
+        let queued = super::said::Deferred::begin();
+        let exit = cell.fill(&mut mem);
+        let told = super::said::waiting();
+        drop(queued);
+        assert_eq!((exit, mem.asked), (2, 0));
+        assert!(
+            told.iter().any(|line| line.contains(refusal)),
+            "the fill names its workload's path: {told:?}"
+        );
         assert!(!cell.dir().join("cell-pattern").exists());
         assert_eq!(
             state::lodged(&cell.held(), "cell-pattern", pattern.as_bytes()).ok(),
@@ -11249,7 +11259,18 @@ fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
         let [peer_open, peer_ledger] = pair;
         cell.exercise.peer = Some((peer_open, peer_ledger));
         let mut mem = Mem::new();
-        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "input {at}");
+        // The fill's refusal in its own words: the peer input that lies at the staging name.
+        let variable = ["KESTRIKE_CELL_PEER_OPEN", "KESTRIKE_CELL_PEER_LEDGER"][at];
+        let refusal = format!("{variable}: a path outside the state directory");
+        let queued = super::said::Deferred::begin();
+        let exit = cell.fill(&mut mem);
+        let told = super::said::waiting();
+        drop(queued);
+        assert_eq!((exit, mem.asked), (2, 0), "input {at}");
+        assert!(
+            told.iter().any(|line| line.contains(&refusal)),
+            "input {at}: the fill names its peer input's path: {told:?}"
+        );
         assert!(!cell.dir().join("cell-pattern").exists(), "input {at}");
         assert_eq!(
             state::lodged(&cell.held(), "cell-pattern", pattern.as_bytes()).ok(),

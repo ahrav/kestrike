@@ -55,7 +55,8 @@ check.
 
 **The reading exercise's check refuses a crash exercise's cycle.** Where the
 state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>`,
-`cell-reuse.<ordinal>` or `cell-ask.<ordinal>`, it exits 2 and names
+`cell-reuse.<ordinal>`, `cell-ask.<ordinal>`, `cell-missed.<ordinal>` or
+`cell-second-fill.<ordinal>`, it exits 2 and names
 `gated::crash::check`; a listing of those records that does not read ends it
 with 2 as well. It lists them twice. The first look runs ahead of the cell's
 check, through the directory that the reading exercise's check opens itself,
@@ -63,9 +64,14 @@ so ahead of the ledger's open. The second runs from inside the cell's check,
 in the directory that this check holds, behind the ledger's open and ahead of
 its first request: it ends a check whose first look opened no directory. A
 word that the check refuses ends it ahead of both looks with that word's own
-refusal, which names no record. The ask counts because a crash exercise's
+refusal, which names no record. The two looks rest on one command of a cycle
+running at a time, as the controller runs them: a record that a second command
+writes behind the last look is not seen. The ask counts because a crash exercise's
 command alone writes it, and a start that was cut ahead of its owner's answer
-leaves the ask alone. Reason: its rules know no miss that a recovery owes, so its
+leaves the ask alone. The claim of a second fill counts because the crash
+exercise's `fill` of a successor alone lodges it, ahead of its first act, and
+a fill that was cut there leaves the claim alone. The record of the missed keys
+is the crash exercise's `check`'s own. Reason: its rules know no miss that a recovery owes, so its
 pass over such a cycle states nothing of that recovery, and it could print one
 over a lost object. That no such record stands shows nothing of a cycle: an
 exercise leaves these records only as far as it ran. The entry of 2026-12-20

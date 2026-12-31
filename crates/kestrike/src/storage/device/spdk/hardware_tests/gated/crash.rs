@@ -183,11 +183,10 @@ use super::super::cell::units::{
 use super::commands::{demanded, usage};
 use super::hold::Removed;
 use super::instant::Instant as State;
-use super::instants::{self, Armed, Given, Instant, Record, recorded};
+use super::instants::{self, Armed, Given, Instant, Record, SECOND, recorded};
 use super::late_completion::{self, Settled};
 use super::takeover::{self, Form, Taken, Taking};
 
-const SECOND: &str = "second-fill";
 /// The period at which a command reads the state directory for the owner's record.
 pub(super) const WATCH: Duration = Duration::from_millis(10);
 /// The least time between two asks of a command that asks again: a `fill` that waits for every acknowledged act
