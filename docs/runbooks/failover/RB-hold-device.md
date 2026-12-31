@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 134 |
+| Revision | 135 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -130,7 +130,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   tells that cause from `driver`, the label of the driver check's other values, and from `ready`, in a restart, in
   a takeover and in a single-reach sequence alike (`driver_check` in `failover/report/recovery.rs`). A takeover
   that refuses at it reads `next` `restart` and fires no row; the restart behind it holds. The entry carries
-  neither size. An install on a withheld attachment, which a lab build of `kestrike-owner` alone calls
+  neither size. An install on a withheld attachment, which no build of `kestrike-owner` but a lab build calls
   (`Pending::install_restart`), hands the fencer its attach error, and the fencer reads from it a host ID that
   did not confirm and nothing else, so a size that changed between that attach and the install still reads
   `ready`. Beside a
@@ -361,7 +361,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   or another instance than the host's, which an attach over it refuses as stale ahead of its connect
   (`Driver::StaleRecord` in `failover/restart.rs`): an owner whose restart's attach refuses the record
   reports `driver`, and an owner that refuses it at the install on a withheld attach
-  (`Pending::install_restart`, which a lab build of `kestrike-owner` alone calls), or an owner of an earlier
+  (`Pending::install_restart`, which no build of `kestrike-owner` but a lab build calls), or an owner of an earlier
   build, reports `ready`. A `driver:` line of the address given that names another driver than `vfio-pci`,
   as the line of a controller on `nvme` does, or that holds `unread:` and ends in
   `No such file or directory`, the line of an address with no driver link, shows the recorded address off
