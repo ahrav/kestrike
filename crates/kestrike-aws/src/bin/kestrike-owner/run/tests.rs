@@ -79,8 +79,8 @@ use super::start::{
     permits_format,
 };
 use super::tenure::{
-    Cycle, Outcome, Parking, Turns, Waited, lane_behind, looked, park, quiesced, reading, reread,
-    vetted,
+    Cycle, Outcome, Parking, Turns, Waited, lane_behind, looked, park, persisted, quiesced,
+    reading, reread, vetted,
 };
 use crate::lab_tests::{
     SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_layout, seed_table,
@@ -2853,6 +2853,31 @@ fn no_vetting_step_passes_behind_a_client_whose_own_tally_names_an_end_of_the_cy
         });
         assert_eq!(refused, Err(words.to_owned()));
         assert_eq!(cycle.get(), Some(end));
+    }
+}
+
+/// CYCLE-ENDS-THE-RUN at the persist step, which each enrollment of a waiting role calls ahead of its
+/// first write. In a cycle with no end the step is called and its answer is the result, a refusal of its
+/// own among them. Behind a vetting step that kept an end, for a client that tallied one read as
+/// unavailable and for one that tallied one write as unknown, no step is called and the answer is the
+/// refusal that a persist step gives ahead of any write: the renewal that the library makes behind that
+/// vetting step's refusal then writes no local record and no record of the table. A step that read no
+/// cycle, as the closure over the owner lock alone did, is called behind both ends and fails the case.
+#[test]
+fn no_persist_step_runs_behind_a_vetting_step_that_kept_an_end_of_the_cycle() {
+    use kestrike::failover::admission::AdmissionError;
+    let cycle = Cell::new(None);
+    assert_eq!(persisted(&cycle, || Ok(7)), Ok(7));
+    let own = persisted(&cycle, || Err::<u8, _>(AdmissionError::Key));
+    assert_eq!(own, Err(AdmissionError::Key));
+    for (mut client, end, words) in ended_cycles() {
+        let cycle = Cell::new(None);
+        let refused = vetted(&cycle, &mut client, |_| Ok(()));
+        assert_eq!((refused, cycle.get()), (Err(words.to_owned()), Some(end)));
+        let unwritten = persisted(&cycle, || -> Result<u8, AdmissionError> {
+            panic!("no persist step runs behind a cycle's end")
+        });
+        assert_eq!(unwritten, Err(AdmissionError::Retained));
     }
 }
 

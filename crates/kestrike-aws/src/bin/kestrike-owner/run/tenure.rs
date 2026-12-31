@@ -60,7 +60,10 @@
 //!   ahead of each enrollment, of each takeover and of
 //!   the takeover's compare-and-swap: behind a tally that names an end the step refuses with the end's
 //!   words, the end is kept for the run's status, and no enrollment and no takeover is written in that
-//!   cycle. A wait that neither enrolls nor takes over calls no vetting step, so it waits on behind such
+//!   cycle. The library answers a refused step of a renewal by enrolling the pair's limits as not
+//!   admitted, so the persist step, which every enrollment calls ahead of its first write, refuses once
+//!   an end is kept ([`persisted`]): that renewal asks its reads and writes nothing. A wait that neither
+//!   enrolls nor takes over calls no vetting step, so it waits on behind such
 //!   an end, and the shard's write-back behind an enrollment stands behind no step: the run reads those
 //!   ends when its incarnation returns.
 //! - TABLE-STAYS: a serving owner's session, its watermark log and its volume's records are one table's. The
@@ -404,6 +407,22 @@ pub(crate) fn vetted<S: Store, L: WatermarkLog>(
     }
 }
 
+/// The persist step `persist` of a waiting role's enrollment in a cycle with no end, and no step behind
+/// an end that a vetting step kept in `cycle` (CYCLE-ENDS-THE-RUN). The library answers a renewal's
+/// refused vetting step by enrolling the pair's limits as not admitted, and that enrollment calls this
+/// step ahead of its first write: behind such an end it reads the records and writes none, neither the
+/// local record nor one of the table. The refusal is the one a persist step gives ahead of any write,
+/// and the renewal drops it: the run ends with the cycle's status.
+pub(crate) fn persisted<R>(
+    cycle: &Cell<Option<CycleEnd>>,
+    persist: impl FnOnce() -> Result<R, AdmissionError>,
+) -> Result<R, AdmissionError> {
+    match cycle.get() {
+        Some(_) => Err(AdmissionError::Retained),
+        None => persist(),
+    }
+}
+
 /// One call of the composition's `park` with the bound `bound_us`, under `parking` (STANDBY-WAITS). A call
 /// ahead of every stop marks the wait of a standby or an unnamed role, and a call behind the stop is an
 /// exit's park; both wait as the incarnation function asks of its `park`: until the view period
@@ -673,7 +692,7 @@ where
     let mut witnessing = BootClock::default();
     let mut witness_us = || turns.turn(reading(&mut witnessing), stop, std::thread::sleep);
     let (lock, host, metadata) = (local.lock, local.host, local.metadata);
-    let mut persist = |key: Key| lock.persist_standby(host, metadata, key);
+    let mut persist = |key: Key| persisted(&cycle, || lock.persist_standby(host, metadata, key));
     let mut attached = || true;
     // Whether the wait still looks for a witness: a look that returned an error is its last.
     let looks = Cell::new(true);
