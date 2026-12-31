@@ -1879,6 +1879,52 @@ fn a_lone_get_refused_as_recovery_due_stays_due_for_the_next_poll() {
     );
 }
 
+/// `close` stops at a CANCEL that the transport refuses as recovery due and reports it unsent: the close of a client with one live GET makes one send call, of which the transport takes nothing, and its report reads blocked with no send and no failure. Where the transport takes the CANCEL, the report counts one send and reads unblocked.
+///
+/// The case rejects a close that reads the refusal as a failed send, whose report says that no CANCEL stayed unsent, and one that offers the refused CANCEL again in the same close.
+#[test]
+fn close_stops_at_a_cancel_refused_as_recovery_due_and_reports_it_unsent() {
+    for (due, expected) in [(true, (0, true, None)), (false, (1, false, None))] {
+        let pool = receive_pool();
+        let releases = releases();
+        let (client_end, mut owner_end, net) = network(64, 8400, 63, [Faults::default(); 2]);
+        let mut owner = Owner::new(vec![([1; 32], object(500_000, 63))]);
+        let (transport, limits) = Throttled::new(client_end);
+        let mut client = client(&pool, &releases, transport);
+        client.session(0);
+        let turn = drive(
+            &mut client,
+            &mut owner,
+            &mut owner_end,
+            &net,
+            0,
+            1_000,
+            active,
+        );
+        let now = turn * 100;
+        client.get([1; 32], 0, 1 << 20, now, 10_000_000).unwrap();
+        assert_eq!(client.poll(now).sent, 1, "premise: the GET left");
+        let (calls, before) = (limits.offered.borrow().len(), net.borrow().pending(1));
+        limits.due_after.set(due.then_some(0));
+        let (closed, _transport) = client.close(now);
+        assert_eq!(
+            (closed.sent, closed.blocked, closed.failed),
+            expected,
+            "recovery due: {due}"
+        );
+        assert_eq!(
+            limits.offered.borrow()[calls..],
+            [[HEADER_LEN]],
+            "recovery due: {due}: the close offered the one CANCEL in one call"
+        );
+        assert_eq!(
+            net.borrow().pending(1),
+            before + usize::from(!due),
+            "recovery due: {due}: the datagrams the transport took of the close"
+        );
+    }
+}
+
 /// Steady-state get, poll, take, cancel, finish and lease release allocate nothing on the client; the simulated link keeps its own allocations out of the count, so only the client's paths are measured.
 #[test]
 fn steady_state_client_paths_allocate_nothing() {

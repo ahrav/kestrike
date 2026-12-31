@@ -1905,7 +1905,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     if planted(Plant::Unclosed) {
         return Ok(());
     }
-    // THE STOP CLOSES THE DRIVER ONCE, AHEAD OF THE PORT'S STOP: the engine hands the transport the CANCEL of each get it had not decided, and each frame of an earlier give-up it still held due. A CANCEL the engine dropped for want of a session and a send the transport refused stay unsent, and a send it failed is lost; nothing here waits for any of them or reads the report of the sends. NO RECOVERY BEHIND A CLOSED ADMISSION: where the call behind the last turn held a due recovery back, the port's burst answers each frame of this close `RecoveryDue`, so none leaves.
+    // THE STOP CLOSES THE DRIVER ONCE, AHEAD OF THE PORT'S STOP: the engine hands the transport the CANCEL of each get it had not decided, and each frame of an earlier give-up it still held due. A CANCEL the engine dropped for want of a session and a send the transport refused stay unsent, and a send it failed is lost; nothing here waits for any of them or reads the report of the sends. NO RECOVERY BEHIND A CLOSED ADMISSION: where the call behind the last turn held a due recovery back, the port's burst answers each send of this close `RecoveryDue`, so none leaves.
     let _ = driver.close(shell.lock.now_us());
     Ok(())
 }
