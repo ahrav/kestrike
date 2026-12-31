@@ -4395,9 +4395,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return 0;
         };
         let keep = self.next_handed(now_us);
+        let ahead = self.volume.may_send_ahead();
         let taken = self.put.claim_run(
             &mut self.requests,
-            self.receive,
+            (self.receive, ahead),
             (run.table, run.opened.peer),
             &mut self.scratch[at..at + DATA_GROUP],
             &mut self.handing[keep..hand_over_at()],
@@ -4784,9 +4785,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             let header = put_data_header(lease.bytes());
             let keep = self.next_handed(now_us);
+            let ahead = self.volume.may_send_ahead();
             let claim = self.put.claim_place(
                 &mut self.requests,
-                self.receive,
+                (self.receive, ahead),
                 (session, &header),
                 received,
                 &mut self.handing[keep],

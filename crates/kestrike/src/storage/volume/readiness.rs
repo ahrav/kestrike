@@ -84,8 +84,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         words.freed.load(Ordering::Acquire) <= words.certain.load(Ordering::Acquire)
     }
 
+    pub(crate) fn may_send_ahead(&self) -> bool {
+        self.ahead && self.certain()
+    }
+
     pub(crate) fn sends_ahead(&mut self) -> bool {
-        let ahead = self.ahead && self.certain();
+        let ahead = self.may_send_ahead();
         self.report.lends += 1;
         self.report.lends_checked += u64::from(!ahead);
         ahead
