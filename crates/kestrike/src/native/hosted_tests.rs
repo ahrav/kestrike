@@ -3157,6 +3157,7 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     let ring = |buffers: u32| u32::from(crate::native::ena::rx_ring_for(buffers, u16::MAX));
     assert_eq!([1_024, 2_040, 2_047].map(ring), [512; 3]);
     assert_eq!([2_048, 3_592].map(ring), [1_024; 2]);
+    assert_eq!([4_096, 6_664].map(ring), [2_048; 2]);
     let kept = |slots: u32, receive: u32| {
         let hosted = sized((slots, start.reserve), receive, start.budget).hosted(&credential());
         assert!(

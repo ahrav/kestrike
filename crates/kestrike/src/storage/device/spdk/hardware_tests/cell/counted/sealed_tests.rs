@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::super::loads::{Answer, Ask, End, Load, Planned, Rows, Sealed, Tenure};
+use super::super::loads::{Answer, Ask, End, Flags, Load, Planned, Rows, Sealed, Tenure, clock, turns};
 use super::super::loads_tape::{Road, Round, Section, taken as converted, written};
 use super::super::loads_tests::{STORAGE_PRESSURE, answered};
 use super::super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, key_bytes};
@@ -12,12 +12,13 @@ use super::super::owner_tests::Scratch;
 use super::super::peer::TTL_MS;
 use super::super::phases::{PHASES, Plan as Phases};
 use super::super::samples::{FILE_LIMIT, Samples};
-use super::super::shipped::{Report, uncheckpointed};
+use super::super::shipped::{Control, Report, uncheckpointed};
 use super::super::tape::Tape;
 use super::super::{measure_tests as measure, shipped_ebs_tests as volume, shipped_tests as drive};
 use super::sealed::{Cell, Lived, Order, Played, READING, UNREAD, VOID, counted, played, targeted};
 use super::{Judge, Turned, asked, logged, said, unattended};
 use crate::bind::DeviceKind;
+use crate::storage::CpuSet;
 
 const KEYS: u64 = 64;
 const RATE: u64 = 200;
@@ -25,6 +26,8 @@ const MOST: u32 = 4;
 const SPAN_S: u64 = 3;
 const GETS: u64 = 200_000;
 const SECOND_NS: u64 = 1_000_000_000;
+const STEP_NS: u64 = 50_000;
+const SLOWS_NS: u64 = 40_000_000;
 
 fn tape(kind: &str) -> Tape {
     Tape::parse(&tape_text(kind)).expect("the tape")
@@ -448,6 +451,7 @@ struct Simulated {
     load: Load,
     turned: Turned,
     text: String,
+    late: bool,
 }
 
 impl Simulated {
@@ -455,6 +459,10 @@ impl Simulated {
         let largest = classes.iter().map(Class::staged).max().unwrap();
         let pool = Pool::drawn(7, largest, 4 * BLOCKS * BLOCK).expect("a pool");
         let (laid, gets) = (tape.load(), tape.saturation());
+        let permitted = CpuSet::current().expect("the permitted processors");
+        let permitted: Vec<usize> = permitted.cpus().collect();
+        let own = permitted[std::process::id() as usize % permitted.len()];
+        let recovery = CpuSet::from_cpus(&[own]).expect("one processor");
         let load = Load::new(
             laid,
             gets,
@@ -465,12 +473,13 @@ impl Simulated {
         );
         Self {
             ground: match kind {
-                DeviceKind::Ebs => Ground::Volume(volume::ground()),
-                _ => Ground::Drive(drive::ground(kind, 0)),
+                DeviceKind::Ebs => Ground::Volume(volume::ground_on(recovery)),
+                _ => Ground::Drive(drive::ground_on(recovery, kind, 0)),
             },
             load: load.expect("a load"),
             turned: turned(),
             text: String::new(),
+            late: false,
         }
     }
 }
@@ -479,6 +488,7 @@ impl Cell for Simulated {
     fn live(&mut self, life: u64, asks: &[Ask<'_>]) -> Result<Lived, String> {
         let mut lived = match &mut self.ground {
             Ground::Drive(ground) => {
+                ground.slows_ns = if self.late && life == 2 { SLOWS_NS } else { 0 };
                 drive::lived_keeping(ground, life, &mut self.load, (asks, false), true)
             }
             Ground::Volume(ground) => {
@@ -587,8 +597,7 @@ fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize
     read.len()
 }
 
-fn plays_whole(kind: DeviceKind) {
-    let _supplied = crate::storage::device::assume_supplies(kind);
+fn ordered(kind: DeviceKind, late: bool) -> (Tape, Simulated, Played) {
     let (tape, classes) = (
         tape(kind.name()),
         match kind {
@@ -599,14 +608,21 @@ fn plays_whole(kind: DeviceKind) {
     let phases = phases(&classes);
     let order = Order::of(&phases, &tape, GETS, TTL_MS).expect("the order");
     let mut cell = Simulated::over(kind, &tape, &classes);
+    cell.late = late;
     let to = ("one", FILE_LIMIT, &classes[..]);
     let read = played(&order, to, (json!({}), &targets(kind.name())), &mut cell);
+    (tape, cell, read)
+}
+
+fn plays_whole(kind: DeviceKind) {
+    let _turns = turns::begin(STEP_NS);
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let (tape, mut cell, read) = ordered(kind, false);
     let lives = &read.records;
     assert_eq!(
         lives.last().unwrap()["failed"],
         Value::Null,
-        "{:?}",
-        lives.last()
+        "{lives:?}"
     );
     let kept = KEYS + RATE / 10;
     let starts = [("fresh", 0), ("warm", kept), ("cold", 0)];
@@ -712,6 +728,36 @@ fn plays_whole(kind: DeviceKind) {
         held.len() > KEYS as usize,
         "laid keys and new ones were lost"
     );
+}
+
+#[test]
+fn a_restart_whose_owner_takes_40_ms_a_turn_fails_by_the_rows_that_had_not_begun() {
+    let _turns = turns::begin(STEP_NS);
+    let _supplied = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (_, _, read) = ordered(DeviceKind::Nvme, true);
+    let failed = read.records.last().unwrap()["failed"].as_str();
+    let failed = failed.expect("a late load fails the order");
+    assert!(
+        failed.starts_with("restart: ") && failed.ends_with(" had not begun"),
+        "{failed}"
+    );
+    assert_eq!(read.records.len(), 3, "two lives and the reading");
+}
+
+#[test]
+fn a_thread_outside_a_scene_reads_the_host_s_monotonic_clock() {
+    let host = || crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).expect("a reading");
+    let stamped = || {
+        let control = Control::default();
+        control.commanded();
+        control.command().expect("the command's instant")
+    };
+    let read = || [host(), clock().expect("a reading"), stamped(), host()];
+    assert!(read().is_sorted());
+    let _turns = turns::begin(STEP_NS);
+    let beside = std::thread::scope(|threads| threads.spawn(read).join().expect("the thread"));
+    assert!(beside.is_sorted(), "{beside:?}");
+    assert!(stamped() < beside[0], "the thread of the scene reads the scene's clock");
 }
 
 #[test]

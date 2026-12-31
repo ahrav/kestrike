@@ -13,6 +13,8 @@ use super::lookup_tests::lookup;
 use super::owner::Storage;
 use super::placed_claim_hint_tests::logged;
 use super::prepare_tests::place_lines;
+use super::publication::{FillPublishError, Kept};
+use super::publication_tests::filled;
 use super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{
@@ -475,6 +477,38 @@ fn a_flipped_bit_in_the_device_s_last_unit_fails_the_first_hit_of_an_empty_place
         None,
         "a failed read keeps nothing"
     );
+}
+
+/// A publication requests each line of its key's bucket once, and each line of its record's kept place once where the record keeps a tail and never where it keeps none. A publication that the held pool gate refuses at its bind has requested the same lines, so the requests stand ahead of the bind.
+#[test]
+fn a_publication_requests_its_kept_place_and_its_bucket_once_and_ahead_of_the_bind() {
+    for (len, keeps) in [(4_096, 1), (100, 0)] {
+        let storage = storage_keeping(8);
+        let buffers = arena();
+        let mut dev = Device::new(&storage, &buffers);
+        let mut fill = filled(&storage, &mut dev, &key(1), &bytes(len, 4));
+        let pool = storage.live_pool().unwrap();
+        let ((), place) = logged(|| pool.kept().hint(fill.id().slot_index()));
+        let fingerprint = fill.record().fingerprint;
+        let ((), bucket) = logged(|| storage.prefetch_bucket(fingerprint, true));
+        assert_eq!((place.is_empty(), bucket.len()), (false, 3));
+        let mut publish = || {
+            let (budget, kept) = (&mut budget(), &mut Kept::Nothing);
+            fill.publish_keeping(&mut dev.volume, (u64::MAX, None), TRIES, budget, kept)
+        };
+        let held = pool.lock().unwrap();
+        let (refused, ahead) = logged(&mut publish);
+        drop(held);
+        let (lease, whole) = logged(&mut publish);
+        assert_eq!(refused.err(), Some(FillPublishError::Contended));
+        let lease = lease.unwrap();
+        assert_eq!(pool.kept().len(lease.id()).is_some(), keeps == 1);
+        for asked in [ahead, whole] {
+            let at = |line| asked.iter().filter(|hint| *hint == line).count();
+            assert!(place.iter().all(|line| at(line) == keeps), "{len}");
+            assert!(bucket.iter().all(|line| at(line) == 1), "{len}");
+        }
+    }
 }
 
 #[test]

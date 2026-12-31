@@ -14,11 +14,12 @@ use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_copy::Scratch as ScratchCopy;
 use super::super::row_copy_tests::Temporary;
 use super::super::row_receipt::Outcome;
+use super::super::row_workspace::unlocked;
 use super::super::starts::Starts;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
     BEHIND_THE_LANE, Build, HOSTED_STEPS, LANE_ENVIRONMENT_RECORD, LIBRARY, Loom, RERUN_BUILD,
-    Rerun, WORKFLOW_VALUES, bound, bracketed, library, overridden, rerun, reruns,
+    Rerun, WORKFLOW_VALUES, bound, bracketed, configured, library, overridden, rerun, reruns,
 };
 use crate::environ::{self, Environ};
 use crate::json::{self, Text, Value};
@@ -121,6 +122,7 @@ fn a_row_of_the_loom_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         records: records.iter().map(|id| held(id)).collect(),
         refusals,
         receipt: Value::Null,
+        imported_sha256: None,
         passed: Vec::new(),
     };
     let own = judge(Selection::Record("route-binds"));
@@ -510,15 +512,9 @@ fn a_rerun_under_the_loom_arm_s_build_starts_neither_of_the_workspace_lane_s_two
     );
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = Temporary(make_temp_dir("row-loom-rerun-tmp-", beside).expect("a directory"));
-    if !foreign_toolchain_paths(&scratch.0)
-        .expect("the directory's owners read")
-        .is_empty()
-    {
+    let Some(scratch) = Temporary::private("row-loom-rerun-tmp-") else {
         return;
-    }
+    };
     let tools = Scratch::new("row-loom-rerun-tools");
     let cargo = tools.0.join("cargo");
     let stand_in = "#!/bin/sh\nmkdir -p \"$CARGO_TARGET_DIR\" || exit 9\n\
@@ -578,6 +574,68 @@ fn a_rerun_under_the_loom_arm_s_build_starts_neither_of_the_workspace_lane_s_two
     let lane = "test --locked --workspace --no-run --lib --exclude replay-guest --exclude replay-step\n\
                 test --locked --workspace --no-run --lib --exclude replay-step\n";
     assert_eq!(selections.as_deref(), Some(lane), "the control builds both");
+}
+
+/// The two readings of Cargo's configuration start a Cargo in the copy's worktree, and files of
+/// the command follow each, the lane's receipt behind the second. A stand-in Cargo moves the
+/// worktree it runs in and leaves a link at its name, and each reading refuses the copy by that
+/// name. One that fails has ended, and each reading then ends with its own
+/// words and leaves no copy. The refusal is read of the reading itself: the copy's removal would
+/// refuse the moved one in the same words, behind every file that the command had written by
+/// then. The control is a Cargo that prints an empty table.
+#[test]
+fn a_reading_of_the_configuration_leaves_the_copy_as_it_was_or_is_refused() {
+    let repository = repository("row-loom-config", &[("a.txt", b"a\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let tools = Scratch::new("row-loom-config-tools");
+    let cargo = tools.0.join("cargo");
+    let mut path = tools.0.clone().into_os_string();
+    path.push(":/usr/bin:/bin");
+    let moves = "mv \"$PWD\" \"$PWD-aside\" && ln -s \"$PWD-aside\" \"$PWD\"\n";
+    for (acts, said, kept) in [
+        ("", None, 0),
+        (
+            moves,
+            Some("/tree is not the directory that the run made there"),
+            1,
+        ),
+        ("exit 7\n", Some("cannot be read, so no "), 0),
+    ] {
+        fs::write(&cargo, format!("#!/bin/sh\n{acts}echo '{{}}'\n")).expect("it is written");
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+        for unlocks in [true, false] {
+            let Some(scratch) = Temporary::private("row-loom-config-tmp-") else {
+                return;
+            };
+            let mut environ = tracked_tree::environ();
+            environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+            environ::set(&mut environ, "PATH", path.clone());
+            let mut read = Ok(());
+            let within = ScratchCopy::within(top, &environ, &head, |copy| {
+                let ended = match unlocks {
+                    true => unlocked(&environ, copy),
+                    false => configured(&environ, copy, "behind the lane"),
+                };
+                read = match &ended {
+                    Ok(()) => Ok(()),
+                    Err(refused) => Err(refused.reason().to_string()),
+                };
+                ended
+            });
+            assert_eq!(within.is_ok(), read.is_ok(), "{acts:?}, {unlocks}");
+            match (said, read) {
+                (None, read) => assert_eq!(read, Ok(()), "{unlocks}"),
+                (Some(said), Err(reason)) => {
+                    let stays = reason.contains(" is kept");
+                    assert!(reason.contains(said) && stays == (kept == 1), "{reason}");
+                }
+                (Some(said), Ok(())) => panic!("{unlocks}: no refusal says {said}"),
+            }
+            let left = fs::read_dir(&scratch.0).expect("it lists").count();
+            assert_eq!(left, kept, "{acts:?}, {unlocks}: the copies that stay");
+        }
+    }
 }
 
 /// The recipe starts no step of the lane behind a home that an earlier step replaced. The

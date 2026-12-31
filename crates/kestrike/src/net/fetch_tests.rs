@@ -3819,7 +3819,7 @@ fn cross_every_call<'p>(
     });
     let ask = ask.expect("the GET");
     let hit = hit_for(&ask.header, 4 * 8192);
-    let calls: [(&str, CrossedCall<'p, '_>); 15] = [
+    let calls: [(&str, CrossedCall<'p, '_>); 22] = [
         (
             "fetch",
             Box::new(|core, requests| {
@@ -3901,7 +3901,47 @@ fn cross_every_call<'p>(
             "unsend",
             Box::new(|core, requests| core.unsend(requests, Asked::from(&ask))),
         ),
+        (
+            "terminal",
+            Box::new(|core, requests| {
+                let _ = core.terminal(requests, id);
+            }),
+        ),
+        (
+            "first_taken",
+            Box::new(|core, requests| {
+                let _ = core.first_taken(requests, id);
+            }),
+        ),
+        (
+            "first_taken_us",
+            Box::new(|core, requests| {
+                let _ = core.first_taken_us(requests, id);
+            }),
+        ),
+        (
+            "expire",
+            Box::new(|core, requests| core.expire(requests, 0)),
+        ),
+        (
+            "taken",
+            Box::new(|core, requests| core.taken(requests, &[Asked::from(&ask)], 0)),
+        ),
+        (
+            "hold_data",
+            Box::new(|core, requests| {
+                let copied = (lease_of(pool, &[0; 64]), true);
+                let _ = core.hold_data(requests, SESSION, &hit, None, copied, 0);
+            }),
+        ),
+        (
+            "wake",
+            Box::new(|core, requests| {
+                let _ = core.wake(requests);
+            }),
+        ),
     ];
+    let report = ours.report();
     for (name, call) in calls {
         let crossed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             call(&mut ours.core, &mut theirs.requests)
@@ -3912,6 +3952,11 @@ fn cross_every_call<'p>(
                 .and_then(|payload| payload.downcast_ref::<&str>().copied()),
             Some("a fetch core runs over the namespace it was built from"),
             "{name} accepted another namespace"
+        );
+        assert_eq!(
+            ours.report(),
+            report,
+            "{name} counted in its core ahead of its refusal"
         );
     }
     let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3924,8 +3969,23 @@ fn cross_every_call<'p>(
         Some("a fetch core runs over the namespace it was built from"),
         "poll accepted another namespace"
     );
+    assert_eq!(
+        ours.report(),
+        report,
+        "poll counted in its core ahead of its refusal"
+    );
     assert_eq!(theirs.reserved(), 2, "the crossed calls changed nothing");
     assert_eq!(theirs.outcome(id), None);
+    // The other core's poll handed the GET over and no call recorded that a transport took it, so once its own core decides it, it reads as not taken: a crossed `taken` that recorded the first send ahead of its refusal would read as taken here.
+    theirs.cancel(id);
+    assert_eq!(
+        (
+            theirs.core.first_taken(&theirs.requests, id),
+            theirs.core.first_taken_us(&theirs.requests, id)
+        ),
+        (Some(false), None),
+        "the crossed calls recorded no first send of the other namespace's GET"
+    );
 }
 
 #[test]

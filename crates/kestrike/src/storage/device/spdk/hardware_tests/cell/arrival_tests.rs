@@ -917,9 +917,6 @@ fn a_planned_checker_takes_each_fragment_on_its_own_thread_and_processor() {
     if permitted().cpus().count() < 2 {
         return;
     }
-    let _alone = THREADED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     over!(
         &classes,
         threaded,
@@ -1062,8 +1059,6 @@ fn a_fill_that_ends_early_leaves_its_jobs_with_the_checker_and_their_late_verdic
     );
 }
 
-static THREADED: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 fn checkers() -> usize {
     let tasks = std::fs::read_dir("/proc/self/task").expect("the process lists its threads");
     let named = |task: std::io::Result<std::fs::DirEntry>| {
@@ -1075,17 +1070,22 @@ fn checkers() -> usize {
 
 #[test]
 fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
-    let classes = [SEALED[2]];
     if permitted().cpus().count() < 2 {
         return;
     }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::arrival_tests::a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers",
+        std::time::Duration::from_secs(600),
+        ended_with_its_checker_joined,
+    );
+}
+
+fn ended_with_its_checker_joined() {
+    let classes = [SEALED[2]];
     let threaded = Turn {
         threaded: true,
         ..WIDE
     };
-    let _alone = THREADED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = Scratch::new();
     let shape = shape(&classes, COMMAND);
     let arena = shape.arena(TestPlatform::heap(4096));
