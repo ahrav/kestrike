@@ -1744,7 +1744,8 @@
     copy through verification. Require `sudo cp -npT -- {state_dir}/watermark <name>` to exit 0. A skipped
     destination can also give 0. Require `sudo stat -c '%F %h %d:%i' -- {state_dir}/watermark <name>` to show
     two singly linked regular files with distinct device:inode pairs. Then require
-    `sudo cmp -- {state_dir}/watermark <name>` to exit 0. Leave a failed destination untouched. For a collision
+    `sudo cmp -- {state_dir}/watermark <name>` and `sudo sync -- <name> <directory of the name>` to exit 0.
+    Leave a failed destination untouched. For a collision
     choose a fresh name. At count 1, start only with the file shown unchanged and, after an exit 3, the three
     conditions above met too.
     After exit 3, keep the unit stopped if any of the three fails. Escalate that reading to
