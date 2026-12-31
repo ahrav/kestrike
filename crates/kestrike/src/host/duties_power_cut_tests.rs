@@ -71,8 +71,8 @@ struct Left {
     passes: PassNotes,
     pending: Option<(u8, Vec<u8>)>,
     durable: usize,
-    /// The log's durable end when `durable` was noted.
-    settled: u64,
+    /// The changes that durable blocks of the log hold, by the log's last reading, also where the log was not idle.
+    held: usize,
     certified: usize,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
@@ -879,7 +879,6 @@ fn tenure_or_cut(
             let passes = RefCell::new(PassNotes::default());
             let pending = RefCell::new(None::<(u8, Vec<u8>)>);
             let floors = Cell::new((0, 0));
-            let settled = Cell::new(0);
             // The log's end behind each change of the ledger: a block below it holds each record of the change.
             let ends = RefCell::new(Vec::<u64>::new());
             let publications = Cell::new(0);
@@ -915,13 +914,19 @@ fn tenure_or_cut(
                         let done = acked.borrow().len();
                         let certified = recorded.certified == durable;
                         floors.set((done, if certified { done } else { floors.get().1 }));
-                        settled.set(durable);
                     }
                 }
                 record
             };
-            let left_by = |kept: CutVolume, turn: u64| {
-                let (durable, certified) = floors.get();
+            let held_by_blocks = || {
+                let durable = own.get().map_or(0, |(_, durable)| durable);
+                ends.borrow()
+                    .iter()
+                    .take_while(|end| **end <= durable)
+                    .count()
+            };
+            let left_by = |kept: CutVolume, within: Within, turn: u64| {
+                let ((idle, certified), held) = (floors.get(), held_by_blocks());
                 Left {
                     record: stored_record(&kept.store),
                     paged: paged_in(&kept.store),
@@ -931,8 +936,14 @@ fn tenure_or_cut(
                     acked: acked.borrow().clone(),
                     passes: passes.borrow().clone(),
                     pending: pending.borrow().clone(),
-                    durable,
-                    settled: settled.get(),
+                    // The sweep's floor is the last reading with the log idle, and a tenure that changes a key on most
+                    // turns seldom leaves it so. A restart owes each change whose blocks are durable, so the floor of a
+                    // cut inside a turn counts those as well.
+                    durable: match shape.instant {
+                        Some(_) => idle.max(held),
+                        None => idle,
+                    },
+                    held,
                     certified,
                     waiting: kept.waiting,
                     landed: kept.landed,
@@ -943,7 +954,7 @@ fn tenure_or_cut(
                     publications: publications.get(),
                     publishes: publishes.borrow().clone(),
                     reading: kept.reading,
-                    within: Within::default(),
+                    within,
                     covers: covers.borrow().clone(),
                     covers_acked: covers_acked.borrow().clone(),
                     queued: queued.get(),
@@ -954,6 +965,15 @@ fn tenure_or_cut(
                     first_ack: first_ack.get(),
                     own: own.get(),
                     notes: notes.take(),
+                }
+            };
+            let ends_by = |kept: Result<CutVolume, String>, within: Within, turn: u64| match kept {
+                Ok(kept) => {
+                    taken.replace(Some(left_by(kept, within, turn)));
+                    dead.set(true);
+                }
+                Err(lost) => {
+                    failure.replace(Some(lost));
                 }
             };
             let (served, _) = stage.serve_until(
@@ -973,15 +993,8 @@ fn tenure_or_cut(
                         && !dead.get()
                         && failure.borrow().is_none()
                     {
-                        match cut_power((&store, &media), &rounds.control, shape, (turn, seed)) {
-                            Ok(kept) => {
-                                taken.replace(Some(left_by(kept, turn)));
-                                dead.set(true);
-                            }
-                            Err(lost) => {
-                                failure.replace(Some(lost));
-                            }
-                        }
+                        let kept = cut_power((&store, &media), &rounds.control, shape, (turn, seed));
+                        ends_by(kept, Within::default(), turn);
                     }
                     if blocked && ended.get() && failure.borrow().is_none() {
                         rounds.frozen.set(true);
@@ -1014,33 +1027,16 @@ fn tenure_or_cut(
                     let exit = match armed {
                         None => duties.turn(owner, now),
                         Some((at, (_, seed))) => {
-                            // The duties' turn makes no change of the ledger, so the floor that is noted here holds
-                            // at the cut. The sweep's floor is the last reading with the log idle, and a tenure that
-                            // changes a key on most turns seldom leaves it so. A restart owes each change whose
-                            // blocks are durable, so the floor counts those as well.
+                            // The duties' turn makes no change of the ledger, so what is noted here holds at the cut.
                             noted(owner.tenure().get());
-                            if let Some((_, durable)) = own.get() {
-                                let below = ends.borrow().iter().take_while(|end| **end <= durable).count();
-                                let (idle, certified) = floors.get();
-                                floors.set((idle.max(below), certified));
-                                settled.set(durable);
-                            }
                             let (volume, control) = ((store.clone(), media.clone()), control.clone());
                             let cuts = move || cut_power((&volume.0, &volume.1), &control, shape, (turn, seed));
-                            let (exit, struck) = struck(at, cuts, || duties.turn(owner, now));
-                            match struck {
-                                None => exit,
-                                Some((Ok(kept), within)) => {
-                                    let left = left_by(kept, turn);
-                                    taken.replace(Some(Left { within, ..left }));
-                                    dead.set(true);
-                                    return None;
-                                }
-                                Some((Err(lost), _)) => {
-                                    failure.replace(Some(lost));
-                                    return None;
-                                }
+                            let (exit, cut) = struck(at, cuts, || duties.turn(owner, now));
+                            if let Some((kept, ahead)) = cut {
+                                ends_by(kept, ahead, turn);
+                                return None;
                             }
+                            exit
                         }
                     };
                     if !owed_before && owed(&duties) {
@@ -1258,7 +1254,7 @@ fn tenure_or_cut(
                 passes: passes.take(),
                 pending: None,
                 durable,
-                settled: settled.get(),
+                held: held_by_blocks(),
                 certified,
                 waiting: Vec::new(),
                 landed: Vec::new(),
@@ -2033,6 +2029,7 @@ struct Row {
     queued: (usize, usize),
     shown: usize,
     durable: usize,
+    held: usize,
     certified: usize,
     cut: bool,
     ended: Option<Exit>,
@@ -2454,6 +2451,7 @@ fn sweep(
                 queued: (left.covers.len(), left.queued),
                 shown,
                 durable: left.durable,
+                held: left.held,
                 certified: left.certified,
                 cut: true,
                 ended: left.ended,
