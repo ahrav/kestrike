@@ -101,7 +101,9 @@ fn command(value: &str, below: &[&str]) -> Option<String> {
 /// form and at its own depth: the keys of [`PASSED`], the job's `steps`, the job's `env` with
 /// `EVIDENCE` alone, a step of one of [`ACTIONS`], the condition `always()` and a `run` that
 /// [`command`] reads. It knows no line with a character outside printable ASCII, since YAML and
-/// this reader part a line in other places at a tab, a carriage return or another space.
+/// this reader part a line in other places at a tab, a carriage return or another space, and,
+/// but for a note, none that a quoted text, a list or a map stands open behind, since the job
+/// goes on at any depth there.
 ///
 /// What the workflow states for every job outside its `env` block is not read.
 fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
@@ -127,7 +129,13 @@ fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
         .take_while(|line| blank(line) || note(line) || indent(line) > 2)
         .collect();
     let printable = |line: &str| line.bytes().all(|byte| matches!(byte, b' '..=b'~'));
-    if let Some(line) = own.iter().find(|line| !printable(line)) {
+    let whole = |line: &str| {
+        let count = |held: char| line.matches(held).count();
+        let closed = count('[') == count(']') && !line.replace("${{", "").contains('{');
+        closed && count('"') % 2 == 0 && count('\'') % 2 == 0
+    };
+    let readable = |line: &str| printable(line) && (note(line) || whole(line));
+    if let Some(line) = own.iter().find(|line| !readable(line)) {
         return Err(unknown(line));
     }
     let mut commands = Vec::new();
@@ -171,6 +179,12 @@ fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
     Ok(commands)
 }
 
+/// `ahead` is what `command` holds ahead of `words`, where it ends in them as words of its own.
+fn ahead<'a>(command: &'a str, words: &str) -> Option<&'a str> {
+    let ahead = command.strip_suffix(words)?;
+    (ahead.is_empty() || ahead.ends_with(' ')).then_some(ahead)
+}
+
 /// `steps` is the two steps by which the hosted job runs the lane and then its summary, as
 /// `workflow` states them.
 ///
@@ -178,10 +192,10 @@ fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
 ///
 /// The refusals of [`commands`]; a command holds a character outside those of a plain word, by
 /// which a shell can read a value or a second command in it; a step states another command than
-/// one of the job's four, the toolchains, the lane, its summary and its receipt, or has a word
-/// ahead of it other than `exec`, `env` and `timeout` with their values, so what it leaves for
-/// the steps behind it is not known; the job states not one step of each of the lane and its
-/// summary; or it states the summary ahead of the lane.
+/// one of the job's four, the toolchains, the lane, its summary and its receipt, or the
+/// toolchains' one behind more than a time limit, so what a step that the recipe leaves out does
+/// to the lane is not known; the job states not one step of each of the lane and its summary; or
+/// it states the summary ahead of the lane.
 fn steps(workflow: &str) -> Result<[String; 2], Fault> {
     let refused = |why: String| {
         refusal(format!(
@@ -190,16 +204,13 @@ fn steps(workflow: &str) -> Result<[String; 2], Fault> {
     };
     let commands = commands(workflow)?;
     let summary = format!("summary {LONG_RUN}");
-    let own = ["toolchains", LONG_RUN, &summary].map(|words| format!("bash {LANE_SCRIPT} {words}"));
+    let [toolchains, lane, summary] =
+        ["toolchains", LONG_RUN, &summary].map(|words| format!("bash {LANE_SCRIPT} {words}"));
     let receipt = format!("bash scripts/tool.sh verify-receipts credit --job {LONG_RUN} ");
-    let carries = |word: &str| {
-        let value = word.contains('=') || word.starts_with(|first: char| first.is_ascii_digit());
-        ["exec", "env", "timeout"].contains(&word) || (value && !word.contains('/'))
-    };
-    let closes = |command: &str, words: &str| {
-        command.strip_suffix(words).is_some_and(|ahead| {
-            (ahead.is_empty() || ahead.ends_with(' ')) && ahead.split_whitespace().all(carries)
-        })
+    let limit = |word: &str| {
+        let value =
+            word.starts_with("--") || word.starts_with(|first: char| first.is_ascii_digit());
+        ["exec", "timeout"].contains(&word) || (value && !word.contains('/'))
     };
     for command in &commands {
         let plain = |held: char| held.is_ascii_alphanumeric() || " ./=_-".contains(held);
@@ -208,7 +219,12 @@ fn steps(workflow: &str) -> Result<[String; 2], Fault> {
                 "a step whose command is more than plain words, which the lane's recipe does not read: {command}"
             )));
         }
-        if !own.iter().any(|words| closes(command, words)) && !command.starts_with(&receipt) {
+        let bounded =
+            ahead(command, &toolchains).is_some_and(|ahead| ahead.split_whitespace().all(limit));
+        let run = [&lane, &summary]
+            .iter()
+            .any(|words| ahead(command, words).is_some());
+        if !run && !bounded && !command.starts_with(&receipt) {
             return Err(refused(format!(
                 "a step that the lane's recipe does not know: {command}"
             )));
@@ -216,7 +232,7 @@ fn steps(workflow: &str) -> Result<[String; 2], Fault> {
     }
     let one = |words: &str| {
         let found: Vec<usize> = (commands.iter().enumerate())
-            .filter_map(|(at, command)| closes(command, words).then_some(at))
+            .filter_map(|(at, command)| ahead(command, words).map(|_| at))
             .collect();
         match found[..] {
             [at] => Ok(at),
@@ -226,8 +242,7 @@ fn steps(workflow: &str) -> Result<[String; 2], Fault> {
             ))),
         }
     };
-    let [_, lane, summary] = &own;
-    let (lane, summary) = (one(lane)?, one(summary)?);
+    let (lane, summary) = (one(&lane)?, one(&summary)?);
     if summary < lane {
         return Err(refused("the lane's summary ahead of the lane".to_owned()));
     }

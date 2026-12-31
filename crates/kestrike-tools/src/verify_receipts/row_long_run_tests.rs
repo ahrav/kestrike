@@ -96,6 +96,7 @@ jobs:
     let lane = "timeout 70m bash scripts/rust-lane.sh long-run";
     let summary = "bash scripts/rust-lane.sh summary long-run";
     let receipt = "bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence";
+    let heavy = "    env:\n      RUSTFLAGS: -g\n";
     let changed = |old: &str, new: &str| {
         assert_eq!(STATED.matches(old).count(), 1, "{old:?} stands once");
         STATED.replace(old, new)
@@ -192,11 +193,19 @@ jobs:
         ),
         ahead(&format!("      - run: {receipt} > Cargo.lock\n"), words),
         ahead(
+            "      - run: BASH_ENV=other.sh bash scripts/rust-lane.sh toolchains\n",
+            step,
+        ),
+        ahead(
+            "      - run: env LIMIT=9m bash scripts/rust-lane.sh toolchains\n",
+            step,
+        ),
+        ahead(
             "      - run: bash scripts/other.sh bash scripts/rust-lane.sh toolchains\n",
             step,
         ),
         ahead(
-            "      - run: timeout 9m scripts/a=b bash scripts/rust-lane.sh toolchains\n",
+            "      - run: exec 9m/run bash scripts/rust-lane.sh toolchains\n",
             step,
         ),
         ahead(
@@ -237,6 +246,15 @@ jobs:
             line,
         ),
         last(&format!("{own}      - run: {summary}\n"), two),
+        last(&format!("{own}        name: \"Own\ntext\"\n{heavy}"), line),
+        last(
+            &format!("{own}    needs: [workspace,\npreflight]\n{heavy}"),
+            line,
+        ),
+        last(
+            &format!("{own}    runs-on: {{group: heavy,\nlabels: x64}}\n{heavy}"),
+            line,
+        ),
         (swapped, "states the lane's summary ahead of the lane"),
     ] {
         let refused = steps(&workflow).err();
