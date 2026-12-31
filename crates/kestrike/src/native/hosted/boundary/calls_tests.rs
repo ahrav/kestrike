@@ -1,6 +1,6 @@
 //! The boundary's calls: over a runtime with no dataplane behind it, whose polling thread a case scripts, and over the hosted client's start that skips the native stages, the bring-up's scripted ones.
 //!
-//! A refusal leaves every byte of its out-parameter as the case stood it; a start refused at its head words reads those two words alone and calls no start; each start error has a number of its own; a start whose places are refused returns the number of `entries` unspent, ahead of every native step; a refused stage returns its number whatever release stands behind it, and a start whose hosted start ends with its network function in reach returns the guard's number and writes nothing, with that start's polling thread parked behind the notice of the function's state; a contained start and a stop that returned on a containment's notice return the guard's number the same way; a stop spends its runtime once and the handle's calls stay behind it; and the counters' record holds each counter in the member of its name. No case but one writes the value of an enumerator or of a result: each reads it through the boundary's own names, and the case of the refused places writes the number its property is.
+//! A refusal leaves every byte of its out-parameter as the case stood it; a start refused at its head words reads those two words alone and calls no start; each start error has a number of its own; a start whose places are refused returns the number of `entries` unspent, ahead of every native step; a refused stage returns its number whatever release stands behind it, and a start whose hosted start ends with its network function in reach returns the contained start's number and writes the stages it holds and no token, with that start's polling thread parked behind the notice of the function's state; a contained start writes the same from either half of the hosted start, and a stop that returned on a containment's notice writes its report at once, with the stages the start completed; a stop spends its runtime once and the handle's calls stay behind it; and the counters' record holds each counter in the member of its name. No case but one writes the value of an enumerator or of a result: each reads it through the boundary's own names, and the case of the refused places writes the number its property is.
 
 use std::convert::Infallible;
 use std::mem::MaybeUninit;
@@ -14,13 +14,14 @@ use std::time::{Duration, Instant};
 use super::super::config_tests::{self, config};
 use super::super::handle::Shell;
 use super::super::handle_tests::quiet;
-use super::super::runtime::{Failure, spawn};
+use super::super::runtime::{Failure, reserved, spawn};
 use super::super::{
     Config, ConfigError, Counters, KeyFunction, Outcome, PeerRow, Runtime, Stage, StartError,
+    Supervision,
 };
 use super::abi::{
     self, ABSENT, CountersRecord, HandleToken, OK, PANICKED, PRESENT, REFUSED, RuntimeToken,
-    START_CONFIG_RECORD, START_STARTED, StartResult, StopReport, VERSION,
+    START_CONFIG_RECORD, START_CONTAINED, START_STARTED, StartResult, StopReport, VERSION,
 };
 use super::configuration_tests::{Stated, stated};
 use super::{calls, tables};
@@ -28,8 +29,9 @@ use crate::failover::identity::Exhid;
 use crate::native::Link;
 use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseStage};
 use crate::native::bringup_tests::{
-    Plant, Script, UP, hosted_start, process_latch, run_in_scratch,
+    Plant, Script, UP, hosted_start, hosted_start_under, process_latch, run_in_scratch,
 };
+use crate::native::env::Reservation;
 use crate::native::hosted_tests::QUIET;
 use crate::net::driver::table::{Table, Work};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
@@ -46,9 +48,9 @@ use crate::storage::{EngineBudgetExceeded, PoolKind};
 pub(super) unsafe trait Plain: Copy {}
 // SAFETY: an integer.
 unsafe impl Plain for u64 {}
-// SAFETY: a runtime's token, two integers.
+// SAFETY: a runtime's token of two integers, two integers and an array of integers.
 unsafe impl Plain for StartResult {}
-// SAFETY: four integers.
+// SAFETY: integers and an array of integers.
 unsafe impl Plain for StopReport {}
 // SAFETY: two integers.
 unsafe impl Plain for HandleToken {}
@@ -91,6 +93,16 @@ impl<T: Plain> Untouched<T> {
     fn untouched(&self) -> bool {
         self.0.iter().all(|&word| word == UNTOUCHED)
     }
+
+    /// What a call wrote there, or `None` where the `T` reads as [`new`](Self::new) made it. The read is a `T`'s own, which takes none of the bytes between its members: a call that wrote a whole `T` left those without a value.
+    fn written(&self) -> Option<T>
+    where
+        T: PartialEq,
+    {
+        // SAFETY: the storage holds the bytes of a `T` on its alignment, and every bit pattern is a value of a `Plain` type.
+        let value = unsafe { self.0.as_ptr().cast::<T>().read() };
+        (value != sentinel()).then_some(value)
+    }
 }
 
 /// The boundary's start over `start`, with `record` and `result` as a C caller passes them. `start` stands in the place of the hosted start's first half and gives its runtime whole, so a case's scripted start runs ahead of the places' own preparation and a record it refuses reaches no preparation; nothing is left to launch.
@@ -126,11 +138,22 @@ fn bare(
 fn polled(
     shell: Arc<Shell>,
     release: Release<Infallible>,
+    turn: impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static,
+    at_close: impl FnOnce() + Send + 'static,
+) -> Result<Runtime, StartError> {
+    polled_behind(shell, Vec::new(), release, turn, at_close)
+}
+
+/// [`polled`], whose start tells `completed` as the bring-up's stages it completed, each with its time.
+fn polled_behind(
+    shell: Arc<Shell>,
+    completed: Vec<(bringup::Stage, u64)>,
+    release: Release<Infallible>,
     mut turn: impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static,
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
     spawn(shell, move |shell, tell| {
-        tell.send(Ok(Vec::new()));
+        tell.send(Ok(completed));
         let mut work = Vec::new();
         loop {
             let (now_us, closed) = shell.lock.drain(&mut work);
@@ -363,7 +386,31 @@ const UNFORMED: &[Unformed] = &[
     ("a key function behind the last", |stated| {
         stated.record.key_function = abi::key_function(KeyFunction::KeyNumber) + 1;
     }),
+    ("the supervisor zero", |stated| {
+        stated.record.supervisor = 0;
+    }),
+    ("a supervisor behind the set of two", |stated| {
+        stated.record.supervisor = abi::supervisor(&Supervision::Parking) + 2;
+    }),
+    ("a controller's null endpoint beside a length", |stated| {
+        controlled(stated, std::ptr::null(), 1);
+    }),
+    ("a controller's endpoint above the cap", |stated| {
+        controlled(stated, b"id".as_ptr(), abi::PATH_CAP + 1);
+    }),
+    ("a controller's endpoint that is no UTF-8", |stated| {
+        controlled(stated, b"\xFF".as_ptr(), 1);
+    }),
 ];
+
+/// Names the controller supervisor in `stated`, the other member of the set of two, with an endpoint's id of `len` bytes at `id`. Each record the cases make with it is refused for the id, ahead of the read of a descriptor.
+fn controlled(stated: &mut Stated, id: *const u8, len: u32) {
+    stated.record.supervisor = abi::supervisor(&Supervision::Parking) + 1;
+    (
+        stated.record.controller_endpoint,
+        stated.record.controller_endpoint_len,
+    ) = (id, len);
+}
 
 /// A valid record's bytes four bytes into storage on the record's alignment: its head words are the library's own where they stand, and the record's alignment refuses their address.
 #[repr(C, align(8))]
@@ -410,10 +457,12 @@ fn every_refused_argument_of_a_start_calls_no_start_and_writes_nothing() {
     assert!(result.untouched());
 }
 
-/// One scripted process: the latch its starts share, and the starts whose polling thread reached its stages.
+/// One scripted process: the latch its starts share, the starts whose polling thread reached its stages, and the calls of its starts' reserve.
 struct Scripted {
     latch: &'static AtomicBool,
     reached: Arc<AtomicUsize>,
+    /// The calls of the reserve a start of this process is given, each counted ahead of its take of the latch.
+    reserves: Arc<AtomicUsize>,
 }
 
 impl Scripted {
@@ -421,7 +470,23 @@ impl Scripted {
         Self {
             latch: process_latch(),
             reached: Arc::default(),
+            reserves: Arc::default(),
         }
+    }
+
+    /// The reserve of one start of this process: it counts its call and then takes the process's latch.
+    fn reserve(&self) -> impl FnOnce() -> Option<Reservation<'static>> + use<> {
+        let (latch, reserves) = (self.latch, Arc::clone(&self.reserves));
+        move || {
+            reserves.fetch_add(1, Ordering::SeqCst);
+            Reservation::of(latch)
+        }
+    }
+
+    /// The calls of the reserve and the starts whose polling thread reached its stages, so far.
+    fn counts(&self) -> (usize, usize) {
+        let reserves = self.reserves.load(Ordering::SeqCst);
+        (reserves, self.reached.load(Ordering::SeqCst))
     }
 
     /// The hosted client's start over the bring-up's scripted stages, whose acquisition stage `fail` refuses.
@@ -429,7 +494,7 @@ impl Scripted {
         let reached = Arc::clone(&self.reached);
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
-        hosted_start(config, self.latch, move |script| {
+        hosted_start_under(config, self.latch, self.reserve(), move |script| {
             reached.fetch_add(1, Ordering::SeqCst);
             script.fail.set(fail);
             script.sized.set(Some(sized));
@@ -437,8 +502,6 @@ impl Scripted {
         })
     }
 }
-
-const SET_BY_THE_BOUNDARY: &str = "supervisor";
 
 /// The number the boundary gives the handle's own refusal of `config`.
 fn refusal_number(config: Config) -> i32 {
@@ -477,6 +540,11 @@ fn grouped() -> Vec<ConfigError> {
         Endpoint::MissingKind(kind),
         Endpoint::ReceiveRoom { data_room: 1 },
         Endpoint::Batch,
+        Endpoint::Ring {
+            reserve: 1,
+            ring: 1,
+            batch: 1,
+        },
         Endpoint::Overflow,
     ];
     let endpoint = endpoint.into_iter().chain(packets.map(Endpoint::Receive));
@@ -507,6 +575,7 @@ fn grouped() -> Vec<ConfigError> {
             | Endpoint::MissingKind(_)
             | Endpoint::ReceiveRoom { .. }
             | Endpoint::Batch
+            | Endpoint::Ring { .. }
             | Endpoint::Overflow
             | Endpoint::Receive(_) => {}
         }
@@ -516,7 +585,7 @@ fn grouped() -> Vec<ConfigError> {
         .collect()
 }
 
-/// Each enumeration a caller passes in reads back as the member its number names: every pool kind, both page sizes, both no-IOMMU stands and the key function go through the numbering and back, each number is one no other member holds, and none is zero. The word behind the last member's, and zero, read as no member.
+/// Each enumeration a caller passes in reads back as the member its number names: every pool kind, both page sizes, both no-IOMMU stands and the key function go through the numbering and back, each number is one no other member holds, and none is zero. The word behind the last member's, and zero, read as no member. Of the supervisors the parking one reads back here, and zero as none; the controller one, whose value holds two open files, reads back in the case of its channel.
 #[test]
 fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
     use crate::storage::HugepageSize;
@@ -550,6 +619,9 @@ fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
     for (function, number) in functions.into_iter().zip(named) {
         assert_eq!(abi::key_function_of(number), Some(function));
     }
+    let parking = abi::supervisor(&Supervision::Parking);
+    assert_eq!(abi::supervisor_of(parking), Some(false));
+    assert_ne!(parking, 0, "zero numbers no supervisor");
     for numbers in [&kinds[..], &sizes[..], &stands[..], &named[..]] {
         let distinct: std::collections::BTreeSet<u32> = numbers.iter().copied().collect();
         assert_eq!(distinct.len(), numbers.len(), "two members share a number");
@@ -564,6 +636,7 @@ fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
     assert_eq!(abi::page_of(0), None);
     assert_eq!(abi::no_iommu_of(0), None);
     assert_eq!(abi::key_function_of(0), None);
+    assert_eq!(abi::supervisor_of(0), None);
 }
 
 /// Each bound of the handle's own table, stated as a C record: the start returns the number of the field the handle's own check of the same value names, and writes nothing. The record's build judges no value, so the refusal a C caller reads is the handle's.
@@ -573,8 +646,7 @@ fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
 )]
 #[test]
 fn each_refused_field_of_a_record_returns_the_handle_s_number_for_it_and_writes_nothing() {
-    let stated_rows = (config_tests::ROWS.iter()).filter(|row| row.field != SET_BY_THE_BOUNDARY);
-    for row in stated_rows {
+    for row in config_tests::ROWS.iter() {
         let mut refused = config();
         (row.change)(&mut refused);
         let number = refusal_number(refused.clone());
@@ -590,7 +662,7 @@ fn each_refused_field_of_a_record_returns_the_handle_s_number_for_it_and_writes_
     }
 }
 
-/// The number of `entries` among the start errors, as `kestrike.h` writes it. It is the one number a case of this file writes: a start whose places are refused is to return this number and no other.
+/// The number of `entries` among the start errors, as `kestrike.h` writes it: a start whose places are refused is to return this number and no other.
 #[cfg(debug_assertions)]
 const ENTRIES: i32 = 122;
 
@@ -606,9 +678,6 @@ const ENTRIES: i32 = 122;
 fn a_start_whose_places_are_refused_returns_the_entries_number_unspent_ahead_of_every_native_step()
 {
     use std::cell::Cell;
-
-    use super::super::runtime::reserved;
-    use crate::native::env::Reservation;
 
     let latch = process_latch();
     let valid = config();
@@ -683,43 +752,108 @@ fn a_stop_whose_polling_thread_panicked_returns_the_guard_s_value_and_spends_its
     assert_eq!(counters(token, COUNTERS, &mut record), OK);
 }
 
-/// `StopReport` describes release outcomes. If containment occurs while the runtime is serving, `stop` leaves the report untouched, consumes the token, and returns [`PANICKED`]. A second `stop` with that token returns [`REFUSED`].
+/// A stop of a contained runtime writes its report at once, on the containment's notice: the call returns [`OK`] while the polling thread still stands at its close, which the case holds there until the report is read, so a stop that joined that thread never returns. The report holds the containment's outcome, no release stage, and, present, the stages the start completed, each by its stage's number among the start errors and in the start's order, with zero behind them. The token is spent: a second stop is refused with nothing written.
+///
+/// The case rejects a stop that reports a containment's notice as a caught panic, with nothing written; one that writes the stages absent, which a caller reads as leave to end its process; and one that names the stages of a release it never read.
 #[test]
-fn a_stop_that_returns_on_a_containment_s_notice_returns_the_guard_s_value_and_spends_its_token() {
+fn a_stop_of_a_contained_runtime_writes_its_report_at_once_with_each_stage_the_start_completed() {
     let mut made = None;
     let stated = stated(&config());
     let mut result = sentinel::<StartResult>();
+    let completed = [bringup::Stage::Arena, bringup::Stage::PortAttach];
+    let (release, held) = mpsc::channel::<()>();
     let start = |config: Config| {
         let shell = Shell::new(
             Table::new(config.entries, config.limits()),
             config.clients.len(),
         );
         made = Some(Arc::clone(&shell));
-        polled(shell, proven(), |_, _, _| {}, || {})
+        let timed = completed.map(|stage| (stage, 1)).to_vec();
+        // The polling thread stands at its close until the case lets it go.
+        polled_behind(
+            shell,
+            timed,
+            proven(),
+            |_, _, _| {},
+            move || {
+                let _ = held.recv();
+            },
+        )
     };
     assert_eq!(start_over(&stated.record, &mut result, start), OK);
     made.expect("the start made the shell").contain();
-    let mut report = Untouched::<StopReport>::new();
-    assert_eq!(stop(result.runtime, report.out()), PANICKED);
-    assert_eq!(stop(result.runtime, report.out()), REFUSED);
-    assert!(report.untouched());
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(result.runtime, &mut report), OK);
+    let StartResult {
+        held_count, held, ..
+    } = contained_result(&completed);
+    let noticed = StopReport {
+        outcome_present: PRESENT,
+        held_present: ABSENT,
+        held: 0,
+        stages_present: PRESENT,
+        stages_count: held_count,
+        stages: held,
+        outcome: abi::outcome(Outcome::Contained),
+    };
+    assert_eq!(report, noticed);
+    drop(release);
+    let mut second = Untouched::<StopReport>::new();
+    assert_eq!(stop(result.runtime, second.out()), REFUSED);
+    assert!(second.untouched());
 }
 
-/// A contained start returns [`PANICKED`] and leaves the caller's result untouched, whatever stages the start holds.
+/// The result a contained start writes for `stages`, the stages it holds: the all-zero token, which names nothing, and each stage's own number among the start errors, in the order given, with zero behind them.
+fn contained_result(stages: &[bringup::Stage]) -> StartResult {
+    let mut held = [0; abi::STAGES];
+    for (place, stage) in held.iter_mut().zip(stages) {
+        let number = abi::start_error(&refused_at(Stage::Dataplane(*stage)));
+        *place = u32::try_from(number).expect("a stage's number");
+    }
+    StartResult {
+        runtime: RuntimeToken {
+            slot: 0,
+            generation: 0,
+        },
+        held_present: PRESENT,
+        held_count: stages.len() as u32,
+        held,
+    }
+}
+
+/// A contained start returns its own number and writes what it holds and no token: the stages the hosted start names as held, each by its stage's number and in the start's order, under a presence member, beside the all-zero token, which a handle's call and a stop then refuse. It does so from either half of the hosted start, for a start that holds no stage, for one that holds two and for one that holds every stage of the bring-up, whose count is the record's room.
+///
+/// The case rejects a contained start that returns the guard's number with nothing written, one that writes a token, and one that names the stages out of the start's order or drops the last.
 #[test]
-fn a_contained_start_returns_the_guard_s_value_and_writes_nothing() {
+fn a_contained_start_returns_its_number_and_writes_the_stages_it_holds_and_no_token() {
+    assert_eq!(UP.len(), abi::STAGES, "the record holds every stage");
     let valid = stated(&config());
-    let mut result = Untouched::<StartResult>::new();
-    let held = vec![bringup::Stage::Arena, bringup::Stage::PortAttach];
-    let contained = move |_: Config| Err(StartError::Contained { held });
-    // SAFETY: the record's pointers name storage `valid` holds, and the out-parameter is this frame's own.
-    let number =
-        unsafe { calls::start_over(&valid.record, result.out(), Ok, tables::prepare, contained) };
-    assert_eq!(number, PANICKED);
-    assert!(result.untouched());
+    let two = [bringup::Stage::Arena, bringup::Stage::PortAttach];
+    for held in [&[][..], &two[..], &UP[..]] {
+        let contained = || StartError::Contained {
+            held: held.to_vec(),
+        };
+        let mut first = sentinel::<StartResult>();
+        let number = start_over(&valid.record, &mut first, |_| Err(contained()));
+        assert_eq!(number, START_CONTAINED, "the first half");
+        let mut second = sentinel::<StartResult>();
+        let launch = |_: Config| Err(contained());
+        // SAFETY: the record's pointers name storage `valid` holds, and the out-parameter is this frame's own.
+        let number =
+            unsafe { calls::start_over(&valid.record, &mut second, Ok, tables::prepare, launch) };
+        assert_eq!(number, START_CONTAINED, "the second half");
+        for result in [first, second] {
+            assert_eq!(result, contained_result(held));
+            let mut token = Untouched::<HandleToken>::new();
+            assert_eq!(handle(result.runtime, token.out()), REFUSED);
+            let mut report = Untouched::<StopReport>::new();
+            assert_eq!(stop(result.runtime, report.out()), REFUSED);
+            assert!(token.untouched() && report.untouched());
+        }
+    }
 }
 
-/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 23 names has one number and no two names the same one. Each of the nineteen stages has one, and none of them is another kind's number or a result every call returns.
+/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 26 names has one number and no two names the same one. Each of the nineteen stages has one, a contained start has one, and none of them is another kind's number or a result every call returns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -736,16 +870,12 @@ fn each_start_error_has_a_number_of_its_own() {
     for refused in bounds.chain(grouped()) {
         let name = refused.field();
         let number = abi::start_error(&StartError::Config(refused.clone()));
-        if name == SET_BY_THE_BOUNDARY {
-            assert_eq!(number, PANICKED, "{refused:?}");
-            continue;
-        }
         let named = *numbers.entry(number).or_insert(name);
         assert_eq!(named, name, "{refused:?}: two names under {number}");
         let numbered = *names.entry(name).or_insert(number);
         assert_eq!(numbered, number, "{refused:?}: two numbers for {name}");
     }
-    assert_eq!(names.len(), 24, "the field names the handle gives");
+    assert_eq!(names.len(), 26, "the field names the handle gives");
     let up = UP.map(Stage::Dataplane);
     let stages = [Stage::Thread, Stage::Memory, Stage::Driver];
     for stage in stages.into_iter().chain(up) {
@@ -757,13 +887,20 @@ fn each_start_error_has_a_number_of_its_own() {
         let before = numbers.insert(number, "a stage");
         assert_eq!(before, None, "{stage:?} shares {number}");
     }
-    for kind in [START_STARTED, START_CONFIG_RECORD, OK, REFUSED, PANICKED] {
+    for kind in [
+        START_STARTED,
+        START_CONTAINED,
+        START_CONFIG_RECORD,
+        OK,
+        REFUSED,
+        PANICKED,
+    ] {
         assert_eq!(numbers.insert(kind, "a kind"), None, "{kind} is used twice");
     }
     assert_eq!(abi::start_error(&StartError::Started), START_STARTED);
     let contained = StartError::Contained { held: Vec::new() };
-    assert_eq!(abi::start_error(&contained), PANICKED);
-    assert_eq!(numbers.len(), 24 + 19 + 5);
+    assert_eq!(abi::start_error(&contained), START_CONTAINED);
+    assert_eq!(numbers.len(), 26 + 19 + 6);
 }
 
 /// A cause no number reads: the boundary gives a refused stage alone.
@@ -801,11 +938,11 @@ fn holding(pipe_pending: bool) -> Holding {
     }
 }
 
-/// A call of the boundary's start that returned: its number, whether the caller's result stood untouched behind the return, and the stage the launch's own release held at, where it held.
+/// A call of the boundary's start that returned: its number, what it wrote into the caller's result, where that does not stand untouched behind the return, and the stage the launch's own release held at, where it held.
 #[derive(Debug, PartialEq, Eq)]
 struct Returned {
     number: i32,
-    untouched: bool,
+    written: Option<StartResult>,
     held: Option<ReleaseStage>,
 }
 
@@ -813,7 +950,7 @@ struct Returned {
 fn returned(number: i32, held: Option<ReleaseStage>) -> Ended {
     let returned = Returned {
         number,
-        untouched: true,
+        written: None,
         held,
     };
     Ended {
@@ -822,11 +959,16 @@ fn returned(number: i32, held: Option<ReleaseStage>) -> Ended {
     }
 }
 
-/// When the network function remains in reach, a contained start returns `PANICKED` and leaves the caller's result untouched. The polling thread parks after writing the state notice; `pipe_pending` records whether that write left `SIGPIPE` pending.
-fn contained(pipe_pending: bool) -> Ended {
+/// When the network function remains in reach, a contained start returns [`START_CONTAINED`] and writes into the caller's result the stages it holds, `stages`, and no token. The polling thread parks after writing the state notice; `pipe_pending` records whether that write left `SIGPIPE` pending.
+fn contained(pipe_pending: bool, stages: &[bringup::Stage]) -> Ended {
+    let returned = Returned {
+        number: START_CONTAINED,
+        written: Some(contained_result(stages)),
+        held: None,
+    };
     Ended {
+        returned,
         parked: Some(holding(pipe_pending)),
-        ..returned(PANICKED, None)
     }
 }
 
@@ -960,7 +1102,7 @@ fn launched(script: impl FnOnce(&Script) + Send + 'static) -> Ended {
         let number = unsafe { calls::start_over(&valid.record, out, Ok, tables::prepare, hosted) };
         let returned = Returned {
             number,
-            untouched: result.untouched(),
+            written: result.written(),
             held: *held.lock().unwrap(),
         };
         let _ = tell.send(Ok(returned));
@@ -1001,9 +1143,15 @@ fn refused_with_a_retained_registration(function: Option<u16>) -> Ended {
 }
 
 /// The case below by its whole name: it runs in a process of its own.
-const IN_REACH: &str = "native::hosted::boundary::calls_tests::a_start_in_reach_returns_the_guard_s_value_with_its_polling_thread_parked";
+const IN_REACH: &str = "native::hosted::boundary::calls_tests::a_start_in_reach_returns_its_contained_number_with_its_polling_thread_parked";
 
-/// After port attach fails, an unconfirmed bus-mastering clear keeps the polling thread parked after its containment notice. The boundary returns [`PANICKED`] and leaves the caller's output unchanged because a C caller treats a stage number as permission to exit. If readback confirms the clear, the polling thread exits and the boundary returns the attach error.
+/// The stages a scripted start holds where `refused` refuses: the stages of the bring-up ahead of it, in the start's order.
+fn ahead_of(refused: bringup::Stage) -> &'static [bringup::Stage] {
+    let at = UP.iter().position(|stage| *stage == refused);
+    &UP[..at.expect("a stage of the bring-up")]
+}
+
+/// After port attach fails, an unconfirmed bus-mastering clear keeps the polling thread parked after its containment notice. The boundary returns [`START_CONTAINED`] and writes the stages the start holds and no token, because a C caller treats a stage number as permission to exit. If readback confirms the clear, the polling thread exits and the boundary returns the attach error with the caller's output unchanged.
 ///
 /// The case runs in a process of its own: a park writes its notice to the process's error stream, past the test harness's capture, and keeps its thread to the process's end. The parking row stands the error stream on a pipe the case reads to its end: the notice is taken, so no signal of a refused write stands on the parking thread, and what the stream took is the one line, whole.
 #[cfg_attr(
@@ -1011,7 +1159,7 @@ const IN_REACH: &str = "native::hosted::boundary::calls_tests::a_start_in_reach_
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_start_in_reach_returns_the_guard_s_value_with_its_polling_thread_parked() {
+fn a_start_in_reach_returns_its_contained_number_with_its_polling_thread_parked() {
     run_in_scratch(IN_REACH, PROMPT, || {
         use std::io::Read as _;
         // KESTRIKE_START_STAGE_PORT_ATTACH.
@@ -1023,7 +1171,8 @@ fn a_start_in_reach_returns_the_guard_s_value_with_its_polling_thread_parked() {
         drop(write);
         let mut line = String::new();
         (read.read_to_string(&mut line)).expect("the error stream's bytes are read");
-        assert_eq!(parked.ok(), Some(contained(false)), "a clear not shown");
+        let held = contained(false, ahead_of(bringup::Stage::PortAttach));
+        assert_eq!(parked.ok(), Some(held), "a clear not shown");
         assert_eq!(line, IN_REACH_LINES);
     });
 }
@@ -1031,7 +1180,7 @@ fn a_start_in_reach_returns_the_guard_s_value_with_its_polling_thread_parked() {
 /// The case below by its whole name: it runs in a process of its own.
 const RETAINED: &str = "native::hosted::boundary::calls_tests::a_start_refused_at_its_registration_returns_203_only_behind_a_clear_that_read_back";
 
-/// A start refused at its registration, with the registration retained and the environment's finish held, returns the registration's number only behind a clear that read back. The release stops no port, so no stop is proven; the environment holds its port at the recorded address, which shows the start to control its function. Over a function whose clear reads back, the call returns 203 with the caller's result untouched, the launch's own result names the environment's finish as held, and the scripted function's register reads bus mastering off. Over a function that reads all zeroes from the environment's stage on, the call returns [`PANICKED`] with the caller's result untouched: the hosted start returns contained, and the polling thread parks with the notice, whole.
+/// A start refused at its registration, with the registration retained and the environment's finish held, returns the registration's number only behind a clear that read back. The release stops no port, so no stop is proven; the environment holds its port at the recorded address, which shows the start to control its function. Over a function whose clear reads back, the call returns 203 with the caller's result untouched, the launch's own result names the environment's finish as held, and the scripted function's register reads bus mastering off. Over a function that reads all zeroes from the environment's stage on, the call returns [`START_CONTAINED`] with the two stages ahead of the registration written as held and no token: the hosted start returns contained, and the polling thread parks with the notice, whole.
 ///
 /// The case rejects a boundary that returns the registration's number behind a clear that did not read back; one that parks behind a clear that read back; and a rule that asks for the evidence of control at the port's attach alone, under which the first start parks.
 #[cfg_attr(
@@ -1054,14 +1203,15 @@ fn a_start_refused_at_its_registration_returns_203_only_behind_a_clear_that_read
         assert_eq!(steps.function(), Some(QUIET), "bus mastering reads off");
         assert_eq!(steps.clears(), 1, "one clear");
         let parked = refused_with_a_retained_registration(Some(0));
-        assert_eq!(parked, contained(false), "a clear not shown");
+        let held = contained(false, ahead_of(bringup::Stage::Registration));
+        assert_eq!(parked, held, "a clear not shown");
     });
 }
 
 /// The case below by its whole name: it runs in a process of its own.
 const IN_REACH_ON_A_CLOSED_PIPE: &str = "native::hosted::boundary::calls_tests::a_start_in_reach_outlives_its_notice_on_a_pipe_nobody_reads";
 
-/// The process survives the failed notice write, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, unblocks it on the thread that launches the start's thread, whose mask that thread takes and the polling thread it spawns starts with, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused at its port's attach over a network function whose clear is not shown, and the parking function's hook answers on the polling thread behind the attempt, with the notice and the signal pending on that thread, beside the call's return of [`PANICKED`] with the result untouched: the write was made and refused, and the process lives. A start whose polling thread writes the notice with the signal open dies of it ahead of the hook, which ends the child and fails the case, whatever mask the case's process was started under; a park that skips its write leaves no signal pending.
+/// The process survives the failed notice write, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, unblocks it on the thread that launches the start's thread, whose mask that thread takes and the polling thread it spawns starts with, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused at its port's attach over a network function whose clear is not shown, and the parking function's hook answers on the polling thread behind the attempt, with the notice and the signal pending on that thread, beside the call's return of [`START_CONTAINED`] with the stages it holds written: the write was made and refused, and the process lives. A start whose polling thread writes the notice with the signal open dies of it ahead of the hook, which ends the child and fails the case, whatever mask the case's process was started under; a park that skips its write leaves no signal pending.
 ///
 /// The case does not tell a park that leaves the signal unblocked. The polling thread blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself as the first act of its body and for its life (`spawn` of `hosted/runtime.rs`), ahead of any park, so the signal is blocked at the notice whatever the park's own mask call does. Two other cases hold the park's own mask. In `storage::device::spdk::connect_tests::a_parked_thread_holds_the_three_write_signals_blocked` a thread that opened the three on itself parks, and its mask reads all three blocked behind the notice's attempt. In the park's row of `native::hosted_tests::a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer` a park that starts with `SIGTTOU` open and at its default action writes its notice from the background of a pseudo-terminal that has `TOSTOP` set, and is not stopped.
 #[cfg_attr(
@@ -1086,7 +1236,7 @@ fn a_start_in_reach_outlives_its_notice_on_a_pipe_nobody_reads() {
             crate::exact_child::on_standard_error(write.as_fd(), || refused_at_the_attach(Some(0)));
         // SAFETY: `ignored` is the action the process held for the signal before the case set it.
         unsafe { libc::signal(libc::SIGPIPE, ignored) };
-        let alive = Some(contained(true));
+        let alive = Some(contained(true, ahead_of(bringup::Stage::PortAttach)));
         assert_eq!(parked.ok(), alive, "the park answers behind its notice");
     });
 }
@@ -1148,6 +1298,9 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
         outcome_present: PRESENT,
         held_present: ABSENT,
         held: 0,
+        stages_present: ABSENT,
+        stages_count: 0,
+        stages: [0; abi::STAGES],
         outcome: abi::outcome(Outcome::Stopped),
     };
     assert_eq!(report, whole, "the release ran to its end");
@@ -1227,6 +1380,88 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
         );
         let text = error.read_behind(0, |text| text.len() >= KEPT.len());
         assert_eq!(text, KEPT);
+    });
+}
+
+/// The number of a client's `fetch_boxes` among the start errors, as `kestrike.h` writes it.
+const CLIENTS_FETCH_BOXES: i32 = 126;
+
+/// A complete record with the library's own head words and one refused value, which `change` sets, returns `number` ahead of the start's reservation, and the corrected record starts in the same process. On a scripted process of its own, the record goes through the boundary's start over the hosted start's first half, under the scene's counted reserve: the reserve is not called, no place is prepared and nothing is launched, the answer is `number`, which the calling case writes itself, and the result stands byte for byte as it stood. The corrected record then starts through the boundary over the scripted stages under the same latch: the start returns `OK` behind one call of the reserve and one arrival at the stages, its token's handle answers, and its stop reports the whole release.
+///
+/// The case that calls this rejects a load that does not judge its member, a refusal made behind the reservation, a refusal under another member's number or under a stage's, and a refused start that writes its result.
+fn returned_ahead_of_the_reservation(member: &str, number: i32, change: fn(&mut Config)) {
+    use std::cell::Cell;
+
+    let scene = Scripted::new();
+    let mut refused = config();
+    change(&mut refused);
+    let record = stated(&refused);
+    let mut result = Untouched::<StartResult>::new();
+    let (prepared, launched) = (Cell::new(0), Cell::new(false));
+    let first_half = |config: Config| reserved(config, scene.reserve());
+    let counted = |entries: u32| {
+        prepared.set(prepared.get() + 1);
+        tables::prepare(entries)
+    };
+    // A record the checks let through is read at the reservation it took: its held start is dropped here, ahead of the scripted stages, which hold the fixture's own counts.
+    let unlaunched = |_| {
+        launched.set(true);
+        Err(StartError::Started)
+    };
+    // SAFETY: the record's pointers name storage `record` holds, and the out-parameter is the case's own.
+    let code = unsafe {
+        calls::start_over(
+            &record.record,
+            result.out(),
+            first_half,
+            counted,
+            unlaunched,
+        )
+    };
+    assert_eq!(
+        scene.counts(),
+        (0, 0),
+        "`{member}`: the start took the reservation and returned {code}"
+    );
+    assert_eq!((prepared.get(), launched.get()), (0, false), "`{member}`");
+    assert_eq!(code, number, "`{member}`");
+    assert!(result.untouched(), "`{member}`");
+
+    let valid = stated(&config());
+    let mut result = sentinel::<StartResult>();
+    let start = |config| scene.start(config, None);
+    let code = start_over(&valid.record, &mut result, start);
+    assert_eq!(code, OK, "`{member}` corrected");
+    assert_eq!(scene.counts(), (1, 1), "`{member}` corrected");
+    let mut now = sentinel::<u64>();
+    assert_eq!(now_us(handle_of(result.runtime), &mut now), OK);
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(result.runtime, &mut report), OK);
+    let whole = StopReport {
+        outcome_present: PRESENT,
+        held_present: ABSENT,
+        held: 0,
+        stages_present: ABSENT,
+        stages_count: 0,
+        stages: [0; abi::STAGES],
+        outcome: abi::outcome(Outcome::Stopped),
+    };
+    assert_eq!(
+        report, whole,
+        "`{member}` corrected: the release ran to its end"
+    );
+}
+
+/// A record whose client's fetch boxes are one below its fetch window returns the number of `fetch_boxes` ahead of the start's reservation, and the corrected record starts and stops under the same latch.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn fetch_boxes_below_the_fetch_window_return_their_number_ahead_of_the_reservation_and_the_corrected_record_starts()
+ {
+    returned_ahead_of_the_reservation("fetch_boxes", CLIENTS_FETCH_BOXES, |config| {
+        config.clients[0].fetch.boxes = config.clients[0].fetch.window - 1;
     });
 }
 
@@ -1487,7 +1722,7 @@ fn the_counters_call_at_another_size_writes_nothing_and_the_own_size_then_reads(
     assert_eq!(stop(runtime, &mut report), OK);
 }
 
-/// `StopReport` carries `Outcome::Contained` for an unproven port stop and `Outcome::Stopped` for a proven stop. For a held release, completion of `ReleaseStage::Undo` proves the stop. `held_present` independently indicates whether `held` identifies a release stage. Each release stage has a unique nonzero ABI value.
+/// `StopReport` carries `Outcome::Contained` for an unproven port stop and `Outcome::Stopped` for a proven stop. For a held release, completion of `ReleaseStage::Undo` proves the stop. `held_present` independently indicates whether `held` identifies a release stage. A stop that read its release names no stage of the start: `stages_present` reads absent in each of its reports, the contained ones among them, so a caller tells them from a stop that returned on a containment's notice. Each release stage has a unique nonzero ABI value.
 #[test]
 fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
     let mut report = sentinel::<StopReport>();
@@ -1497,6 +1732,9 @@ fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
         outcome_present: PRESENT,
         held_present: ABSENT,
         held: 0,
+        stages_present: ABSENT,
+        stages_count: 0,
+        stages: [0; abi::STAGES],
         outcome: abi::outcome(Outcome::Contained),
     };
     assert_eq!(report, contained);
@@ -1508,10 +1746,10 @@ fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
     }));
     assert_eq!(stop(held, &mut report), OK);
     let at_the_close = StopReport {
-        outcome_present: PRESENT,
         held_present: PRESENT,
         held: abi::release_stage(ReleaseStage::PortClose),
         outcome: abi::outcome(Outcome::Stopped),
+        ..contained
     };
     assert_eq!(report, at_the_close);
 
@@ -1522,10 +1760,9 @@ fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
     }));
     assert_eq!(stop(unproven_and_held, &mut report), OK);
     let at_a_pool = StopReport {
-        outcome_present: PRESENT,
         held_present: PRESENT,
         held: abi::release_stage(ReleaseStage::ReceivePool),
-        outcome: abi::outcome(Outcome::Contained),
+        ..contained
     };
     assert_eq!(report, at_a_pool);
 
@@ -1621,7 +1858,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, and the port's link reads lost: no member of the record holds one of them, since the record maps none of them. The count of turns holds a number of its own, and the record does not map it.
+/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, and the port's link reads lost: no member of the record holds one of them, since the record maps none of them. The datagrams received, the frames refused as too late and the count of turns hold numbers of their own, and the record maps none of the three.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
@@ -1657,6 +1894,8 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         busy: WIDE + 2,
         late_results: WIDE + 3,
         strangers: WIDE + 35,
+        received: WIDE + 39,
+        stale: WIDE + 40,
         bw_in_allowance_exceeded: Some(WIDE + 24),
         bw_out_allowance_exceeded: Some(WIDE + 25),
         pps_allowance_exceeded: Some(WIDE + 26),
@@ -1670,6 +1909,8 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         port_recoveries: Some(WIDE + 34),
         link: Link::Lost,
         poll_turns: WIDE + 36,
+        key_epoch: (1 << 16) + 37,
+        rekeys_decided: WIDE + 38,
     };
     // SAFETY: the record is integers alone, and zero is a value of each.
     let nothing: CountersRecord = unsafe { std::mem::zeroed() };
@@ -1678,8 +1919,10 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         busy: WIDE + 2,
         late_results: WIDE + 3,
         strangers: WIDE + 35,
+        rekeys_decided: WIDE + 38,
         fetch_present: ABSENT,
         refusals_present: ABSENT,
+        key_epoch: (1 << 16) + 37,
         ..nothing
     };
     let refusals_alone = CountersRecord {
@@ -1916,6 +2159,8 @@ fn reporting(rows: Vec<PeerRow>) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Se
         if !std::mem::replace(&mut reported, true) {
             let counters = crate::net::driver::Counters {
                 strangers: 5,
+                received: 0,
+                stale: 0,
                 ..quiet()
             };
             shell.report(counters, Some(&mut rows.clone().into_iter()), 0);

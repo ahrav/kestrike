@@ -3,14 +3,14 @@
 //! Invariants owned by this module:
 //!
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock, the counters and the endpoints' rows stay readable through a handle behind a stop and behind a containment.
-//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, but for two: [`Handle::counters`] waits beside it for the lock of the polling thread's last report, and [`Handle::peers`] waits for that lock alone, as the C boundary's call of the rows does through [`Handle::peers_with`]. The polling thread holds it while it writes a report's words, a call of the counters while it builds its record and a call of the rows for one copy, which the boundary's call makes into its caller's array; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
+//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, but for two: [`Handle::counters`] waits beside it for the lock of the polling thread's last report, and [`Handle::peers`] waits for that lock alone, as the C boundary's call of the rows does through [`Handle::peers_with`]. The polling thread holds it while it writes a report's words, a call of the counters while it builds its record and a call of the rows for one copy, which the boundary's call makes into its caller's array; [`Handle::wait`] and [`Handle::rekey`] alone block, and no longer than the deadline they are given.
 //! - A NOTE WAKES NO THREAD: [`Handle::counters`] leaves a note for the polling thread and returns its snapshot without waiting for a read of the client's port. Where the runtime's transport has a port, the next turn of the polling thread to reach its pickup takes the note: a note left behind a turn's pickup waits for the next turn's. A close of admission that a turn sees at its drain prevents that turn's pickup, and a close behind the drain does not; a stop begins with that close, and behind a stop that has ended no turn takes a note. A service that never calls the counters causes no read of the port, and neither does the C boundary's call of the counters, which copies the snapshot and leaves no note, nor [`Handle::peers`], which copies the rows and leaves none.
 //! - NO ROW IS ALLOCATED BEHIND THE START: the rows of the endpoints stand in storage of one row an endpoint that [`Shell::new`] allocates, on the thread that starts the runtime. A turn's report writes its rows within that storage, under the lock of the report, and [`Handle::peers`] copies them into the caller's slice under the same lock, whole or not at all, as the C boundary's call does into its caller's array through [`Handle::peers_with`]. None of the three allocates.
 //! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in one write under the lock of the turn's report, so no snapshot holds counts of two reads. That write carries the port's two counts of its recoveries and the port's link as the same look found them, so the snapshot of the look that ends the seven counts the recovery that ended them and reads the link it left.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
 //! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`, 4 `Contained`. A contained runtime answers `Contained` first, in the stop's place where a stop began ahead of the containment.
-//! - THE HANDLE IS THE TABLE'S ONE PUBLIC SURFACE: the completion table of `net::driver` is visible in the crate alone, and no caller outside the crate reaches its raw loan, whose buffer shows what an earlier request left. This module exports by name the items its signatures name, [`Ticket`], [`Submitted`], [`Refused`], [`Refusal`], [`Outcome`] and [`PeerRow`], and a service writes an entry's buffer through [`Lent::write`] alone and reads it through [`Completion::bytes`] alone.
+//! - THE HANDLE IS THE TABLE'S ONE PUBLIC SURFACE: the completion table of `net::driver` is visible in the crate alone, and no caller outside the crate reaches its raw loan, whose buffer shows what an earlier request left. This module exports by name the items its signatures name, [`Ticket`], [`Submitted`], [`Refused`], [`Refusal`], [`Rekeyed`], [`Outcome`] and [`PeerRow`], and a service writes an entry's buffer through [`Lent::write`] alone and reads it through [`Completion::bytes`] alone.
 //!
 //! A [`Ticket`] is valid with the runtime that issued it alone, and nothing here enforces that: a handle tells no issuer and looks a ticket up by its entry and generation alone. A table's first generation is 1, so no ticket a runtime issues is all zero: the ticket of entry 0 at generation 0 names no request, reads [`Taken::Gone`] and cancels nothing. Every table starts at generation 1, so the first tickets of any two runs are equal pairs: a ticket carried from an earlier run, another runtime or another process matches a request of this one as a rule, not by chance. What then happens: [`Handle::take`] and [`Handle::wait`] hand the carried ticket that request's completion, another key's bytes among them, and the request's rightful ticket then reads [`Taken::Gone`]; [`Handle::cancel`] ends that request unread. The runtime neither detects nor refuses any of it, and [`Taken::Gone`] is certain only where the two generations differ. So a ticket stays inside the run that issued it: it is not restored behind a restart and not passed to another process, and a service that names its requests outside the owning process gives them names of its own, bound to its run, and keeps the ticket inside.
 
@@ -19,13 +19,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::super::bringup;
 use super::super::burst::{Link, PortCounts};
+use super::config::PrincipalKey;
 use super::lock::{Monotonic, Shared, Tell};
 use super::runtime::{StartError, Told};
+use crate::net::driver::rekey_slot::Rekey;
 use crate::net::driver::{self, Request, table};
 use crate::net::{AdmissionRefusals, FetchReport};
 use crate::storage::{CacheVersion, serialize_before_sample};
 
 pub use super::lock::{Refused, Submitted};
+pub use crate::net::driver::rekey_slot::Rekeyed;
 pub use crate::net::driver::table::Ticket;
 pub use crate::net::driver::{Outcome, PeerRow, Refusal};
 
@@ -147,7 +150,7 @@ impl Shell {
         }
     }
 
-    /// Publishes a containment, from whichever thread contains. WAKE FIRST, THEN HOLD: the table is contained under its lock, which ends every request that has no terminal `Contained`, refuses every later lend, get, invalidate and put `Contained` and wakes every waiter and the polling thread; the notice is then told, naming the stages the start had completed, which wakes a start or a stop that waits on the polling thread. The call returns behind both, so its caller may hold its thread for good behind it.
+    /// Publishes a containment, from whichever thread contains. WAKE FIRST, THEN HOLD: the table is contained under its lock, which ends every request that has no terminal `Contained`, refuses every later lend, get, invalidate, put and rekey `Contained` and wakes every waiter, a rekey's caller and the polling thread; the notice is then told, naming the stages the start had completed, which wakes a start or a stop that waits on the polling thread. The call returns behind both, so its caller may hold its thread for good behind it.
     ///
     /// NOTHING IS ALLOCATED HERE, AND THE NOTICE IS TOLD ONCE: a thread that is asked to contain stands between the request and its park, where a refused allocation would end the process the park is there to keep. So the notice takes the list of the completed stages out of the shell in place of a copy, and the table's containment, its marks and its signals allocate nothing. Every containment is told behind the start's last acquisition, in a stage that refuses, in the release, while the runtime serves or behind its stop's join, so the list the first one takes is whole. A later call finds the list taken: it contains the table again, which ends no request, and tells no second notice, so it returns behind the table's containment alone. The first notice stands until a start or a stop reads it, and a second one would have held the same list.
     pub(crate) fn contain(&self) {
@@ -334,12 +337,16 @@ pub struct Counters {
     pub refusals: Option<AdmissionRefusals>,
     /// Entries that hold something at this call, each once: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. An entry outside the count is not thereby free: one that retired at its last generation, and one a proven stop discharged with its buffer gone, take no further request. A count, at the width the contract gives every count.
     pub entries_in_use: u64,
-    /// Calls refused `Busy`.
+    /// The lends, puts and submits refused `Busy`, and no rekey.
     pub busy: u64,
     /// Results that a reply of the owner decided and that were dropped behind a terminal or a cancel: the table's, and the driver's own as of the last finished turn. A cancelled put's conclusive answer counts here when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not. The count says of no request whether it took effect. The sum of the two counts saturates at the largest value.
     pub late_results: u64,
     /// Datagrams the request driver dropped at its receive as of no configured endpoint, as the last finished turn left the count: the transport attributed them to no peer, or to a peer index the runtime holds no client for. None of them reached a client. Zero until a turn has finished, which is the count: no datagram is received ahead of the first turn. Over the native port the count stays zero: the port refuses a frame of a source that is no configured peer at its own frame check and counts it in its own report, of which the snapshot holds the two counts of recoveries alone, so a zero is no sign that no such frame came.
     pub strangers: u64,
+    /// Datagrams the client's port handed the request driver, as the last finished turn left the count, the dropped ones among them.
+    pub received: u64,
+    /// Of `received`, the frames that arrived whole and that the client refused as too late: their sequence lies below the replay window of the active session they name. As the last finished turn left the count.
+    pub stale: u64,
     /// The count of inbound packets the host's bandwidth allowance queued or dropped, as the last read of the client's port gave it. This member and the six behind it are the port's: all seven are absent until a first read of the port, on a transport that has no port, and, for the rest of the runtime's life, from the turn whose report first shows a recovery of the port begun or its link other than up. Between two reads the seven stay as written. A count the port has no name for, and a count whose read the port's driver reports as failed, is absent by itself, and hides none of its neighbours; only a zero that a read gave reads zero. A fetch of the five allowances that fails at the device gives each of the five absent, together, where the linked native install was built from the patches of `crates/spdk-sys/native/patches/`.
     pub bw_in_allowance_exceeded: Option<u64>,
     /// The count of outbound packets the host's bandwidth allowance queued or dropped.
@@ -370,6 +377,10 @@ pub struct Counters {
     pub link: Link,
     /// The turns of the polling thread that ended in a report, over the runtime's life: 0 until a turn has finished and one more behind each, whatever the turn did, an idle turn, one whose poll failed and one over a transport with no port alike. The count never falls and never starts again, across a session's loss and its return and behind a stop, where it reads the last turn's count; at the largest count it stands. A pass of the polling thread that finds admission closed returns ahead of the driver's turn, makes no report and is not counted.
     pub poll_turns: u64,
+    /// The key epoch the runtime's clients hold their key at, as the table holds it at this call: the configuration's `key_epoch` from the start, and from then on the epoch of the last rekey that read [`Rekeyed::Done`] or would have. It is written with [`rekeys_decided`](Self::rekeys_decided), in one section with it, so one snapshot tells the epoch in force behind the decision it counts.
+    pub key_epoch: u32,
+    /// The rekeys that a turn claimed and decided, the refused ones among them. A rekey's own number, the `decision` of its [`Rekeyed`], is the value this count takes when that decision is finished.
+    pub rekeys_decided: u64,
 }
 
 /// A handle to one runtime's requests, for any thread: `Send`, `Sync` and `Clone`.
@@ -500,6 +511,17 @@ impl Handle {
         self.shell.lock.cancel(ticket)
     }
 
+    /// Moves the runtime's one principal to `key` at `key_epoch` on the client of every endpoint, or on none, and blocks until the rekey is answered or `deadline_us`, an instant on the runtime's clock, has come.
+    ///
+    /// ALL OR NONE, AND NONE WHILE A REQUEST IS LIVE: one turn of the polling thread claims the rekey, behind every request submitted ahead of this call and ahead of every later one. It is refused `Busy` where one of the earlier ones still waits for the engine's room, is with the engine, or is an invalidate that awaits its acknowledgment; a [`Lent`] and an unread completion are no live request. Else every client changes its key and ends its session in that turn, or none does. The runtime drains nothing: its caller stops submitting and reads each request's end first.
+    ///
+    /// A session ends with a commit, and the runtime opens the next one under the new key by its session policy, which succeeds once the owner holds that key at that epoch. Until then a request that is offered while no endpoint of its slot has a session ends [`Outcome::OwnerUnavailable`], unsent; a put that waits in its entry to its deadline ends [`Outcome::NotStarted`], and a cancel ends its request as at any time: rekey the owner first, and count the gap as an outage. An error inside the commit, which is a defect, contains the runtime.
+    ///
+    /// The count of `Busy` refusals in [`Counters::busy`] counts no rekey. The call's answers come in this order: a closed table first, `Contained` ahead of `Stopped`; then another rekey's place, `Busy`; then the deadline, so a deadline not after the call reads [`Rekeyed::Expired`] behind those two refusals and not ahead of them.
+    pub fn rekey(&self, key_epoch: u32, key: PrincipalKey, deadline_us: u64) -> Rekeyed {
+        (self.shell.lock).rekey(Rekey::new(key_epoch, *key.bytes()), deadline_us)
+    }
+
     /// An owned snapshot of the counters: the table's at this call, the engine's fetch counters and the request driver's counts as the last finished turn left them, with the count of those turns, the client port's as its last read gave them, and the port's recoveries and its link as the last look at the port found them.
     ///
     /// A NOTE WAKES NO THREAD: the call leaves a note for the polling thread and returns without waiting for a read of the port. Where the runtime's transport has a port, the next turn to reach its pickup takes the note and, at most once in [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US), reads the port, which can cost that turn the port's admin-queue command; a service that never calls this causes no such read. A note left behind a turn's pickup waits for the next turn's, which a stop can forestall. The read can overlap the call that left its note: the polling thread can take the note and write the read while this call still copies, so the call can return that read's numbers.
@@ -524,6 +546,8 @@ impl Handle {
             busy: table.busy,
             late_results: table.late_results.saturating_add(late),
             strangers: engine.map_or(0, |engine| engine.strangers),
+            received: engine.map_or(0, |engine| engine.received),
+            stale: engine.map_or(0, |engine| engine.stale),
             bw_in_allowance_exceeded: bw_in,
             bw_out_allowance_exceeded: bw_out,
             pps_allowance_exceeded: pps,
@@ -538,6 +562,8 @@ impl Handle {
             // No look has written: the bring-up lends a port whose link is up, and a transport with no port has no link to lose.
             link: looked.map_or(Link::Up, |(_, link)| link),
             poll_turns: turns.poll_turns,
+            key_epoch: table.key_epoch,
+            rekeys_decided: table.rekeys_decided,
         }
     }
 

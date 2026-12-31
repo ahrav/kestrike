@@ -13,12 +13,12 @@ use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::super::tail_page::ReadPlaces;
 use super::capture::CaptureEntry;
 use super::delta::{
-    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
-    command, identity_of, open, place_of, room, span, verifies,
+    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, Removed,
+    UNIT_LEN, command, identity_of, open, place_of, room, span, verifies,
 };
 use super::delta_replay::{
-    Bucketed, Checked, Fate, Hole, PLANT, PROBES, Patch, Plant, Seek, SuffixReport, closed, fields,
-    lsns, patch, planted, region_end, replayed,
+    Bucketed, Checked, Exclusions, Fate, Hole, PLANT, PROBES, Patch, Plant, Seek, SuffixReport,
+    closed, lsns, patch, planted, region_end, replayed,
 };
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range, fingerprint, sort_high,
@@ -28,6 +28,7 @@ use super::load_guard::{
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub excluded: Vec<Identity>,
+    pub short: Vec<Removed>,
     pub superseded: Vec<Identity>,
     pub withheld: Vec<Identity>,
     pub withheld_suffixes: Vec<usize>,
@@ -50,7 +51,7 @@ impl Report {
     pub fn counted(&self) -> SuffixReport {
         let count = |list: &[Identity]| list.len() as u64;
         SuffixReport {
-            excluded: count(&self.excluded),
+            excluded: (self.excluded.len() + self.short.len()) as u64,
             superseded: count(&self.superseded),
             withheld: count(&self.withheld),
             withheld_suffixes: self.withheld_suffixes.clone(),
@@ -77,6 +78,22 @@ impl Report {
 
     pub fn damage_cause(&self) -> Option<LoadCause> {
         self.counted().damage_cause()
+    }
+
+    fn removed(&self) -> impl Iterator<Item = Removed> + Clone + '_ {
+        let whole = self.excluded.iter().map(|&gone| Removed::from(gone));
+        whole.chain(self.short.iter().copied())
+    }
+
+    fn exclude(&mut self, gone: Removed) {
+        match gone.whole() {
+            Some(gone) => self.excluded.push(gone),
+            None => self.short.push(gone),
+        }
+    }
+
+    fn kept(&self) -> (usize, usize, usize) {
+        (self.excluded.len(), self.short.len(), self.dropped.len())
     }
 
     fn miss(&mut self, lsn: u64) {
@@ -219,7 +236,7 @@ struct FirstHole {
     hole: Hole,
     damaged: bool,
     limited: bool,
-    kept: (usize, usize),
+    kept: (usize, usize, usize),
     behind: u64,
 }
 
@@ -295,7 +312,7 @@ pub fn oracle_replay(
         read,
     )?;
     report.withheld.splice(0..0, unfit);
-    let fate = keys(&entries, &report.excluded);
+    let fate = keys(&entries, &report);
     let entries = resolve(entries, fate, (&levels, &wide), &mut report);
     Ok(SuffixLoad { entries, report })
 }
@@ -323,13 +340,12 @@ pub fn oracle_patch(
         ancestry,
         read,
     )?;
-    let fate = keys(&entries, &report.excluded);
+    let fate = keys(&entries, &report);
     let unexcluded = entries
         .iter()
         .zip(&fate)
         .filter(|(_, fate)| **fate != EXCLUDED);
-    let excluded = report.excluded.iter().copied().map(fields);
-    let excluded = Bucketed::new(report.excluded.len(), excluded, |fields| &fields.0);
+    let excluded = Exclusions::of(report.removed());
     let members: Vec<&CaptureEntry> = unexcluded.map(|(entry, _)| entry).collect();
     let keys = Bucketed::new(
         members.len(),
@@ -344,7 +360,7 @@ pub fn oracle_patch(
         .collect();
     slots.sort_unstable();
     packed.sort_unstable();
-    let patch = Patch::new(excluded, keys, slots, packed);
+    let patch = Patch::new((excluded, keys), slots, packed);
     let live = resolve(entries, fate, (&levels, &wide), &mut report);
     Ok((live, report, patch, checked))
 }
@@ -452,7 +468,7 @@ fn records(
                     hole: Hole { lsn, cause },
                     damaged: false,
                     limited: false,
-                    kept: (load.excluded.len(), load.dropped.len()),
+                    kept: load.kept(),
                     behind: 0,
                 });
                 break;
@@ -525,15 +541,22 @@ fn records(
                 };
                 let payload = limits.payload_start..limits.payload_end;
                 let (removed, inserted) = match record {
+                    Record::Move(moved) => {
+                        let outside = !payload.contains(&moved.to);
+                        let hole = (BlockHole::Content, true, Some(start));
+                        failed = failed.or(outside.then_some(hole));
+                        continue;
+                    }
                     Record::Insert(entry) => (None, Some(entry)),
-                    Record::Remove { identity, .. } => (Some(identity), None),
-                    Record::Replace { old, new, .. } => (Some(old), Some(new)),
+                    Record::Remove { identity, .. } => (Some(identity.into()), None),
+                    Record::Replace { old, new, .. } => (Some(old.into()), Some(new)),
+                    Record::Short { old, new, .. } => (Some(old.removed(session)), new),
                 };
                 // FRONTIER: a record that decoded whole, one `Record::decode` returned, excludes its removed identity
                 // ahead of the reader's limits and session check of its insert, whatever that check finds.
                 #[cfg(test)]
                 let removed = removed.filter(|_| !planted(Plant::NoExclusion));
-                load.excluded.extend(removed);
+                removed.into_iter().for_each(|gone| load.exclude(gone));
                 #[cfg(test)]
                 let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
                 let outside = place.is_some_and(|place| !payload.contains(&place));
@@ -568,13 +591,14 @@ fn records(
                 }
                 #[cfg(test)]
                 if planted(Plant::PartialRecord) {
-                    load.excluded.extend(assembler.open_removal());
+                    let open = assembler.open_removal(session);
+                    open.into_iter().for_each(|gone| load.exclude(gone));
                 }
                 first.get_or_insert(FirstHole {
                     hole,
                     damaged,
                     limited,
-                    kept: (load.excluded.len(), load.dropped.len()),
+                    kept: load.kept(),
                     behind: 0,
                 });
                 // A record failure resets the assembler at the record; a later record of the block stays open.
@@ -609,7 +633,8 @@ fn records(
                 load.behind
                     .extend((behind > 0).then_some((hole.lsn, behind)));
                 load.excluded.truncate(kept.0);
-                load.dropped.truncate(kept.1);
+                load.short.truncate(kept.1);
+                load.dropped.truncate(kept.2);
             }
             None if assembler.open.is_some() => {
                 load.damage.push(Hole { lsn, cause });
@@ -626,39 +651,21 @@ fn records(
 /// The fate [`keys`] gives an entry a record excluded.
 const EXCLUDED: u8 = 3;
 
-/// The key fates of `entries`, in replay order, under the identities `excluded` names: [`EXCLUDED`] for an entry
-/// `excluded` names, 2 for an entry a later entry of its key that is not excluded supersedes, and 0 otherwise.
-fn keys(entries: &[CaptureEntry], excluded: &[Identity]) -> Vec<u8> {
-    // Entries, then exclusions, as `fingerprint << bits | index`: a run of one fingerprint holds every identity of a key.
-    let gone = excluded.iter().map(|gone| &gone.key);
-    let ids = entries.iter().map(|entry| &entry.key).chain(gone).zip(0..);
-    let bits = usize::BITS - (entries.len() + excluded.len()).leading_zeros();
-    let at = |key: &u64| (key & ((1 << bits) - 1)) as usize;
-    let mut keys: Vec<u64> = ids.map(|(key, at)| fingerprint(key) << bits | at).collect();
-    let mut aux = vec![0; keys.len()];
-    let keys = sort_high(&mut keys, &mut aux, 0, u64::BITS);
-    let (mut fate, mut named, mut kept) = (vec![0u8; entries.len()], Vec::new(), Vec::new());
-    // A read hint for the entry or exclusion of each key 32 ahead lets the core overlap the cache misses of the runs.
-    let mut ahead = keys.iter().skip(32).map(|key| match entries.get(at(key)) {
-        Some(entry) => (&raw const *entry).cast::<u8>(),
-        None => (&raw const excluded[at(key) - entries.len()]).cast(),
-    });
-    let runs = keys.chunk_by(|a, b| a >> bits == b >> bits);
-    let runs = runs.inspect(|run| ahead.by_ref().take(run.len()).for_each(hint_read));
-    let quad = |id: &Identity| (id.allocation, id.session, id.version, id.key);
-    let named_by = |x: &u64| quad(&excluded[at(x) - entries.len()]);
-    for run in runs.filter(|run| run.len() > 1) {
-        let (members, gone) = run.split_at(run.partition_point(|key| at(key) < fate.len()));
-        // The run's exclusions, sorted for a search, and the keys of its entries with a later entry none names.
-        named.splice(.., gone.iter().map(named_by));
-        named.sort_unstable();
-        kept.clear();
-        for member in members.iter().map(at).rev() {
-            let identity = quad(&identity_of(&entries[member]));
-            let later = 2 * u8::from(kept.contains(&identity.3));
-            fate[member] = named.binary_search(&identity).map_or(later, |_| EXCLUDED);
-            kept.extend((fate[member] == 0).then_some(identity.3));
-        }
+fn keys(entries: &[CaptureEntry], report: &Report) -> Vec<u8> {
+    let mut named: BTreeMap<(u64, u64), Vec<Removed>> = BTreeMap::new();
+    for gone in report.removed() {
+        named.entry(gone.name).or_default().push(gone);
+    }
+    let mut later: BTreeSet<Key> = BTreeSet::new();
+    let mut fate = vec![0; entries.len()];
+    for (entry, fate) in entries.iter().zip(&mut fate).rev() {
+        let identity = identity_of(entry);
+        let gone = named.get(&(identity.allocation, identity.session));
+        *fate = match gone.is_some_and(|gone| gone.iter().any(|gone| gone.names(&identity))) {
+            true => EXCLUDED,
+            false if later.insert(identity.key) => 0,
+            false => 2,
+        };
     }
     fate
 }

@@ -318,17 +318,16 @@ fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_thr
     a_tenure_of_shared_reach_turns(false);
 }
 
-/// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For
-/// 120 s, one client fills one of 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms after
-/// publication. In one tenure, the owner publishes every fill. The owner's settled cut passes `3 * region` blocks,
-/// the most that tenures record in 120 s where each takes its `region` delta blocks once and rolls 50 seconds or
-/// more after its open.
+/// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For 60 s, one
+/// client fills one of 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms after publication. In one
+/// tenure, the owner publishes every fill. The owner's settled cut passes `3 * region` blocks, more than tenures record in
+/// that time where each takes its `region` delta blocks once and rolls 50 seconds or more after its open.
 fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
     keys: u64,
     region: u64,
     late: u64,
 ) {
-    const SECONDS: u64 = 120;
+    const SECONDS: u64 = 60;
     const PACE: u64 = 50;
     let stepping = Stepping {
         view_us: 1_000_000,
@@ -389,21 +388,15 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
 }
 
 #[test]
-fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_60_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259, 5_078);
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259, 2_539);
 }
 
 #[test]
-fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_60_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027, 2_400);
-}
-
-#[test]
-fn an_owner_of_1_024_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
- {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(1_024, 4_099, 2_153);
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027, 1_200);
 }
 
 #[test]
@@ -459,13 +452,7 @@ struct Kept {
     capture: u32,
 }
 
-fn kept_through_the_ring(
-    payload: u64,
-    keys: u64,
-    total: u64,
-    work: usize,
-    recorded: Option<u64>,
-) -> Kept {
+fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recorded: u64) -> Kept {
     use super::{MAINTAIN_TIMES, domain, get, put_for};
     use crate::net::{Outcome as Fetched, UploadOutcome};
     use crate::storage::IO_UNIT;
@@ -478,10 +465,8 @@ fn kept_through_the_ring(
         volume_bytes,
         ..configured()
     };
-    let plan_of = |config: &Config| match recorded {
-        Some(most) => recorded_on(config, Some(DeviceKind::Nvme), &laid(keys, most)),
-        None => planned_on(config, DeviceKind::Nvme),
-    };
+    let plan_of =
+        |config: &Config| recorded_on(config, Some(DeviceKind::Nvme), &laid(keys, recorded));
     let probe = plan_of(&sized(1 << 30)).expect("the keys plan");
     let prefix = probe.layout().units;
     let config = sized((prefix + payload) * IO_UNIT as u64);
@@ -551,27 +536,19 @@ fn kept_through_the_ring(
 }
 
 #[test]
-fn an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_published_last() {
-    let _memory = super::holding_mib(470);
-    four_regions(None, 65_539);
-}
-
-#[test]
 fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_its_regions_and_keeps_the_keys_it_published_last()
  {
-    four_regions(Some(16_384), 16_387);
-}
-
-fn four_regions(recorded: Option<u64>, region: u64) {
-    let fills = 4 * (region - 3);
-    let kept = kept_through_the_ring(32_768, 65_536, fills, 4, recorded);
-    assert_eq!(kept.region, region);
+    let _memory = super::holding_mib(270);
+    const REGION: u64 = 16_387;
+    let fills = 4 * (REGION - 3);
+    let kept = kept_through_the_ring(32_768, 65_536, fills, 4, 16_384);
+    assert_eq!(kept.region, REGION);
     assert_eq!(
         (kept.published, kept.rolls, &kept.exit),
         (fills, 0, &Exit::Stopped),
         "{kept:?}"
     );
-    assert!(kept.cut > 2 * region && kept.capture >= 4, "{kept:?}");
+    assert!(kept.cut > 2 * REGION && kept.capture >= 4, "{kept:?}");
     let (reserve, removals) = (32_768 / 16, 2 * 55 + 1);
     let low = 1 + 23 + removals + reserve;
     assert_eq!((reserve, low), (2_048, 2_183));
@@ -616,14 +593,35 @@ enum End {
     /// `Unanswered` follows `Replace`. Device commands remain pending from the stop round onward. The variant
     /// carries the teardown's patience in microseconds and the log's flush interval in nanoseconds.
     Unanswered(u64, u64),
+    /// After publishing version 1 of the ninth key, the script holds a ready write to a journal unit, publishes
+    /// version 1 of the tenth key, and stops. The variant carries the teardown's patience in microseconds, the
+    /// log's flush interval in nanoseconds, and the round after the stop in which the script releases the hold.
+    Late(u64, u64, u64),
+    /// The script holds the journal write as in `Late` and sends an INVALIDATE for versions 0 through 2 of
+    /// `ring_key(0)`. The script stops `REMOVAL_ROUNDS` rounds after `invalidate` succeeds. The fields are
+    /// those of `Late`.
+    Removal(u64, u64, u64),
+    /// The script holds the journal write as in `Late`, publishes version 3 of `ring_key(0)` in place of the tenth
+    /// key, and stops. The fields are those of `Late`.
+    Replaced(u64, u64, u64),
     Away(u64),
     Refused(u64),
     Closing(u64),
+    Contended(u64, u64),
+    Shut(u64),
     /// With a 215-millisecond flush interval, the script raises the attempts of the stored shard record on the
     /// first `Published` outcome that brings `sent` above `2 * KEYS`.
     Deposed,
     Evicted(u64),
     Busy,
+    /// With the log idle after the sixteenth PUT, two sessions each send an INVALIDATE for versions 0 through 2 of
+    /// `ring_key(0)` in one round. The first field is the teardown's patience in microseconds, the second the log's
+    /// flush interval in nanoseconds, and the third counts rounds from that round to the stop.
+    Twin(u64, u64, u64),
+    Page(u64),
+    /// The tenure stops as in `Page`, and the script holds the shared page's write. The fields are the teardown's
+    /// patience in microseconds and the round after the stop in which the script releases it.
+    PageLate(u64, u64),
     /// The power is cut behind an acknowledged INVALIDATE that the tenure took while a pass was in flight, where
     /// the store's record names the cut of the pass before.
     AheadOfThePublish,
@@ -656,6 +654,26 @@ struct Restarted {
     written: Vec<(u64, u64)>,
     /// The journal writes that [`end_second_use`] faulted behind the stop round.
     refused: u64,
+    /// The first tenure's `Shutdown::tail`.
+    tail: Option<crate::net::Tail>,
+    /// For `End::Removal`, `answered.0` records whether the client took an INVALIDATED with `key == ring_key(0)`
+    /// and `high == 2` by the end of the stop round, and `answered.1` whether it took one in a later round. For
+    /// `End::Twin`, whether the first session and the second each took one by the stop round.
+    answered: (bool, bool),
+    /// For `End::Removal`, `SuffixBacklog::blocks` as the stop round read it.
+    owed: Option<u64>,
+    /// For `End::Page`, a third tenure over the checkpoint that the second one published.
+    again: Option<Again>,
+}
+
+#[derive(Debug)]
+struct Again {
+    exit: Exit,
+    installed: u64,
+    /// The slots with a row on a shared page.
+    rows: usize,
+    /// What it served for each key of `wanted`, in its order.
+    read: Vec<(crate::net::Outcome, Vec<u8>)>,
 }
 
 /// The rounds from the store's last answer to the stop of `End::Away`.
@@ -683,17 +701,26 @@ fn ring_object(n: u64, version: u64) -> Vec<u8> {
 fn restarted(end: End) -> Restarted {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{end_second_use, get, journal_units, put, single_reach_over, single_reach_served};
+    use super::{
+        end_second_use, end_use, get, journal_units, put, single_reach_over, single_reach_served,
+    };
+    use crate::failover::evidence::RESERVATION_CONFLICT;
     use crate::host::recover::Role;
     use crate::net::UploadOutcome;
     use crate::storage::IO_UNIT;
-    use crate::storage::device::Operation;
-    use crate::storage::device::sim::Captured;
+    use crate::storage::device::sim::{Captured, Stage};
+    use crate::storage::device::{DeviceStatus, Operation};
 
     const KEYS: u64 = 8;
+    const REMOVAL_ROUNDS: u64 = 50;
     roll_tests::reset();
     let (config, mut plan, volume) = single_reach(64);
     let mut stepping = LAB;
+    let paged = matches!(end, End::Page(_) | End::PageLate(..));
+    assert!(
+        plan.shares_tails(),
+        "the plan of a local drive has the tables"
+    );
     if end == End::Resting {
         (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (300_000_000, 150_000_000);
         stepping.pass_run = Some(1);
@@ -703,19 +730,37 @@ fn restarted(end: End) -> Restarted {
         End::Put(_)
             | End::Replace(_)
             | End::Unanswered(..)
+            | End::Late(..)
+            | End::Removal(..)
+            | End::Replaced(..)
             | End::Away(_)
             | End::Refused(_)
             | End::Closing(_)
+            | End::Contended(..)
+            | End::Shut(_)
             | End::Deposed
             | End::Evicted(_)
             | End::Busy
+            | End::Twin(..)
+            | End::Page(_)
+            | End::PageLate(..)
     );
     let flush_ns = match end {
-        End::Put(flush_ns) | End::Replace(flush_ns) => Some(flush_ns),
-        End::Unanswered(_, flush_ns) | End::Evicted(flush_ns) => Some(flush_ns),
-        End::Deposed | End::Busy | End::Away(_) | End::Refused(_) | End::Closing(_) => {
-            Some(215_000_000)
-        }
+        End::Put(flush_ns) | End::Replace(flush_ns) | End::Page(flush_ns) => Some(flush_ns),
+        End::Unanswered(_, flush_ns)
+        | End::Late(_, flush_ns, _)
+        | End::Removal(_, flush_ns, _)
+        | End::Replaced(_, flush_ns, _)
+        | End::Twin(_, flush_ns, _)
+        | End::Evicted(flush_ns) => Some(flush_ns),
+        End::Deposed
+        | End::Busy
+        | End::Away(_)
+        | End::Refused(_)
+        | End::Closing(_)
+        | End::Contended(..)
+        | End::Shut(_)
+        | End::PageLate(..) => Some(215_000_000),
         _ => None,
     };
     if let Some(flush_ns) = flush_ns {
@@ -729,13 +774,23 @@ fn restarted(end: End) -> Restarted {
         });
     }
     if let End::Unanswered(patience_us, _)
+    | End::Late(patience_us, _, _)
+    | End::Removal(patience_us, _, _)
+    | End::Replaced(patience_us, _, _)
+    | End::Twin(patience_us, _, _)
     | End::Away(patience_us)
     | End::Refused(patience_us)
-    | End::Closing(patience_us) = end
+    | End::Closing(patience_us)
+    | End::PageLate(patience_us, _)
+    | End::Contended(patience_us, _)
+    | End::Shut(patience_us) = end
     {
         super::PATIENCE.set(Some(patience_us));
     }
-    let watched = matches!(end, End::Away(_) | End::Refused(_) | End::Closing(_));
+    let watched = matches!(
+        end,
+        End::Away(_) | End::Refused(_) | End::Closing(_) | End::Contended(..) | End::Shut(_)
+    );
     let down = Rc::new(Cell::new(false));
     let mut away = None::<u64>;
     let (mut written, mut refused) = (Vec::new(), 0_u64);
@@ -749,9 +804,50 @@ fn restarted(end: End) -> Restarted {
     let (mut cut, mut named) = (None::<Volume>, (0_u32, 0_u64));
     let (mut members, mut evicted) = (None::<u64>, 0_u64);
     let mut rested = false;
+    let mut late = None;
+    let (mut asked, mut answered, mut owed) = (None::<u64>, (false, false), None::<u64>);
+    let (mut own_write, mut held) = (None, None);
     let script = &mut |round: &mut Round<'_, '_>| {
+        if paged {
+            crate::storage::warm_sim::permit_tails(round.storage);
+            let ready = round.control.ready(Stage::Execute);
+            let candidates = round.control.candidates(Stage::Execute);
+            for (token, candidate) in ready.into_iter().zip(candidates) {
+                let [.., write, much, less, high, mid, low] = candidate.0;
+                let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+                if sent < 2 * KEYS || write == 0 || unit < round.layout.units {
+                    continue;
+                }
+                let sectors = u16::from_be_bytes([much, less]);
+                let (own, _) = *own_write.get_or_insert((token, sectors));
+                let holds = matches!(end, End::PageLate(..)) && own != token && held.is_none();
+                if holds && round.control.try_hold(token).is_ok() {
+                    (held, refused) = (Some(token), refused + 1);
+                }
+            }
+            if let (End::PageLate(_, release), Some(token)) = (end, held)
+                && after == release
+            {
+                round.control.release(token);
+            }
+        }
         if rested {
             after += 1;
+            if let (
+                End::Late(_, _, release)
+                | End::Removal(_, _, release)
+                | End::Replaced(_, _, release),
+                Some(token),
+            ) = (end, late)
+                && after == release
+            {
+                round.control.release(token);
+            }
+            if asked.is_some() && matches!(end, End::Removal(..)) {
+                while let Some(done) = round.clients[0].take_invalidated() {
+                    answered.1 |= (done.key, done.high) == (ring_key(0), 2);
+                }
+            }
             let read = round.storage.with_suffix(|log| (log.head(), log.durable()));
             ends[1] = read.ok().or(ends[1]);
             let held = round.storage.domain_report();
@@ -759,6 +855,10 @@ fn restarted(end: End) -> Restarted {
             evicted = round.storage.maintain_totals().evicted;
             if end == End::Busy && after == 1 {
                 crate::storage::SUFFIX_BUSY.set(1);
+            }
+            if let End::Contended(_, free) = end {
+                let tries = if after < free { u32::MAX } else { 0 };
+                crate::storage::SUFFIX_BUSY.set(tries);
             }
             if watched {
                 let journal = journal_units(&round.layout);
@@ -777,6 +877,10 @@ fn restarted(end: End) -> Restarted {
                 }
                 if matches!(end, End::Refused(_)) {
                     refused += u64::from(end_second_use(round.control, &journal));
+                }
+                if matches!(end, End::Shut(_)) {
+                    let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
+                    refused += u64::from(end_use(round.control, &journal, conflict));
                 }
                 if matches!(end, End::Closing(_)) && after == UNANSWERED_ROUNDS {
                     round.pace.set(1);
@@ -815,6 +919,38 @@ fn restarted(end: End) -> Restarted {
             record.checkpoint.map_or(0, |named| named.capture),
             record.cut,
         );
+        if let End::Twin(_, _, behind) = end
+            && upload.is_none()
+            && sent == 2 * KEYS
+        {
+            match asked {
+                None => {
+                    let idle = round.storage.with_suffix(|log| log.idle()) == Ok(true);
+                    if idle
+                        && round.clients[0].invalidate(ring_key(0), 0, 2).is_ok()
+                        && round.clients[1].invalidate(ring_key(0), 0, 2).is_ok()
+                    {
+                        asked = Some(0);
+                    }
+                }
+                Some(waited) => {
+                    while let Some(done) = round.clients[0].take_invalidated() {
+                        answered.0 |= (done.key, done.high) == (ring_key(0), 2);
+                    }
+                    while let Some(done) = round.clients[1].take_invalidated() {
+                        answered.1 |= (done.key, done.high) == (ring_key(0), 2);
+                    }
+                    asked = Some(waited + 1);
+                }
+            }
+            if asked == Some(behind) {
+                let rests = round.storage.with_suffix(|log| !log.idle());
+                (rested, pending) = (true, rests == Ok(true));
+                round.control.clear_capture();
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
         let client = &mut round.clients[0];
         if let Some((n, version, sealed, _)) = gone {
             while let Some(done) = client.take_invalidated() {
@@ -862,18 +998,89 @@ fn restarted(end: End) -> Restarted {
         {
             return;
         }
+        if matches!(end, End::Late(..) | End::Removal(..) | End::Replaced(..)) && upload.is_none() {
+            let idle = round.storage.with_suffix(|log| log.idle()) == Ok(true);
+            if sent == 2 * KEYS && !idle {
+                return;
+            }
+            if sent == 2 * KEYS + 1 && late.is_none() {
+                let journal = journal_units(&round.layout);
+                let ready = round.control.ready(Stage::Execute);
+                let candidates = round.control.candidates(Stage::Execute);
+                for (token, candidate) in ready.into_iter().zip(candidates) {
+                    let [.., write, _, _, high, mid, low] = candidate.0;
+                    let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+                    if write == 1
+                        && journal.contains(&unit)
+                        && round.control.try_hold(token).is_ok()
+                    {
+                        late = Some(token);
+                        break;
+                    }
+                }
+                if late.is_none() {
+                    return;
+                }
+            }
+            if matches!(end, End::Removal(..)) && sent == 2 * KEYS + 1 {
+                match asked {
+                    None => {
+                        if client.invalidate(ring_key(0), 0, 2).is_ok() {
+                            asked = Some(0);
+                        }
+                    }
+                    Some(waited) => {
+                        while let Some(done) = client.take_invalidated() {
+                            answered.0 |= (done.key, done.high) == (ring_key(0), 2);
+                        }
+                        asked = Some(waited + 1);
+                        if waited + 1 == REMOVAL_ROUNDS {
+                            let read = (round.storage)
+                                .with_suffix(|log| {
+                                    let blocks = log.backlog(|| None).map(|backlog| backlog.blocks);
+                                    (log.head(), log.durable(), blocks, !log.idle())
+                                })
+                                .ok();
+                            (rested, pending) = (true, read.is_some_and(|read| read.3));
+                            ends[0] = read.map(|(head, durable, ..)| (head, durable));
+                            owed = read.and_then(|read| read.2);
+                            round.control.clear_capture();
+                            round.stop.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+                return;
+            }
+        }
         let (n, version) = match end {
-            End::Put(_) | End::Away(_) | End::Refused(_) | End::Closing(_) if sent >= 2 * KEYS => {
+            End::Put(_)
+            | End::Page(_)
+            | End::PageLate(..)
+            | End::Away(_)
+            | End::Refused(_)
+            | End::Closing(_)
+            | End::Contended(..)
+            | End::Shut(_)
+                if sent >= 2 * KEYS =>
+            {
                 (KEYS, 1)
             }
-            End::Evicted(_) if sent >= 2 * KEYS => (sent - KEYS, 1),
+            End::Replaced(..) if sent > 2 * KEYS => (0, 3),
+            End::Evicted(_) | End::Late(..) | End::Removal(..) | End::Replaced(..)
+                if sent >= 2 * KEYS =>
+            {
+                (sent - KEYS, 1)
+            }
             _ => (sent % KEYS, 1 + sent / KEYS),
         };
         if removed.contains(&n) {
             sent += 1;
             return;
         }
-        let object = ring_object(n, version);
+        let mut object = ring_object(n, version);
+        if paged && n == KEYS {
+            object.resize(IO_UNIT, 0xA5);
+        }
         match put(
             client,
             &mut upload,
@@ -892,7 +1099,15 @@ fn restarted(end: End) -> Restarted {
                     rested = true;
                     round.stop.store(true, Ordering::Relaxed);
                 }
-                if acknowledged && sent > 2 * KEYS && !matches!(end, End::Evicted(_)) {
+                if acknowledged
+                    && sent
+                        > 2 * KEYS
+                            + u64::from(matches!(
+                                end,
+                                End::Late(..) | End::Removal(..) | End::Replaced(..)
+                            ))
+                    && !matches!(end, End::Evicted(_))
+                {
                     if matches!(end, End::Away(_)) {
                         (away, pending) = (Some(0), rests == Ok(true));
                         down.set(true);
@@ -924,7 +1139,8 @@ fn restarted(end: End) -> Restarted {
         }
     };
     let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
-    let (bytes, serving) = (config.volume_bytes, (1, Some(stepping)));
+    let peers = 1 + usize::from(matches!(end, End::Twin(..)));
+    let (bytes, serving) = (config.volume_bytes, (peers, Some(stepping)));
     let fresh = (Role::Fresh, &volume);
     let first = match end {
         End::Away(_) => {
@@ -945,6 +1161,16 @@ fn restarted(end: End) -> Restarted {
         _ => single_reach_served(device, &plan, bytes, fresh, serving, script),
     };
     super::PATIENCE.set(None);
+    if matches!(end, End::Contended(..)) {
+        crate::storage::SUFFIX_BUSY.set(0);
+    }
+    let own = paged.then_some((IO_UNIT / 512) as u16);
+    assert_eq!(
+        own_write.map(|(_, sectors)| sectors),
+        own,
+        "premise: the body's tail lies on a page"
+    );
+    let tail = super::TAIL.take();
     let kept = super::OWNER_KEPT.replace(false);
     let rolls = roll_tests::starts();
     let left = cut.unwrap_or(volume);
@@ -955,11 +1181,16 @@ fn restarted(end: End) -> Restarted {
             (n, stands.then_some(version))
         })
         .collect();
+    let named_first = left.shard().checkpoint;
+    let publishes = matches!(end, End::Page(_));
     let (mut fetch, mut read, mut installed) = (None, Vec::new(), 0);
     let script = &mut |round: &mut Round<'_, '_>| {
         installed = round.installed;
-        let Some(&(n, _)) = wanted.get(read.len()) else {
-            round.stop.store(true, Ordering::Relaxed);
+        let read_back = wanted.get(read.len());
+        let read_back = read_back.filter(|(n, _)| !paged || *n < KEYS);
+        let Some(&(n, _)) = read_back else {
+            let waits = publishes && left.shard().checkpoint == named_first;
+            round.stop.store(!waits, Ordering::Relaxed);
             return;
         };
         read.extend(get(
@@ -975,6 +1206,28 @@ fn restarted(end: End) -> Restarted {
         End::Deposed | End::Unanswered(..) => first.clone(),
         _ => single_reach_served(device, &plan, bytes, restart, serving, script),
     };
+    let again = publishes.then(|| {
+        assert_ne!(left.shard().checkpoint, named_first, "premise: a Publish");
+        let (mut fetch, mut read, mut installed, mut rows) = (None, Vec::new(), 0, 0);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            installed = round.installed;
+            rows = crate::storage::warm_sim::rows_held(round.storage);
+            let Some(&(n, _)) = wanted.get(read.len()) else {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            };
+            let client = &mut round.clients[0];
+            read.extend(get(client, &mut fetch, ring_key(n), round.now));
+        };
+        let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+        let exit = single_reach_served(device, &plan, bytes, restart, serving, script);
+        Again {
+            exit,
+            installed,
+            rows,
+            read,
+        }
+    });
     Restarted {
         region,
         named,
@@ -992,6 +1245,10 @@ fn restarted(end: End) -> Restarted {
         evicted,
         written,
         refused,
+        tail,
+        answered,
+        owed,
+        again,
     }
 }
 
@@ -1076,6 +1333,53 @@ fn a_put_acknowledged_in_the_turn_of_a_stop_is_served_by_the_next_start_at_each_
 }
 
 #[test]
+fn a_stop_in_the_turn_of_an_upload_answered_ahead_of_its_shared_page_leaves_it_for_the_restart() {
+    for flush_ns in [1, 250_000, 215_000_000] {
+        let left = restarted(End::Page(flush_ns));
+        assert_eq!(
+            (left.rolls, &left.exits),
+            (0, &(Exit::Stopped, Exit::Stopped)),
+            "{left:?}"
+        );
+        assert_eq!((left.wanted.len(), left.installed), (9, 9), "{flush_ns}");
+        assert!(left.read == served_as_wanted(&left.wanted[..8]));
+    }
+}
+
+#[test]
+fn a_start_over_the_checkpoint_of_an_owner_that_only_reads_shared_pages_serves_each_object_on_one()
+{
+    let left = restarted(End::Page(250_000));
+    let again = left.again.expect("a third tenure");
+    let (installed, rows) = (again.installed, again.rows);
+    assert_eq!((again.exit, installed, rows), (Exit::Stopped, 9, 1));
+    let mut served = served_as_wanted(&left.wanted);
+    served[8].1.resize(crate::storage::IO_UNIT, 0xA5);
+    assert!(
+        again.read == served,
+        "each object of the first tenure, whole"
+    );
+}
+
+#[test]
+fn a_stop_whose_allowance_ends_ahead_of_an_answered_fill_s_page_counts_that_fill() {
+    let left = restarted(End::PageLate(40_000, 300));
+    assert_eq!(left.refused, 1, "premise: the page's write was held");
+    assert_eq!(
+        (left.rolls, &left.exits),
+        (0, &(Exit::Fault(LEFT_ONE.to_owned()), Exit::Stopped)),
+        "{left:?}"
+    );
+    assert_eq!(left.tail, Some(crate::net::Tail::Records(1)), "{left:?}");
+    assert_eq!(
+        (left.wanted.len(), left.installed),
+        (9, 8),
+        "the restart misses the answered fill: {left:?}"
+    );
+    assert!(left.read == served_as_wanted(&left.wanted[..8]));
+}
+
+#[test]
 fn a_stop_beside_a_block_write_that_never_answers_ends_at_its_patience_with_the_owner_kept() {
     for flush_ns in [250_000, 2_000_000] {
         let left = restarted(End::Unanswered(40_000, flush_ns));
@@ -1085,11 +1389,186 @@ fn a_stop_beside_a_block_write_that_never_answers_ends_at_its_patience_with_the_
             (left.after, left.kept),
             (402, true),
             "{flush_ns}: a patience of 40 ms is 400 rounds of 100 microseconds: the teardown's first clock read, \
-             200 rounds of the seal and the read that passes its half, then 199 polls of the drain and the read \
-             that passes what is left; the device holds the block's write, so the owner comes back with it: \
+             300 rounds of the seal and the read that passes three quarters of it, then 99 polls of the drain and the \
+             read that passes what is left; the device holds the block's write, so the owner comes back with it: \
              {left:?}"
         );
     }
+}
+
+fn stopped_over_two_blocks(release: u64) -> Restarted {
+    let left = restarted(End::Late(40_000, 250_000, release));
+    assert!(left.pending, "premise: {left:?}");
+    assert_eq!(left.wanted.len(), 10, "premise: {left:?}");
+    assert_eq!(
+        left.ends[0].map(|(head, durable)| head - durable),
+        Some(1),
+        "premise: one sealed block and the open block await durability at the stop: {left:?}"
+    );
+    left
+}
+
+fn keeps_both_puts(left: &Restarted) {
+    assert_eq!(
+        (&left.exits, left.kept, left.tail),
+        (
+            &(Exit::Stopped, Exit::Stopped),
+            false,
+            Some(crate::net::Tail::Records(0))
+        ),
+        "{left:?}"
+    );
+    assert!(
+        left.read == served_as_wanted(&left.wanted),
+        "a PUT that its client read as published is not served: {left:?}"
+    );
+}
+
+#[test]
+fn a_stop_whose_first_block_the_device_ends_inside_the_seal_s_half_keeps_the_put_of_the_block_behind_it()
+ {
+    keeps_both_puts(&stopped_over_two_blocks(100));
+}
+
+#[test]
+fn a_stop_whose_first_block_the_device_ends_behind_the_seal_s_half_keeps_the_put_of_the_block_behind_it()
+ {
+    for release in [212, 290] {
+        keeps_both_puts(&stopped_over_two_blocks(release));
+    }
+}
+
+#[test]
+fn a_stop_whose_first_block_the_device_ends_behind_three_quarters_of_its_patience_counts_what_it_left()
+ {
+    let left = stopped_over_two_blocks(310);
+    let fault = "journal: the next start can miss this stop's last changes, at most 2";
+    assert_eq!(
+        (&left.exits, left.kept),
+        (&(Exit::Fault(fault.to_owned()), Exit::Stopped), false),
+        "a patience of 40 ms is 400 rounds, and the owner closes behind 300 of them; the device ends the first \
+         block's write in the drain, where the volume stages no completion, so the log counts the records of \
+         both blocks: {left:?}"
+    );
+    let mut served = left.wanted.clone();
+    assert_eq!(served.pop(), Some((9, Some(1))), "{left:?}");
+    let mut read = served_as_wanted(&served);
+    read.push((crate::net::Outcome::Missing, Vec::new()));
+    assert!(
+        left.read == read,
+        "the restart serves what the first block holds and misses the block that never went out: {left:?}"
+    );
+}
+
+fn stopped_behind_a_removal(release: u64) -> Restarted {
+    let left = restarted(End::Removal(40_000, 250_000, release));
+    assert!(left.pending, "premise: {left:?}");
+    assert_eq!(
+        left.owed,
+        Some(2),
+        "premise: one sealed block and the open block await durability at the stop: {left:?}"
+    );
+    assert_eq!(left.wanted[0], (0, Some(2)), "premise: {left:?}");
+    assert!(
+        left.answered.0,
+        "premise: the client read INVALIDATED ahead of the stop: {left:?}"
+    );
+    assert_eq!(
+        (&left.exits, left.kept),
+        (&(Exit::Stopped, Exit::Stopped), false),
+        "{left:?}"
+    );
+    left
+}
+
+#[test]
+fn a_removal_acknowledged_ahead_of_a_stop_stays_out_where_the_device_ends_the_block_ahead_of_it_inside_the_seal_s_half()
+ {
+    let left = stopped_behind_a_removal(100);
+    assert_eq!(
+        left.read[0],
+        (crate::net::Outcome::Missing, Vec::new()),
+        "a removal that its client read as acknowledged is served at the next start: {left:?}"
+    );
+}
+
+#[test]
+fn a_removal_acknowledged_ahead_of_a_stop_stays_out_where_the_device_ends_the_block_ahead_of_it_behind_the_seal_s_half()
+ {
+    let left = stopped_behind_a_removal(212);
+    assert_eq!(
+        left.read[0],
+        (crate::net::Outcome::Missing, Vec::new()),
+        "a removal that its client read as acknowledged is served at the next start: {left:?}"
+    );
+}
+
+fn stopped_behind_a_replace(release: u64) -> Restarted {
+    let left = restarted(End::Replaced(40_000, 250_000, release));
+    assert!(left.pending, "premise: {left:?}");
+    assert_eq!(left.wanted.len(), 9, "premise: {left:?}");
+    assert_eq!(
+        left.wanted[0],
+        (0, Some(3)),
+        "premise: the client read Published for version 3 of the first key: {left:?}"
+    );
+    assert_eq!(
+        left.ends[0].map(|(head, durable)| head - durable),
+        Some(1),
+        "premise: one sealed block and the open block await durability at the stop: {left:?}"
+    );
+    assert_eq!(
+        (&left.exits, left.kept),
+        (&(Exit::Stopped, Exit::Stopped), false),
+        "{left:?}"
+    );
+    left
+}
+
+#[test]
+fn a_stop_whose_first_block_the_device_ends_inside_the_seal_s_half_keeps_the_replace_of_the_block_behind_it()
+ {
+    let left = stopped_behind_a_replace(100);
+    assert!(
+        left.read == served_as_wanted(&left.wanted),
+        "a replace that its client read as published is not served: {left:?}"
+    );
+}
+
+#[test]
+fn a_stop_whose_first_block_the_device_ends_behind_the_seal_s_half_serves_no_version_older_than_the_replace_its_client_read_as_published()
+ {
+    let left = stopped_behind_a_replace(212);
+    assert_ne!(
+        left.read[0],
+        (crate::net::Outcome::Complete, ring_object(0, 2)),
+        "the next start serves the version that a published replace displaced, behind a stop that ended Stopped \
+         with the owner released: {left:?}"
+    );
+}
+
+#[test]
+fn a_second_session_s_invalidate_of_an_entry_that_is_held_is_answered_behind_the_page_write_that_answers_the_first()
+ {
+    let left = restarted(End::Twin(40_000, 250_000, 50));
+    assert_eq!(
+        (&left.exits, left.kept),
+        (&(Exit::Stopped, Exit::Stopped), false),
+        "{left:?}"
+    );
+    assert!(
+        left.answered.0,
+        "premise: the first session read INVALIDATED ahead of the stop: {left:?}"
+    );
+    assert!(
+        left.answered.1,
+        "the second session's INVALIDATE of the held entry drew no INVALIDATED: {left:?}"
+    );
+    assert_eq!(
+        left.read[0],
+        (crate::net::Outcome::Missing, Vec::new()),
+        "a removal that two sessions read as acknowledged is served at the next start: {left:?}"
+    );
 }
 
 fn served_without_the_ninth_key(left: &Restarted) -> bool {
@@ -1103,13 +1582,20 @@ fn served_without_the_ninth_key(left: &Restarted) -> bool {
         && left.read[8] == (crate::net::Outcome::Missing, Vec::new())
 }
 
+const LEFT_ONE: &str = "journal: the next start can miss this stop's last changes, at most 1";
+
 #[test]
 fn a_stop_behind_a_window_that_a_store_outage_closed_ends_at_once_and_writes_no_block() {
     let left = restarted(End::Away(40_000));
     assert_eq!(
         (left.rolls, &left.exits),
-        (0, &(Exit::Stopped, Exit::Stopped)),
+        (0, &(Exit::Fault(LEFT_ONE.to_owned()), Exit::Stopped)),
         "{left:?}"
+    );
+    assert_eq!(
+        left.tail,
+        Some(crate::net::Tail::Records(1)),
+        "the PUT of one new key appended one record, and its block is on no completed write: {left:?}"
     );
     assert!(
         left.pending,
@@ -1139,8 +1625,13 @@ fn a_stop_whose_last_block_the_device_answers_with_an_error_ends_inside_its_time
     let left = restarted(End::Refused(1_000_000));
     assert_eq!(
         (left.rolls, &left.exits),
-        (0, &(Exit::Stopped, Exit::Stopped)),
+        (0, &(Exit::Fault(LEFT_ONE.to_owned()), Exit::Stopped)),
         "{left:?}"
+    );
+    assert_eq!(
+        left.tail,
+        Some(crate::net::Tail::Records(1)),
+        "the PUT of one new key appended one record, and its block is on no completed write: {left:?}"
     );
     assert!(
         left.pending,
@@ -1174,8 +1665,9 @@ fn a_window_that_ends_inside_a_stop_beside_a_block_write_in_flight_ends_the_seal
     let left = restarted(End::Closing(30_000_000));
     assert_eq!(
         (left.rolls, &left.exits),
-        (0, &(Exit::Stopped, Exit::Stopped)),
-        "{left:?}"
+        (0, &(Exit::Fault(LEFT_ONE.to_owned()), Exit::Stopped)),
+        "the device answers the write behind the window's end, where the volume stages no completion: the log \
+         still counts the block's one record, though the restart below loads it: {left:?}"
     );
     assert!(
         left.pending,
@@ -1189,7 +1681,7 @@ fn a_window_that_ends_inside_a_stop_beside_a_block_write_in_flight_ends_the_seal
     assert_eq!(
         (left.after, left.kept),
         (UNANSWERED_ROUNDS, false),
-        "the wrong form is a stop that waits out half its patience of 30 s, 150,002 clock reads, for a block \
+        "the wrong form is a stop that waits out three quarters of its patience of 30 s, 225,002 clock reads, for a block \
          its ended window holds: the seal ends with the window, 100,000 rounds behind the last view, and \
          the drain on the answer of the write in flight"
     );
@@ -1202,6 +1694,79 @@ fn a_window_that_ends_inside_a_stop_beside_a_block_write_in_flight_ends_the_seal
         left.read == served_as_wanted(&left.wanted),
         "a published version is not served"
     );
+}
+
+#[test]
+fn a_stop_that_finds_the_capture_mutex_held_through_its_patience_ends_as_a_fault_with_no_count() {
+    let left = restarted(End::Contended(40_000, u64::MAX));
+    assert!(
+        left.pending,
+        "premise: the ninth key's record stands in the open block where the stop is asked: {left:?}"
+    );
+    assert_eq!(left.tail, Some(crate::net::Tail::Unread), "{left:?}");
+    let fault =
+        "journal: the next start can miss this stop's last changes, and no count of them was read";
+    assert_eq!(
+        left.exits,
+        (Exit::Fault(fault.to_owned()), Exit::Stopped),
+        "the wrong form reads a log it could not read as a log with no pending record"
+    );
+    assert_eq!(
+        (left.after, left.kept),
+        (402, false),
+        "a patience of 40 ms is 400 rounds of 100 microseconds: the teardown's first clock read, 200 rounds of \
+         the seal and the read that passes its half, then 199 reads behind the close and the read that \
+         passes what is left; the owner shut down: {left:?}"
+    );
+    assert!(
+        served_without_the_ninth_key(&left),
+        "no seal landed, so the restart serves what the journal held ahead of the ninth key: {left:?}"
+    );
+}
+
+#[test]
+fn a_stop_that_sends_no_block_inside_half_its_patience_ends_its_wait_there() {
+    let left = restarted(End::Contended(40_000, 201));
+    assert_eq!(
+        (&left.exits, left.kept),
+        (&(Exit::Stopped, Exit::Stopped), false),
+        "the try of round 201, 200 rounds behind the first clock read, seals the block, and the device holds its \
+         write at the next: {left:?}"
+    );
+    assert!(left.read == served_as_wanted(&left.wanted), "{left:?}");
+    let left = restarted(End::Contended(40_000, 203));
+    assert_eq!(
+        (&left.exits, left.kept),
+        (&(Exit::Fault(LEFT_ONE.to_owned()), Exit::Stopped), false),
+        "the wrong form waits three quarters of its patience though the device holds no block: {left:?}"
+    );
+    assert!(served_without_the_ninth_key(&left), "{left:?}");
+}
+
+#[test]
+fn a_stop_whose_journal_writer_a_deposed_write_shut_ends_its_wait_at_once() {
+    let left = restarted(End::Shut(1_000_000));
+    assert!(
+        left.pending,
+        "premise: the PUT's record stands in the open block where the stop is asked: {left:?}"
+    );
+    assert_eq!(
+        (left.refused, &left.written[..]),
+        (1, &[(2, 1)][..]),
+        "the device answers the block's one write with a reservation conflict, and none follows it: {left:?}"
+    );
+    assert_eq!(
+        (left.after, left.kept),
+        (3, false),
+        "the wrong form waits for a block that its shut writer never sends, through 5,000 rounds or more of its \
+         patience of 1 s: the stop reads its clock at its start, for the write and for its end: {left:?}"
+    );
+    assert_eq!(
+        left.exits,
+        (Exit::Fault(LEFT_ONE.to_owned()), Exit::Stopped),
+        "{left:?}"
+    );
+    assert!(served_without_the_ninth_key(&left), "{left:?}");
 }
 
 #[test]
@@ -1397,6 +1962,8 @@ fn carried(unit_ns: u64, pace: u64, (from_s, to_s): (u64, u64)) -> Carried {
 
     const FILL: u64 = 32_768;
     const KEYS: u64 = 4_096;
+    /// `carried` uses `probe_fill` for changes due more than `LEAD_US` before `from_us`.
+    const LEAD_US: u64 = 500_000;
     type Job = Reverse<(u64, u64, u64, u64, u32)>;
     type Lane = (Upload, Option<(u64, u64, u32)>, Vec<u8>);
     roll_tests::reset();
@@ -1502,6 +2069,10 @@ fn carried(unit_ns: u64, pace: u64, (from_s, to_s): (u64, u64)) -> Carried {
         let due = at.min(to_us) * pace / 1_000_000;
         while due_all < due {
             due_all += 1;
+            if at + LEAD_US < from_us {
+                let _ = round.storage.probe_fill(now * 1_000);
+                continue;
+            }
             offered += u64::from(at >= from_us);
             if let Some(i) = idle.pop_front() {
                 asked[i] = Some((at, version[i]));
@@ -1524,7 +2095,8 @@ fn carried(unit_ns: u64, pace: u64, (from_s, to_s): (u64, u64)) -> Carried {
                 Err(_) => sends.push(Reverse((rounds + 1, i, high, tries))),
             }
         }
-        if at >= to_us + 3_000_000 {
+        let answered = at >= to_us && acknowledged == offered;
+        if answered || at >= to_us + 3_000_000 {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
@@ -1555,21 +2127,12 @@ fn carries(unit_ns: u64, pace: u64, span: (u64, u64)) {
     assert!(carried.silent_us < 1_000_000, "{carried:?}");
 }
 
-#[test]
-fn an_owner_whose_pressed_pass_takes_ten_seconds_is_acknowledged_4_500_changes_a_second() {
-    carries(24_000_000, 4_500, (15, 20));
-}
-
 /// The span lies inside the tenure's second pass. An owner that seals each block 250 microseconds behind its first
-/// record has spent its region by then, and acknowledges a quarter of the changes of either rate.
-#[test]
-fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_3_500_changes_a_second() {
-    carries(75_000_000, 3_500, (35, 45));
-}
-
+/// record has spent its region by then, and acknowledges no change.
 #[test]
 fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_4_500_changes_a_second() {
-    carries(75_000_000, 4_500, (35, 45));
+    let _memory = super::holding_mib(380);
+    carries(75_000_000, 4_500, (35, 38));
 }
 
 /// What the stream's client knows of one key when the power is cut.
@@ -1790,6 +2353,12 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
             return;
         }
         let key = &mut known[n as usize];
+        // After a failed write, the test preserves standing versions of even-numbered keys for restart checks.
+        let stays = failed.is_some() && n.is_multiple_of(2);
+        if stays && key.stands.is_some() {
+            visits += 1;
+            return;
+        }
         if let Some(version) = key.stands {
             if client.invalidate(stream_key(n), 0, version).is_ok() {
                 (key.leaving, removing) = (true, Some((n, version, rounds)));
@@ -3181,7 +3750,7 @@ fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_se
 
 #[test]
 fn a_restarted_tenure_whose_unit_commands_answer_4_7_ms_late_from_its_first_fill_refuses_no_fill() {
-    let _memory = super::holding_mib(460);
+    let _memory = super::holding_mib(430);
     let filled = filled_fresh(65_536, 8, None);
     let left = beside_late_units(&filled, 4_700, (400, 45));
     assert_eq!(

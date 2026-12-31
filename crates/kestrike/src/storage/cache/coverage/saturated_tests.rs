@@ -6,19 +6,14 @@ use std::num::NonZeroU32;
 use super::super::super::store::Client;
 use super::super::super::store::sim::{Arm, MemLog, Shared};
 use super::super::super::store_tests::{client, page, record, seeded};
-use super::{Entry, Fencing, Interval, Progress, Withdraw, page_len, page_of};
+use super::{Entry, Fencing, Interval, Progress, Withdraw, key_on, page_len};
 use crate::failover::records::ShardRecord;
 use crate::storage::{CacheVersion, Session, session_at};
 
 const VERSIONS: [u64; 4] = [0, 5, 7, u64::MAX];
 
 fn key(page: u16, n: u8) -> [u8; 32] {
-    let pages = record().pages;
-    let mut key = [n; 32];
-    let head = u64::from(page) + u64::from(pages.get()) * u64::from(n);
-    key[..8].copy_from_slice(&head.to_le_bytes());
-    assert_eq!(page_of(&key, pages), page);
-    key
+    key_on(page, record().pages, usize::from(n))
 }
 
 fn entry(page: u16, n: u8) -> Entry {

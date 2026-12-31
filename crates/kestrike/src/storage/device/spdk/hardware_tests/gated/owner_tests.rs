@@ -353,6 +353,8 @@ pub(super) struct Run<'r> {
     /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
     pub(super) endings: Option<&'r super::endings::Create<'r>>,
     pub(super) successor: Option<&'r super::successor::Taking>,
+    /// The tenure runs its store lane and its recovery helpers on threads of their own, as a cell's owner does.
+    pub(super) threaded: bool,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -469,6 +471,7 @@ impl Run<'_> {
             intake: &|| true,
             endings: None,
             successor: None,
+            threaded: false,
         }
     }
 }
@@ -501,7 +504,7 @@ where
         shape: &shape,
         cut: None,
     };
-    let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
+    let _inline = (!run.threaded).then(|| Flag::set(&crate::storage::INLINE_RECOVERY));
     // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
     // and the whole span since the last call.
     let (started, turned) = (Instant::now(), Pace::default());
@@ -830,15 +833,19 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
     ];
     for (name, text) in files {
         let runs: Vec<&str> = (text.split("let run = Run {").skip(1))
-            .filter_map(|rest| rest.split_once("..Run::of("))
+            .filter_map(|rest| rest.split_once("};\n"))
             .map(|(run, _)| run)
             .filter(|run| run.contains("200_000"))
             .collect();
         assert_eq!(runs.len(), 1, "{name}: {runs:?}");
+        // The turns' clock ends its closure, also behind a hook of the run's own, at any indentation.
         let words: Vec<&str> = runs[0].split_whitespace().collect();
-        let paced = words
-            .join(" ")
-            .contains("serving_clock: &Paced::open, ticks_ns: &|| turns.read(),");
+        let words = words.join(" ");
+        let clocks = "serving_clock: &Paced::open, ticks_ns: &|| ";
+        let ticks = (words.split_once(clocks))
+            .and_then(|(_, ticks)| ticks.split_once(", "))
+            .map(|(ticks, _)| ticks.trim_end_matches(['}', ' ']));
+        let paced = ticks.is_some_and(|ticks| ticks.ends_with("turns.read()"));
         assert!(paced, "{name}: {}", runs[0]);
     }
 }
@@ -885,11 +892,11 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(record(&setup, "cell-gated.1"), start);
     assert_eq!(record(&setup, "cell-open.1"), open);
     let expected = serde_json::json!({
-        "form": 2, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
+        "form": 3, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
-        "seed": SEED, "keys": KEYS, "queue": null,
+        "seed": SEED, "keys": KEYS, "queue": null, "ceiling_ns": 1_000_000, "recovery": null,
     });
     assert_eq!(start, expected);
     let turn = start["first_publish"]["turn_us"].as_u64();
@@ -914,6 +921,11 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!((rig.stops, drivers.get(), rig.attached()), (2, 2, false));
     assert_eq!(second.installed, 0);
     let (start, open) = at_open.borrow()[1].clone();
+    assert_eq!(
+        start["recovery"],
+        serde_json::json!({"installed": 0, "omitted": 0, "replayed": 0}),
+        "a warm restart behind a tenure with no act"
+    );
     assert_eq!(
         (&start["checkpoint_named"], &start["seeded"]),
         (&true.into(), &serde_json::json!([]))
@@ -1164,6 +1176,11 @@ fn a_restart_over_a_record_that_names_no_checkpoint_states_the_open_as_its_first
     );
     assert_eq!(start["first_publish"]["cause"], "cold-open", "{start}");
     assert!(start["first_publish"]["turn_us"].is_u64(), "{start}");
+    assert_eq!(
+        start.get("recovery"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
 }
 
 fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
@@ -1576,7 +1593,7 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
                   let(stated,_)=queued(json!({}),granted(capped.attach_facts()));\
                   *scope.queue.lock().unwrap_or_else(PoisonError::into_inner)=stated[\"\"].clone();\
                   letcapped=inside.borrow_mut().wrap(capped,pair);\
-                  Ok((Relayed::tapped(capped,tap),pair,attacher))}";
+                  Ok((Relayed::tapped(capped,tap,Rc::clone(&replayed)),pair,attacher,))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
     // record the connect read, the reach the incarnation's read named and the entry the fencer kept.
@@ -1647,21 +1664,22 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (freshes, inner_freshes),
-        (7, 5),
-        "the fresh start: the trait's, the device adapter's, and the five adapters that hand on their inner \
-         adapter's"
+        (9, 6),
+        "the fresh start: the trait's, the device adapter's, the timed start's refusal, and the six adapters \
+         that hand on their inner adapter's"
     );
     assert_eq!(
         (restarts, inner_restarts),
-        (7, 5),
-        "the restart's start: the trait's, the device adapter's, and the five adapters that hand on their \
-         inner adapter's"
+        (9, 6),
+        "the restart's start: the trait's, the device adapter's, the timed start's refusal, and the six \
+         adapters that hand on their inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (7, 5),
-        "the trait's method, the device adapter's, and the recording, the reading, the returned owner's, \
-         the held history's and the takeover's adapters', which hand on their inner adapter's"
+        (9, 6),
+        "the trait's method, the device adapter's, the late start's own start of a tenure under a timeout, \
+         and the recording, the reading, the returned owner's, the held history's, the takeover's and the \
+         counting adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
@@ -2033,7 +2051,7 @@ fn the_admission_takes_the_whole_pair_of_the_fencing_proof_and_refuses_any_other
     assert_eq!(admitted(&key_only, keyed), refused);
 }
 
-fn copied(setup: &Setup) -> DeviceLock {
+pub(super) fn copied(setup: &Setup) -> DeviceLock {
     let dir = crate::scratch::own_dir(&setup.state, "copy", 0o700);
     for entry in std::fs::read_dir(&setup.state).unwrap() {
         let entry = entry.unwrap();
@@ -2056,7 +2074,7 @@ fn locked_new(dir: &std::path::Path) -> io::Result<DeviceLock> {
     }
 }
 
-fn device<'a, 'l>(
+pub(super) fn device<'a, 'l>(
     lock: &'l DeviceLock,
     env: &'a crate::native::Environment,
     arena: &'a BufferArena<TestPlatform>,
@@ -5131,6 +5149,8 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
     };
     let (first, open) = (at("cell-gated.1", true), at("cell-open.1", false));
     assert!(first.is_some() && first < open, "{order:?}");
+    let loaded = at("cell-loaded.1", false);
+    assert!(first < loaded && loaded < open, "{order:?}");
     let opens = order
         .iter()
         .filter(|(name, _)| name == "cell-open.1")
@@ -5755,9 +5775,7 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
     );
 }
 
-/// The reading a tenure validates ahead of its recovery is the recovery's start: the incarnation takes no reading
-/// of its own between that one and its sequence. Of the clock's readings the first two, the preflight's and the
-/// recovery's entry, come ahead of the driver's start, and the third finds the driver started.
+/// The driver starts between the third and fourth clock readings.
 #[test]
 fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_driver_started() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -5775,7 +5793,7 @@ fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_drive
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     let seen = seen.borrow();
-    assert_eq!(seen[..3], [0, 0, 1], "{seen:?}");
+    assert_eq!(seen[..4], [0, 0, 0, 1], "{seen:?}");
 }
 
 /// A waiting role takes no reading of the turn clock behind the recovery's entry reading: with a clock that

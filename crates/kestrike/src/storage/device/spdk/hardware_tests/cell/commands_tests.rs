@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::Value;
 
-use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
-use super::binding::{Check, OwnerLock, Record, Recorded};
+use super::binding::{Check, OwnerLock, Record, Recorded, acquired_once_free, lifecycle_once_free};
 use super::binding_tests::{
     Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, beside_a_kernel_bind, locked,
     on_driver, planted, renew, stated,
@@ -3634,6 +3633,13 @@ fn the_owner_s_input_check_on_low_cpus() {
     assert_eq!(fixture, 2, "the fixture owner's command beside it");
     assert!(!state.join(record_name("tenure", 1)).exists());
     std::fs::remove_file(hold).unwrap();
+    let other = |name: &str| match name {
+        "KESTRIKE_CELL_EXERCISE" => Some("start-old".into()),
+        name => var(name),
+    };
+    let refused = super::commands::owner_with(&other, (euid(), (0, &host)), &kind);
+    assert_eq!(refused, 2, "another exercise's word");
+    assert!(!state.join(record_name("tenure", 1)).exists());
     let lock = OwnerLock::acquire(&state).unwrap();
     drop(entered(&base, 1, lock, None).unwrap());
     assert_eq!(owner(&vars), (2, 0), "an ordinal whose owner has run");
@@ -6345,7 +6351,7 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
     };
     let entry = |ordinal| {
         let lock = acquired_once_free(dir).unwrap();
-        let entry = entered(&base, ordinal, lock, Some(&step)).map(drop);
+        let entry = entered(&base, ordinal, lock, Some((0, &step))).map(drop);
         entry.map_err(|refused| refused.code)
     };
     assert_eq!((entry(1), runs.get()), (Err("superseded".to_owned()), 0));
@@ -6382,11 +6388,11 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
             named(&["cell-end.1", "cell-start.1", "cell-tenure.1"])
         )
     );
-    assert_eq!(published(Some(&|| Ok(()))), none);
+    assert_eq!(published(Some((0, &|| Ok(())))), none);
 }
 
-/// A gated owner writes ten of these records of its start behind that start's tenure record, the fixture owner
-/// writes its hold record there, and no other command writes one of the eleven. Where one of them is the one owner
+/// A gated owner writes twelve of these records of its start behind that start's tenure record, the fixture owner
+/// writes its hold record there, and no other command writes one of the thirteen. Where one of them is the one owner
 /// record that stands of the last start, an owner of that start has run: a second owner is refused at its entry and
 /// leaves no tenure record, whether the entry is empty, ends in a cut line or is a link to no entry. With no such
 /// entry, and beside its staging name alone, the owner enters. Beside a tenure record the entry changes no answer, as
@@ -8948,7 +8954,7 @@ fn child_read(
     listing: bool,
 ) -> (std::process::ExitStatus, String) {
     let program = std::env::current_exe().unwrap();
-    child_read_by(&program, (case, case), set, listing, CHILD_LIMIT_S)
+    child_read_by(&program, (case, case), set, listing, 10 * CHILD_LIMIT_S)
 }
 
 fn child_read_by(
@@ -10835,6 +10841,42 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
     }
 }
 
+/// The names that an owner's step leaves take room of the directory as the owner's own records do. With a step that
+/// leaves two, an owner enters with room for 15 names and is not refused behind its attach. With room for 14 or for 13
+/// it is refused at its entry: its step does not run and no tenure record stands, so the start is not spent. An entry
+/// that counted the owner's own 13 names alone would pass both, and the second would be refused behind its attach.
+#[test]
+fn an_owner_whose_step_leaves_two_names_enters_only_with_room_for_them() {
+    use super::exercise::SCAN_ENTRIES;
+    for (room, enters) in [(15, true), (14, false), (13, false)] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        started(&scratch.anchored(), 1);
+        filled_to(dir, SCAN_ENTRIES - room);
+        let _quiet = super::binding::spawn_quiet();
+        let lock = acquired_once_free(dir).unwrap();
+        let step = || {
+            for name in ["cell-takeover.1", "cell-armed.1"] {
+                std::fs::File::create_new(dir.join(name)).unwrap();
+            }
+            Ok(())
+        };
+        let entry = entered(&base, 1, lock, Some((2, &step)));
+        let tenured = dir.join(record_name("tenure", 1)).is_file();
+        assert_eq!(tenured, enters, "room for {room}");
+        match entry {
+            Ok(lock) => {
+                let kept = held_last(&base, 1, (lock, ()), |()| Ok(()));
+                assert!(enters && kept.is_some(), "room for {room}");
+            }
+            Err(refused) => {
+                assert_eq!((refused.code.as_str(), enters), ("history", false));
+                assert_eq!(counted(dir), SCAN_ENTRIES - room, "no step ran");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifecycle_lock() {
     use super::commands::idle_with_room;
@@ -10892,7 +10934,7 @@ fn start_fill_and_check_each_ask_for_their_own_reserve_under_their_own_name() {
         r#"reserved(&exercise.base.state, "start", START_RESERVE)?;"#,
         r#"reserved(&exercise.base.state, "fill", FILL_RESERVE)?;"#,
         r#"reserved(&base.state, "check", CHECK_RESERVE)?;"#,
-        r#"if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {"#,
+        r#"if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE + names) {"#,
         r#"match reserved(&base.state, "start", START_RESERVE) {"#,
         r#"reserved(&base.state, "the owner", OWNER_REMAINDER);"#,
         r#"roomed(&exercise.base, "fill", FILL_RESERVE)?"#,
@@ -13698,7 +13740,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
     let served = &served[..served.find("\n}\n").unwrap()];
     let whole = concat!(
         ") -> i32 {\n    owner_held(&exercise.base, ordinal, None, |lock| {\n",
-        "        tenure(exercise, (ordinal, lock), loaded, shape, binder)\n    })",
+        "        tenure(exercise, (ordinal, lock), loaded, shape, launch)\n    })",
     );
     assert!(served.ends_with(whole), "served's body: {served}");
 }
@@ -13856,7 +13898,7 @@ fn the_owner_s_tenure_records_the_digest_its_input_check_hashed() {
     assert_eq!(written, 0, "{tenure}");
     let served = body("\nfn served(");
     assert!(
-        served.contains("tenure(exercise, (ordinal, lock), loaded, shape, binder)"),
+        served.contains("tenure(exercise, (ordinal, lock), loaded, shape, launch)"),
         "{served}"
     );
     assert!(super::exercise::USAGE.contains("refuse a file of another digest"));
@@ -22972,7 +23014,7 @@ fn misjudged(last: u64, laid: Option<Laid>) -> Vec<String> {
 /// ahead of its connection, prints nothing, and the report that stood under the final name keeps its bytes. The
 /// entry counts at the name of any start, one above the last among them, and by that name alone, whatever its type, and
 /// so does a name with no ordinal. A record of the recording disk with no form record beside it counts as well, for each
-/// of its four kinds: the cycle lost its form's record. A caller's publisher gets the name and the bytes over such a
+/// of its five kinds: the cycle lost its form's record. A caller's publisher gets the name and the bytes over such a
 /// cycle as over any other, and with no such entry the check writes its own report. The refusal names the lowest such
 /// start, and a listing that
 /// fails refuses as well. A start's ordinal can be any number, so the guard's cost follows the directory's entries: a
@@ -22983,7 +23025,7 @@ fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_
     let directory: Effect = |at| std::fs::create_dir(at).unwrap();
     let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
     let (first, last) = ("cell-takeover.1", "cell-takeover.18446744073709551615");
-    let rows: [(&str, u64, Option<Laid>); 14] = [
+    let rows: [(&str, u64, Option<Laid>); 15] = [
         ("one start and its entry", 1, Some((first, file))),
         ("two starts and the first one's", 2, Some((first, file))),
         ("one start and no entry", 1, None),
@@ -23006,6 +23048,7 @@ fn a_check_with_no_publisher_refuses_a_takeover_s_cycle_and_the_standing_report_
             1,
             Some(("cell-readback.1", file)),
         ),
+        ("a late record alone", 1, Some(("cell-late.1", file))),
     ];
     let mut failed = Vec::new();
     // Another case can hold the guard for long, so the wait for it stands ahead of each row's ten seconds.
@@ -23313,7 +23356,7 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         false => "cold-open",
     };
     serde_json::json!({
-        "form": 2,
+        "form": 3,
         "run": cell.exercise.base.run,
         "cycle": cell.exercise.base.cycle,
         "ordinal": 1,
@@ -23326,6 +23369,8 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         "seed": cell.exercise.seed,
         "keys": cell.exercise.keys,
         "queue": null,
+        "ceiling_ns": 1_000_000,
+        "recovery": null,
     })
 }
 
@@ -23514,6 +23559,8 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         "seed",
         "keys",
         "queue",
+        "ceiling_ns",
+        "recovery",
     ];
     let ceiling = |turn_us: Value| serde_json::json!({"cause": "time-ceiling", "turn_us": turn_us});
     let grant =
@@ -23527,7 +23574,18 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         }
         queue
     };
-    let changed: [(&str, Value); 33] = [
+    let changed: [(&str, Value); 39] = [
+        ("ceiling_ns", Value::Null),
+        ("ceiling_ns", "plan".into()),
+        ("recovery", 17.into()),
+        (
+            "recovery",
+            serde_json::json!({"installed": 7, "replayed": 17}),
+        ),
+        (
+            "recovery",
+            serde_json::json!({"installed": 7, "omitted": 0, "replayed": null}),
+        ),
         ("queue", 2.into()),
         ("queue", serde_json::json!([2, 1, 128, 96])),
         ("queue", serde_json::json!({})),
@@ -23535,7 +23593,8 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         ("queue", granted("pairs", Some("1".into()))),
         ("queue", granted("depth", Some(96.into()))),
         ("form", 1.into()),
-        ("form", 3.into()),
+        ("form", 2.into()),
+        ("form", 4.into()),
         ("run", "made-run-2".into()),
         ("cycle", 5.into()),
         ("ordinal", 2.into()),
@@ -23656,6 +23715,11 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         noted(line(&short).as_bytes());
         let code = judged(&cell, &mut mem, &row("one pair granted of two"));
         assert_eq!(code, expected, "{open:?}: a stated grant");
+        let mut restarted = whole.clone();
+        restarted["recovery"] = serde_json::json!({"installed": 7, "omitted": 0, "replayed": 17});
+        noted(line(&restarted).as_bytes());
+        let code = judged(&cell, &mut mem, &row("a restart's three counts"));
+        assert_eq!(code, expected, "{open:?}: a stated recovery");
     }
 }
 
@@ -23678,6 +23742,51 @@ fn check_takes_a_gated_start_s_record_of_form_1_with_its_twelve_members_and_no_q
         for (what, line) in [
             ("form 1 with a queue", queued),
             ("form 2 with none", unqueued),
+        ] {
+            assert_ne!(line, before, "{what}");
+            noted(&line);
+            let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+            assert_eq!((exit, out.as_str()), (2, ""), "{open:?}: {what}");
+        }
+        noted(&before);
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "{open:?}: {out}");
+        let result = tagged(&out, "RESULT").unwrap_or_else(|| panic!("{open:?}: {out}"));
+        let expected = match open {
+            Opened::Warm => "opened warm",
+            _ => "opened cold",
+        };
+        assert_eq!(result["reason_code"], expected, "{open:?}");
+    }
+}
+
+/// `check` reads a record of form 2 by its thirteen members: beside a warm or a cold open it judges the literal
+/// line, and it exits 2 where that line gains `ceiling_ns`, gains `ceiling_ns` and `recovery`, or states form 3
+/// over the thirteen. The literal line keeps the reading of form 2 independent of the record writer, which writes
+/// form 3.
+#[test]
+fn check_takes_a_gated_start_s_record_of_form_2_with_its_thirteen_members() {
+    for open in [Opened::Warm, Opened::Cold] {
+        let (cell, mut mem) = gated_cell(open);
+        cell.pattern_published();
+        let base = &cell.exercise.base;
+        let before = format!(
+            "{{\"checkpoint_named\":false,\"cycle\":{},\"first_publish\":{{\"cause\":\"cold-open\",\"turn_us\":7}},\"form\":2,\"keys\":{},\"ordinal\":1,\"owner\":\"gated\",\"played\":[\"attachment-listing\"],\"queue\":null,\"run\":\"{}\",\"seed\":{},\"seeded\":[\"shard-0\"],\"why\":\"both owners stand\"}}\n",
+            base.cycle, cell.exercise.keys, base.run, cell.exercise.seed,
+        );
+        let noted = |line: &str| {
+            state::publish(&cell.held(), &record_name("gated", 1), line.as_bytes()).unwrap();
+        };
+        let ceiling = before.replace(
+            "\"checkpoint_named\":",
+            "\"ceiling_ns\":1000000,\"checkpoint_named\":",
+        );
+        let recovered = ceiling.replace("\"run\":", "\"recovery\":null,\"run\":");
+        let third = before.replace("\"form\":2", "\"form\":3");
+        for (what, line) in [
+            ("form 2 with a ceiling", ceiling),
+            ("form 2 with a ceiling and a recovery", recovered),
+            ("form 3 with thirteen members", third),
         ] {
             assert_ne!(line, before, "{what}");
             noted(&line);
@@ -24843,6 +24952,7 @@ fn an_exercise_open_whose_warm_load_outlasts_the_rig_s_patience_inside_its_windo
     let order = [
         "let mut clock = clock_us;",
         "let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);",
+        "windowed.in_service = in_service;",
         "let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);",
     ];
     let places = order.map(|step| tenure.find(step).expect(step));

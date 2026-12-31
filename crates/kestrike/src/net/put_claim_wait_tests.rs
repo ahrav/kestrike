@@ -1202,6 +1202,7 @@ fn a_prepare_that_finds_no_slot_while_a_removal_waits_for_its_certified_end_wait
                 "the PREPARE finds no slot while a removed key's slot waits for its certified end: it waits with \
              no reply and counts no refusal; the wrong form ends it StoragePressure in the PREPARE's turn"
             );
+            assert_eq!(super::owner_entry_tests::uploads(&mut scene).1, Some(1));
             assert_eq!(
                 held(&scene),
                 rest,
@@ -1350,6 +1351,31 @@ fn puts_that_wait_for_a_slot_are_granted_in_the_order_they_came_and_a_poll_visit
             drop(pins);
         },
     );
+}
+
+#[test]
+fn the_turn_behind_the_end_of_the_last_upload_tells_the_storage_that_no_fill_waits_for_room() {
+    let config = four_puts(OWNER.put.run_wait_us);
+    full_table(config, true, |mut scene, mut pins| {
+        prepare_empty(&mut scene, 1, request(1, 1), 11);
+        scene.polls(1);
+        assert!(scene.storage.told_fills_wait(), "premise: the PUT waits");
+        let revoked = (scene.owner).invalidate(&key(11), 4, &mut WorkBudget::new(1 << 12));
+        assert!(revoked.is_ok(), "premise: {revoked:?}");
+        pins.pop().expect("a pin").cancel().unwrap();
+        scene.polls(1);
+        assert_eq!(
+            (answers(&mut scene, 1), scene.live()),
+            (vec![(Kind::PutError, Some(Status::Contended))], 0),
+            "premise: the visit for the slot that came back ends the last upload"
+        );
+        scene.polls(1);
+        assert!(
+            !scene.storage.told_fills_wait(),
+            "with no upload live by then the storage would hold the word until the next one"
+        );
+        drop(pins);
+    });
 }
 
 #[test]

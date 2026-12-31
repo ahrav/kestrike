@@ -1,6 +1,7 @@
 use super::super::super::owner_fixture::storage_shaped_as;
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::Unwritten;
+use super::super::super::volume_fixture::root_of_unit;
 use super::*;
 use crate::storage::foreign_images::images;
 
@@ -208,4 +209,25 @@ fn a_look_over_facts_whose_area_the_attach_refuses_ends_unwritten_with_no_read()
         matches!(refused, Err(crate::storage::AttachError::Metadata(_))),
         "the volume's attach refuses the same facts: {refused:?}"
     );
+}
+
+#[test]
+fn a_look_over_a_sealed_area_passes_a_longer_layout_s_slot_b_that_the_cold_bring_up_refuses() {
+    const LONGER: u32 = 16_384;
+    let _held = StandIn::Sealed.hold();
+    let units = prefix_units();
+    let store = media(MEDIA);
+    let session = session_at(1, 1).get();
+    let root = root_of_unit(LONGER, drawn(), session, Slot::B);
+    let at = LONGER as usize;
+    store.borrow_mut()[at..at + root.len()].copy_from_slice(&root);
+    let before = store.borrow().clone();
+    assert_eq!(looked(&store, units, 2, None), (Ok(None), 2));
+    let start = start(&store, under(2));
+    assert_eq!(
+        (ended(&start), start.writes),
+        (Some(Unwritten::Roots(MetadataOutcome::FormatMismatch)), 0),
+        "{start:?}"
+    );
+    assert!(*store.borrow() == before);
 }

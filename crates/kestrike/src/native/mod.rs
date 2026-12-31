@@ -188,9 +188,10 @@
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
+mod arrivals;
 mod bringup;
 #[cfg(test)]
-mod bringup_tests;
+pub(crate) mod bringup_tests;
 mod burst;
 #[cfg(test)]
 mod burst_poison_tests;
@@ -270,11 +271,12 @@ mod wire_tests;
 
 pub use bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several};
 pub use bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
-    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up, short_pool,
+    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, OwnerPorts, PortOf,
+    PortRefused, PortUp, Release, ReleaseReport, ReleaseStage, Returned, Stage, StartError,
+    ValueError, Why, bring_up, short_pool,
 };
 #[cfg(test)]
-pub(crate) use bringup::{Native, Stages, run};
+pub(crate) use bringup::{Native, Raised, Shared, Stages, run};
 #[cfg(test)]
 pub(crate) use burst::port_offset;
 pub use burst::{
@@ -284,8 +286,8 @@ pub use burst::{
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
-    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port,
-    attach_port_in, marked_eni, owner_pools, owners_devices, start_port, stations, stop_port,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port_in,
+    marked_eni, owner_pools, owners_devices, start_port, stations, stop_port,
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
@@ -296,9 +298,10 @@ pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, Op
 pub use egress::{EgressRead, EgressReader};
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, LEFT, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
+    rings_kept,
 };
 #[cfg(test)]
-pub(crate) use ena::{CAUSE_TURNS, rx_ring_for};
+pub(crate) use ena::{CAUSE_TURNS, rx_ring_for, unkept};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_awaited, reset_shown};
 #[cfg(test)]
@@ -315,6 +318,7 @@ pub use handoff::{Drained, Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
 #[cfg(test)]
 pub(crate) use hosted::runtime::in_reach;
+pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
@@ -329,6 +333,6 @@ pub use registration::{
     RegistrationError, RegistrationStep, Retained, Unregistered,
 };
 pub(crate) use registration::{Kept, Readiness, RegistrationId};
+pub use watchdog::{Asked, Supervisor, Watchdog};
 pub(crate) use watchdog::{Disarm, Reserved};
-pub use watchdog::{Supervisor, Watchdog};
 pub use wire::{Refused, RxMeta, Station, Wire, WireError};

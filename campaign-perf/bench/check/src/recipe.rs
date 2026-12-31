@@ -125,7 +125,8 @@ fn measures(words: &[&str]) -> bool {
     };
     let measure = |word: &&str| {
         let word = literal(word);
-        let mut names = word.split(['=', ',', '/', '"', '\'']);
+        let features = word.strip_prefix("-F").unwrap_or(&word);
+        let mut names = features.split(['=', ',', '/', '"', '\'']);
         word.contains("kestrike-measure") || names.any(|name| name == "measure")
     };
     let at = words.iter().position(cargo);

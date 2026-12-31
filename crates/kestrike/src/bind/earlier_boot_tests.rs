@@ -764,7 +764,7 @@ fn the_earlier_record_s_write_runs_under_the_lock_of_the_device_it_names() {
             "{step}: the device's lock is held at the write"
         );
         assert!(
-            DeviceLock::acquire(&fixture.device_locks(), BDF).is_ok(),
+            super::fixture::device_acquired_once_free(&fixture.device_locks(), BDF).is_ok(),
             "{step}, premise: the lock is free behind the call"
         );
     }

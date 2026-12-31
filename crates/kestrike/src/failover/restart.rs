@@ -465,7 +465,9 @@ pub enum Check {
     /// step 9 (LAST-READ-JUDGED). Every coverage
     /// refusal leaves `flip` `None`. A newer fence belongs to a later tenure and an unresolved page to contention. A
     /// malformed page, or a `C_page` below the encoded empty page, is shard-record state every replacement volume
-    /// reads unchanged; the shard stays unavailable until an operator rewrites the page or the record.
+    /// reads unchanged; the shard stays unavailable until an operator rewrites the page or the record. A page of
+    /// format 1 that the table of the page formats refuses (`Withdraw::Placement`) is such state as well, and its
+    /// remedy is another: a new shard, with no page rewritten.
     Coverage(FenceRefused),
     Confirm(StoreError),
 }
@@ -1234,6 +1236,17 @@ pub(crate) fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Ch
     if tests::planted(tests::Plant::NoPreflight) {
         return Ok(());
     }
+    record_fits(shard, layout)
+}
+
+/// `layout` holds the checkpoint `shard` names ([`layout_holds`]) and the record's page cap holds an empty coverage
+/// page (`Fencing::page_bytes`). Both checks read the record and the layout alone.
+///
+/// # Errors
+///
+/// `record_fits` returns [`Check::Named`] if `layout` lacks the checkpoint named by `shard`. Otherwise, it returns
+/// [`Check::Coverage`] if the page cap cannot hold an empty coverage page.
+pub(crate) fn record_fits(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     if !layout_holds(shard, layout) {
         return Err(Check::Named);
     }

@@ -2,7 +2,7 @@
 //!
 //! # Membership words
 //!
-//! Each slot's nonzero step records `insert_step` at insertion; `0` marks an ineligible slot. A capture includes members with `step <= t0`. `eligible` counts nonzero steps. Publication returns `Closed` when `insert_step == u64::MAX`, before calling `capture_insert`.
+//! Each slot's nonzero step records `insert_step` at insertion, where a warm load gives its members the steps it reserves by the ranks of their readings; `0` marks an ineligible slot. A capture includes members with `step <= t0`. `eligible` counts nonzero steps. Publication returns `Closed` when `insert_step == u64::MAX`, before calling `capture_insert`.
 //!
 //! # Locks
 //!
@@ -106,6 +106,12 @@ impl Drop for PoisonOnUnwind<'_, '_> {
     fn drop(&mut self) {
         self.0.poison();
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Framed {
+    frame: Frame,
+    place: Option<u64>,
 }
 
 pub(super) struct Unsettled<'a> {
@@ -313,7 +319,9 @@ impl Pool {
         entry.tail = tables.tail(slot);
         Ok(Captured {
             visited: ident & word::VISITED != 0,
-            place: self.tail_places().get(slot),
+            // A record without a row has no place: its slot's line of the table stays untouched.
+            place: super::tail_page::tail_len(entry.tail)
+                .and_then(|_| self.tail_places().get(slot)),
         })
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
@@ -334,12 +342,20 @@ impl Pool {
         &self,
         capture: &mut MutexGuard<'_, Capture>,
         removed: Option<(&Identity, Cause)>,
-    ) -> Result<Frame, SuffixRefusal> {
+        captured: Captured,
+    ) -> Result<Framed, SuffixRefusal> {
         let Capture {
             scratch, suffix, ..
         } = &mut **capture;
         let inserted = Some(&*scratch);
-        suffix.frame(Change { removed, inserted })
+        let row = super::tail_page::tail_len(scratch.tail);
+        let place = row.and(captured.place).map(|place| place.unit());
+        let frame = suffix.frame(Change {
+            removed,
+            inserted,
+            place,
+        })?;
+        Ok(Framed { frame, place })
     }
     /// Appends at `now` the record of one membership change to the open suffix under the caller's `capture` guard,
     /// before the change moves any word: `removed` is the identity the change excludes with its cause. `inserted` is
@@ -358,7 +374,7 @@ impl Pool {
         capture: &mut MutexGuard<'_, Capture>,
         now: u64,
         removed: Option<(&Identity, Cause)>,
-        inserted: Option<Frame>,
+        inserted: Option<Framed>,
     ) -> Result<(), SuffixRefusal> {
         let Capture {
             scratch, suffix, ..
@@ -366,11 +382,13 @@ impl Pool {
         let change = Change {
             removed,
             inserted: inserted.map(|_| &*scratch),
+            place: inserted.and_then(|framed| framed.place),
         };
         let frame = match inserted {
-            Some(frame) => frame,
+            Some(framed) => framed.frame,
             None => suffix.frame(change)?,
         };
+        let before = suffix.published_state();
         let position = suffix.record(now, change, frame)?;
         if removed.is_some() {
             // The caller's capture guard serializes every writer of the word, so a load and a store raise it as
@@ -378,8 +396,39 @@ impl Pool {
             let tail = self.suffix_tail.load(Ordering::Relaxed).max(position + 1);
             self.suffix_tail.store(tail, Ordering::Release);
         }
-        self.suffix_wake(suffix);
+        if suffix.published_state() != before {
+            self.suffix_wake(suffix);
+        } else {
+            debug_assert!(
+                self.suffix_stands(suffix),
+                "a record that changes a published word publishes it"
+            );
+        }
         Ok(())
+    }
+    pub(super) fn record_pending(
+        &self,
+        capture: &mut MutexGuard<'_, Capture>,
+        access: &mut super::tables::PoolAccess<'_>,
+        (id, now): (AllocationId, u64),
+    ) -> Result<bool, SuffixRefusal> {
+        let (slot, places) = (id.slot_index(), self.tail_places());
+        let stands = access.tables().owner(slot) == id && places.pends(slot);
+        if !stands {
+            return Ok(false);
+        }
+        let recording = capture.suffix.required();
+        if recording {
+            let captured = self
+                .capture_entry_into(&mut access.tables(), slot, &mut capture.scratch)
+                .map_err(|_| SuffixRefusal::Body)?;
+            let framed = self.capture_frame(capture, None, captured)?;
+            self.capture_record(capture, now, None, Some(framed))?;
+        }
+        places.unpend(slot);
+        self.capture_insert(capture, slot);
+        capture.joined(recording);
+        Ok(true)
     }
     /// Publishes when the delta writer must next look at `log`, which the caller's `capture` guard holds.
     pub(super) fn suffix_wake(&self, log: &super::recovery::suffix::SuffixLog) {
@@ -387,6 +436,12 @@ impl Pool {
         self.suffix_due.store(due, Ordering::Relaxed);
         self.suffix_stamp.store(log.ends_stamp(), Ordering::Relaxed);
         (self.journal_words().room).store(log.room_stamp(), Ordering::Relaxed);
+    }
+    /// Whether the words that [`suffix_wake`](Self::suffix_wake) publishes stand as `log` gives them.
+    fn suffix_stands(&self, log: &super::recovery::suffix::SuffixLog) -> bool {
+        self.suffix_due.load(Ordering::Relaxed) == log.due().unwrap_or(u64::MAX)
+            && self.suffix_stamp.load(Ordering::Relaxed) == log.ends_stamp()
+            && self.journal_words().room.load(Ordering::Relaxed) == log.room_stamp()
     }
     /// The extent rows `slot` holds, from its record's locator, which a slot keeps from its claim to its return.
     pub(super) fn capture_rows(&self, slot: usize) -> u64 {
@@ -596,7 +651,8 @@ impl<P: Platform> Storage<P> {
         )?;
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
-        Ok(super::recovery::CaptureStarted { counter, t0 })
+        let cut = capture.cut().ok_or(CaptureError::Idle)?;
+        Ok(super::recovery::CaptureStarted { counter, t0, cut })
     }
     #[cfg(test)]
     pub(crate) fn step_read_again(&self) {
@@ -769,7 +825,8 @@ impl<P: Platform> Storage<P> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
-        capture.take_saved()
+        let places = (self.tail_payload(), pool.tail_units().writes());
+        Ok(capture.take_saved()?.stating_places(places))
     }
     /// Runs `submit` for pass `counter` while holding the `capture` mutex, so a membership change attempted during `submit` fails its nonblocking try and the unit's contents stay consistent with the pass.
     ///
@@ -803,6 +860,7 @@ impl<P: Platform> Storage<P> {
         capture.check_counter(counter)?;
         capture.submission_allowed()?;
         capture.suffix.hold(true);
+        pool.suffix_wake(&capture.suffix);
         Ok(())
     }
     /// The proof that pass `counter`'s cut may publish as a checkpoint of `tenure`, taken under the `capture` mutex and returned with the mutex released, so the Publish's store round trip holds no membership change. `tenure` is the shard and session of the tenure this storage serves, as the caller holds them: the proof carries them, and a Publish takes the proof only for a stage of that shard and session. A returned proof requires the tenure's suffix, so every later logical membership change is recorded once the log opens and refused until then; the caller mints the proof directly before its Publish.
@@ -831,6 +889,7 @@ impl<P: Platform> Storage<P> {
         // A published proof makes the membership recoverable from its checkpoint, so every later change to it is
         // recorded in the tenure's suffix or refused.
         capture.suffix.require();
+        pool.suffix_wake(&capture.suffix);
         Ok(proof)
     }
     /// The storage's capture epoch at this read, the value a Publish's caller passes for comparison with its proof's epoch.
@@ -996,7 +1055,7 @@ impl<P: Platform> Storage<P> {
         &self,
         f: impl FnOnce(&mut super::recovery::suffix::SuffixLog, Option<Attachment>) -> T,
     ) -> Result<T, CaptureError> {
-        self.suffix_under(Pool::capture_lock_awaited, f)
+        self.suffix_under(Pool::capture_lock_awaited, f, |_| true)
     }
 
     /// Whether the tenure's suffix log can take the widest record of a FILL of `extents` extents, a REPLACE, as
@@ -1079,7 +1138,10 @@ impl<P: Platform> Storage<P> {
             return Err(closed);
         }
         let asked = !self.is_closed() && self.readiness.fill_refusal().is_none();
-        let read = self.with_suffix_counted(|log| {
+        let ask = |log: &mut super::recovery::suffix::SuffixLog, attachment: Option<Attachment>| {
+            if let Some((write, _)) = attachment {
+                log.seals(write);
+            }
             if asked {
                 match log.admits_fill(extents as usize) {
                     Err(
@@ -1092,7 +1154,12 @@ impl<P: Platform> Storage<P> {
                 }
             }
             Ok(room(log, puts))
-        });
+        };
+        // Only a shortage writes the log: the blocks it asks a step for.
+        let read = self.suffix_under(Pool::capture_lock, ask, |answer| *answer != Ok(Ok(())));
+        if matches!(read, Err(CaptureError::Unavailable)) {
+            self.pool.count_lost_capture_try();
+        }
         read.unwrap_or(Ok(Ok(())))
     }
 
@@ -1114,13 +1181,15 @@ impl<P: Platform> Storage<P> {
         &self,
         f: impl FnOnce(&mut super::recovery::suffix::SuffixLog, Option<Attachment>) -> T,
     ) -> Result<T, CaptureError> {
-        self.suffix_under(Pool::capture_lock, f)
+        self.suffix_under(Pool::capture_lock, f, |_| true)
     }
 
+    /// `changed` says of `f`'s result whether `f` can have moved a word that [`Pool::suffix_wake`] publishes. A log that never opened publishes behind each call, since no change of it has published yet.
     fn suffix_under<T>(
         &self,
         lock: impl FnOnce(&Pool) -> Result<MutexGuard<'_, Capture>, GateError>,
         f: impl FnOnce(&mut super::recovery::suffix::SuffixLog, Option<Attachment>) -> T,
+        changed: impl FnOnce(&T) -> bool,
     ) -> Result<T, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         #[cfg(test)]
@@ -1139,7 +1208,14 @@ impl<P: Platform> Storage<P> {
         if unopened && capture.suffix.layout().is_some() {
             self.readiness.opened();
         }
-        pool.suffix_wake(&capture.suffix);
+        if unopened || changed(&result) {
+            pool.suffix_wake(&capture.suffix);
+        } else {
+            debug_assert!(
+                pool.suffix_stands(&capture.suffix),
+                "each change of the log publishes its words"
+            );
+        }
         Ok(result)
     }
 
@@ -1186,6 +1262,12 @@ impl<P: Platform> Storage<P> {
         self.returns.fills.store(wait, Ordering::Relaxed);
     }
 
+    /// The last value [`fills_wait`](Self::fills_wait) stored.
+    #[cfg(test)]
+    pub(crate) fn told_fills_wait(&self) -> bool {
+        self.returns.fills.load(Ordering::Relaxed)
+    }
+
     /// Whether room came back to the pool since the last call that returned true; that call clears the word.
     pub(crate) fn take_room(&self) -> bool {
         self.live_pool().is_some_and(|pool| {
@@ -1202,6 +1284,12 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn room_spent(&self) -> bool {
         self.suffix_room() & 4 != 0
+    }
+
+    pub(crate) fn awaits_open(&self) -> bool {
+        let stamp = self.suffix_room();
+        let short = (stamp & 1 != 0).then(|| SuffixShort::of_stamp(stamp));
+        short == Some(SuffixShort::Unopened) && !self.is_closed()
     }
 
     /// `None` denotes `CaptureError::Unavailable`. `Some(None)` covers both other capture errors and a log that
@@ -1256,13 +1344,22 @@ impl<P: Platform> Storage<P> {
         policy: &mut super::recovery::CapturePolicy,
         counter: u32,
     ) -> Result<(), CaptureError> {
+        self.end_capture(policy, counter).map(|_| ())
+    }
+    /// As [`finish_capture`](Self::finish_capture). Returns the suffix log's head at that end, and its `exit_reach`.
+    pub(crate) fn end_capture(
+        &self,
+        policy: &mut super::recovery::CapturePolicy,
+        counter: u32,
+    ) -> Result<(u64, u64), CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
         capture.finish();
         pool.suffix_wake(&capture.suffix);
+        let log = (capture.suffix.head(), capture.suffix.exit_reach());
         drop(capture);
         policy.finished();
-        Ok(())
+        Ok(log)
     }
 }

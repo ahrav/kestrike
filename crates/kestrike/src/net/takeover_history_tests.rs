@@ -51,7 +51,8 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entrie
 use super::requests::RequestId;
 
 mod alarm_histories;
-mod cleared_start;
+#[cfg(test)]
+test_module! { mod cleared_start; }
 mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
@@ -62,9 +63,11 @@ mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
-mod pair_histories;
+#[cfg(test)]
+test_module! { mod pair_histories; }
 mod preserve_replay;
-mod purge_above;
+#[cfg(test)]
+test_module! { mod purge_above; }
 mod readmitted;
 mod report_match;
 mod second_load;
@@ -7482,6 +7485,16 @@ fn the_owner_entry_reads_the_last_reports_registrant_judgment_and_hold() {
                 false
             ),
             "a Report with nobody holding"
+        );
+        let published = crate::failover::report::VolumeEntry {
+            phase: Some(crate::failover::report::Phase::Withdrawn),
+            ..held
+        };
+        let (firing, _) = crate::failover::report::alarm_tests::report_rows_firing(published);
+        assert_eq!(
+            firing,
+            [("hold-no-holder-serving".to_owned(), 1)],
+            "the alarm rows over the held tenure's entry"
         );
     });
 }
