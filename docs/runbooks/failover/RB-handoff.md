@@ -55,7 +55,8 @@
   of the next start (`teardown` in `host/serve.rs`). A restart behind a killed process has no such drain and rests on
   the first disable of the controller behind the kill (STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`). A start's
   proof under a mark of the running boot may make that disable; its landing cutoff is unmeasured. Otherwise the assumed
-  end is the disable by the first connect behind the kill, whether or not its start goes on to serve. On a
+  end is the disable by the first connect behind the kill, where that connect finds the controller enabled, whether or
+  not its start goes on to serve. On a
   shared `io2` volume that is an assumption, measured with one attached host alone. No step of this procedure rests
   on END-self, the statement that a restart's successful preempt of its own registration ends every attempt which
   that registration submitted before it: the statement was measured false on `io2` volumes with one host attached.
