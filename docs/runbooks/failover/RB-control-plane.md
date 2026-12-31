@@ -1667,7 +1667,9 @@
     `Read-only file system (os error 30)`: the kernel made
     that file system read-only; read `findmnt -n -o OPTIONS -T {state_dir}` for `ro` and
     `journalctl -k -n 100` for the errors of its device. `Input/output error (os error 5)`: the disk failed a
-    write or a sync; read the same lines of the kernel. `Too many open files (os error 24)`: a raise that
+    write or a sync; read the same lines of the kernel. A repaired disk does not show which marks reached it, so
+    for a failed write or sync this holds over the start below: start nothing and escalate to
+    `{escalation_owner}` with those lines. `Too many open files (os error 24)`: a raise that
     writes the watermark whole met the unit's descriptor limit
     ([the reconciler guide](../../agents/reconciler.md#deployment)); read
     `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`, of which `LimitNOFILESoft` is the
