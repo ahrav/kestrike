@@ -7139,11 +7139,24 @@ const MARKER_LEFT: &str = "the marker may stand, whole or in part, and the next 
 /// stand as ahead of the kill, since the lane and the next kill form read that marker as another
 /// run's.
 fn marked(custody: &std::path::Path, name: &str, line: &str) -> Result<std::path::PathBuf, String> {
+    marked_by(custody, name, line, &mut |file, bytes| {
+        file.write_all(bytes)
+    })
+}
+
+/// [`marked`], with `write` as the write of the marker's bytes into the file that the call created,
+/// so that a case can fail that write.
+fn marked_by(
+    custody: &std::path::Path,
+    name: &str,
+    line: &str,
+    write: &mut dyn FnMut(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<std::path::PathBuf, String> {
     let marker = custody.join(name);
     let failed = |error: std::io::Error| format!("the marker {}: {error}", marker.display());
     let left = |error: std::io::Error| format!("{}; {MARKER_LEFT}", failed(error));
     let mut file = std::fs::File::create_new(&marker).map_err(failed)?;
-    file.write_all(line.as_bytes()).map_err(left)?;
+    write(&mut file, line.as_bytes()).map_err(left)?;
     file.sync_all().map_err(left)?;
     let directory = std::fs::File::open(custody).map_err(left)?;
     directory.sync_all().map_err(left)?;
@@ -8751,6 +8764,22 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     assert!(stays.ends_with(left), "{stays}");
     assert!(aside.join(&name).exists(), "the marker stays");
     assert!(!unwritten.contains("may stand"), "{unwritten}");
+    // A write that fails behind the create leaves the marker as the create made it, and its words
+    // say the same of it ([`marked_by`]). Words that said of a failed write what they say of a
+    // failed create leave the marker unnamed.
+    let torn = dir.join("torn");
+    std::fs::create_dir(&torn).unwrap();
+    let mut fails = |_: &mut std::fs::File, _: &[u8]| -> std::io::Result<()> {
+        Err(std::io::Error::other("the row's write fails"))
+    };
+    let unwrote = marked_by(&torn, &name, &marker, &mut fails);
+    let named = format!(
+        "the marker {}: the row's write fails; the marker may stand, whole or in part, and the next \
+         kill form on this host turns down on it until it is removed",
+        torn.join(&name).display()
+    );
+    assert_eq!(unwrote, Err(named));
+    assert!(torn.join(&name).exists(), "the marker stays");
     // The reservation that stays to the host's boot is witnessed only by a marker that reads as the
     // line this case wrote ([`kept_lines`]), through the bounded reader. A marker that is gone, and
     // one of another boot, give their row and no witness. A case that printed the witness ahead of
