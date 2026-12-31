@@ -1286,16 +1286,19 @@ not run yet is named as one, with the commands it takes.
 
 Before the gate starts, the driver assigns a worker and reserves the
 batch in the shared queue under [Landing](../DECISIONS.md#landing).
-The reservation names the worker, base commit, pull request heads in
-merge order, merged tree, gate profile and required commands.
+The reservation names the worker, base commit, final tree and gate
+profile. In merge order, list each pull request head, its merge commit
+and every command required at that commit, including the base each
+command uses. The parents of each merge must be the preceding merge
+(the reserved base for the first) and the listed head, in that order.
 
-The worker's record names the worker, base commit, ordered heads,
-merged tree, gate profile and each command with the commit it checked
-and its exit status. The worker reports the path and SHA-256 digest of
-the completed record with the reservation. Before updating `main`, the
-driver reads the original record, checks its digest and compares the
-run with the reservation. A missing field, a mismatch or a required
-command that is absent or failed holds the batch.
+The worker records those same fields and the exit status of every
+command at each merge. The worker reports the path and SHA-256 digest
+of the completed record with the reservation. Before updating `main`,
+the driver reads the original record, checks its digest and verifies
+the parent chain and final tree in Git. Match every required command
+to a passing exit at its reserved commit with its reserved base. A
+missing field, mismatch, omitted check or failed check holds the batch.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
