@@ -3067,9 +3067,15 @@ fn unguarded(
             let copied = || -> io::Result<Option<(u64, u64)>> {
                 let owner = FileLog::user()?;
                 match &entry {
-                    Some((pinned, _, log)) => Ok(log.clears(&log.loaded(pinned, owner)?, owner)),
-                    None => Ok(FileLog::in_dir(store.dir.0.as_fd(), "watermark")?
-                        .clears(&Watermark::default(), owner)),
+                    Some((pinned, _, log)) => {
+                        let (live, format) = log.versioned(pinned, owner)?;
+                        Ok(log.clears(&live, format, owner))
+                    }
+                    None => Ok(FileLog::in_dir(store.dir.0.as_fd(), "watermark")?.clears(
+                        &Watermark::default(),
+                        crate::storage::store::WATERMARK_FORMAT,
+                        owner,
+                    )),
                 }
             };
             let copy = copied().ok().flatten();

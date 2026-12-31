@@ -17,7 +17,7 @@ use super::{
     ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence, Seen,
     Watermark, sealed, slot,
 };
-use crate::bind::fixture::temp_base;
+use crate::bind::fixture::{laid, temp_base};
 use crate::failover::records::{CodecError, NamedCheckpoint};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::store::{Key, Version, WatermarkLog};
@@ -4147,6 +4147,68 @@ fn a_log_restored_during_a_reload_stands_at_the_displaced_name_and_refuses_each_
         "each later start: (the entries its sweep keeps; its refusal, and whether the text names the displaced \
          name; whether the restored log stands there by its inode; the bytes at the log's name and at the \
          displaced name; whether a staging entry stands)"
+    );
+}
+
+/// Beside a log of format 3 a reload removes an entry at the displaced name only where the log accounts for
+/// each observation the entry holds: the same observation at an equal version, or one of its own at a higher
+/// version. The committed format 3 file holds two observations and the file a conversion records of its marks
+/// holds none. Over that file at the log's name the reload refuses `AlreadyExists` over the committed file at
+/// the displaced name, and each name links the file laid there, by a descriptor the case holds across the
+/// reload, with its one name and its bytes. A reload that held the entry to the marks alone would unlink it
+/// and return the log's marks with both observations gone. Two controls clear: the committed file at both
+/// names, as a renewal stopped behind its copy's link leaves them, and the committed format 2 file, which
+/// holds no observation, at the displaced name beside the file its conversion records.
+#[test]
+fn a_reload_beside_a_format_3_log_keeps_a_displaced_entry_whose_observations_the_log_does_not_hold()
+{
+    use std::io::ErrorKind::AlreadyExists;
+
+    let rows: [(&[u8], &[u8]); 3] = [(converted(), V3), (V3, V3), (converted(), V2)];
+    let seen = rows.map(|(log, entry)| {
+        let directory =
+            crate::scratch::own_dir(&temp_base(), "watermark-displaced-observed", 0o700);
+        let (path, displaced) = (directory.join("mark"), directory.join("mark.displaced"));
+        put(&path, log);
+        put(&displaced, entry);
+        let held = [&path, &displaced].map(|path| std::fs::File::open(path).unwrap());
+        let reloaded = FileLog::new(path.clone()).unwrap().reload();
+        let reloaded = reloaded.map_err(|error| {
+            let named = "the displaced name \"mark.displaced\" holds an entry";
+            (error.kind(), error.to_string().contains(named))
+        });
+        let left =
+            [(&path, log, &held[0]), (&displaced, entry, &held[1])].map(|(path, bytes, held)| {
+                let kept = std::fs::read(path).ok().map(|read| read == bytes);
+                (kept, laid(path, held))
+            });
+        let entries = std::fs::read_dir(&directory).unwrap().count();
+        std::fs::remove_dir_all(&directory).unwrap();
+        (reloaded, left, entries)
+    });
+    let kept = (
+        Err((AlreadyExists, true)),
+        [(Some(true), Some((true, 1))); 2],
+        2,
+    );
+    // A reload that returns has exchanged a copy of the log with the file it read and unlinked that file:
+    // the log's name holds the log's bytes in another file, and the file laid there has no name.
+    let cleared = |marks: Watermark| {
+        let left = [(Some(true), Some((false, 0))), (None, None)];
+        (Ok(marks), left, 1)
+    };
+    assert_eq!(
+        seen,
+        [
+            kept,
+            cleared(watermark(&committed())),
+            cleared(unobserved(&committed()))
+        ],
+        "(the entry holds observations the log lacks; control: the entry holds the log's own observations; \
+         control: the entry holds no observation): the reload's marks, or its refusal's kind and whether \
+         its text names the displaced name; the log and the entry, each by whether its name holds its \
+         bytes and by whether the name links the file laid there, with that file's link count; the \
+         directory's entries"
     );
 }
 

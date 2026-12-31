@@ -155,7 +155,9 @@ configuration, and no command ends by that signal.
   put at `watermark` while the reload ran, can leave an entry at
   `watermark.displaced`. The next start removes the entry where it is a
   watermark of the service's user with mode 0600 and one link, holds no mark
-  ahead of the `watermark`'s and none that conflicts with them. Over any other
+  ahead of the `watermark`'s and none that conflicts with them and, beside a
+  `watermark` of format 3, holds no observation that the `watermark` does not
+  account for. Over any other
   entry there the start refuses with exit 4, once the table is open, and a
   line that names it, whichever format the `watermark` has. The line is the
   record writer's own and opens
@@ -281,8 +283,15 @@ configuration, and no command ends by that signal.
   `format <version>, marks: <count>`, then one line for each mark, the shard
   records' marks by shard ahead of the pages' by shard and page. A shard
   record's line reads `shard <shard>: version <version>, (g, E) = (<g>, <E>)`
-  and, where the mark holds an adopted checkpoint, ends
+  and, where the mark holds an adopted checkpoint, goes on
   `, adopted checkpoint of generation <g>: slot <slot> session <session> capture <capture> units <units>`.
+  Where the mark holds an observation, the checkpoint presence the service
+  last observed for the record, the line ends
+  `, observed at generation <g>: checkpoint slot <slot> session <session> capture <capture> units <units>`
+  for a record observed to name a checkpoint and
+  `, observed at generation <g>: no checkpoint, attempts <E>` for one
+  observed to name none. A file of format 2 holds no observation, and a
+  mark that holds none prints none.
   A page's line reads `page <shard>#<page>: version <version>, fence <fence>`.
   It writes nothing, opens neither the state directory nor the store table
   and takes no lock, so it reads `watermark`, an entry at
@@ -305,7 +314,13 @@ configuration, and no command ends by that signal.
   adopted checkpoint whose generation, session and capture, compared in
   that order, are no lower than the other's, with the same slot and units
   where the three are equal; a line with no adopted checkpoint stands below
-  every line with one. The lines show nothing of which file the service
+  every line with one. Beside a `watermark` of format 3 the start holds the
+  entry to its observations as well: for each line of the entry that ends in
+  an observation, the `watermark`'s line of that key ends in the same
+  observation at an equal version, or in an observation of its own at a
+  higher version. Beside a `watermark` of format 2, which holds no
+  observation and which the start converts, the marks alone decide. The
+  lines show nothing of which file the service
   last wrote.
 - `check` reads the candidate file by the checks a tick applies to the
   directory file, its owner and mode included, and compares it by the
@@ -4253,7 +4268,8 @@ states for every open. A start reads neither of the first two.
 A run that ends inside the reload of the `watermark` can leave
 `watermark.displaced`. The next start removes that entry where it is a file
 of the service's user with mode 0600 and one name and the `watermark`
-meets its every mark, and refuses with exit 4 over any other entry there. The
+meets its every mark and, where the `watermark` is of format 3, accounts
+for its every observation, and refuses with exit 4 over any other entry there. The
 paragraph under [Commands](#commands) states when the operator may move it
 aside.
 

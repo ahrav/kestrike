@@ -542,6 +542,23 @@ impl Watermark {
         })
     }
 
+    /// Whether this watermark accounts for each observation `other` holds: its mark of that key holds the
+    /// same observation at an equal version, or an observation of its own at a higher version. A mark of
+    /// `other` that holds no observation asks nothing. [`covers`](Self::covers) reads no observation, so a
+    /// caller that drops `other` for this watermark asks both.
+    fn accounts(&self, other: &Self) -> bool {
+        (other.marks.iter()).all(|(entry, mark)| {
+            mark.seen.0.is_none()
+                || (self.marks.get(entry)).is_some_and(|held| {
+                    match held.version.cmp(&mark.version) {
+                        std::cmp::Ordering::Less => false,
+                        std::cmp::Ordering::Equal => held.seen == mark.seen,
+                        std::cmp::Ordering::Greater => held.seen.0.is_some(),
+                    }
+                })
+        })
+    }
+
     #[cfg(any(test, feature = "measure", kestrike_lab))]
     fn merge(&mut self, entry: Entry, mark: &Mark) {
         let held = self.marks.entry(entry).or_insert_with(|| mark.clone());
@@ -684,7 +701,9 @@ impl Watermark {
     /// `FILE_MAX` exposes the watermark load limit in bytes.
     pub const FILE_MAX: u64 = LOAD_LIMIT;
 
-    /// `listed` returns a format-version and mark-count header followed by one line per mark.
+    /// `listed` returns a format-version and mark-count header followed by one line per mark. A shard
+    /// record's line ends in the observation its mark holds, behind the adopted checkpoint, and a mark that
+    /// holds none, as every mark of a format 2 file, prints none.
     ///
     /// # Errors
     ///
@@ -708,9 +727,29 @@ impl Watermark {
                     generation.get()
                 )
             });
+            let observed = match mark.seen.0 {
+                None => String::new(),
+                Some(Seen::Unnamed(generation, attempts)) => format!(
+                    ", observed at generation {}: no checkpoint, attempts {attempts}",
+                    generation.get()
+                ),
+                Some(Seen::Named(generation, named)) => {
+                    let NamedCheckpoint {
+                        slot,
+                        session,
+                        capture,
+                        units,
+                    } = named;
+                    format!(
+                        ", observed at generation {}: checkpoint slot {slot} session {session} capture \
+                         {capture} units {units}",
+                        generation.get()
+                    )
+                }
+            };
             match *entry {
                 Entry::Shard(shard) => format!(
-                    "shard {}: version {version}, (g, E) = ({first}, {second}){adopted}",
+                    "shard {}: version {version}, (g, E) = ({first}, {second}){adopted}{observed}",
                     shard.get()
                 ),
                 Entry::Page(shard, page) => format!(
@@ -1339,17 +1378,26 @@ impl FileLog {
 
     /// `loaded` decodes the watermark in `pinned`, the entry [`pinned`](Self::pinned) returned.
     pub(crate) fn loaded(&self, pinned: &File, owner: u32) -> io::Result<Watermark> {
-        self.seen(pinned, owner).map(|(mark, _)| mark)
+        self.seen(pinned, owner).map(|(mark, ..)| mark)
     }
 
-    fn seen(&self, pinned: &File, owner: u32) -> io::Result<(Watermark, u64)> {
+    /// The watermark [`loaded`](Self::loaded) decodes, with the format version the file's header states:
+    /// the two [`clears`](Self::clears) holds an entry at the displaced name to beside that file.
+    #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn versioned(&self, pinned: &File, owner: u32) -> io::Result<(Watermark, u16)> {
+        self.seen(pinned, owner)
+            .map(|(mark, format, _)| (mark, format))
+    }
+
+    fn seen(&self, pinned: &File, owner: u32) -> io::Result<(Watermark, u16, u64)> {
         let file = crate::bind::reopened_regular(&self.name, pinned, false)
             .map_err(|error| Unloaded::read(error, false))?;
         let bytes = own_bytes(&file, owner, sized)?;
-        let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
+        let (mark, _, _, format) =
+            Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
         let read = crate::bind::past_pin("metadata read of the opened log");
         let links = file.metadata().map_err(read)?.nlink();
-        Ok((mark, links))
+        Ok((mark, format, links))
     }
 
     /// `looked` returns the watermark of the log file and that file's hard-link count, both read through one
@@ -1357,6 +1405,7 @@ impl FileLog {
     pub fn looked(&self) -> io::Result<(Watermark, u64)> {
         let owner = Self::user()?;
         self.seen(&self.pinned()?, owner)
+            .map(|(mark, _, links)| (mark, links))
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
@@ -1555,19 +1604,24 @@ impl FileLog {
     }
 
     /// `clears` returns `(device, inode)` for a regular file at the log's displaced name that passes the `owner`
-    /// check, has exactly one link, and holds a watermark that `live` covers.
-    pub(crate) fn clears(&self, live: &Watermark, owner: u32) -> Option<(u64, u64)> {
+    /// check, has exactly one link, and holds a watermark that `live` covers. Beside a `live` of `format`
+    /// [`FORMAT`], the format that holds observations and that a reload keeps, `live` also accounts for each
+    /// observation the entry holds ([`Watermark::accounts`]): an entry with the log's marks and an observation
+    /// the log lacks stands. Beside a `live` of another format, which holds no observation and which a reload
+    /// converts with each presence not observed, the marks alone decide.
+    pub(crate) fn clears(&self, live: &Watermark, format: u16, owner: u32) -> Option<(u64, u64)> {
         let met = (self.dir.regular_placed(&self.displaced(), false)).and_then(|file| {
             let bytes = own_bytes(&file, owner, || ())?;
             let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
             let entry = file.metadata()?;
-            Ok((entry.nlink() == 1 && live.covers(&mark)).then_some((entry.dev(), entry.ino())))
+            let held = live.covers(&mark) && (format != FORMAT || live.accounts(&mark));
+            Ok((entry.nlink() == 1 && held).then_some((entry.dev(), entry.ino())))
         });
         met.ok().flatten()
     }
 
-    fn cleared(&self, live: &Watermark, owner: u32) {
-        if self.clears(live, owner).is_some() {
+    fn cleared(&self, live: &Watermark, format: u16, owner: u32) {
+        if self.clears(live, format, owner).is_some() {
             let _ = step(RecordStep::Unlink, || self.dir.unlink(&self.displaced()));
         }
     }
@@ -1583,7 +1637,7 @@ impl FileLog {
             version,
             owner,
         } = read;
-        self.cleared(&mark, owner);
+        self.cleared(&mark, version, owner);
         let table = match version == FORMAT {
             true => {
                 let at = crate::bind::DISPLACED_SUFFIX;

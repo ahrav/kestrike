@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 113 |
+| Revision | 114 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1829,7 +1829,8 @@
   - 4 with `the displaced name "watermark.displaced" holds an entry, and this write changed nothing`: the
     reload of a start, behind the table's open, found an entry at `watermark.displaced` that it could not
     show to be a watermark of `{reconciler_user}` at mode 0600 with one name whose every mark the
-    `watermark` meets, and left that entry and the `watermark` as they stood
+    `watermark` meets and, beside a `watermark` of format 3, whose every observation the `watermark`
+    accounts for, and left that entry and the `watermark` as they stood
     ([the reconciler guide](../../agents/reconciler.md#commands)). The line is the record writer's own: its
     `record` is the `watermark`, and its `owner` is the process that writes it, here the reconciler. The
     entry can hold marks ahead of the `watermark`'s, as a watermark that was put at `watermark` while a
@@ -1843,12 +1844,16 @@
     `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler marks {state_dir}/watermark` and
     `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler marks {state_dir}/watermark.displaced`,
     and record what each command prints with its exit status. `marks` writes nothing: it prints
-    `format <version>, marks: <count>` and one line for each mark of the file, and it ends at exit 2 with
+    `format <version>, marks: <count>` and one line for each mark of the file, a shard record's line with
+    the observation its mark holds behind its adopted checkpoint, and it ends at exit 2 with
     one line `file <path>: <cause>` for a file it does not read whole, whose marks are then unread
     ([the reconciler guide](../../agents/reconciler.md#commands) states the lines and the comparison). A build
     with no `marks` command ends at exit 2 with the usage text, and the marks are unread there too. A
     line of the entry whose key the `watermark` prints with a lower version, with a lower `(g, E)` or fence
-    or not at all shows the entry ahead of the `watermark` at that mark; `cmp` and `sha256sum` show that two
+    or not at all shows the entry ahead of the `watermark` at that mark; beside a `watermark` of format 3, a
+    line of the entry that ends in an observation, where the `watermark`'s line of that key holds the same
+    version and another observation or none, or a higher version and none, shows an observation of the entry
+    that the `watermark` does not account for; `cmp` and `sha256sum` show that two
     files differ and not which of them stands ahead. The lines show nothing of which file the service last
     wrote. Escalate to `{escalation_owner}` with the journal's line and every reading. The entry moves, or
     takes the name `watermark`, on the escalation's word alone.

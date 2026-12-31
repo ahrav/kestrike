@@ -1542,11 +1542,22 @@ mod marks {
     const WIDE: &[u8] =
         include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
 
+    /// The lines of the committed marks with no observation, as the format 2 file holds them.
     const LISTED: &str = "shard 1: version 7, (g, E) = (5, 2), adopted checkpoint of generation 5: slot 1 \
                           session 21474836482 capture 1 units 4\n\
                           shard 2: version 3, (g, E) = (4, 6)\n\
                           shard 3: version 4, (g, E) = (2, 0)\n\
                           page 1#4: version 9, fence 6\n";
+
+    /// The lines of the committed format 3 file: the same marks, the first two with the observation each
+    /// holds behind its adopted checkpoint, a named one and an unnamed one.
+    const OBSERVED: &str = "shard 1: version 7, (g, E) = (5, 2), adopted checkpoint of generation 5: slot 1 \
+                            session 21474836482 capture 1 units 4, observed at generation 6: checkpoint \
+                            slot 2 session 21474836484 capture 3 units 8\n\
+                            shard 2: version 3, (g, E) = (4, 6), observed at generation 3: no checkpoint, \
+                            attempts 5\n\
+                            shard 3: version 4, (g, E) = (2, 0)\n\
+                            page 1#4: version 9, fence 6\n";
 
     fn marks(file: &Path) -> Output {
         binary(&["marks".as_ref(), file.as_os_str()])
@@ -1589,7 +1600,7 @@ mod marks {
         let empty = Watermark::default().encode().unwrap();
         let rows: [(&str, &[u8], String); 3] = [
             ("format 2", MARKED, format!("format 2, marks: 4\n{LISTED}")),
-            ("format 3", WIDE, format!("format 3, marks: 4\n{LISTED}")),
+            ("format 3", WIDE, format!("format 3, marks: 4\n{OBSERVED}")),
             ("no mark", &empty, "format 3, marks: 0\n".to_owned()),
         ];
         for (case, bytes, text) in rows {
