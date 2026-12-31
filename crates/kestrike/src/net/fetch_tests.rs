@@ -5400,12 +5400,19 @@ fn a_get_completed_at_the_clock_s_last_values_sends_its_final_ack_once() {
     );
     client.tick(u64::MAX - 2);
     assert_eq!(acks(&mut client, u64::MAX - 2), [], "not ahead of its time");
+    assert!(!client.due(), "no frame is due ahead of that time");
     client.tick(u64::MAX - 1);
+    assert!(
+        client.due(),
+        "the tick at its time marks the final ACK for the next poll"
+    );
+    client.check_timers();
     assert_eq!(
         acks(&mut client, u64::MAX - 1),
         [(Kind::Ack, 1)],
         "the tick at its time makes the final ACK due"
     );
+    assert!(!client.due(), "the poll took the final ACK");
     assert_eq!(client.deadline(), None, "the wait was counted once");
     client.tick(u64::MAX);
     assert_eq!(acks(&mut client, u64::MAX), [], "the final ACK goes once");
