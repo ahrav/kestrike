@@ -3,9 +3,9 @@
 //! of the loaded pass's own walk. Each control plants its fault in a copy of the media.
 
 use super::*;
-use crate::failover::records::Suffix;
 use crate::host::duties::capture::{Pass, Unpublished};
 use crate::host::duties::capture_tests::capture_duties_under;
+use crate::host::duties::roll_tests::own_suffix;
 use crate::host::duties::tests::fill_step;
 use crate::storage::checkpoint::Checkpoint;
 use crate::storage::warm_read::{
@@ -439,11 +439,6 @@ fn row_of(n: u8, rows: &[CaptureEntry]) -> Option<CaptureEntry> {
 
 fn unit_at(media: &Media, lsn: u64) -> Vec<u8> {
     image_of(media, &[(u64::from(block_unit(lsn)), 1)])
-}
-
-fn own_suffix(record: &ShardRecord, session: u64) -> Option<Suffix> {
-    let mut suffixes = record.ancestry.as_slice().iter();
-    suffixes.find(|suffix| suffix.session == session).copied()
 }
 
 /// The blocks of `session` that a load from `record` replays: from the later of the suffix's start and the record's
