@@ -2907,7 +2907,8 @@ fn nominate_holds_its_assignment_to_the_running_host_ahead_of_the_table_s_open()
 /// word's one line ends with the instance the host shows, with no table opened and no entry changed. A
 /// word that wrote the first row's line for every refusal fails it. The row holds nothing on a host
 /// that shows no instance, one whose asset tag reads empty among them, and nothing where the build's
-/// environment named the running host.
+/// environment named the running host: the case then says on its standard error that the row held
+/// nothing, and which of the two it met.
 #[test]
 fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_table_s_open() {
     let _locks = locking();
@@ -2950,7 +2951,17 @@ fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_tabl
     let system = Host::system();
     // An asset tag that reads empty shows no instance, and the word says so as in the first row.
     let shown = system.shown_instance().filter(|shown| !shown.is_empty());
-    if let (Some(shown), true) = (shown, BuiltHere::ask(&system).is_err()) {
+    // Where the row holds nothing the case says so on its standard error, so that a log shows
+    // whether the row ran.
+    let held = match (&shown, BuiltHere::ask(&system).is_err()) {
+        (Some(_), true) => None,
+        (None, _) => Some("the running host shows no instance"),
+        (Some(_), false) => Some("this build's environment named the running host"),
+    };
+    if let Some(why) = held {
+        eprintln!("BUILT-HERE: the row of the running host held nothing: {why}");
+    }
+    if let (Some(shown), None) = (shown, held) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let status = Nominate {
             store: &opened,
