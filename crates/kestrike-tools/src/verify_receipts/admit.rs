@@ -236,16 +236,21 @@ impl<'a> Checkout<'a> {
         )
     }
 
-    /// `admission` returns the catalog's refusals against the workflow's jobs, then the census's,
+    /// `admission` returns the catalog's refusals against the jobs of `workflow`, a text of
+    /// [`Checkout::workflow`], then the census's,
     /// and the needs-kernel obligations the census reports. The census stages its two input
     /// files in a directory of its own under `root`.
     ///
     /// # Errors
     ///
-    /// `admission` propagates the faults of the workflow's read, the catalog's judgment and the
+    /// `admission` propagates the faults of the workflow's jobs, the catalog's judgment and the
     /// census.
-    pub(super) fn admission(&self, root: &Path) -> Result<(Vec<Refusal>, Value), Fault> {
-        let jobs = self.jobs()?;
+    pub(super) fn admission(
+        &self,
+        root: &Path,
+        workflow: &str,
+    ) -> Result<(Vec<Refusal>, Value), Fault> {
+        let jobs = workflow_jobs(workflow)?;
         let mut refusals = self.catalog().refusals(&self.catalog, &jobs)?;
         let (census, reported) =
             census_judgment(self.top, root, &self.catalog, &self.committed, &self.fuzz)?;
@@ -253,8 +258,18 @@ impl<'a> Checkout<'a> {
         Ok((refusals, reported))
     }
 
+    /// `workflow` reads the workflow's text. A command that judges the text more than once reads
+    /// it once and lends it to each judgment.
+    ///
+    /// # Errors
+    ///
+    /// `workflow` propagates the fault of the read.
+    pub(super) fn workflow(&self) -> Result<String, Fault> {
+        read_text(&path(self.top, WORKFLOW))
+    }
+
     fn jobs(&self) -> Result<Vec<(Text, WorkflowJob)>, Fault> {
-        workflow_jobs(&read_text(&path(self.top, WORKFLOW))?)
+        workflow_jobs(&self.workflow()?)
     }
 
     /// `checker_files` names the files of the checker jobs' declarations that [`Checkout::admission`] reads
@@ -434,7 +449,8 @@ pub(crate) fn quint_withheld(top: &Path, catalog: &Value) -> Result<HashSet<Text
     )
 }
 
-/// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists the
+/// `quint_shards_uploaded` returns whether the `evidence-quint` upload of `workflow`, the
+/// workflow's text, lists the
 /// directory of the join's raw shard runs: a name of [`Names`], the text behind the leading
 /// `${{ ... }}` expression of a listed line, that is `shards` behind one separator or more,
 /// once the blanks and the separators behind the name are dropped. The upload action drops
@@ -461,10 +477,9 @@ pub(crate) fn quint_withheld(top: &Path, catalog: &Value) -> Result<HashSet<Text
 /// # Errors
 ///
 /// `quint_shards_uploaded` returns a `Crash` fault for a workflow with no upload step of the form
-/// it reads, and the fault of the workflow's read.
-fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
-    let workflow = read_text(&path(top, WORKFLOW))?;
-    let found = QUINT_UPLOAD.captures(&workflow);
+/// it reads.
+fn quint_shards_uploaded(workflow: &str) -> Result<bool, Fault> {
+    let found = QUINT_UPLOAD.captures(workflow);
     let list = found
         .and_then(|found| found.get(1))
         .and_then(|list| block(&workflow[..list.start()], list.as_str()))
@@ -553,8 +568,9 @@ fn action_trims(here: char) -> bool {
 }
 
 /// `saved_join_only` returns, sorted, the ids of the shape-valid Quint records that no external
-/// gate withholds while [`quint_shards_uploaded`] answers false for the workflow's
-/// `evidence-quint` upload, and no id once it answers true. Under either answer it holds the
+/// gate withholds while [`quint_shards_uploaded`] answers false for the `evidence-quint` upload
+/// of `workflow`, the text that the command also takes the jobs from, and no id once it answers
+/// true. Under either answer it holds the
 /// `blocked` mapping of `declaration`, the parse that the catalog's lookup also takes, to
 /// [`quint_gates`]. Where the upload answers false, a gate withholds by id: no record of an id
 /// is named where one shape-valid Quint record of that id cites a blocked case, as [`withheld`]
@@ -579,12 +595,12 @@ fn action_trims(here: char) -> bool {
 /// fault of [`quint_gates`], and the faults of [`withheld`] for each record in the catalog's
 /// order.
 pub(super) fn saved_join_only(
-    top: &Path,
+    workflow: &str,
     declaration: &QuintDeclaration<'_>,
     catalog: &Value,
     fuzz: &[Text],
 ) -> Result<Vec<Text>, Fault> {
-    if quint_shards_uploaded(top)? {
+    if quint_shards_uploaded(workflow)? {
         if let Some(declared) = declaration.standing()? {
             quint_gates(declared)?;
         }
@@ -630,7 +646,8 @@ fn judged(
     notices: &mut String,
 ) -> Result<Output, Fault> {
     let checkout = Checkout::read(top)?;
-    let (mut refusals, reported) = checkout.admission(&std::env::temp_dir())?;
+    let workflow = checkout.workflow()?;
+    let (mut refusals, reported) = checkout.admission(&std::env::temp_dir(), &workflow)?;
     let mut sources = Sources {
         top,
         rules: None,
@@ -662,7 +679,7 @@ fn judged(
         notices.push_str(notice);
         notices.push('\n');
     }
-    let joined = saved_join_only(top, &checkout.declaration, catalog, &checkout.fuzz)?;
+    let joined = saved_join_only(&workflow, &checkout.declaration, catalog, &checkout.fuzz)?;
     if !joined.is_empty() {
         notices.push_str(&format!(
             "{}: {SAVED_JOIN_ONLY}: aggregation refuses the quint lane and credits none of its {} records, because the path list of the evidence-quint upload names no shards directory\n",

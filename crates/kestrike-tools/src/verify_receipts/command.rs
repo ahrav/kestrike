@@ -826,7 +826,7 @@ pub(super) fn admission_refusals(
     checkout: &Checkout<'_>,
     root: &Path,
 ) -> Result<Vec<Refused>, Fault> {
-    let (refusals, _) = checkout.admission(root)?;
+    let (refusals, _) = checkout.admission(root, &checkout.workflow()?)?;
     Ok(refusals.into_iter().map(lane_refusal).collect())
 }
 

@@ -19,8 +19,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, admitted, bounded, limited,
-    quint_blocks, quint_shards_uploaded, quint_withheld, read_strict, saved_join_only,
+    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, admitted, bounded, limited, path,
+    quint_blocks, quint_shards_uploaded, quint_withheld, read_strict, read_text, saved_join_only,
 };
 use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
@@ -627,10 +627,28 @@ fn listed_workflow(list: &str) -> String {
     workflow
 }
 
-/// `joined` is [`saved_join_only`] over `catalog` with a parse of the Quint declaration of its
+/// `workflow_of` is the workflow's text of the checkout at `top`, by the read that
+/// [`Checkout::workflow`] makes.
+fn workflow_of(top: &Path) -> Result<String, Fault> {
+    read_text(&path(top, WORKFLOW))
+}
+
+/// `uploaded` is [`quint_shards_uploaded`] over the workflow of the checkout at `top`.
+fn uploaded(top: &Path) -> Result<bool, String> {
+    let answer = workflow_of(top).and_then(|workflow| quint_shards_uploaded(&workflow));
+    answer.map_err(|fault| fault.to_string())
+}
+
+/// `joined` is [`saved_join_only`] over `catalog` with a read of the workflow and a parse of the
+/// Quint declaration of its
 /// own, as one admission of the checkout at `top` makes it.
 fn joined(top: &Path, catalog: &Value) -> Result<Vec<Text>, Fault> {
-    saved_join_only(top, &QuintDeclaration::new(top), catalog, &[])
+    saved_join_only(
+        &workflow_of(top)?,
+        &QuintDeclaration::new(top),
+        catalog,
+        &[],
+    )
 }
 
 /// The admission reads the upload of the Quint join's evidence by the text of its path list
@@ -649,7 +667,6 @@ fn joined(top: &Path, catalog: &Value) -> Result<Vec<Text>, Fault> {
 #[test]
 fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lists_the_shards_directory()
  {
-    let uploaded = |top: &Path| quint_shards_uploaded(top).map_err(|fault| fault.to_string());
     assert_eq!(uploaded(&checkout()), Ok(true));
     let scratch = Scratch::new("verify-receipts-admit");
     let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
@@ -900,7 +917,7 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
     let mut differing = Vec::new();
     let mut held = |written: String, list: &str, wanted: Result<bool, &str>| {
         fs::write(&workflow, written).expect("the workflow is written");
-        let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
+        let said = uploaded(&scratch.0);
         if said != wanted.map_err(str::to_owned) {
             differing.push(format!("{list:?} answers {said:?}, not {wanted:?}"));
         }
@@ -993,7 +1010,7 @@ fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_up
         let planted = planted + listed;
         for (behind, wanted) in [real.as_str(), BEHIND_LIST].into_iter().zip(answers) {
             fs::write(&workflow, planted.clone() + behind).expect("the workflow is written");
-            let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
+            let said = uploaded(&scratch.0);
             if said != wanted.map_err(str::to_owned) {
                 differing.push(format!(
                     "a step with {named:?} answers {said:?}, not {wanted:?}"
@@ -1188,15 +1205,16 @@ fn the_saved_join_check_judges_the_lent_parse_whatever_stands_at_its_path_by_the
     ];
     for (paths, named) in uploads {
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        let written = workflow_of(&scratch.0).expect("the workflow is read");
         let read = lent(passed);
         for second in [withheld, refused] {
             fs::write(&declaration, second).expect("the declaration is replaced");
-            let ids = saved_join_only(&scratch.0, &read, &catalog, &[]);
+            let ids = saved_join_only(&written, &read, &catalog, &[]);
             assert_eq!(ids.expect("the lent parse passes"), named, "{paths:?}");
         }
         let read = lent(refused);
         fs::remove_file(&declaration).expect("the declaration is removed");
-        let fault = saved_join_only(&scratch.0, &read, &catalog, &[]);
+        let fault = saved_join_only(&written, &read, &catalog, &[]);
         assert_eq!(
             fault.map_err(|fault| fault.to_string()),
             Err("Crash: the blocked mapping names an undeclared case or empty gate".to_owned()),

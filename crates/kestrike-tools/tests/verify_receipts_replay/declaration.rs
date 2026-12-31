@@ -15,6 +15,10 @@
 //! pointer rule reads the same file on its own where a ledger's entry asks it to; the fixture's
 //! ledgers hold no such entry, so no case here runs that read.
 //!
+//! The case of the one read of the workflow changes that file by the same stand-in. The
+//! admission takes the jobs' table from the workflow ahead of its first question to Git and the
+//! path list of the `evidence-quint` upload behind it.
+//!
 //! The cases of the link policy put a link, a file, a FIFO or nothing where the declaration or
 //! its directory stands and run `admit` with no base, which asks Git nothing. So does the case
 //! of a lane that no record names, which keeps the fixture's credit step under three spellings
@@ -112,6 +116,33 @@ fn saved(listed: bool) -> Option<&'static [&'static str]> {
     (!listed).then_some(&SAVED[..])
 }
 
+/// `moving` is a search path on which a stand-in for Git, written below `scratch`, comes first.
+/// At its first call the stand-in renames `from` to `to`, and it hands every question on to Git.
+fn moving(scratch: &Path, from: &Path, to: &Path) -> OsString {
+    let bin = scratch.join("bin");
+    fs::create_dir_all(&bin).expect("the stand-in's directory is made");
+    let (from, to) = (from.display().to_string(), to.display().to_string());
+    assert!(
+        !from.contains('\'') && !to.contains('\''),
+        "the shell text quotes each path whole"
+    );
+    let stand_in = format!(
+        "#!/bin/sh\nif [ -e '{from}' ]; then mv '{from}' '{to}'; fi\nPATH=/usr/bin:/bin exec git \"$@\"\n"
+    );
+    crate::stand_in::executable(&bin.join("git"), &stand_in);
+    let mut search = bin.into_os_string();
+    search.push(":/usr/bin:/bin");
+    search
+}
+
+/// `based` runs `admit --base origin/main` on the checkout at `top` under the search path
+/// `search`, and returns the run's exit status with the lines that [`said`] keeps.
+fn based(top: &Path, search: OsString) -> (u8, Vec<String>) {
+    let args = ["admit", "--base", "origin/main"].map(OsString::from);
+    let (code, _, stderr) = CommandLine.run(top, &args, &[("PATH".into(), search)]);
+    (code, said(top, stderr))
+}
+
 /// `admitted` runs the admission over the fixture of [`checkout`] with `first` as its Quint
 /// declaration, and returns the run's exit status with the lines of its standard error that
 /// [`said`] keeps. With a change `between`, Git's stand-in
@@ -119,34 +150,19 @@ fn saved(listed: bool) -> Option<&'static [&'static str]> {
 /// run, so a run that asked Git nothing fails the case.
 fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec<String>) {
     let (scratch, _removed) = CommandLine.scratch();
-    let (top, bin) = (checkout(&scratch, saved(listed)), scratch.join("bin"));
-    fs::create_dir(&bin).expect("the stand-in's directory is made");
+    let top = checkout(&scratch, saved(listed));
     pointer::write(&top, EXPECTED, first);
     committed(&top).expect("the fixture is committed as the base");
     let (declared, aside) = (top.join(EXPECTED), scratch.join("aside.json"));
-    let mut search = OsString::from("/usr/bin:/bin");
-    if let Some(between) = &between {
-        let (from, to) = match between {
-            Between::Replaced(second) => {
-                fs::write(&aside, second).expect("the second version is written");
-                (&aside, &declared)
-            }
-            Between::Removed => (&declared, &aside),
-        };
-        let (from, to) = (from.display().to_string(), to.display().to_string());
-        assert!(
-            !from.contains('\'') && !to.contains('\''),
-            "the shell text quotes each path whole"
-        );
-        let stand_in = format!(
-            "#!/bin/sh\nif [ -e '{from}' ]; then mv '{from}' '{to}'; fi\nPATH=/usr/bin:/bin exec git \"$@\"\n"
-        );
-        crate::stand_in::executable(&bin.join("git"), &stand_in);
-        search = bin.into_os_string();
-        search.push(":/usr/bin:/bin");
-    }
-    let args = ["admit", "--base", "origin/main"].map(OsString::from);
-    let (code, _, stderr) = CommandLine.run(&top, &args, &[("PATH".into(), search)]);
+    let search = match &between {
+        Some(Between::Replaced(second)) => {
+            fs::write(&aside, second).expect("the second version is written");
+            moving(&scratch, &aside, &declared)
+        }
+        Some(Between::Removed) => moving(&scratch, &declared, &aside),
+        None => OsString::from("/usr/bin:/bin"),
+    };
+    let ended = based(&top, search);
     let stands = fs::read_to_string(&declared).ok();
     match between {
         Some(Between::Replaced(second)) => {
@@ -155,7 +171,7 @@ fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec
         Some(Between::Removed) => assert_eq!(stands, None, "the file was removed"),
         None => assert_eq!(stands.as_deref(), Some(first), "the file stands"),
     }
-    (code, said(&top, stderr))
+    ended
 }
 
 /// `said` is the lines of a run's standard error that are a crash or the `saved-join-only`
@@ -218,6 +234,35 @@ fn the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_
 fn the_admission_judges_the_declaration_it_read_where_the_file_is_removed_behind_its_lookup() {
     let ended = admitted(&refused(), true, Some(Between::Removed));
     assert_eq!(ended, (2, vec![format!("{CRASH}{EMPTY_GATE}")]));
+}
+
+/// The jobs' table and the upload's path list are judged of one version of the workflow. The two
+/// versions differ in that list alone: one names the directory of the shard runs, and the other
+/// the join's five saved files. Each in turn is the first version and is replaced by the other
+/// behind the read for the jobs. The `saved-join-only` notice of the fixture's one record, which
+/// no gate withholds, follows the first version: an admission that read the file again for the
+/// upload would print it for the list that arrived behind its judgment of the jobs, and leave it
+/// out for the other.
+#[test]
+fn the_admission_judges_the_upload_of_the_workflow_it_read_for_its_jobs() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = checkout(&scratch, None);
+    pointer::write(&top, EXPECTED, &declaration(&[("blocked", "{}")]));
+    let path = top.join(WORKFLOW);
+    let read = || fs::read_to_string(&path).expect("the workflow reads");
+    let listing = read();
+    super::unlisted(&top, &SAVED);
+    let unlisting = read();
+    committed(&top).expect("the fixture is committed as the base");
+    let ended = [(&listing, &unlisting), (&unlisting, &listing)].map(|(first, second)| {
+        pointer::write(&top, WORKFLOW, first);
+        let aside = scratch.join("aside.yml");
+        fs::write(&aside, second).expect("the second version is written");
+        let ended = based(&top, moving(&scratch, &aside, &path));
+        assert_eq!(&read(), second, "the file was replaced");
+        ended
+    });
+    assert_eq!(ended, [(0, Vec::new()), (0, vec![super::noticed()])]);
 }
 
 /// The admission parses the declaration as the Quint judge does, which refuses an object that
