@@ -1742,6 +1742,220 @@
       },
       "oracle": "Record mc-cas-result-reclamation of verification/obligations.json, whose invariant reads: \"the slot returns once per incarnation and is reused as incarnation two\". The expected incarnation is the test's own value, the one that the kernel's single reuse of the slot claims.",
       "status": "open"
+    },
+    {
+      "id": "d-long-run-churn-failed-terminal-control-fails-by-name",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/churn_tests.rs",
+        "text": "fn a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-long-run-churn-failed-terminal-control-fails-by-name --job workspace --record long-run-churn-failed-terminal-control-fails-by-name",
+      "bounds": "class simulation result; the record states no class, and the form of its check gives this one; the 6 tests of the record long-run-churn-failed-terminal-control-fails-by-name, with its 20 controls in the live run and not under the mutant, over the churn's storage on the simulated device: one aborted fill with three writes held at the device, of which one ends failed while two stay outstanding; of the invariant the row states that a failed terminal is not the last one: behind it, with two writes of the fill still at the device, slot service leaves the fill's extent charged; limits: the simulated device posts the failed status, and no byte is read in this test, so the row shows no write that lands on a reused extent; a script holds and ends each write, so no race of a terminal with service is shown; under the mutant, which returns the fill's write right at its first failed terminal, service frees the extent beside the two outstanding writes, the record's second test fails at the same assertion of the same reading, and two further tests fail by other texts; the custody behind the sibling's terminal and behind the idle round, the volume's two counters and the return behind the last terminal are what the record states beside it, and the mutant leaves them unshown",
+      "assumptions": [
+        "the simulated device stands for the device below the Disk seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record long-run-churn-failed-terminal-control-fails-by-name, job workspace: the record's 6 tests and its 20 controls ran and passed in the lane's run",
+        "expect": "storage::churn_tests::a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/write.rs",
+        "old": "let last = record.progress.outstanding_commands == 0;",
+        "new": "let last = !written || record.progress.outstanding_commands == 0;",
+        "expect": "an extent freed under an outstanding write"
+      },
+      "oracle": "Record long-run-churn-failed-terminal-control-fails-by-name of verification/obligations.json, whose invariant reads: \"with no plant the custody reading passes behind the failed terminal\". The test holds the two writes at the device by its own script and reads the slot's state behind a service pass over every slot; the expected state is any but Free.",
+      "status": "open"
+    },
+    {
+      "id": "a-fleet-rerun-arm-queues-a-held-process-s-next-incarnation",
+      "property": {
+        "text": "An asynchronous operation that completes late, fails or is cancelled leaves unchanged what a recovery reads: the checkpoint that the store names and the journal above its cut.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 4"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/net/takeover_history_tests/fleet/host_tests.rs",
+        "text": "fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_activation_s_retry_serves_cold()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row a-fleet-rerun-arm-queues-a-held-process-s-next-incarnation --job workspace --record fleet-rerun-arm-queues-a-held-process-s-next-incarnation",
+      "bounds": "class simulation result; the record states no class, and the form of its check gives this one; the 6 tests of the record fleet-rerun-arm-queues-a-held-process-s-next-incarnation, which names no control, over the fleet's simulated devices and store double: in this row's test one run of the lost-alone script at root 1, in which the first activation of the replacement volume holds at a kept device command and the fleet's rerun arm starts its next incarnation with no event of the script; of the invariant the row states that an activation which a device command held leaves the replacement to its next incarnation: that retry recovers over the same records and serves the shard, and no activation is refused; the shard is served cold, so no object is installed and the row shows no byte and no survival; the arm that queues the held process is the harness's and no part of the product; limits, by the record: the arm states rounds of the harness and no seconds of the production backoff; it queues every held process, whatever held it; every fleet case runs root 1; no case plays a volume stall under the arm; under the mutant, by which a restart over a record that names no checkpoint refuses its coverage pages as malformed, the retry ends refused behind its bump and no tenure serves the replacement, and the record's five other tests pass; the rounds between a held end and the next start, the attempt that the retry serves at and the lone loss's credit are what the record states beside it, and the mutant leaves them unshown",
+      "assumptions": [
+        "the fleet's simulated devices, store double and directory stand for the devices, the store and the directory below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record fleet-rerun-arm-queues-a-held-process-s-next-incarnation, job workspace: the record's 6 tests, with no control in the record, ran and passed in the lane's run",
+        "expect": "net::takeover_history_tests::fleet::host_tests::under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_activation_s_retry_serves_cold ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/failover/restart.rs",
+        "old": "            None => client",
+        "new": "            None if true => return Err(refuse(Check::Coverage(FenceRefused::Fence(crate::storage::page_coverage::Withdraw::Malformed { page: 0 })))), None => client",
+        "expect": "left: ([], [\"Coverage\"])"
+      },
+      "oracle": "Record fleet-rerun-arm-queues-a-held-process-s-next-incarnation of verification/obligations.json, whose invariant reads: \"the retry serves the shard cold\". The expected shard is the one whose volume the test's script takes away, and the expected list of refused activations is empty by the test's own words.",
+      "status": "open"
+    },
+    {
+      "id": "d-a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill",
+      "property": {
+        "text": "An asynchronous operation that completes late, fails or is cancelled leaves unchanged what a recovery reads: the checkpoint that the store names and the journal above its cut.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 4"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/net/takeover_history_tests/held_write.rs",
+        "text": "fn a_journal_block_failed_ahead_of_the_owners_kill_is_written_again_and_read_whole() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill --job workspace --record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill",
+      "bounds": "class simulation result; the 4 tests of the record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill, with its 1 control in the live run and not under the mutant, over the simulated device and the store double: in this row's test one owner whose journal block write ends in a failed status, is written again and is durable ahead of the owner's kill, and the takeover behind it, under the pick of root 17; of the invariant the row states what the successor's load reads of the journal: seven entries, and a certified end one past the block that failed and was written again; limits, by the record: one kill of one owner and one write that fails once, inside the journal block's retry budget; the kill falls behind the durable second write, so no arm kills the owner between the failed terminal and that write; the status moved no byte, which is a property of the scripted fault and no guarantee of a device; the journal blocks hold INSERT records alone; under the mutant, whose load offers each certified end one block short, the objects served and the seven installed entries read as before, so the text shows the end alone, and two further tests of the record fail beside this one, the table at the same assertion under another pick and the payload unit's at the sibling's end; the checkpoint unit's and the payload unit's histories, and that the recovery reads what the sibling's does, are what the record states beside it, and the mutant leaves them unshown",
+      "assumptions": [
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill, job workspace: the record's 4 tests and its 1 control, net::takeover_history_tests::held_write::control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention, ran and passed in the lane's run",
+        "expect": "net::takeover_history_tests::held_write::a_journal_block_failed_ahead_of_the_owners_kill_is_written_again_and_read_whole ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/warm.rs",
+        "old": "(end > suffix.certified).then_some((suffix.session, end))",
+        "new": "(end > suffix.certified).then_some((suffix.session, end.saturating_sub(1)))",
+        "expect": "Journal Failed under Pick { write: 9260656408219841379, rounds: 1 }: the objects served, the entries installed and the certified ends offered"
+      },
+      "oracle": "Record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill of verification/obligations.json, whose invariant reads: \"the load installs 7 entries and offers the certified end one past the block for C's session\". The expected end is the position of the picked write's block, which the test reads from the owner's write, plus one, and the expected count is the four entries of the named checkpoint and the three fills.",
+      "status": "open"
+    },
+    {
+      "id": "b-unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/net/takeover_history_tests/stale_owner.rs",
+        "text": "fn an_owner_lost_at_each_cut_of_an_invalidate_leaves_its_entry_out_exactly_where_a_committed_page_write_or_a_whole_removal_record_stands()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row b-unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal --job workspace --record unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal",
+      "bounds": "class simulation result; the 3 tests of the record unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal, with its 2 controls in the live run and not under the mutant, over the simulated device and the store double: one owner lost at each of seven cuts of an INVALIDATE of one object at version 0, behind a checkpoint captured ahead of it; of the invariant the row states the exclusion by the store: where the coverage write committed, and first at the cut whose reply is unknown, the successor's load installs three entries and omits the invalidated one; limits, by the record: one member at version 0, which no interval spares; the local form of the INVALIDATE, with no wire asker; the removal record at the first two cuts alone; a removal record behind a tail hole, and one at or above the certified end of a followed suffix, is applied by no load; under the mutant, whose load asks the coverage for another key, the entry is installed at that cut, and the record's second test fails beside this one by another text; that the entry is restored where neither a coverage write nor a removal record stands holds under the mutant too, and the exclusion by the removal's record is what the record states beside it and the mutant leaves unshown",
+      "assumptions": [
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal, job workspace: the record's 3 tests and its 2 controls ran and passed in the lane's run",
+        "expect": "net::takeover_history_tests::stale_owner::an_owner_lost_at_each_cut_of_an_invalidate_leaves_its_entry_out_exactly_where_a_committed_page_write_or_a_whole_removal_record_stands ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/warm.rs",
+        "old": ".excludes(&named.key, CacheVersion(named.version))",
+        "new": ".excludes(&[0; 32], CacheVersion(named.version))",
+        "expect": "Unknown, removal landed false: Lost { left: Covered, loaded: (4, 0),"
+      },
+      "oracle": "Record unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal of verification/obligations.json, whose invariant reads: \"it installs 3 and omits 1 at the other three cuts, the acknowledged one among them, by the coverage\". The expected pair of each cut stands in the test's own table, and what the INVALIDATE left is read apart from the load's report, from the stored coverage page behind the successor's fence and from the suffix's blocks on the media.",
+      "status": "open"
+    },
+    {
+      "id": "a-a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/host/duties_later_walk_tests.rs",
+        "text": "fn a_warm_start_behind_a_pass_dropped_in_its_walk_installs_the_rows_that_stood_at_the_next_pass_s_cut()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row a-a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference --job workspace --record a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference",
+      "bounds": "class simulation result over the committed seeds; the 7 tests of the record a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference, with its 3 controls in the live run and not under the mutant, over the simulated media and the store double: in this row's test one owner whose second capture pass is dropped in its walk behind the removal of a member that the walk had not reached, a fill and a second removal with no pass in flight, a third pass that is published, and a restart behind a clean stop; of the invariant the row states that the checkpoint of the pass behind a dropped one holds the membership at its own cut: the rows that the restart installs equal the expected ones field by field; limits, by the record: the seven tests are apart from each other, and no test joins what two of them show; this test cuts no power, and its restart follows a clean stop; the rows of both sides are listed by the function that builds a pass's own rows; no model walks a second capture pass; under the mutant, whose pass begins with the rows that the pass ahead of it had saved, the restart installs the removed member's row beside the expected ones, and the record's six other tests pass; that each of the 12 GETs gives the last bytes or a miss is what the record states beside it, and the mutant leaves it unshown",
+      "assumptions": [
+        "DEPLOYED-COMPOSITION",
+        "DURABLE",
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference, job workspace: the record's 7 tests and its 3 controls ran and passed in the lane's run",
+        "expect": "host::duties::step_tests::power_cut_tests::later_walk_tests::a_warm_start_behind_a_pass_dropped_in_its_walk_installs_the_rows_that_stood_at_the_next_pass_s_cut ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/recovery/capture.rs",
+        "old": "side.clear();",
+        "new": "if false { side.clear(); }",
+        "expect": "left: Err(([CaptureEntry { key: [1, 0, 0, 0, 0,"
+      },
+      "oracle": "Record a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference of verification/obligations.json, whose invariant reads: \"The installed rows equal, field by field, the rows listed at the opening less the two removed keys and with the fresh key's row\". The expected rows are the ones that the storage listed at the opening, less the keys that the test removed, with the row that the storage listed behind the test's own fill.",
+      "status": "open"
+    },
+    {
+      "id": "a-a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/host/duties_walk_removal_tests.rs",
+        "text": "fn a_restart_misses_a_key_whose_row_its_checkpoint_saved_from_inside_the_walk_by_the_journal_s_remove_alone()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row a-a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone --job workspace --record a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone",
+      "bounds": "class simulation result over the seeds named; the 2 tests of the record a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone, with its 2 controls, both in one test, in the live run and not under the mutant, over the simulated device and the store double: in this row's test the cuts of four seeded tenures at which an INVALIDATE took a member inside the walk of the pass whose checkpoint the store names, ahead of the walk's visit, and each restart behind such a cut; of the invariant the row states on what the exclusion of that member rests: the blocks that the restart replays hold one record that excludes the row, the REMOVE of that INVALIDATE; limits, by the record: one node, twelve keys, and cuts at round boundaries alone; the INVALIDATE is made under no coverage page; the rows that the tenure's notes give are listed by the function that builds a pass's own rows; no case asserts that the pass is the tenure's first; under the mutant, which records the removal of an INVALIDATE with an eviction's cause, the blocks still hold a REMOVE of the row, so the text shows the record's cause and no lost exclusion, and the record's second test passes; that the restart answers the key missing with no byte, and that its twelve answers are one durable prefix of the ledger, are what the record states beside it, and the mutant leaves them unshown",
+      "assumptions": [
+        "DURABLE",
+        "DEPLOYED-COMPOSITION",
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone, job workspace: the record's 2 tests and its 2 controls, both in one test, ran and passed in the lane's run",
+        "expect": "host::duties::step_tests::power_cut_tests::later_walk_tests::walk_removal_tests::a_restart_misses_a_key_whose_row_its_checkpoint_saved_from_inside_the_walk_by_the_journal_s_remove_alone ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/remove.rs",
+        "old": "Self::Always { .. } => Some(Cause::Invalidate),",
+        "new": "Self::Always { .. } => Some(Cause::Evict),",
+        "expect": "extents: [1236950581251] }: `None` where the blocks that the restart can read exclude the row otherwise than once by its INVALIDATE's REMOVE"
+      },
+      "oracle": "Record a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone of verification/obligations.json, whose invariant reads: \"the durable blocks that a load replays exclude that row once, by the REMOVE of this INVALIDATE, with no INSERT of it ahead of that REMOVE\". The expected record is the REMOVE that the test builds from the member's row as the storage listed it ahead of the INVALIDATE, and the records of the replayed blocks are decoded from the media at the cut.",
+      "status": "open"
     }
   ],
   "excluded": [
