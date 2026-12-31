@@ -2529,44 +2529,63 @@ fn each_sweep_exit_sets_the_next_step_and_failures_wait() {
     case.assign(&build, &["a"], 4);
     case.script("sweep.codes", "0 1 2 3 4 0");
     let runner = case.start();
-    // The exits behind which a poll of this wait read the phase `waiting`
-    // in the runner's local record while no sweep ran. The runner holds
-    // that phase for the stint behind a failed sweep, four seconds here,
-    // and a poll comes every 50 milliseconds.
-    let waited = std::cell::RefCell::new(BTreeSet::new());
+    // Each poll of this wait reads the runner's local record once and
+    // keeps its phase where the record's stint equals the count of sweep
+    // exits logged. The first five sweeps run on one root, whose stint the
+    // runner raises as each sweep starts, so such a record is one the
+    // runner wrote between the start of the last sweep that exited and the
+    // start of the next: the phase belongs to that exit's gap, or is the
+    // `sweeping` of the sweep itself. The wait sleeps 50 milliseconds
+    // behind each poll, and the runner holds `waiting` for the stint behind
+    // a failed sweep, four seconds here. A phase that no poll read is not
+    // in the set, so an empty reading proves no wait and no absence of one.
+    let phases = std::cell::RefCell::new(BTreeSet::new());
     case.wait_for("six sweeps", |case| {
         let exits = case.events("sweep", "exit").len();
-        if exits > 0
-            && exits == case.events("sweep", "start").len()
-            && case.health_now()["phase"] == "waiting"
+        let health = case.health_now();
+        if let (Some(stint), Some(phase)) = (health["stint"].as_u64(), health["phase"].as_str())
+            && (1..=5).contains(&exits)
+            && stint == exits as u64
         {
-            waited.borrow_mut().insert(exits - 1);
+            phases.borrow_mut().insert((exits - 1, phase.to_owned()));
         }
         exits >= 6
     });
     stop(runner);
-    let waited = waited.into_inner();
+    let phases = phases.into_inner();
     let starts = case.events("sweep", "start");
     let exits = case.events("sweep", "exit");
     let codes = codes(&exits);
     assert_eq!(codes[..6], [0, 1, 2, 3, 4, 0]);
     for index in 0..5 {
+        let (exited, next) = (time(&exits[index]), time(&starts[index + 1]));
+        assert!(
+            next >= exited,
+            "sweep {} started {} ms ahead of the exit of sweep {index}",
+            index + 1,
+            exited - next
+        );
+        let read: Vec<&str> = phases
+            .iter()
+            .filter(|(exit, _)| *exit == index)
+            .map(|(_, phase)| phase.as_str())
+            .collect();
         if codes[index] >= 2 {
-            let gap = time(&starts[index + 1]) - time(&exits[index]);
             assert!(
-                gap >= 4_000,
-                "sweep {index} exited {} and the next started {gap} ms later",
-                codes[index]
+                next - exited >= 4_000,
+                "sweep {index} exited {} and the next started {} ms later",
+                codes[index],
+                next - exited
             );
             assert!(
-                waited.contains(&index),
-                "sweep {index} exited {} and no poll read the runner's wait",
+                read.contains(&"waiting"),
+                "sweep {index} exited {} and no poll read the runner's wait: {read:?}",
                 codes[index]
             );
         } else {
             assert!(
-                !waited.contains(&index),
-                "sweep {index} exited {} and the runner waited",
+                read.iter().all(|phase| *phase == "sweeping"),
+                "sweep {index} exited {} and the runner's record read {read:?} ahead of the next sweep",
                 codes[index]
             );
         }
