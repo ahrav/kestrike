@@ -445,8 +445,7 @@ fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
                 let mut record: Record = serde_json::from_str(text).unwrap();
                 match member {
                     "ask" => record.ask = value.as_u64(),
-                    "session" => record.session = value.as_u64().unwrap(),
-                    _ => record.instant = value.as_str().unwrap().to_owned(),
+                    _ => record.session = value.as_u64().unwrap(),
                 }
                 Some(line(&record))
             }
@@ -460,16 +459,16 @@ fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
         };
         let instant = ("instant", 1);
         let later = changed("session", json!(session + 2));
+        let rearmed = |text: &str| {
+            let mut armed: Armed = serde_json::from_str(text).unwrap();
+            armed.instant = Instant::SuffixWrite;
+            Some(line(&armed))
+        };
         let mut refused = vec![
             without(dir, instant, &|_| None, ask),
             without(dir, instant, &changed("ask", json!(1)), ask),
             without(dir, instant, &later, ask),
-            without(
-                dir,
-                instant,
-                &changed("instant", json!("suffix-write-outstanding")),
-                ask,
-            ),
+            without(dir, ("armed", 1), &rearmed, ask),
             without(dir, ("armed", 1), &|_| None, ask),
             without(dir, ("takeover", 1), &|_| None, ask),
         ];
