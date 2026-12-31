@@ -1632,7 +1632,7 @@
    "region": [{"step": "2", "field": "Deviation"}],
    "in": ["`Refused` with `inventory`: the gate installed nothing and changed nothing, a latched halt included.",
           "One rule answers a `Rollback` so (`Gate::refuse`;",
-          "the tick was refused whole, because the directory omits more than 4,096 shards with a recorded owner or its records would take the gate past 8,192 recorded owners",
+          "the tick that first decided it was refused whole, because the directory omits more than 4,096 shards with a recorded owner or its records would take the gate past 8,192 recorded owners",
           "Do not repeat the rollback as it stands: it meets the same refusal until an input changes.",
           "escalate to `{escalation_owner}` at once, as [RB-wave](RB-wave.md) step 4 does for `inventory`",
           "is the readback of `Gate::kept` through the controller, `TBD - BLOCKS EXECUTION`",
