@@ -29912,6 +29912,57 @@
       "reference": "for the drawn histories a list of each unit's owners in the case, which shares no code with the count table; for the claims a table of the units each claim took; for the loads the free units the writer left and the places the case planted or wrote, counted by hand; the conservation judge over the slots, the hold set and the counted units"
     },
     {
+      "id": "short-insert-rows-start-as-todays-records-model",
+      "property": "start-over-short-rows-in-the-finite-model; startsAsToday; givesNoMore; refusesForACause",
+      "transition": "the steps of quint/rows.qnt for one block log whose rows state an insert and a removal in a short form, beside the records that the tree writes today for the same history: an upload of a key with no object, an upload over its own key as two rows of one call, an INVALIDATE or an eviction, each row with the values that it carries itself; the close of the open block, a block that passes, one at a time and in order; a rise of the certified end; the start of a capture, which closes the open block, and the publication of its checkpoint; damage of a block that passed, one in a history; a base that a start reads one too high, one among the blocks that it reads; every state judges a start over the log as it stands",
+      "invariant": "class: a finite check of the model alone, of the whole state graph of the instance and not up to a depth. In every state, with two keys, three objects and three blocks of three rows, the open block among them: a start over the short rows gives the objects, with each value, and the removals by cause that a start over today's records of the same history gives, or it refuses (startsAsToday); it gives no object that the start over today's records would not give, a refusal of that start included (givesNoMore); and it refuses only where today's records refuse, or where a base of a block that it reads is wrong and a row of that block takes it (refusesForACause). The rules that keep them: the removal of the old object and the insert of the new one stand in one block, laid by one call, with no close of a block and no start of a capture between them, and a call that finds less room than it needs closes the block first; the removal's row states the cause of a replacement; a block carries one check over its rows in their full form, which the writer takes from the values that it was given and the reader from the values that it worked out, ahead of the first row that it applies; a block whose check differs is damage and refuses the start. Each control changes the model's copy and ends in its violation. PREMISES: the replay is the tree's, by FRONTIER, NO-SKIP and ONE-OWNER of crates/kestrike/src/storage/recovery/delta_replay.rs, stated by hand; the checks of two lists of rows are equal only where the lists are, so a collision of the CRC32C is absent; a record of today stands in the block of the rows that take its place. LIMITS: no code of the tree writes or reads this form, so no case holds an implementation to it; one write command carries one block, so no subset of a command's blocks lands; no record spans two blocks; one log of one tenure with no earlier suffix behind it, and one start that nothing follows; no clock, so no object expires and no start withholds one; an object's session, lifetime, tail and place are no values of their own, and no block holds rows of the short form beside records of the general one; the ring of blocks does not turn; nothing is stated of the return of a stored object's place",
+      "job": "quint",
+      "controls": [
+        {
+          "test": "rows-control-pair-over-two-blocks",
+          "violation": "violation startsAsToday"
+        },
+        {
+          "test": "rows-control-pair-over-two-blocks-with-a-capture-between",
+          "violation": "violation givesNoMore"
+        },
+        {
+          "test": "rows-control-removal-of-a-pair-with-another-cause",
+          "violation": "violation startsAsToday"
+        },
+        {
+          "test": "rows-control-no-check-of-a-wrong-base",
+          "violation": "violation startsAsToday"
+        },
+        {
+          "test": "rows-control-check-of-the-last-insert-alone",
+          "violation": "violation startsAsToday"
+        },
+        {
+          "test": "rows-control-failed-check-ends-the-log",
+          "violation": "violation givesNoMore"
+        },
+        {
+          "test": "rows-control-check-of-the-bases",
+          "violation": "violation refusesForACause"
+        }
+      ],
+      "tests": [
+        "rows-typecheck",
+        "rows-safety",
+        "rows-reach-pair-takes-the-next-block-where-one-row-is-left",
+        "rows-reach-old-object-stands-where-both-rows-are-lost",
+        "rows-reach-new-object-stands-where-both-rows-passed",
+        "rows-reach-wrong-base-refuses-behind-a-last-row-with-its-own-value",
+        "rows-reach-wrong-base-that-no-row-takes-changes-nothing",
+        "rows-reach-damage-ahead-of-a-passed-block-refuses",
+        "rows-reach-damage-below-the-certified-end-refuses",
+        "rows-reach-damage-of-the-last-block-ends-the-log",
+        "rows-reach-start-over-a-checkpoint"
+      ],
+      "reference": "quint/rows.qnt at the constants of crates/kestrike-tools/src/quint_check/rows.rs; BOUND 0 searches every reachable state, and a recipe's BOUND is its length; rows-safety is the whole search; each reach case takes one recipe to a stated end, and the recipes take each action of the model's step together; each control is one text replacement of the model's copy; the typecheck checks the model's types and no schedule"
+    },
+    {
       "id": "siblings-trace-correspondence",
       "property": "siblings-trace-correspondence; LEND-QUIET; DRAINED; DISABLE-LAST; ONE-TENURE",
       "transition": "the five committed ITF traces of quint/siblings.qnt under crates/kestrike/src/storage/device/spdk/drive_tests/siblings_replay_fixtures, the recipes of the siblings family's directed runs, 44 steps together, each driven on one thread against a Drive of two ranges and the drivers it lends over the scripted native layer: start as Drive::lend and the driver of the seat; submit as one write; land as a reading of the block address that the write's command names; complete as one native completion that the driver's pick, its stop's poll or the holder's turn reads; hit as the driver's loss query; stop as the driver's quiesce with a read open; giveUp as the driver's quiesce; poll as picks until the driver reads the loss; overdue and keep as the holder's turn one bound later; outlived as every store, the quiesce, a pick and the drop of the first tenure's driver behind the range's second lend; lose as a removal that the script requests; disable as the holder's turns up to its proven stop; end as each owner's stop proof and the drive's detach; kill as no call; connect as Drive::over a new controller; and the trace restart_beside_sibling once more with the stop as the driver's drop, behind which the holder's turns poll the pairs and free the range",

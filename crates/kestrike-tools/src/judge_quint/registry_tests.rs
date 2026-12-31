@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 455] = [
+static CITED: [(&str, &str, &str); 462] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2855,6 +2855,41 @@ static CITED: [(&str, &str, &str); 455] = [
         "one-writer-submits-for-every-fill-thread-model",
         "writer-control-block-of-a-withdrawn-tenure-stays-in-its-ring",
         "violation withdrawalEnds",
+    ),
+    (
+        "short-insert-rows-start-as-todays-records-model",
+        "rows-control-pair-over-two-blocks",
+        "violation startsAsToday",
+    ),
+    (
+        "short-insert-rows-start-as-todays-records-model",
+        "rows-control-pair-over-two-blocks-with-a-capture-between",
+        "violation givesNoMore",
+    ),
+    (
+        "short-insert-rows-start-as-todays-records-model",
+        "rows-control-removal-of-a-pair-with-another-cause",
+        "violation startsAsToday",
+    ),
+    (
+        "short-insert-rows-start-as-todays-records-model",
+        "rows-control-no-check-of-a-wrong-base",
+        "violation startsAsToday",
+    ),
+    (
+        "short-insert-rows-start-as-todays-records-model",
+        "rows-control-check-of-the-last-insert-alone",
+        "violation startsAsToday",
+    ),
+    (
+        "short-insert-rows-start-as-todays-records-model",
+        "rows-control-failed-check-ends-the-log",
+        "violation givesNoMore",
+    ),
+    (
+        "short-insert-rows-start-as-todays-records-model",
+        "rows-control-check-of-the-bases",
+        "violation refusesForACause",
     ),
 ];
 

@@ -9,6 +9,7 @@ use super::{
 use crate::fixtures::case::{grouped, module, turned};
 use crate::json::{Integer, Value};
 use crate::paths::tests::Scratch;
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write;
@@ -694,5 +695,73 @@ pub(super) fn probe_unbound_argv(document: &str, name: &str) {
             let own = (entry.argv)(case, program, directory, port, None).unwrap();
             assert_eq!(own, wanted, "{n}");
         }
+    }
+}
+
+fn model_of(family: &str) -> String {
+    let source = super::extent::tests::source();
+    crate::quint_check::sweep_tests::source_text(&source, &format!("{family}.qnt"))
+}
+
+fn listed(family: &str) -> Vec<Case> {
+    let any = safety(family).unwrap();
+    DISPATCH.family_cases(&any, None).unwrap()
+}
+
+/// The conjuncts of the model's `safety` are `rules` in number, and `broken`, the property of each control, holds
+/// each of them.
+pub(super) fn each_rule_has_a_control(family: &str, rules: usize, broken: &[&str]) {
+    let model = model_of(family);
+    let (_, text) = model
+        .split_once("  val safety = ")
+        .expect("the model declares safety");
+    let text = text.split("\n\n").next().unwrap();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let words = words.join(" ");
+    let held: BTreeSet<&str> = words.split(" and ").collect();
+    assert_eq!(held.len(), rules, "{held:?}");
+    assert_eq!(broken.iter().copied().collect::<BTreeSet<_>>(), held);
+}
+
+/// The model's step, whose text begins with `opening`, names `actions` actions, and the directed runs take each.
+pub(super) fn the_runs_take_each_action(family: &str, opening: &str, actions: usize) {
+    let model = model_of(family);
+    let from = model.find(opening).expect("the step's head");
+    let (declared, steps) = model.split_at(from);
+    let steps = steps.split("  temporal ").next().unwrap();
+    let steps: BTreeSet<&str> = steps
+        .split(|letter: char| !letter.is_alphanumeric())
+        .collect();
+    let declared: BTreeSet<&str> = declared
+        .lines()
+        .filter_map(|line| line.strip_prefix("  action "))
+        .filter_map(|line| line.split(['(', ':', ' ']).next())
+        .filter(|name| steps.contains(name))
+        .collect();
+    assert_eq!(declared.len(), actions, "{declared:?}");
+    let runs = listed(family);
+    let reach = format!("{family}-reach-");
+    let taken: BTreeSet<&str> = runs
+        .iter()
+        .filter(|case| case.fields().name.starts_with(&reach))
+        .flat_map(|case| &case.fields().recipe)
+        .map(|action| action.split('(').next().unwrap())
+        .collect();
+    assert_eq!(taken, declared);
+}
+
+pub(super) fn a_control_alone_changes_the_model(family: &str) {
+    let model = model_of(family);
+    let control = format!("{family}-control-");
+    let source = super::extent::tests::source();
+    for case in listed(family) {
+        let name = &case.fields().name;
+        if *name == format!("{family}-typecheck") {
+            continue;
+        }
+        let texts = DISPATCH.inputs(&case, &source).unwrap();
+        assert_eq!(texts[0].1 != model, name.starts_with(&control), "{name}");
+        let bound = format!("import {family}(BOUND = {}, ", case.fields().recipe.len());
+        assert!(texts[1].1.contains(&bound), "{name}");
     }
 }

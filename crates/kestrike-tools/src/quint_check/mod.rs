@@ -50,6 +50,7 @@ mod register;
 mod report;
 mod rewrite;
 #[cfg(target_os = "linux")]
+mod rows;
 mod run;
 mod run_table;
 mod saturation;

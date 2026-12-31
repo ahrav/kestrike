@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-short-insert-rows-start-as-todays-records-model",
+  "kind": "contract-change",
+  "changed": "One new model, quint/rows.qnt, with the family rows of the Quint runner (crates/kestrike-tools/src/quint_check/rows.rs), eighteen rows of verification/quint/expected.json, a section of quint/README.md and one new obligation record. The record short-insert-rows-start-as-todays-records-model, of the quint job, states three rules of a block log whose rows state an insert and a removal in a short form, over the whole state graph of its instance. Its tests are the typecheck, one search and nine directed runs; its controls are seven, each of one text replacement of the model's copy. The model describes a form that no code of the tree writes or reads: no line that a build of the cache compiles changes, and no other record's invariant, no rule text and no other model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "short-insert-rows-start-as-todays-records-model",
+    "reason": "Before this change no model and no record compared what a start gives over two forms of one log. The record adds a model check that can fail: quint verify --backend tlc completes rows-safety, a removal and its insert laid by two calls with a capture between them end violation givesNoMore, and a wrong base that no check meets ends violation startsAsToday. The check holds for the model alone and stands ahead of the code that writes the form."
+  }
+}

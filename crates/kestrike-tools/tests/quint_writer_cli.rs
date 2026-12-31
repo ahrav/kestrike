@@ -49,7 +49,7 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_property_and_
 
 #[test]
 fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
-    listed_as_registered("writer", &CASES, "following-", None);
+    listed_as_registered("writer", &CASES, "following-", Some("rows-typecheck"));
 }
 
 const CASES: [(&str, &str); 41] = [

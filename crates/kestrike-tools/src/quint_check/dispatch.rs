@@ -78,6 +78,7 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["shell"],
     &["following"],
     &["writer"],
+    &["rows"],
 ];
 
 pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
@@ -164,6 +165,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("report", &super::report::FAMILY),
     ("rewrite", &super::rewrite::FAMILY),
     ("route", &super::detect_route::FAMILY),
+    ("rows", &super::rows::FAMILY),
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),

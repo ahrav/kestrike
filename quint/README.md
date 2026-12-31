@@ -17937,3 +17937,62 @@ with work open, nor for what a later start finds behind one. Two orderings
 belong to no step: the bytes of a buffer reach the writer ahead of its submit,
 and an end reaches the thread ahead of its publication. The ring's release and
 acquire give both.
+
+## Short-row model
+
+[rows.qnt](rows.qnt) models one block log whose rows state an insert and a
+removal in a short form, beside the records that the tree writes today for the
+same history. No code writes or reads this form. The model stands ahead of it.
+
+A row takes a value from its block's bases or carries it itself. An upload over
+its own key is two rows, the removal of the old object and the insert of the new
+one. Today it is one record, REPLACE. The model lays both forms of each change
+into the same block, and asks in every state what a start over each of them
+would give. The replay is the tree's: FRONTIER, NO-SKIP and ONE-OWNER of
+`crates/kestrike/src/storage/recovery/delta_replay.rs`.
+
+- `insert`, `replace` and `remove` are an upload of a key with no object, an
+  upload over its own key, and an INVALIDATE or an eviction. One call lays the
+  two rows of `replace` into one block. A call that finds less room than it
+  needs closes the block first.
+- `seal` closes the open block, `pass` is the end of the first closed one at the
+  device, and `certify` raises the certified end.
+- `capture` closes the open block and takes the index as it stands. `publish`
+  puts that checkpoint into the store's record.
+- `damage` damages a block that passed. `skew` makes a start read one base of a
+  block one too high.
+
+A block carries one check over its rows in their full form. The writer takes it
+from the values that it was given, and the reader from the values that it worked
+out, ahead of the first row that it applies. A block that passed and whose check
+differs is damage, and damage refuses the start.
+
+| Property | Guarantee |
+|---|---|
+| `startsAsToday` | A start gives the objects, with each value, and the removals by cause that a start over today's records gives, or it refuses. |
+| `givesNoMore` | A start gives no object that the start over today's records would not give. |
+| `refusesForACause` | A start refuses only where today's records refuse, or where a base of a block that it reads is wrong and a row of that block takes it. |
+
+The family [rows](../crates/kestrike-tools/src/quint_check/rows.rs) declares 18
+cases. `rows-safety` holds every reachable state of two keys, three objects and
+three blocks of three rows, 32,244,998 distinct ones. Nine directed runs reach
+the ends that the rules speak of and take each action of the step together.
+
+| Control | Breaks | Its history |
+|---|---|---|
+| `pair-over-two-blocks` | `startsAsToday` | One row of room is left. The removal goes into it and the insert into the next block, which is lost. The start gives neither object. |
+| `pair-over-two-blocks-with-a-capture-between` | `givesNoMore` | A capture starts between the two rows and holds the old object. The new one is removed later. The start no longer reads the old object's removal and gives it back. |
+| `removal-of-a-pair-with-another-cause` | `startsAsToday` | The removal counts under another cause than a replacement's. |
+| `no-check-of-a-wrong-base` | `startsAsToday` | The start takes a version that nobody wrote. |
+| `check-of-the-last-insert-alone` | `startsAsToday` | The last insert carries its own version, so its check passes over a wrong base that the row ahead of it takes. |
+| `failed-check-ends-the-log` | `givesNoMore` | A block whose check differs ends the log as a lost one does. It held an INVALIDATE's row, and the removed object comes back. |
+| `check-of-the-bases` | `refusesForACause` | A wrong base that no row takes refuses the start. |
+
+LIMITS: a finite instance of a model written by hand, and of no code. The checks
+of two lists of rows are equal only where the lists are, so a collision of the
+CRC32C is absent. One write command carries one block, and no record spans two.
+There is one log of one tenure and one start, which nothing follows, and the
+ring of blocks does not turn. The model has no clock, so no object expires and
+no start withholds one. An object's session, lifetime, tail and place are no
+values of their own. No block holds rows of the short form beside records of the
+general one. The model says nothing of the return of a stored object's place.
