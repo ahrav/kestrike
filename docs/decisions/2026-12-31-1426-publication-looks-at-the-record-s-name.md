@@ -21,15 +21,13 @@ another entry as a replacement, also in the place of a failed directory sync's
 error and also where the bytes are equal. An absent name and a look that fails
 are no replacement.
 
-**What rests on that look.** The seal, the merge and the batch record choose an
-entry that they unlink by the files that they hold, compared by device and
-inode, and by no line's bytes. An entry that one of them reads as none of its
-files is not unlinked, and it does not write over an entry that it has read so.
-Such an entry can end at another name: a removal takes the entry aside ahead of
-its second compare, and the way back can fail. Behind the final ready line and a
-failed directory sync, the owner in the head form serves only where the writer
-found its own file at the name, the publication reports no replacement and the
-owner reads the line back.
+**What rests on that look.** An entry that the seal, the merge or the batch
+record reads as none of its files is not unlinked, and it does not write over
+an entry that it has read so. Such an entry can end at another name: a removal
+takes the entry aside ahead of its second compare, and the way back can fail.
+Behind the final ready line and a failed directory sync, the owner in the head
+form serves only where the writer found its own file at the name, the
+publication reports no replacement and the owner reads the line back.
 
 Reason: the writer's look runs ahead of the directory sync. An entry that took
 the name between the two was reported as a failed sync, and the seal then wrote
