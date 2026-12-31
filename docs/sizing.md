@@ -3498,11 +3498,14 @@ behind such a write:
   on. The units of a pass take 2.98 s for each million objects once the journal
   or a roll waits for it, and 95 s where nothing does, so the millions of
   objects times the blocks a second stay under 11,000 over the first and 43,900
-  over the second. A simulated owner of 1.78 million objects that took 7,895 fills a
-  second wrote some 340 blocks a second. The capture ceiling of 60 seconds
-  started each of its passes, with 45,000 blocks left, and a pass that slow
-  commands stretched to 27 s ended with 35,600 free. No disk was read for these
-  figures.
+  over the second. From 9.4 million objects on a pass that nothing waits for
+  outlasts the 900 s of the ticket `checkpoint-stale`, which then fires once in
+  the tenure of a sound owner
+  ([RB-route-recovery](runbooks/failover/RB-route-recovery.md)). A simulated
+  owner of 1.78 million objects that took 7,895 fills a second wrote some 340
+  blocks a second. The capture ceiling of 60 seconds started each of its passes,
+  with 45,000 blocks left, and a pass that slow commands stretched to 27 s ended
+  with 35,600 free. No disk was read for these figures.
 
   At the most blocks a second read or simulated for a kind, two passes stop
   fitting the region named at these counts of objects:

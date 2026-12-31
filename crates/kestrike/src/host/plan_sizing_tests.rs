@@ -4388,6 +4388,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          where nothing does, so the millions of objects times the blocks a second stay under 11,000 over the first \
          and 43,900 over the second.",
     );
+    assert_eq!(900_000_000_000 / 3_906_250 * 41_u64 / 10_000, 944);
+    page.states(
+        "From 9.4 million objects on a pass that nothing waits for outlasts the 900 s of the ticket \
+         `checkpoint-stale`, which then fires once in the tenure of a sound owner",
+    );
     page.states(
         "A simulated owner of 1.78 million objects that took 7,895 fills a second wrote some 340 blocks a \
          second.",
