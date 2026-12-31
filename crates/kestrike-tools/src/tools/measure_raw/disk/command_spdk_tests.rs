@@ -58,6 +58,11 @@ if [ -n "$release" ]; then
       restore
       echo "kestrike-bind: Mappings(Io(Sync))" >&2
       exit 1 ;;
+    kept)
+      restore
+      echo back > "$state/mappings"
+      echo "kestrike-bind: Mappings(Io(Unlink))" >&2
+      exit 1 ;;
     *) restore ;;
   esac
   echo "${verdict:-released}"
@@ -540,7 +545,8 @@ fn a_drive_that_does_not_come_back_is_recorded_with_its_rung_and_by_what_its_bin
     for (lost, stands, directories, grace) in [
         ("refused", "bound", 1, BRIEF),
         ("gone", "unheld", 0, BRIEF),
-        ("unsynced", "kernel", 0, PATIENT),
+        ("unsynced", "unheld", 0, PATIENT),
+        ("kept", "bound", 1, PATIENT),
     ] {
         let cell = seated("measure-raw-lost");
         cell.write("binder-behavior", &format!("lost={lost}\n"));
@@ -550,12 +556,14 @@ fn a_drive_that_does_not_come_back_is_recorded_with_its_rung_and_by_what_its_bin
         let order = ["bind wc-manifest", "fio spdk", "bind release"];
         assert_eq!(lines(&cell, "order"), order, "{refusal}");
         let bound = refusal.contains("may hold a bind of the drive of serial \"SERIAL0\"");
-        assert_eq!(bound, lost == "refused", "{refusal}");
+        assert_eq!(bound, stands == "bound", "{refusal}");
         let failed = refusal.contains("failed: exit status: 1: kestrike-bind: ");
         assert_eq!(failed, lost != "gone", "{refusal}");
         let record = cell.record();
         assert_eq!(*of(&record, "exit"), Value::Integer(1));
         assert_eq!(*of(&record, "drives.0.spdk.stands"), text(stands));
+        let named = cell.at("drive0").display().to_string();
+        assert_eq!(*of(&record, "drives.0.path"), text(&named), "{lost}");
         assert_eq!(
             *of(&record, "rungs.0.requests_per_s"),
             Value::Integer(2_000)
@@ -624,9 +632,35 @@ fn a_release_that_gives_the_bound_function_not_back_holds_no_drive_of_equal_fact
         assert!(refusal.ends_with(&reason), "{refusal}");
         assert!(cell.at("dev/drive0").exists(), "a drive stands there");
         let record = cell.record();
+        let named = cell.at("drive0").display().to_string();
+        assert_eq!(*of(&record, "drives.0.path"), text(&named), "{said}");
         assert_eq!(*of(&record, "exit"), Value::Integer(1));
         assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
     }
+}
+
+/// The drive that stands there has every fact of the bound one.
+#[test]
+fn a_bind_whose_record_is_gone_gives_no_drive_back() {
+    let returned = "rm \"$dir\"/run/*/mappings\n\
+                    mv \"$dir/bound0\" \"$dir/sys/dev/block/259:0\"\n\
+                    mv \"$dir/controller0\" \"$dir/sys/class/nvme/nvme0\"\n\
+                    ln \"$dir/drive0\" \"$dir/dev/drive0\"\n\
+                    ln -s ../dev/block/259:0 \"$dir/sys/block/drive0\"\n";
+    let cell = seated("measure-raw-record-gone");
+    cell.write("spdk-behavior", returned);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("no record");
+    let reason = "failed: the record of its bind is gone, so no word of the binder names the function \
+                  that stands there";
+    assert!(refusal.ends_with(reason), "{refusal}");
+    assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "fio spdk"]);
+    let record = cell.record();
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+    assert_eq!(*of(&record, "drives.0.spdk.stands"), text("unheld"));
+    let named = cell.at("drive0").display().to_string();
+    assert_eq!(*of(&record, "drives.0.path"), text(&named));
+    assert_eq!(state_dirs(&cell), 0);
 }
 
 #[test]
@@ -1143,7 +1177,11 @@ fn a_bind_of_another_drive_than_the_marked_one_starts_no_fio() {
     ];
     let edits = edits.map(|(edit, cause)| {
         let edit = format!("[ \"$1\" = --release ] || trap '{edit} \"$state/mappings\"' EXIT\n");
-        (edit, format!("another drive: its record states {cause}"))
+        (
+            edit,
+            format!("another drive: its record states {cause}"),
+            "kernel",
+        )
     });
     let linked = "[ \"$1\" = --release ] || trap 'mv \"$state/mappings\" \"$dir/copy\"; \
                   ln -s \"$dir/copy\" \"$state/mappings\"' EXIT\n";
@@ -1151,14 +1189,17 @@ fn a_bind_of_another_drive_than_the_marked_one_starts_no_fio() {
         (
             linked,
             "the record of the bind: the file is no regular file",
+            "kernel",
         ),
         (
             "[ \"$1\" = --release ] || exit 0\n",
             "the record of the bind",
+            "unheld",
         ),
     ];
-    let others = others.map(|(behavior, cause)| (behavior.to_owned(), cause.to_owned()));
-    for (behavior, cause) in edits.into_iter().chain(others) {
+    let others =
+        others.map(|(behavior, cause, stands)| (behavior.to_owned(), cause.to_owned(), stands));
+    for (behavior, cause, stands) in edits.into_iter().chain(others) {
         let cell = seated("measure-raw-moved");
         cell.write("binder-behavior", &behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
@@ -1167,7 +1208,7 @@ fn a_bind_of_another_drive_than_the_marked_one_starts_no_fio() {
         assert!(!lines(&cell, "order").contains(&"fio spdk".to_owned()));
         let record = cell.record();
         assert_eq!(*of(&record, "drives.0.spdk.refused"), Value::Null);
-        assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
+        assert_eq!(*of(&record, "drives.0.spdk.stands"), text(stands));
     }
 }
 

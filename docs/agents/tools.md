@@ -5220,9 +5220,10 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   release: it returns a drive whose bind ended late, and it prints `nothing to release` where the
   directory holds no bind. Look then with `lsblk` whether the drive is back, since that line does not
   say so. `stands` reads `unheld` where the bind is off the record and the command could not hold the
-  drive again: there is nothing to release. It reads so as well where `kestrike-bind --release` ended well
-  and did not print `released`: the function that was bound had left the host, and a drive that stands at
-  its place is another one. A drive that comes back with other facts, or of another size, model, address or
+  drive again: there is nothing to release. It reads so as well, with no bind on record,
+  where `kestrike-bind --release` did not print `released` or failed, and where the record of the bind was gone
+  ahead of the release. Nothing then shows which function a drive at that place is, the bound one or another,
+  and `refusal` holds what the release said. A drive that comes back with other facts, or of another size, model, address or
   count of I/O queues, is refused as changed at the look that holds it.
 - A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts

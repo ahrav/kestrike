@@ -74,6 +74,8 @@ struct Seat {
     serial: Option<String>,
     state: PathBuf,
     stands: Stands,
+    /// The last bind ended well, so a record of it stands until a release takes it away.
+    proven: bool,
     refused: Option<String>,
     asks: u32,
 }
@@ -246,6 +248,7 @@ impl Seat {
             state,
             volume,
             stands: Stands::Kernel,
+            proven: false,
             refused: None,
             asks: 0,
         })
@@ -477,7 +480,9 @@ impl<'c> Seats<'c> {
             allowed()?;
             drive.let_go();
             seat.stands = Stands::Bound;
-            let Err((answer, reason)) = seat.bind(self.asked, allowed) else {
+            let bound = seat.bind(self.asked, allowed);
+            seat.proven = bound.is_ok();
+            let Err((answer, reason)) = bound else {
                 seat.holds(drive)?;
                 continue;
             };
@@ -613,22 +618,30 @@ impl<'c> Seats<'c> {
             if seat.stands != Stands::Bound {
                 continue;
             }
+            let state = &seat.state;
             let released = match seat.recorded() {
+                Ok(false) if seat.proven => {
+                    let why = "the record of its bind is gone, so no word of the binder names the \
+                               function that stands there";
+                    Err((Answer::Skipped, why.to_owned()))
+                }
                 Ok(false) => Ok(()),
                 Ok(true) | Err(_) => seat.release(self.asked),
             };
             if let Err((answer, reason)) = released {
-                let state = &seat.state;
                 left.push(format!("the release of {state:?} failed: {reason}"));
-                let ended = match answer {
-                    Answer::Unknown(id) => Some(Stands::Unknown(id)),
-                    Answer::Skipped => Some(Stands::Unheld),
-                    Answer::Refused | Answer::InUse | Answer::Silent => None,
+                seat.stands = match (answer, seat.recorded()) {
+                    (Answer::Unknown(id), _) => Stands::Unknown(id),
+                    (_, Ok(false)) => Stands::Unheld,
+                    _ => {
+                        let serial = &drive.facts.serial;
+                        left.push(format!(
+                            "{state:?} may hold a bind of the drive of serial {serial:?}"
+                        ));
+                        Stands::Bound
+                    }
                 };
-                if let Some(stands) = ended {
-                    seat.stands = stands;
-                    continue;
-                }
+                continue;
             }
             let mut absent = String::new();
             let cutoff = Instant::now() + self.asked.grace;
