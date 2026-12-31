@@ -1092,7 +1092,8 @@
     withdrawal require that record and its checked start's opening or first status. If a check fails or a match
     is doubtful, remove nothing, start nothing and escalate with the reply to `{escalation_owner}`.
 
-    For units stopped over their watermark or active over a known write: under lock with no R1 hold require the
+    For a unit that this step keeps from a start over its watermark, or leaves active over a known write: under
+    lock with no R1 hold require the
     expected run and state with empty `Job`. Save reply, `Started` and
     `systemctl is-enabled --full kestrike-reconciler`. Accept `disabled` as is; for `enabled` require just the
     shipped wants link and no `Also=` in `systemctl cat kestrike-reconciler`; then require
