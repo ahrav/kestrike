@@ -5555,8 +5555,10 @@ impl Kept<'_> {
 /// How many processes the control group of a unit holds, from the service manager's answer to
 /// `show --property=ControlGroup`, `control` with its status, and `text`, the read of a file: 0 where
 /// the unit has no control group, where the group is gone, and where its `cgroup.procs` holds no
-/// line, and the count of its lines otherwise. `None` where the answer did not end at 0 or the file
-/// did not read for another cause than its absence.
+/// line, and the count of its lines otherwise. `None` where the answer did not end at 0, where the file
+/// did not read for another cause than its absence, and where it is absent and the tree at
+/// `/sys/fs/cgroup` does not read as a unified hierarchy, by its `cgroup.controllers`: on such a host
+/// every group's path is absent, and an absent path says nothing of the group.
 fn group_members(
     (status, control): (Option<i32>, &str),
     text: &dyn Fn(&str) -> std::io::Result<String>,
@@ -5570,7 +5572,9 @@ fn group_members(
     }
     match text(&format!("/sys/fs/cgroup{group}/cgroup.procs")) {
         Ok(members) => Some(members.lines().count()),
-        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {
+            text("/sys/fs/cgroup/cgroup.controllers").ok().map(|_| 0)
+        }
         Err(_) => None,
     }
 }
@@ -10382,19 +10386,28 @@ fn the_owner_of_a_takeover_keeps_custody_to_the_boot_only_under_its_mark_on_a_ho
     }
     // The control group's members ([`group_members`]): none for a unit with no group, for a group
     // that is gone and for one whose `cgroup.procs` holds no line. An answer that did not end at 0,
-    // and a file that did not read for another cause, are no count.
+    // a file that did not read for another cause, and a group that is absent under a tree that
+    // does not read as a unified hierarchy (`unified`), are no count.
     let group = "/system.slice/system-kestrike\\x2downer.slice/kestrike-owner@lab.service";
     let procs = format!("/sys/fs/cgroup{group}/cgroup.procs");
-    let read = |answer: (Option<i32>, &str), file: Result<&str, std::io::ErrorKind>| {
+    let tree = |answer: (Option<i32>, &str), file: Result<&str, std::io::ErrorKind>, unified| {
         group_members(answer, &|path| {
-            assert_eq!(path, procs);
+            let root = path == "/sys/fs/cgroup/cgroup.controllers";
+            let file = match (root, unified) {
+                (true, true) => Ok(""),
+                (true, false) => Err(std::io::ErrorKind::NotFound),
+                (false, _) => file,
+            };
+            assert!(root || path == procs, "{path}");
             file.map(str::to_owned).map_err(std::io::Error::from)
         })
     };
+    let read = |answer, file| tree(answer, file, true);
     let gone = Err(std::io::ErrorKind::NotFound);
     let listed = format!("{group}\n");
     assert_eq!(read((Some(0), &listed), Ok("")), Some(0));
     assert_eq!(read((Some(0), &listed), gone), Some(0));
+    assert_eq!(tree((Some(0), &listed), gone, false), None);
     assert_eq!(read((Some(0), &listed), Ok("41\n42\n")), Some(2));
     let denied = Err(std::io::ErrorKind::PermissionDenied);
     assert_eq!(read((Some(0), &listed), denied), None);
