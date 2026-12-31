@@ -176,7 +176,7 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use kestrike::bind::supervise::{Killed, Run, Waited, kill, killed, ran, recorded, running};
-use kestrike::bind::{Kernel, Mappings, SysfsKernel, pause};
+use kestrike::bind::{Host, Kernel, Mappings, SysfsKernel, pause};
 use kestrike::failover::report::Phase;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_recorded;
@@ -417,15 +417,17 @@ pub(crate) type Bind<'a> = &'a dyn Fn(&OsStr, &[OsString]) -> io::Result<(ExitSt
 /// What a word reads and does beside its files: the unit's configuration directory, the directory of the
 /// kernel's control groups, the run of
 /// `systemctl` with its words, which returns that program's standard output, the run of the bind command,
-/// whether a child of the record runs, the wait between two looks, and the two streams it prints to. The
+/// whether a child of the record runs, the host's instance and boot as a bind stamps its record with
+/// them, the wait between two looks, and the two streams it prints to. The
 /// process's own invocation gives the bind tree's tool runner and the kernel crate's run of a bind
-/// command, its reading of a recorded child and its pause.
+/// command, its reading of a recorded child, of the host's two identifiers and its pause.
 pub(crate) struct Exercise<'a> {
     pub(crate) units: &'a Path,
     pub(crate) groups: &'a Path,
     pub(crate) systemctl: &'a dyn Fn(&[&str]) -> io::Result<String>,
     pub(crate) bind: Bind<'a>,
     pub(crate) running: &'a dyn Fn(&Run) -> bool,
+    pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) pause: &'a dyn Fn(Duration) -> io::Result<()>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
@@ -471,6 +473,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
         systemctl: &|words| SysfsKernel.run("systemctl", words, ""),
         bind: &ran,
         running: &running,
+        identity: &|| Host::system().shown_instance_and_boot(),
         pause: &pause,
         out: &mut out,
         err: &mut err,
@@ -987,18 +990,27 @@ impl Exercise<'_> {
 
     fn start_kept(&mut self, config: &Config, unit: &str) -> u8 {
         let word = "start-kept";
-        // In the bind's place, what an earlier `start` left: a mappings record whose binding names the
-        // volume of the record's newest child, which has an end, under a unit that does not run.
-        let bound = Mappings::ruled_at(&config.state).ok();
-        let bound = bound.and_then(|mappings| Some(mappings.nvme?.volume));
+        // In the bind's place, what an earlier `start` left: a mappings record of this instance and this
+        // boot, as `nominate` holds it, whose binding names the volume of the record's newest child,
+        // which has an end, under a unit that does not run.
+        let unnamed = || "no mappings record names a volume".to_owned();
+        let bound = Mappings::ruled_at(&config.state).map_err(|_| unnamed());
+        let bound = bound.and_then(|mappings| match (self.identity)() {
+            None => Err("the host's instance or its boot cannot be read".to_owned()),
+            Some((own, boot)) => match mappings.check_current(&own, &boot) {
+                Ok(()) => mappings.nvme.map(|nvme| nvme.volume).ok_or_else(unnamed),
+                Err(other) => Err(format!(
+                    "the mappings are not this host's from this boot: {other:?}"
+                )),
+            },
+        });
         let kept = match (bound, newest(&config.state)) {
-            (None, _) => Err("no mappings record names a volume".to_owned()),
-            (Some(volume), Ok((ended, open))) => {
+            (Err(read), _) | (Ok(_), Err(read)) => Err(read),
+            (Ok(volume), Ok((ended, open))) => {
                 let kept = ended.end.is_some() && ended.start.volume.as_str() == volume;
                 let read = "the record's newest child has no end or is of another volume than the binding's";
                 kept.then_some((ended, open)).ok_or_else(|| read.to_owned())
             }
-            (Some(_), Err(read)) => Err(read),
         };
         let kept = kept.and_then(|kept| match self.state(unit) {
             Ok(state) if state == "inactive" || state == "failed" => Ok(kept),

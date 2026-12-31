@@ -43,7 +43,7 @@ use kestrike::host::config::Config;
 use kestrike::host::link::Incarnation;
 
 use crate::exercise::{self, Exercise};
-use crate::lab_tests::{lab_host, locking, snapshot};
+use crate::lab_tests::{BOOT, INSTANCE, lab_host, locking, snapshot};
 use crate::run::tests::{
     alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child, removed,
     swapped, words,
@@ -1337,21 +1337,25 @@ struct Stand<'s> {
     emptied: Option<&'s str>,
     /// The active state that [`TARGET`] reads; [`UNSEEN`] stands for a look that fails.
     target: &'s str,
-    /// The text each wait appends to the supervisor's record; a wait behind the last appends nothing.
+    /// The text each wait appends to the supervisor's record; a wait behind the last appends nothing. An
+    /// entry that opens with [`REPLACED`] replaces the record, [`REMOVED`] removes it and [`EXPOSED`]
+    /// lets every user write it.
     appended: &'s [&'s str],
     /// The line each wait leaves in the state directory's open file; a wait behind the last, and one
     /// whose text is empty, leaves the file as it stands.
     opened: &'s [&'s str],
     /// The process IDs of the record's children whose processes do not run; each other child's does.
     gone: &'s [u32],
+    /// The instance and the boot the host reads as its own; `None` for a host whose two do not read.
+    host: Option<(&'s str, &'s str)>,
     /// Whether the service manager refuses a start and a stop of the unit.
     unasked: bool,
     /// The count of writes standard output takes; it refuses each write behind them.
     taken: usize,
 }
 
-/// A unit that reads `active` beside a bind command that ends at status 0 with the line `bound`, and a
-/// record whose every child's process runs.
+/// A unit that reads `active` beside a bind command that ends at status 0 with the line `bound`, a
+/// record whose every child's process runs, and a host that reads the lab host's instance and boot.
 const BOUND: Stand<'static> = Stand {
     bind: Some((0, "bound")),
     states: &["active"],
@@ -1362,6 +1366,7 @@ const BOUND: Stand<'static> = Stand {
     appended: &[],
     opened: &[],
     gone: &[],
+    host: Some((INSTANCE, BOOT)),
     unasked: false,
     taken: usize::MAX,
 };
@@ -1413,6 +1418,10 @@ const UNSEEN: &str = "a look that fails";
 /// The word that opens an entry of a stand's appended texts which replaces the record whole: the
 /// record's front left its last bytes.
 const REPLACED: &str = "replaced:";
+/// The entries of a stand's appended texts at which the record is removed, and at which it is given the
+/// mode 0666, under which it fails the rule of a state directory's record.
+const REMOVED: &str = "removed:";
+const EXPOSED: &str = "exposed:";
 /// The most waits a word takes over a stand-in: above the 1240 looks of `stop`, so a word that would wait
 /// on fails its case in place of holding it.
 const WAITS: usize = 2000;
@@ -1479,7 +1488,14 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
                 Some(whole) => written = whole.as_bytes().to_vec(),
                 None => written.extend_from_slice(lines.as_bytes()),
             }
-            std::fs::write(record, written).expect("the record");
+            match *lines {
+                REMOVED => std::fs::remove_file(record).expect("the record's removal"),
+                EXPOSED => {
+                    let exposed = std::fs::Permissions::from_mode(0o666);
+                    std::fs::set_permissions(record, exposed).expect("the record's mode");
+                }
+                _ => std::fs::write(record, written).expect("the record"),
+            }
         }
         // The first wait of a stop leaves the group as the stand states it: emptied, or removed.
         let events = Path::new(stand.groups)
@@ -1498,6 +1514,11 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
         Ok(())
     };
     let running = |run: &Run| !stand.gone.contains(&run.start.pid);
+    let identity = || {
+        stand
+            .host
+            .map(|(own, boot)| (own.to_owned(), boot.to_owned()))
+    };
     let (mut out, mut err) = (Taking(stand.taken, Vec::new()), Vec::new());
     let status = {
         let mut exercise = Exercise {
@@ -1506,6 +1527,7 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
             systemctl: &systemctl,
             bind: &bind,
             running: &running,
+            identity: &identity,
             pause: &pause,
             out: &mut out,
             err: &mut err,
@@ -2475,17 +2497,23 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
 /// ended one, or that ended short at a child's end, would not print the child that serves, and one that
 /// read the open file at the look in which the child serves would print no tenure. A tenure that did
 /// not rise ends the word at 1, by name: the same tenure, and a higher epoch under a lower generation,
-/// which a word that compared the epochs alone would pass. Each row of `unread` prints `tenure=unread`:
+/// which a word that compared the epochs alone would pass; a higher generation under a lower epoch
+/// stands above, which a word that asked a higher epoch as well would refuse. Each row of `unread` prints `tenure=unread`:
 /// an open file of another child than the ended one, a refused open that holds a tenure word, which a
 /// word that took any such word would read, and an open in a spelling the writer does not write. Each
 /// row of `unkept` ends at 7 with the unit not asked for: a newest child that still runs, a record of
 /// another volume than the binding's, which a word that asked only for a mappings record would start
 /// over, a record that another user can write, one whose last start line reads as no child, no record,
 /// a link at the open file's name, which a word that read that file by its path would follow,
-/// no mappings record, and a unit that reads `active` ahead of the request, where the request would do
+/// no mappings record, a mappings record of another boot or of another instance than the host reads as
+/// its own, which a word that held the record to its rule alone would take as the binding that stands,
+/// a host whose instance or boot does not read, and a unit that reads `active`, `activating` or
+/// `deactivating` ahead of the request, where the request would do
 /// nothing. In its wait the word ends at 1 by name where the unit reads `inactive`, where a child of
-/// another volume serves, where the record no longer holds the ended child's start and where its last
-/// start line reads as no child, each of which a word that read on would wait across.
+/// another volume serves, where the record no longer holds the ended child's start, where its last
+/// start line reads as no child, and where the record is gone or fails its rule behind the request,
+/// with the one start request in what ran and no word that the unit was not asked for, each of which a
+/// word that read on would wait across.
 #[test]
 fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenure_above_the_ended_one_s()
  {
@@ -2534,6 +2562,16 @@ fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenur
     let asked = format!("systemctl start {OWNER_UNIT}");
     assert_eq!(kept.ran, [SHOW, asked.as_str(), SHOW, SHOW, SHOW, SHOW]);
     assert_eq!(kept.waits, 4);
+    // A higher first number under a lower second one stands above: the first is compared first.
+    let risen = run(
+        &ended,
+        &opened(2, "3.4"),
+        &opened(4, "4.2"),
+        &rest,
+        &appended,
+    );
+    let line = printed.replace("tenure=3.6", "tenure=4.2");
+    assert_eq!((risen.status, risen.out), (Some(0), line));
     for (above, tenures) in [
         ("3.4", "(3, 4) is not above (3, 4)"),
         ("2.8", "(2, 8) is not above (3, 4)"),
@@ -2580,6 +2618,20 @@ fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenur
     let torn = bound("start volume=vol-0a incarnation=x at_us=6000 pid=45\n");
     let torn = run(&ended, &opened(2, "3.4"), "", &rest, &[&torn]);
     failed(torn, "the record's last start line reads as no child");
+    // Behind the request, with the unit active: a record that is gone, and one that fails its rule. The
+    // one start request stands in what ran, and the line does not say that the unit was not asked for.
+    for lost in [REMOVED, EXPOSED] {
+        let lost = run(&ended, &opened(2, "3.4"), "", &rest, &[lost]);
+        assert_eq!(lost.ran, [SHOW, asked.as_str(), SHOW]);
+        let opens = "kestrike-owner: start-kept: the supervisor's record or the open file: ";
+        let said = (
+            lost.status,
+            lost.err.starts_with(opens),
+            lost.err.contains("not asked"),
+        );
+        assert_eq!(said, (Some(1), true, false), "{}", lost.err);
+    }
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o644)).expect("the mode");
     let not_asked = "and the unit is not asked for";
     let refused = |stood: Stood, read: &str, ran: &[&str]| {
         let said = (stood.status, stood.out.as_str(), stood.ran, stood.waits);
@@ -2596,6 +2648,33 @@ fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenur
     refused(wait(&format!("{SERVED}{STOPPED_END}"), &rest), unended, &[]);
     let unit = format!("unit={OWNER_UNIT} reads active, neither inactive nor failed, ");
     refused(wait(&ended, &["active"]), &unit, &[SHOW]);
+    for state in ["activating", "deactivating"] {
+        let unit = unit.replace("reads active", &format!("reads {state}"));
+        refused(wait(&ended, &[state]), &unit, &[SHOW]);
+    }
+    // A record of another boot, of another instance, and a host whose two do not read: no binding that
+    // stands, and nothing asked of the service manager.
+    let other_boot = "6f2a9a1c-0000-4000-8000-000000000002";
+    for (host, read) in [
+        (
+            Some((INSTANCE, other_boot)),
+            "the mappings are not this host's from this boot: Boot, ",
+        ),
+        (
+            Some(("i-0fedcba9876543210", BOOT)),
+            "the mappings are not this host's from this boot: Instance, ",
+        ),
+        (None, "the host's instance or its boot cannot be read, "),
+    ] {
+        std::fs::write(&record, &ended).expect("the record");
+        let stand = Stand {
+            states: &rest,
+            host,
+            ..BOUND
+        };
+        let other = stood(&files, &record, &stand, &["start-kept", "--config", config]);
+        refused(other, read, &[]);
+    }
     let unread = format!(
         "{ended}{}",
         bound("start volume=vol-0a incarnation=x at_us=6000 pid=45\n")
