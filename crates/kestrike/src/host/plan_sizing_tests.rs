@@ -796,6 +796,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ceiling_ns / shared * unit_entries),
         ceiling_ns / 1_000_000_000
     ));
+    let (report_s, reports) = (10, 6);
+    assert_eq!(report_s * reports, ceiling_ns / 1_000_000_000);
+    page.states(&format!(
+        "Where its host reports each {report_s} s, a pass of {} seconds or more stands in six reports in a row, on \
+         which the ticket `publication-stuck` names a sound owner",
+        report_s * reports
+    ));
+    page.states(&format!(
+        "over more than {} entries the paced writes alone take that long.",
+        grouped(ceiling_ns / shared * unit_entries)
+    ));
     let wide = standing_within(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys plan");
     let written = u64::from(wide.layout.entries).div_ceil(unit_entries);
     let pass_ms = written * shared / 1_000_000;
@@ -3969,8 +3980,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(lab + 2_000)
     ));
     page.states(&format!(
-        "The agent gives a restart {} seconds.",
-        crate::host::agent::RESTART_GRACE_US / 1_000_000
+        "The agent calls an owner unhealthy once its last status is older than {} seconds. A start renews that status \
+         while its commands complete, for {} s at the most.",
+        crate::host::agent::RESTART_GRACE_US / 1_000_000,
+        crate::host::agent::PROGRESS_US / 1_000_000
     ));
     let (slots, ceiling) = (
         u64::from(example.layout.slots),
@@ -4389,6 +4402,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "The units of a pass take 2.98 s for each million objects once the journal or a roll waits for it, and 95 s \
          where nothing does, so the millions of objects times the blocks a second stay under 11,000 over the first \
          and 43,900 over the second.",
+    );
+    // At 3,906,250 ns for a unit of 41 objects, 9,450,000 objects take 900 s and a third of a second.
+    assert_eq!(9_450_000_u64.div_ceil(41) * 3_906_250 / 1_000_000_000, 900);
+    page.states(
+        "At 9.45 million objects a pass that nothing waits for takes some 900 s. The ticket `checkpoint-stale` fires \
+         where the checkpoint that the record names has stood for more than 900 s, so an owner of that many objects \
+         or more can fire it inside a sound pass",
     );
     page.states(
         "A simulated owner of 1.78 million objects that took 7,895 fills a second wrote some 340 blocks a \
@@ -4969,8 +4989,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let slow = |objects: u64| sixteen_ms(read(objects).1 + longest_commands, 10) <= 60_000;
     page.states(&format!(
-        "With the {} commands of the longest delta region, full, behind it, at 10 ms a command the two reads pass \
-         the 60 seconds that the agent gives a restart from {} objects on.",
+        "With the {} commands of the longest delta region, full, behind it, at 10 ms a command the two reads take \
+         more than 60 seconds from {} objects on.",
         grouped(longest_commands),
         grouped(largest(slow, most, 1 << 32) + 1)
     ));
@@ -5129,8 +5149,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let slow = |objects: u64| sixteen_ms(read(objects).1 + rotating, 10) <= 60_000;
     page.states(&format!(
-        "With the {} commands behind the checkpoint's, at 10 ms a command the two reads pass the 60 seconds that \
-         the agent gives a restart from {} objects on.",
+        "With the {} commands behind the checkpoint's, at 10 ms a command the two reads take more than 60 \
+         seconds from {} objects on.",
         grouped(rotating),
         grouped(largest(slow, most, 1 << 32) + 1)
     ));
@@ -5456,7 +5476,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          ms and 2.6 s where it takes 10 ms, sixteen at a time, and 1.0 s at the least on a volume of 1,048,576,000 \
          bytes a second. A planned restart leaves the region less the blocks that one pass lets in, or less a \
          quarter where a pass lets in more: {} blocks in {} commands then, 0.2 s and 1.9 s. A region of {} blocks \
-         stands in no rule: at 125,000,000 bytes a second a start would read it in 34.3 s of the 60 seconds",
+         stands in no rule: at 125,000,000 bytes a second a start would read it in 34.3 s.",
         grouped(longest),
         grouped(longest * unit),
         grouped(sent(longest)),
@@ -5491,7 +5511,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(&format!(
         "Under a share that its host divides, the same bytes go over the part: 4.0 s and 10.0 s at a part of {} \
-         bytes a second, and past the 60 seconds from {} objects on.",
+         bytes a second, and more than 60 seconds from {} objects on.",
         grouped(part.bytes),
         grouped(largest(parted, most, 1 << 32) + 1)
     ));
