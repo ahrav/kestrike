@@ -38,7 +38,7 @@
 //!   whose serving turn reads it and ends the tenure there by a fault, as the lab owner's run does, ends more than
 //!   [`CUT`] rounds ahead of the preempt with no withdrawal recorded, so under that reading neither order gives a
 //!   device status as the first cause. [`run`] returns the end with the rounds its first reading stood ahead of
-//!   the preempt.
+//!   the preempt, and the end the tally names at the preempt.
 //! - The control runs the history over a reach that is never cut. C's view in the window then reads the record D's
 //!   takeover wrote, and C withdraws on that record ahead of the preempt, with no write held: the witness's label
 //!   is the cut's doing.
@@ -249,6 +249,8 @@ struct Ran {
     /// The end of the store cycle that the tally named, and how many rounds ahead of the preempt its first
     /// reading stood.
     cycle: Option<(CycleEnd, u64)>,
+    /// The end of the store cycle that the tally names at the preempt.
+    standing: Option<CycleEnd>,
 }
 
 /// Runs the procedure with D enrolled at `order` and C's held write ended with `status`, over a reach that the
@@ -298,6 +300,7 @@ fn run(order: Order, status: Status, severed: bool) -> Ran {
         });
         assert!(cut.c.deposed(), "D's preempt removed C's registration");
         let preempted = cut.c.turn;
+        let standing = cut.duties.observed().store.as_ref().and_then(CycleEnd::of);
         let key = crate::storage::store::Key::Shard(world.shard);
         let refused = cut.faults.borrow().sent(C_ACTOR, &key).stopped;
         let behind = held.is_some().then(|| cut.fenced(status)).flatten();
@@ -308,6 +311,7 @@ fn run(order: Order, status: Status, severed: bool) -> Ran {
             label: ahead.or(behind).map(Withdrawal::from),
             ahead: ahead.is_some(),
             cycle: cut.ended.map(|(at, end)| (end, preempted - at)),
+            standing,
         }
     })
 }
@@ -370,7 +374,8 @@ fn control_an_owner_that_still_reads_the_store_withdraws_on_its_record_ahead_of_
 /// whole cut and a view period or more ahead of the preempt. The library ends no tenure there, which the witness
 /// above shows. An owner whose serving turn reads that tally and ends its tenure by a fault, as the lab owner's
 /// run does, ends at that reading with no withdrawal recorded, so under it neither order gives a device status as
-/// the first cause. A client whose tally counted no refused read would name no end, and the case would fail.
+/// the first cause. A client whose tally counted no refused read would name no end, and one whose end cleared on a
+/// later turn would name none at the preempt.
 #[test]
 fn the_tally_of_a_cut_off_owner_names_the_end_of_its_store_cycle_ahead_of_the_preempt_in_either_order()
  {
@@ -384,6 +389,11 @@ fn the_tally_of_a_cut_off_owner_names_the_end_of_its_store_cycle_ahead_of_the_pr
             rounds_ahead >= CUT + VIEW,
             "{name}: the first reading stands inside the cut's first view period, ahead of the takeover's window \
              of two: {rounds_ahead} rounds ahead of the preempt"
+        );
+        assert_eq!(
+            ran.standing,
+            Some(end),
+            "{name}: the end stands at the preempt"
         );
     }
 }
