@@ -1853,10 +1853,16 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
         if kept {
             world.registry.borrow_mut().budget = Some(0);
         }
+        // The fixture's own record, written out: the warm volume's shard record names its owner at generation 3
+        // and `E = 4`, and the fence of the owner's pair changes none of the three.
         let role = match unnamed {
             true => Role::Unnamed,
             false => Role::Standby {
-                target: Target::of(&shard_now(&world.store)),
+                target: Target {
+                    generation: ShardGeneration::new(3).expect("a generation"),
+                    owner: crate::failover::restart::tests::host(),
+                    attempts: 4,
+                },
             },
         };
         let drive = Drive {
