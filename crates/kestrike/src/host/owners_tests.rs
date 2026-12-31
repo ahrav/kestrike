@@ -1,6 +1,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -31,7 +32,9 @@ pub(crate) enum Line {
     Closed,
 }
 
-/// `park` advances the clock by `STEP_US` when it finds `read[owner]` set for every running owner.
+/// `park` advances the clock by `STEP_US` when it finds `read[owner]` set for every running owner. It holds the
+/// clock while an owner that left through `leave_to_join` has a thread the loop has not joined: the clock is the
+/// loop's time, and the loop reads a thread that has yet to return as an owner that runs.
 #[derive(Default)]
 pub(crate) struct Stage {
     clock: AtomicU64,
@@ -47,6 +50,7 @@ pub(crate) struct Stage {
     cells: [StatusCell; OWNERS],
     word: Mutex<Option<Ended>>,
     bare: AtomicBool,
+    ends: [Mutex<Option<(Instant, Receiver<DeviceStopped>)>>; OWNERS],
 }
 
 impl Stage {
@@ -85,6 +89,23 @@ impl Stage {
         self.runs[owner].store(false, Ordering::Release);
     }
 
+    /// Leaves as `leave` does, with the `Start::proof` of the owner's incarnation. The loop drops that channel's
+    /// sender where it joins the incarnation's thread, so `park` counts the owner as running until `proof` reads
+    /// disconnected, and fails where that takes more than 60 s. `park` takes a proof that the loop sends behind
+    /// this call and drops it.
+    pub(crate) fn leave_to_join(&self, owner: usize, proof: Receiver<DeviceStopped>) {
+        *self.ends[owner].lock().unwrap() = Some((Instant::now(), proof));
+        self.leave(owner);
+    }
+
+    /// How long ago `owner` left through `leave_to_join`, while the loop has yet to join its thread.
+    fn unjoined(&self, owner: usize) -> Option<Duration> {
+        let end = self.ends[owner].lock().unwrap();
+        let (left, proof) = end.as_ref()?;
+        let joined = matches!(proof.try_recv(), Err(TryRecvError::Disconnected));
+        (!joined).then(|| left.elapsed())
+    }
+
     pub(crate) fn until(&self, owner: usize, done: impl Fn(u64) -> bool) {
         let began = Instant::now();
         while !done(self.read(owner)) {
@@ -95,7 +116,13 @@ impl Stage {
 
     fn park(&self) {
         let behind = |owner: &usize| {
-            let runs = self.runs[*owner].load(Ordering::Acquire);
+            let left = self.unjoined(*owner);
+            let stands = left.is_some_and(|left| left > Duration::from_secs(60));
+            assert!(
+                !stands,
+                "owner {owner} left 60 s ago and the loop has not joined its thread"
+            );
+            let runs = left.is_some() || self.runs[*owner].load(Ordering::Acquire);
             runs && !self.read[*owner].swap(false, Ordering::AcqRel)
         };
         if (0..OWNERS).filter(behind).count() == 0 {
@@ -322,7 +349,7 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         stage.until(owner, |now| now >= from + clean_us);
         stage.log(Line::Cleaned(owner));
     }
-    stage.leave(owner);
+    stage.leave_to_join(owner, proof);
     let held = (part.way == Way::Lost).then(|| Box::new(status(incarnation, Phase::Held)));
     Ending {
         label: Some(label),
