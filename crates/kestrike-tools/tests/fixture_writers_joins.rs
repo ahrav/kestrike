@@ -42,7 +42,7 @@ const LOST_MID_PASS: &str = "  action recipe = any {
 const STAND_IN: &str = r#"#!/bin/sh
 set -eu
 root=$(dirname "$0")
-printf '%s\n' "${PWD##*/} $*" >> "$root/calls"
+printf '%s\n' "${PWD##*/}" "$@" >> "$root/calls"
 for file in case.qnt joins.qnt capture.qnt suffix.qnt; do
   [ -s "$file" ] || { echo "the work directory lacks $file" >&2; exit 3; }
 done
@@ -93,7 +93,7 @@ fn each_committed_joint_trace_is_written_byte_for_byte_beside_the_three_models()
     );
     assert!(done.stdout.is_empty() && done.stderr.is_empty());
     let model = |file: &str| fs::read(top().join("quint").join(file)).unwrap();
-    for (witness, _) in WITNESSES {
+    for (witness, steps) in WITNESSES {
         let written = fs::read_to_string(output.join(format!("{witness}.itf.json"))).unwrap();
         assert!(
             written == committed(witness),
@@ -106,16 +106,24 @@ fn each_committed_joint_trace_is_written_byte_for_byte_beside_the_three_models()
                 "{witness}: {file} differs from the model's"
             );
         }
+        let case = fs::read_to_string(output.join(witness).join("case.qnt")).unwrap();
+        let bound: Vec<_> = case
+            .lines()
+            .filter(|line| line.contains("val BOUND ="))
+            .collect();
+        assert_eq!(bound, [format!("  pure val BOUND = {steps}")], "{witness}");
     }
     let calls = fs::read_to_string(scratch.0.join("calls")).unwrap();
+    // Each argument stands on a line of its own.
     let wanted = WITNESSES.map(|(witness, steps)| {
         format!(
-            "{witness} run case.qnt --main joinsCase --step recipe --backend typescript --mbt \
-             --invariant safety and ({witness} iff turn == {steps}) --seed 0x1015 --max-samples 1 \
-             --max-steps {steps} --n-traces 1 --out-itf quint.itf.json"
+            "{witness}\nrun\ncase.qnt\n--main\njoinsCase\n--step\nrecipe\n--backend\ntypescript\n--mbt\n\
+             --invariant\nsafety and (BOUND == {steps}) and ({witness} iff turn == {steps})\n\
+             --seed\n0x1015\n--max-samples\n1\n--max-steps\n{steps}\n--n-traces\n1\n\
+             --out-itf\nquint.itf.json\n"
         )
     });
-    assert_eq!(calls.lines().collect::<Vec<_>>(), wanted);
+    assert_eq!(calls, wanted.concat());
     // The case text is the projection's module of `joins.qnt` under another name and with its bound set, with the recipe
     // ahead of its closing brace.
     let joins = String::from_utf8(model("joins.qnt")).unwrap();
@@ -129,14 +137,20 @@ fn each_committed_joint_trace_is_written_byte_for_byte_beside_the_three_models()
 }
 
 /// A source that the checkout lacks or that is no UTF-8, and a text of `joins.qnt` that does not hold the projection's
-/// module once with one parameter for its bound, end the writer ahead of its first run of Quint.
+/// module once with one parameter for its bound and the scheduler that the recipes were read against, end the writer ahead
+/// of its first run of Quint.
 #[test]
 fn a_missing_source_or_projection_module_starts_no_quint() {
     const OPENING: &str = "module captureSuffix {\n  const BOUND: int\n";
     let model = |file: &str| fs::read_to_string(top().join("quint").join(file)).unwrap();
     let joins = |new: &str| model("joins.qnt").replacen(OPENING, new, 1).into_bytes();
     let twice = "module captureSuffix {\n}\nmodule captureSuffix {\n  const BOUND: int\n";
+    let commented =
+        "/*\nmodule captureSuffix {\n}\n*/\nmodule captureSuffix { \n  const BOUND: int\n";
     let bound = "module captureSuffix {\n  pure val BOUND = 40\n";
+    const BIND: &str = "any { bind(s, u), publish(s), remove(s), release(s) },";
+    let held = "any { all { turn != 1, bind(s, u) }, publish(s), remove(s), release(s) },";
+    let held = model("joins.qnt").replacen(BIND, held, 1).into_bytes();
     let bytes = [b"\xff", model("suffix.qnt").as_bytes()].concat();
     let absent = "No such file or directory (os error 2)";
     let refused = "joins_fixtures: joins.qnt";
@@ -157,6 +171,16 @@ fn a_missing_source_or_projection_module_starts_no_quint() {
             "joins.qnt",
             Some(joins(twice)),
             format!("{refused} opens the module captureSuffix more than once"),
+        ),
+        (
+            "joins.qnt",
+            Some(joins(commented)),
+            format!("{refused} opens the module captureSuffix more than once"),
+        ),
+        (
+            "joins.qnt",
+            Some(held),
+            "captureSuffix: replay recipes have not been checked against this scheduler".into(),
         ),
         (
             "joins.qnt",

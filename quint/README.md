@@ -6471,8 +6471,8 @@ Its result and its receipt state under `trace_bounds`, by the name of each
 trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
 the steps driven of it. They stand there in the place of the `constants` that
 other cases state, since the defaults of the replay's own case text describe
-two of the 40 traces alone, `logFull` and `midRegion`. The replay is a
-simulation result: it shows agreement on these schedules and is
+three of the 40 traces: `landBeforeRaise`, `logFull` and `midRegion`. The
+replay is a simulation result: it shows agreement on these schedules and is
 exhaustive over no bound of the model or of the code. It rests on no
 assumption about a provider, and a reader who takes it to a deployment takes
 DEPLOYED-COMPOSITION of `docs/storage-assumptions.md` as well, which it does

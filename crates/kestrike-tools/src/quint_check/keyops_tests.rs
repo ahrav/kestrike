@@ -240,17 +240,19 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
 
 /// Holds the inputs of `replay`, a case of the family `key` over the model file `model`, to the committed
 /// directory it declares: they stand only where that directory holds the declared traces and no other, each
-/// with its declared recipe, its steps and the digest of the model beside it. Each defect is planted on the
-/// trace `first`.
-pub(in crate::quint_check) fn bound(replay: &Case, (first, key, model): (&str, &str, &str)) {
+/// with its declared recipe, its steps and the digest of the model beside it, and are then the texts `files`.
+/// Each defect is planted on the trace `first`.
+pub(in crate::quint_check) fn bound(
+    replay: &Case,
+    (first, key, model): (&str, &str, &str),
+    files: &[&str],
+) {
     let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
     let committed = top().join(declared.directory());
     let own = committed.file_name().unwrap().to_str().unwrap();
     let names = format!("{own}: fixture names differ from the declaration");
     let drifted = format!("{first}: fixture model, recipe or bounds drifted");
     let short = format!("{first}: fixture stopped before its final action");
-    // The replay reads its model and a case text, or its model and the sources that its traces pin beside it.
-    let texts = 1 + declared.traces()[0].sources().len().max(1);
     for (defect, refusal) in [
         ("clean", None),
         ("missing", Some(&names)),
@@ -261,7 +263,7 @@ pub(in crate::quint_check) fn bound(replay: &Case, (first, key, model): (&str, &
     ] {
         let inputs = planted(replay, &committed, (first, key, model), defect);
         match refusal {
-            None => assert_eq!(inputs.unwrap().len(), texts),
+            None => assert!(inputs.unwrap().iter().map(|(file, _)| file).eq(files)),
             Some(sentence) => assert_eq!(inputs.unwrap_err().to_string(), *sentence, "{defect}"),
         }
     }

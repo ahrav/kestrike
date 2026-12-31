@@ -783,7 +783,11 @@ fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
     let first = "successorRefusesAckedFill";
-    bound(&replay(), (first, "coverage", "coverage.qnt"));
+    bound(
+        &replay(),
+        (first, "coverage", "coverage.qnt"),
+        &["coverage.qnt", "case.qnt"],
+    );
 }
 
 #[test]

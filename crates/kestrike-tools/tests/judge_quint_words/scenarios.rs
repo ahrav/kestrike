@@ -8,7 +8,8 @@ use std::path::Path;
 use kestrike_tools::quint_check::Command as Form;
 
 use super::evidence::{
-    GITHUB, HOST, Made, Run, ZERO, argv, declared, head, identity, make, put, runner, shard_name,
+    GITHUB, HOST, JOINED, JOINED_BOUNDS, Made, Run, ZERO, argv, declared, head, identity, make,
+    put, runner, shard_name,
 };
 
 pub(super) type Variables = &'static [(&'static str, &'static str)];
@@ -512,6 +513,22 @@ pub(super) fn cases() -> Vec<Scenario> {
                 run.one(&case.name, &members);
                 let log = case.log.replace("traces=60", "traces=59");
                 run.texts.push((case.name.clone(), "quint.log".into(), log));
+            }),
+        ),
+        refused(
+            "a_joint_replay_that_states_no_bounds_is_a_mismatch",
+            1,
+            format!("{JOINED}: result trace bounds differ from the declaration"),
+            single(|run| run.one(JOINED, &[("trace_bounds", None)])),
+        ),
+        refused(
+            "a_joint_replay_that_states_another_bound_is_a_mismatch",
+            1,
+            format!("{JOINED}: result trace bounds differ from the declaration"),
+            single(|run| {
+                let other = JOINED_BOUNDS.replace("25", "12");
+                let (_, other) = other.split_once(": ").expect("a member");
+                run.one(JOINED, &[("trace_bounds", Some(other))]);
             }),
         ),
         refused(

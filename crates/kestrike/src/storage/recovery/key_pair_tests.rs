@@ -41,7 +41,7 @@ pub(crate) fn keyed(
     .expect("an encodable cut")
 }
 
-fn print(hasher: &KeyHasher, key: &[u8; 32]) -> u64 {
+pub(crate) fn print(hasher: &KeyHasher, key: &[u8; 32]) -> u64 {
     let mut words = [0; LANES];
     hasher.fingerprints(std::slice::from_ref(key), &mut words);
     words[0]

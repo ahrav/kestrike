@@ -44,19 +44,23 @@
 //!   took the block would make the volume's own write of it a resend, so its bytes are read on the medium once it lands.
 //!   What the log still holds behind the last state that a volume serves is read there, in no step of the models. The
 //!   suffix model's `live` set stands against the entries that the capture driver published.
+//! - Ahead of a `lose` and in neither single replay: what the side list of the pass in flight holds, by value;
+//!   the held units once more, by the positions that the retired slots' own words name; and the words that wake the volume
+//!   for the log, which are read ahead of each call by which the driver itself would publish them. A `certify` holds the
+//!   certified end that the volume took to the model's.
 //! - At a `lose`, the region's units and the stored record. The capture model's record is held to the recorded state ahead
 //!   of it, and the phase to the dropped volume: neither reads the storage.
 //! - At a `recover`, the region's units, the checkpoint that the record names, and the load: its source, its entries and
-//!   their records on the medium, read by the record's own reader, the entries it excludes, the counts of superseded and
+//!   their records on the medium, read by the record's own reader, the fingerprint and the destination that an install
+//!   would bind each entry by, the entries it excludes, the counts of superseded and
 //!   dropped records, which are 0 at each, the damage, the conflict and the suffixes with the end and the tail hole that
 //!   the load reads. Each load reads as the next tenure. The rule by which a volume raises a certified end behind a load
 //!   is not called.
 //! - The suffix model's event against the step, and `idOf` against the driver's own names, which no storage answers. The
 //!   sealed block shows whose INSERT it holds.
 //!
-//! What the capture replay and the suffix replay compare nowhere stays so, the suffix model's `payload` among it, which
-//! the witness of `witnessSavedKept` reads from the trace. A pending block's `command` and `damaged` are not compared.
-//! Both are checked on the empty and the intact region units of these runs.
+//! `witnessSavedKept` reads the suffix model's `payload` from the trace, and no replay compares it. A pending block's
+//! `command` and `damaged` are not compared. Both are checked on the empty and the intact region units of these runs.
 //!
 //! # What is not reached
 //!
@@ -70,6 +74,7 @@ macro_rules! unit_test {
 }
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 
 use serde_json::Value;
 
@@ -82,9 +87,13 @@ use super::extent::ExtentLocator;
 use super::keyops_replay_tests::{altered, n, text};
 use super::owner_fixture::storage_from_configs;
 use super::publish_tests::{index_config, storage_config};
-use super::recovery::checkpoint_tests::canonical;
+use super::recovery::checkpoint::Chunk;
+use super::recovery::checkpoint_tests::{canonical, routing};
+use super::recovery::key_pair_tests::print;
 use super::recovery::suffix::{SuffixLog, sealed_cut};
-use super::recovery::{Capture, CaptureEntry, CaptureError, GuardedLoad, LSN_SHIFT, LoadLimits};
+use super::recovery::{
+    Capture, CaptureEntry, CaptureError, GuardedLoad, LSN_SHIFT, LoadLimits, reusable,
+};
 use super::store::Client;
 use super::store::sim::{MemLog, Shared};
 use super::suffix_replay_tests::{self as suffix, Mutation};
@@ -94,7 +103,7 @@ use super::warm_sim::release_capture;
 use super::{DELTA_REPLAY_PLANT, DeltaReplayPlant, IO_UNIT, ServingAuthority, Session, Storage};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, NamedCheckpoint};
 use crate::failover::retire::Target;
-use crate::index::IndexConfig;
+use crate::index::{IndexConfig, reduce};
 
 /// One witness of the projection: its committed trace, the steps the trace records and the SHA-256 of its recipe, the
 /// compact JSON text of the array under `#meta`.
@@ -156,6 +165,8 @@ const TAKEN: [(&str, usize); 15] = [
     ("seal", 14),
     ("start", 5),
 ];
+/// The block of the REMOVE of `witnessReuseAfterDurable`.
+const REMOVAL: u64 = 2;
 /// The projection's `UNCERTIFIED`.
 const UNCERTIFIED: u64 = 4;
 /// The variables of the suffix model in a joint state.
@@ -171,7 +182,7 @@ enum Driver {
     PublishBySuffix,
     /// The volume never learns the certified end that a `certify` records.
     CertifyUnadopted,
-    /// The suffix driver lands the block of a `blockDone` and acknowledges it to the log, and the volume makes no tick.
+    /// The suffix driver lands the block [`REMOVAL`] and acknowledges it to the log, and the volume makes no tick for it.
     TickDropped,
     /// A `land` makes no call.
     LandDropped,
@@ -406,23 +417,52 @@ impl<'s, 'a> Tenure<'s, 'a> {
         }
     }
 
-    /// Runs `f` over the suffix driver and its world, whose capture is the storage's. The volume's tick then finds the
-    /// log's due time as each log call of the storage itself leaves it.
-    fn world<T>(
+    /// Runs `f`, which reads, over the suffix driver and its world, whose capture is the storage's. The words that wake
+    /// the volume for the log stay as they stand.
+    fn observed<T>(
         &self,
         host: &mut Host,
         f: impl FnOnce(&mut suffix::Replay, &mut suffix::World<'_>) -> T,
     ) -> T {
+        let mut capture = (self.storage.pool().capture_lock()).expect("no other holder");
+        host.world(&mut capture, f)
+    }
+
+    /// Runs `f`, the driver's own call on the log, as [`observed`](Self::observed) does, and publishes the log's wake
+    /// words behind it, as each log call of the storage itself does. The storage's own calls ahead of `f` must have left
+    /// the words standing, since this call would mend them.
+    fn driven<T>(
+        &self,
+        host: &mut Host,
+        f: impl FnOnce(&mut suffix::Replay, &mut suffix::World<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.woken(host)?;
+        self.observed(host, |suffix, world| {
+            let done = f(suffix, world);
+            self.storage.pool().suffix_wake(world.log());
+            done
+        })
+    }
+
+    /// Requires the words that wake the volume for the log to stand as the log gives them: its due time, the stamp of its
+    /// ends and that of its room.
+    fn woken(&self, host: &mut Host) -> Result<(), String> {
         let pool = self.storage.pool();
-        let mut capture = pool.capture_lock().expect("no other holder");
-        let done = host.world(&mut capture, f);
-        pool.suffix_wake(&capture.suffix);
-        done
+        let room = &pool.journal_words().room;
+        let stands = self.observed(host, |_, world| {
+            let log = world.log();
+            pool.suffix_due.load(Ordering::Relaxed) == log.due().unwrap_or(u64::MAX)
+                && pool.suffix_stamp.load(Ordering::Relaxed) == log.ends_stamp()
+                && room.load(Ordering::Relaxed) == log.room_stamp()
+        });
+        stands
+            .then_some(())
+            .ok_or_else(|| "suffix: wake words".into())
     }
 
     /// The suffix log as it prints.
     fn printed(&self, host: &mut Host) -> String {
-        self.world(host, |_, world| format!("{:?}", world.log()))
+        self.observed(host, |_, world| format!("{:?}", world.log()))
     }
 
     /// Whether the pass in flight may still submit a unit of its cut; `None` where no pass started.
@@ -434,7 +474,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
     /// Reads what the log still holds behind `st`, the last state that this tenure serves.
     fn drained(&self, host: &mut Host, st: &State<'_>) -> Result<(), String> {
         let last = st.suffix.clone();
-        let drained = self.world(host, |suffix, world| suffix.drained(world, last));
+        let drained = self.driven(host, |suffix, world| suffix.drained(world, last));
         drained.map_err(|error| format!("suffix: {error}"))
     }
 
@@ -457,7 +497,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         host.ids.insert(bound, insert.id);
         if swapped {
             let states = (&before.suffix, &after.suffix);
-            return self.world(host, |suffix, world| suffix.append(world, insert, states));
+            return self.driven(host, |suffix, world| suffix.append(world, insert, states));
         }
         host.suffix.observe(insert, None);
         Ok(())
@@ -496,7 +536,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
                 return Err("a refused removal released the pass".into());
             }
             let states = (&before.suffix, &after.suffix);
-            self.world(host, |suffix, world| suffix.append(world, removal, states))?;
+            self.driven(host, |suffix, world| suffix.append(world, removal, states))?;
             return Ok(false);
         }
         let mut access = self.storage.pool().lock().ok_or("the pool gate")?;
@@ -553,17 +593,17 @@ impl<'s, 'a> Tenure<'s, 'a> {
                 }
             }
             Step::Seal => {
-                self.world(host, |suffix, world| {
+                self.driven(host, |suffix, world| {
                     suffix.act(world, suffix::Step::Seal, states)
                 })?;
             }
             Step::Extend => {
-                self.world(host, |suffix, world| {
+                self.driven(host, |suffix, world| {
                     suffix.act(world, suffix::Step::Extend, states)
                 })?;
             }
             Step::Certify => {
-                self.world(host, |suffix, world| {
+                self.driven(host, |suffix, world| {
                     suffix.act(world, suffix::Step::Certify, states)
                 })?;
                 if host.driver != Driver::CertifyUnadopted {
@@ -571,16 +611,21 @@ impl<'s, 'a> Tenure<'s, 'a> {
                     self.dev
                         .volume
                         .certify_to(certain_end(record.value(), host.session));
+                    if self.dev.volume.certified_to() != after.suffix.certified {
+                        return Err("the volume took another certified end".into());
+                    }
                 }
             }
-            Step::BlockDone if host.driver == Driver::TickDropped => {
+            Step::BlockDone
+                if host.driver == Driver::TickDropped && before.suffix.durable == REMOVAL =>
+            {
                 let done = suffix::Step::Complete(before.suffix.durable as i64);
-                self.world(host, |suffix, world| suffix.act(world, done, states))?;
+                self.driven(host, |suffix, world| suffix.act(world, done, states))?;
             }
             Step::BlockDone => {
                 let durable = |_: &mut Device<'_, '_>| {
-                    let durable = storage.with_suffix(|log| log.durable()).ok()?;
-                    (durable > before.suffix.durable).then_some(())
+                    let capture = storage.pool().capture_lock().ok()?;
+                    (capture.suffix.durable() > before.suffix.durable).then_some(())
                 };
                 (self.dev.ticked(durable)).ok_or("the front block stays pending")?;
             }
@@ -603,7 +648,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
             return Err("the proof names another cut than the start sealed".into());
         }
         let cut = (proof, self.storage.capture_epoch());
-        let written = self.world(host, |suffix, world| {
+        let written = self.driven(host, |suffix, world| {
             suffix.publish_cut(world, cut, entries.clone())
         })?;
         if read(&mut host.client).value().checkpoint != Some(written) {
@@ -620,10 +665,21 @@ impl<'s, 'a> Tenure<'s, 'a> {
             Some(Step::Capture(step)) => Some(step),
             _ => None,
         };
+        self.woken(host)?;
         let capture = self.capture.agree(st.capture, own);
         capture.map_err(|error| format!("capture: {error}"))?;
-        let suffix = self.world(host, |suffix, world| suffix.agree(world, &st.suffix));
+        if text(st.capture, "phase") == "capture" && !self.capture.side_stands(st.capture) {
+            return Err("capture: side entry".into());
+        }
+        let suffix = self.observed(host, |suffix, world| suffix.agree(world, &st.suffix));
         suffix.map_err(|error| format!("suffix: {error}"))?;
+        // The suffix comparison holds the units by the position that each removal gave; service reads the slot's own word.
+        let durable = self.observed(host, |_, world| world.log().durable());
+        let retired = self.capture.retired()?.into_iter();
+        let held = retired.filter(|(_, position)| !reusable(0, *position, durable, false));
+        if held.map(|(unit, _)| unit as u64).collect::<BTreeSet<_>>() != st.suffix.held {
+            return Err("suffix: held units of the retired slots".into());
+        }
         // The published entries, which the capture comparison held to the storage's slots, by the suffix model's names.
         let live = (0..SLOTS).filter_map(|slot| {
             let id = self.capture.published(slot)?;
@@ -656,7 +712,8 @@ impl Host {
 
     /// Loads the checkpoint that the stored record names, with the record's suffixes, from the media as the next tenure's
     /// reader does, and compares what the load gives with what the model's `recover` gives in the joint state `st`. The
-    /// load installs nothing. `storage` gives the layout of a record alone.
+    /// load installs nothing. `storage` supplies the record layout and the metadata-prefix length used to locate payload
+    /// extents.
     fn recovered(
         &mut self,
         storage: &Storage<TestPlatform>,
@@ -730,9 +787,24 @@ impl Host {
         let tails: Vec<u64> = report.tails.iter().map(|hole| hole.lsn).collect();
         let hole = chain.last().filter(|last| last.certified < last.end);
         let hole = Vec::from_iter(hole.map(|last| last.certified));
-        let written = (entries.iter()).all(|entry| {
+        // The bind turn of each entry, which its fill's bytes were made from, by the suffix id of its INSERT.
+        let written = model.recovered.iter().all(|m| {
+            let bound = self.ids.iter().find(|(_, id)| **id == m.id);
+            let Some((entry, (turn, _))) = self.suffix.entry(m.id).zip(bound) else {
+                return false;
+            };
             let extent = media.get(unit(entry)..).unwrap_or_default();
-            capture::recorded(storage, entry, reader, extent)
+            capture::recorded(storage, (entry, *turn), reader, extent)
+        });
+        // An install binds an entry by the fingerprint and the destination that the reader hands it, not by its key.
+        let destinations = slot.shards.len();
+        let (hasher, _) = routing(destinations);
+        let routed = slot.shards.iter().enumerate().all(|(at, chunks)| {
+            let mut placed = chunks.iter().flat_map(Chunk::captured);
+            placed.all(|(entry, stored)| {
+                let expected = print(&hasher, &entry.key);
+                (stored, at) == (expected, reduce(expected, destinations))
+            })
         });
         for (component, agrees) in [
             ("damage", whole != model.damage),
@@ -749,6 +821,7 @@ impl Host {
             ("dropped", report.dropped == model.dropped_ids.len() as u64),
             ("established end", ended == chain && tails == hole),
             ("record bytes", written),
+            ("routing", routed),
         ] {
             if !agrees {
                 return Err(format!("load: {component}"));
@@ -869,7 +942,8 @@ fn holds(witness: &str, trace: &Value, i: usize) -> bool {
     let joint = &trace["states"][i];
     let own = |name: &str| &joint[format!("{SUFFIX}{name}")];
     let set = |value: &Value| value.as_array().unwrap().clone();
-    let sid = |e: &Value| joint["idOf"][e["id"].to_string()].clone();
+    // The suffix id of a saved entry. The model has no value for an entry that `idOf` lacks, so none holds a witness.
+    let sid = |e: &Value| joint["idOf"][e["id"].to_string()].as_i64();
     let (capture, recovered) = (&joint[CAPTURE], set(own("recovered")));
     let (side, phase) = (set(&capture["side"]), text(capture, "phase"));
     let recovers = joint["act"] == "recover";
@@ -880,13 +954,16 @@ fn holds(witness: &str, trace: &Value, i: usize) -> bool {
     match witness {
         "witnessSavedExcluded" => {
             let excluded = set(own("excludedIds"));
-            let all = side.iter().all(|e| excluded.contains(&sid(e)));
+            let all = (side.iter()).all(|e| sid(e).is_some_and(|id| excluded.contains(&id.into())));
             recovers && phase == "done" && !side.is_empty() && all && !recovered.is_empty()
         }
         "witnessSavedKept" => {
-            loads(&|e, r| r["id"] == sid(e) && own("payload")[r["unit"].to_string()] == r["id"])
+            let paid = |r: &Value| own("payload")[r["unit"].to_string()] == r["id"];
+            loads(&|e, r| sid(e) == Some(n(r, "id")) && paid(r))
         }
-        "witnessReuseAfterDurable" => loads(&|e, r| r["unit"] == e["unit"] && r["id"] != sid(e)),
+        "witnessReuseAfterDurable" => {
+            loads(&|e, r| r["unit"] == e["unit"] && sid(e).is_some_and(|saved| saved != n(r, "id")))
+        }
         "witnessLostMidPass" => {
             let mid_pass = phase == "capture" && capture["abandoned"] == false;
             recovers && mid_pass && !recovered.is_empty()
@@ -1029,6 +1106,10 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
         { "slot": int(0), "key": int(1), "unit": int(1), "insert": int(0), "id": int(1) },
     ] });
     let another = serde_json::json!({ "#map": [[int(1), int(2)]] });
+    // The entry that the refused removal of `witnessRefusedInPass` leaves live, in the place of the saved one.
+    let unsaved = serde_json::json!({ "#set": [
+        { "slot": int(1), "key": int(1), "unit": int(2), "insert": int(2), "id": int(3) },
+    ] });
     // The entry that joint turn 5 binds under the capture model's turn 3, named by the joint turn.
     let renamed = serde_json::json!({ "#set": [
         { "slot": int(1), "key": int(1), "unit": int(2), "insert": int(0), "id": int(5) },
@@ -1065,6 +1146,13 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
         (kept, 11, "C.abandoned", true.into(), "capture: abandonment"),
         (kept, 12, "C.out", none.clone(), "capture: emitted entries"),
         (kept, 10, "C.side", none.clone(), "capture: side list"),
+        (
+            "witnessRefusedInPass",
+            12,
+            "C.side",
+            unsaved,
+            "capture: side entry",
+        ),
         (
             kept,
             14,
@@ -1170,6 +1258,24 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
             "{witness}: {variable}"
         );
     }
+}
+
+/// A saved entry renamed to an id that `idOf` lacks has no suffix id, so no recovered entry shows the reuse of its unit
+/// under another one: the trace, renamed behind the last comparison of its side list, replays and holds its witness at no
+/// state.
+#[test]
+fn a_saved_entry_that_the_identity_map_lacks_holds_no_witness() {
+    let run = run("witnessReuseAfterDurable");
+    let unnamed = altered(run.json, |trace| {
+        for state in &mut trace["states"].as_array_mut().unwrap()[23..] {
+            state[CAPTURE]["side"]["#set"][0]["id"] = int(99);
+        }
+    });
+    let taken = replay(&unnamed, Driver::Faithful).unwrap();
+    assert_eq!(taken.len(), run.steps);
+    let trace = pinned(&unnamed).unwrap();
+    let held = (0..=run.steps).find(|&i| holds(run.witness, &trace, i));
+    assert_eq!(held, None);
 }
 
 /// An edit of a region unit alone, which hides a block that landed and leaves the durable prefix and what a load gives as

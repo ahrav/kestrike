@@ -200,7 +200,11 @@ fn the_replay_declares_a_trace_for_each_replayed_run_with_its_recipe_steps_and_m
 
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
-    bound(&replay(), ("slotsExhausted", "preserve", "preserve.qnt"));
+    bound(
+        &replay(),
+        ("slotsExhausted", "preserve", "preserve.qnt"),
+        &["preserve.qnt", "case.qnt"],
+    );
 }
 
 /// The steps of the committed trace `name`, the states behind its initial one.
