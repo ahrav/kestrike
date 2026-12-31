@@ -3917,11 +3917,11 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     case.wait_for("current.json of the next head", |case| {
         published(case, &next)
     });
-    // The publisher stores the record of a pass behind the pass, and so
-    // behind the removal of its work directory, which follows the put of
-    // `current.json`. The fake reads that directory while it stores the
-    // record, ahead of the publisher's next pass, whose start removes it
-    // too.
+    // The publisher stores the record of a pass's outcome behind the pass,
+    // and so behind the removal of its work directory, which follows the
+    // put of `current.json`; during the pass it stores `running` records
+    // alone. The fake reads that directory while it stores the record of
+    // the outcome, ahead of the next pass, whose start removes it too.
     case.wait_for("the record of the next head's publication", |case| {
         publisher_records(case)
             .iter()
