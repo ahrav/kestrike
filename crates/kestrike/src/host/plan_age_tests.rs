@@ -22,10 +22,6 @@ use crate::storage::{IO_UNIT, SuffixLog, SuffixRefusal};
 const INTERVAL_US: u64 = 2_000;
 const STALL_US: u64 = 3_000;
 const CUTS: u64 = 40;
-/// Each tenure samples `CUTS / TENURES` cuts per arm.
-const TENURES: u64 = 8;
-const SETTLED_US: u64 = 50_000;
-const APPROACH: u64 = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beside {
@@ -77,8 +73,8 @@ impl Drop for Projected {
     }
 }
 
-/// Each tenure samples every `TENURES`th cut starting at index `tenure`; its final cut stops the tenure.
-fn cuts(arm: Arm, tenure: u64) -> Vec<Lost> {
+/// One tenure under `arm` whose journal takes each evicting fill it admits, until cut `at` of the arm.
+fn cut(arm: Arm, at: u64) -> Lost {
     let pass = arm.beside == Beside::Pass;
     let config = Config {
         endpoint: OWNER.endpoint,
@@ -120,24 +116,14 @@ fn cuts(arm: Arm, tenure: u64) -> Vec<Lost> {
             ..row
         }
     });
-    let (mut longest, mut commands, mut lost) = (0_u64, 0_u64, Vec::new());
+    let mut lost = Lost::default();
     let (mut open, mut rounds, mut began) = (false, 0_u64, None::<u64>);
-    let approached = match arm.beside {
-        Beside::Load | Beside::Stall => 0,
-        Beside::Pass => region / 2,
-        Beside::Wrap => region,
-    };
-    let mut near = false;
     let mut acked = std::collections::VecDeque::<(u64, u64)>::new();
-    let (mut from, mut stalled) = (None::<u64>, false);
-    let span_us = match arm.beside {
-        Beside::Load | Beside::Pass | Beside::Wrap => 2 * arm.write_us,
-        Beside::Stall => STALL_US + 3 * arm.write_us,
-    };
-    let (mut sealed, mut rested) = (None::<u64>, None::<u64>);
+    let (mut from, mut stalled, mut done) = (None::<u64>, false, false);
+    // Each LSN here starts with a whole record, so a replay can start at it.
+    let mut starts = vec![0_u64];
     let script = &mut |round: &mut Round<'_, '_>| {
-        let at = tenure + TENURES * lost.len() as u64;
-        if at >= CUTS {
+        if done {
             return;
         }
         rounds += 1;
@@ -169,12 +155,8 @@ fn cuts(arm: Arm, tenure: u64) -> Vec<Lost> {
             let long = write
                 && arm.beside == Beside::Stall
                 && !stalled
-                && rested.is_some_and(|at| round.now >= at + 100 * tenure);
-            let us = match (long, near) {
-                (true, _) => STALL_US,
-                (false, true) => arm.write_us,
-                (false, false) => ROUND_US,
-            };
+                && began.is_some_and(|began| round.now >= began + 50_000 + 100 * (at % 7));
+            let us = if long { STALL_US } else { arm.write_us };
             let _ = round.control.try_delay(token, round.now + us - ROUND_US);
             if long {
                 (stalled, from) = (true, Some(round.now - ROUND_US));
@@ -187,8 +169,8 @@ fn cuts(arm: Arm, tenure: u64) -> Vec<Lost> {
         }
         if began.is_some() {
             for (_, blocks) in &writes {
-                commands += 1;
-                longest = longest.max(*blocks);
+                lost.commands += 1;
+                lost.longest = lost.longest.max(*blocks);
             }
         }
         let began = *began.get_or_insert(round.now);
@@ -200,56 +182,49 @@ fn cuts(arm: Arm, tenure: u64) -> Vec<Lost> {
             acked.pop_front();
         }
         let wrapped = durable / region != head / region && !head.is_multiple_of(region);
-        near |= head + APPROACH >= approached;
-        let begun = || BEGUN.with_borrow(|begun| begun.iter().any(|(now, _)| *now >= began));
-        let settled = match arm.beside {
-            Beside::Load | Beside::Stall => round.now >= began + SETTLED_US,
-            Beside::Pass => near && begun(),
-            Beside::Wrap => head + 96 >= region,
+        match arm.beside {
+            Beside::Load => _ = from.get_or_insert(began + 50_000),
+            Beside::Pass => {
+                let begun =
+                    BEGUN.with_borrow(|begun| begun.iter().find(|(now, _)| *now >= began).copied());
+                from = from.or(begun.map(|(now, _)| now + 5_000));
+            }
+            Beside::Stall => {}
+            Beside::Wrap => from = from.or(wrapped.then_some(round.now)),
+        }
+        let offset = match arm.beside {
+            Beside::Load | Beside::Pass => at * 2_300,
+            Beside::Stall => at * (STALL_US + 3 * arm.write_us) / CUTS / ROUND_US * ROUND_US,
+            Beside::Wrap => at % (2 * arm.write_us / ROUND_US) * ROUND_US,
         };
-        let on_volume = sealed.is_some_and(|first| first <= durable);
-        rested = rested.or(on_volume.then_some(round.now));
-        from = from.or(match arm.beside {
-            Beside::Load | Beside::Pass => rested,
-            Beside::Stall => None,
-            Beside::Wrap => (on_volume && wrapped).then_some(round.now),
-        });
-        let offset = at * span_us / CUTS / ROUND_US * ROUND_US;
         if from.is_some_and(|from| round.now >= from + offset) {
+            round.control.cut(at + 1);
+            let medium = round.control.shared_media();
             let record = volume.shard();
-            let first = sealed.expect("a cut behind the seal");
-            let (tails, damage) = (round.control).as_cut(at + 1, |medium| {
-                journal_holes(medium, &record, &layout, first)
-            });
+            let first = starts.iter().rev().find(|start| **start <= durable);
+            let first = *first.expect("the log's first block");
+            let (tails, damage) = journal_holes(&medium.borrow()[..], &record, &layout, first);
+            (lost.tails, lost.damage) = (tails.len(), damage.len());
             let hole = tails.iter().chain(&damage).copied().min().unwrap_or(head);
             let gone = || acked.iter().filter(|(block, _)| *block >= hole);
-            lost.push(Lost {
-                oldest_us: gone()
-                    .map(|(_, since)| round.now - since)
-                    .max()
-                    .unwrap_or(0),
-                fills: gone().count() as u64,
-                blocks: head.saturating_sub(hole),
-                damage: damage.len(),
-                tails: tails.len(),
-                longest,
-                commands,
-                wrapped,
-                passing: WHOLE_SLOT.get().is_some_and(|(_, run)| run.running),
-            });
-            if at + TENURES >= CUTS {
-                round.control.cut(at + 1);
-                round.stop.store(true, Ordering::Relaxed);
-                return;
-            }
+            lost.oldest_us = gone()
+                .map(|(_, since)| round.now - since)
+                .max()
+                .unwrap_or(0);
+            lost.fills = gone().count() as u64;
+            lost.blocks = head.saturating_sub(hole);
+            (lost.wrapped, done) = (wrapped, true);
+            lost.passing = WHOLE_SLOT.get().is_some_and(|(_, run)| run.running);
+            round.stop.store(true, Ordering::Relaxed);
+            return;
         }
-        if settled && sealed.is_none() {
-            let first = round.storage.with_suffix(|log| log.seal_cut());
-            sealed = Some(first.expect("the capture mutex is free ahead of the poll"));
+        if (round.now - began).is_multiple_of(10_000) {
+            let start = round.storage.with_suffix(|log| log.seal_cut());
+            starts.push(start.expect("the capture mutex is free ahead of the poll"));
         }
-        // Each tenure shifts command timing relative to the region's end and the cuts.
+        // The phase of the commands against the region's end and against the cuts turns with the cut.
         let held = if round.now < began + 1_000 {
-            2 * tenure + u64::from(arm.write_us == 1_000)
+            at % 16
         } else {
             u64::MAX
         };
@@ -259,14 +234,7 @@ fn cuts(arm: Arm, tenure: u64) -> Vec<Lost> {
             false => held,
         };
         let mut taken = 0;
-        while !near && taken < held {
-            match round.storage.probe_widest(round.now * 1_000) {
-                Some(Ok(_)) => taken += 1,
-                Some(Err(SuffixRefusal::Closed)) | None => panic!("the log closed"),
-                Some(Err(_)) => break,
-            }
-        }
-        while near && taken / 23 < held {
+        while taken / 23 < held {
             match round.storage.probe_fill(round.now * 1_000) {
                 Some(Ok(_)) => {
                     let block = round.storage.with_suffix(|log| log.last_block());
@@ -292,13 +260,13 @@ fn cuts(arm: Arm, tenure: u64) -> Vec<Lost> {
         (1, Some(stepping)),
         script,
     );
-    assert_eq!(lost.len() as u64, CUTS / TENURES, "the tenure met its cuts");
+    assert!(done, "the power was cut");
     lost
 }
 
+/// The cuts of `arm`, in the order of their places, over at most sixteen threads.
 fn arm_of(arm: Arm) -> Vec<Lost> {
-    let tenures = crate::failover::sim::on_threads(TENURES as usize, |at| cuts(arm, at as u64));
-    tenures.into_iter().flatten().collect()
+    crate::failover::sim::on_threads(CUTS as usize, |at| cut(arm, at as u64))
 }
 
 /// The claim of a volume's journal, an acknowledged fill is on the volume within 2 ms and two writes, at 40 cuts an
@@ -306,7 +274,8 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 /// judge finds a fill 7.9 ms old at 1.0 ms a write.
 #[test]
 fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
-    let _memory = holding_mib(980);
+    // Sixteen cuts hold 115 MiB each.
+    let _memory = holding_mib(1_850);
     let mut oldest = Vec::new();
     for write_us in [400, 1_000] {
         for beside in [Beside::Load, Beside::Pass, Beside::Stall, Beside::Wrap] {
@@ -371,7 +340,7 @@ fn an_owner_sends_16_blocks_a_command_where_its_volume_states_both_rates_and_one
             row: None,
             stated,
         };
-        let lost = cuts(arm, 0)[0];
+        let lost = cut(arm, 0);
         (lost.longest, lost.commands > 10)
     });
     assert_eq!(longest, [(16, true), (1, true)]);
