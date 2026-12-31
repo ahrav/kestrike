@@ -50,14 +50,15 @@ pub(super) fn head_read(standin: &str) -> String {
     format!("#!/bin/sh\n{HEAD_READ}\n{body}")
 }
 
-/// `scratch` makes a directory that holds `quint` with the text `quint`, and `bin/java`, which prints
-/// `stub`, each at mode 0755.
+/// `scratch` makes a directory that holds `quint` with the text `quint` and `bin/java`, which prints
+/// `stub`, each at mode 0755, and an empty `tla2tools.jar`.
 pub(super) fn scratch(quint: &str) -> Scratch {
     let dir = Scratch::within(scratch_root(), "quint-check");
     fs::create_dir(dir.0.join("bin")).expect("bin is made");
     for (name, text) in [("quint", quint), ("bin/java", "#!/bin/sh\necho stub\n")] {
         executable(&dir.0.join(name), text);
     }
+    fs::write(dir.0.join("tla2tools.jar"), "").expect("the jar is made");
     dir
 }
 
@@ -87,6 +88,7 @@ fn started(mut command: Command, dir: &Path, workers: &str, case: &str, path: &O
         .current_dir(dir)
         .env("PATH", path)
         .env("QUINT_HOME", dir)
+        .env("TLA_TOOLS_JAR", dir.join("tla2tools.jar"))
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

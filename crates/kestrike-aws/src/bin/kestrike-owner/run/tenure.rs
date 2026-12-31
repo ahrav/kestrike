@@ -66,11 +66,19 @@
 //!   enrolls nor takes over calls no vetting step, so it waits on behind such
 //!   an end, and the shard's write-back behind an enrollment stands behind no step: the run reads those
 //!   ends when its incarnation returns.
-//! - TABLE-STAYS: a serving owner's session, its watermark log and its volume's records are one table's. The
-//!   reader of the reread configuration refuses a file that names another table or Region than the one the
-//!   tenure serves over ([`reread`]), so no roll ends a tenure for a start that would find no record of the
-//!   volume in the file's table. The refusal is of the reread file alone: it holds nothing of what that
-//!   table's records state, and the judgment behind it is a start's with no record.
+//! - TABLE-STAYS: a serving owner's session, its watermark log and its volume's records are one table's, the
+//!   shard's record names the owner by its host's number, and the owner's mappings, its assignment and its
+//!   watermark log stand in one state directory. The reader of the reread configuration loads the file once
+//!   and refuses, ahead of the plan, a file that names another table or Region than the one the tenure
+//!   serves over, a file that names another host than the serving one, a file that names another state
+//!   directory, and a file whose settings the store client does not take ([`reread`]). So no roll ends a
+//!   tenure for a start that would find no record of the volume in the file's table, that would hold the
+//!   volume under another host's number than the one the shard's record names its owner, that would read
+//!   another directory's mappings, assignment and watermark log, or none, or whose open of the table would
+//!   refuse the file. The refusals are of the reread file alone: they hold nothing of what that table's
+//!   records or either directory state, the two directories are compared as the two configurations hold
+//!   their paths, with no read of the file system, and the judgment behind them is the plan of a start
+//!   with no record.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -114,17 +122,39 @@
 //!   incarnation returned unpublished are then written from the body's thread, so the run's last frame
 //!   rests on no ordering between the two threads. A run with no descriptor starts no relay, publishes to a
 //!   cell that nothing takes from, and its tenure publishes no status.
+//! - PAGES-IN-TURN: a request of the lab word `page` is served on the owner's thread, by the hook the
+//!   incarnation function runs behind the duties of each serving turn. The hook runs the page ask
+//!   (`kestrike::storage::device::page_reading`) ahead of its own early return, with the owner's service of
+//!   its driver as the ask's service call, at the one place of this file whose code names that call, and
+//!   with a boot clock of its own. The turn that takes a request makes one such call, or two behind an ask
+//!   that ended with no answer, and reads the clock twice ahead of its request and once behind its call;
+//!   every later turn of the request makes one call and reads the clock once behind it; and the ask sends
+//!   the driver nothing else. A turn with no request open and the helper's flag clear pays the test of
+//!   one value of the hook's own and one relaxed load of the flag, and reads no channel. A turn that finds
+//!   the flag set with no request open looks into the channel first and clears the flag only where it
+//!   received a request or the helper's end is gone: over an empty channel the flag stays set and the next
+//!   turn looks again, so no helper waits for an answer to a request that no turn took. The files of the
+//!   page exchange (`kestrike::bind::supervise::page`) are a helper thread's alone, which stands in the
+//!   incarnation's scope as the status relay does and places itself on the recovery CPUs ahead of its first
+//!   look: it takes a request from the state directory, hands it to the hook through a channel of one and
+//!   sets the flag, hands on no other until the hook's answer to it came, and writes each answer. The hook
+//!   offers an answer without a wait and writes to no
+//!   descriptor (LINES-NEVER-WAIT). The helper ends when the scope's body drops the hook's side, at the
+//!   incarnation's return and where it unwinds, behind every answer it was handed. A helper whose start,
+//!   placement or directory fails serves nothing: the body says so once, ahead of the incarnation, and
+//!   the owner answers no page.
 
 use std::cell::Cell;
 use std::convert::Infallible;
 use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use kestrike::bind::supervise::page::{Exchange, OWNER_LOOK, Request};
 use kestrike::bind::supervise::{WITNESS_US, delivered, frames};
 use kestrike::bind::{FreshRecords, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
@@ -153,12 +183,14 @@ use kestrike::host::time_namespace::Source;
 use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
-use kestrike::storage::device::connect::ConnectError;
+use kestrike::storage::device::connect::{ConnectError, Connected};
+use kestrike::storage::device::page_reading::{Ask, Step};
 use kestrike::storage::device::{Exclusion, exclusion};
 use kestrike::storage::portable::Absent;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{
-    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk, Storage,
+    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk,
+    StatisticsHandle, Storage,
 };
 
 use super::clock::Clocks;
@@ -289,16 +321,23 @@ pub(crate) enum Parking {
 }
 
 /// The reader's judgment of the configuration file at `path`, reread while an owner serves over the table
-/// and the Region of `serving` (TABLE-STAYS): the judgment of a start with no record (`plan::judged`),
-/// behind the refusal of a file that names another table or Region. The line names the serving pair and no
-/// value of the reread file.
+/// and the Region, under the host's number and from the state directory of `serving` (TABLE-STAYS). The
+/// file is loaded once, and the one loaded configuration meets five judgments in this order: the refusal
+/// of a file that names another table or Region, the refusal of a file that names another host, the
+/// refusal of a file that names another state directory, the store client's settings for the file
+/// (`table::settings`), which the next start's open of the table builds its client from and whose refusal
+/// is given as it reads, and the plan of a start with no record (`plan::judged`), in that plan's words.
+/// The state directories are compared as the loader holds them, the paths of the two files' `state`
+/// values by their components, so two texts that differ by a separator at the end are one directory and
+/// a link to the serving directory is another. The reader's own three lines name the serving table,
+/// Region, host and state directory and no value of the reread file.
 pub(crate) fn reread(
     path: &Path,
     cpus: CpuSet,
     mapped: &NvmeBinding,
-    serving: &(String, String),
+    serving: &(String, String, Host, PathBuf),
 ) -> Result<(), String> {
-    let (table, region) = serving;
+    let (table, region, host, state) = serving;
     let file = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
     if (&file.table, &file.region) != (table, region) {
         return Err(format!(
@@ -306,7 +345,22 @@ pub(crate) fn reread(
              move to another table needs a stopped owner and a seed of that table"
         ));
     }
-    plan::judged(path, cpus, Some(mapped))
+    if file.host != *host {
+        return Err(format!(
+            "the file names another host than the serving owner's, {}: the shard's record names the \
+             serving host its owner, and the next start would hold the volume under the file's number",
+            host.get()
+        ));
+    }
+    if file.state != *state {
+        return Err(format!(
+            "the file names another state directory than the serving owner's, {}: the next start would \
+             read another directory's mappings, assignment and watermark log, or none",
+            state.display()
+        ));
+    }
+    crate::table::settings(&file)?;
+    plan::judged(&file, cpus, Some(mapped))
 }
 
 /// The step of a failed turn clock, in microseconds: each reading of one sleeps the step and counts it.
@@ -524,6 +578,184 @@ pub(crate) fn looked(
     }
 }
 
+/// An answer of the page ask on its way to the helper: the request's `ID`, and its lines or `None` for a
+/// request that ended with no answer.
+type Answer = (String, Option<String>);
+
+/// The hook's side of the page ask (PAGES-IN-TURN): the requests the helper hands on, the answers it takes,
+/// the request the ask holds open, and the ask with a boot clock of its own.
+pub(crate) struct Paging<'w> {
+    /// Set by the helper behind each request it handed on; a turn that receives the request clears it.
+    waiting: &'w AtomicBool,
+    requests: mpsc::Receiver<Request>,
+    answers: mpsc::Sender<Answer>,
+    /// The `ID` of the request the ask holds open.
+    asked: Option<String>,
+    /// The ask, from the first request behind a connect that held.
+    ask: Option<Ask>,
+    clock: BootClock,
+}
+
+impl<'w> Paging<'w> {
+    /// The hook's side over the helper's flag `waiting` and the two channels' ends: no request open, no
+    /// ask yet, and a boot clock of its own.
+    pub(crate) fn over(
+        waiting: &'w AtomicBool,
+        requests: mpsc::Receiver<Request>,
+        answers: mpsc::Sender<Answer>,
+    ) -> Self {
+        Self {
+            waiting,
+            requests,
+            answers,
+            asked: None,
+            ask: None,
+            clock: BootClock::default(),
+        }
+    }
+
+    /// Whether the ask holds a request open: the hook's test of its own value.
+    pub(crate) fn asked(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// One turn of the ask on the owner's thread: it takes a request the helper handed on where none is
+    /// open, runs one step of the ask over `service`, the driver's service call, and offers the answer the
+    /// step left to the helper. Where no request is open the turn looks into the channel first and clears
+    /// the helper's flag only where it received a request or the helper's end is gone: a turn that finds
+    /// the channel empty leaves the flag set, so the next turn looks again and the helper is never left
+    /// waiting for an answer to a request that no turn took. The offer never waits: the channel holds each
+    /// answer until the helper takes it, and one that the helper's end left behind is dropped. `paged`
+    /// holds the statistics handle of a connect that held; a request with no such handle gets no answer.
+    pub(crate) fn turn(&mut self, paged: &Cell<Option<StatisticsHandle>>, service: impl FnMut()) {
+        let request = match self.asked {
+            Some(_) => None,
+            None => match self.requests.try_recv() {
+                Ok(request) => {
+                    self.waiting.store(false, Ordering::Relaxed);
+                    Some(request)
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.waiting.store(false, Ordering::Relaxed);
+                    None
+                }
+            },
+        };
+        if self.ask.is_none() {
+            self.ask = paged.take().map(Ask::new);
+        }
+        self.asked = self
+            .asked
+            .take()
+            .or(request.as_ref().map(|request| request.id.clone()));
+        let clock = &mut self.clock;
+        let step = self.ask.as_mut().map_or(Step::Unanswered, |ask| {
+            ask.step(request.as_ref(), service, || reading(clock))
+        });
+        let answer = match step {
+            Step::Answered(lines) => Some(lines),
+            Step::Unanswered => None,
+            Step::Idle | Step::Open => return,
+        };
+        if let Some(id) = self.asked.take() {
+            let _ = self.answers.send((id, answer));
+        }
+    }
+}
+
+/// The helper of the page ask, on its own thread: the owner's side of the page exchange `served`, which
+/// does every read and write of the exchange's files. Each [`OWNER_LOOK`] it looks for a request, hands
+/// one on to the hook and sets `waiting`, and hands on no other until the hook's answer to it came; it
+/// writes each answer it is handed and returns once the hook's sender dropped, behind the answers the
+/// channel still held.
+fn page_helper(
+    served: &Exchange,
+    waiting: &AtomicBool,
+    requests: &mpsc::SyncSender<Request>,
+    answers: &mpsc::Receiver<Answer>,
+) {
+    let mut handed = false;
+    loop {
+        match answers.recv_timeout(OWNER_LOOK) {
+            // An answer that cannot be written leaves its word with none, which the word says at its end.
+            Ok((id, lines)) => {
+                let _ = lines.map(|lines| served.answer(&id, &lines));
+                handed = false;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if !handed
+            && let Some(request) = served.take()
+            && requests.try_send(request).is_ok()
+        {
+            waiting.store(true, Ordering::Relaxed);
+            handed = true;
+        }
+    }
+}
+
+/// Starts the helper of the page ask on a thread of `threads`, placed on the recovery CPUs `cpus` as the
+/// status relay is, over the state directory `state`, and returns the hook's side. Where the helper does
+/// not start, is not placed or refuses the exchange's directory, this thread says so in one line on `err`,
+/// no request is ever handed on, and the owner answers no page.
+fn paging<'scope, 'env>(
+    threads: &'scope std::thread::Scope<'scope, 'env>,
+    (cpus, state): (CpuSet, &'env Path),
+    waiting: &'env AtomicBool,
+    err: &Handoff,
+) -> Paging<'env> {
+    let (handing, requests) = mpsc::sync_channel(1);
+    let (answers, handed) = mpsc::channel();
+    let (placed, placement) = mpsc::sync_channel(1);
+    let started = std::thread::Builder::new().spawn_scoped(threads, move || {
+        let placing = cpus.apply_current();
+        let placing =
+            placing.map_err(|error| format!("is not placed on the recovery CPUs: {error}"));
+        let begun = placing.and_then(|()| {
+            Exchange::begin(state).map_err(|error| format!("refuses its directory: {error}"))
+        });
+        let _ = placed.send(begun.as_ref().map(drop).map_err(Clone::clone));
+        if let Ok(served) = begun {
+            page_helper(&served, waiting, &handing, &handed);
+        }
+    });
+    match started.map(|_| placement.recv()) {
+        Err(error) => said(
+            err,
+            format_args!("the page helper did not start and no page is answered: {error}"),
+        ),
+        Ok(Ok(Err(refused))) => said(
+            err,
+            format_args!("the page helper {refused}, and no page is answered"),
+        ),
+        Ok(_) => {}
+    }
+    Paging::over(waiting, requests, answers)
+}
+
+/// A connect that hands the hook's cell the statistics handle of the driver it connected, which the page
+/// ask reads that driver through (PAGES-IN-TURN). It runs the connect it wraps, of either reach, with what
+/// the fencer kept, and sets the cell where that connect held.
+struct Paged<'p, C>(C, &'p Cell<Option<StatisticsHandle>>);
+
+impl<'l, C: Connect<SpdkDisk<'l>>> Connect<SpdkDisk<'l>> for Paged<'_, C> {
+    const TAKES_ADMITTED: bool = C::TAKES_ADMITTED;
+
+    fn connect(self, kept: Option<Kept>) -> Connected<SpdkDisk<'l>> {
+        let Self(connect, paged) = self;
+        let connected = connect.connect(kept);
+        match &connected {
+            Ok((disk, _)) => paged.set(Some(disk.statistics())),
+            Err(_) => {
+                // A connect that did not hold hands the cell nothing.
+            }
+        }
+        connected
+    }
+}
+
 /// Runs one incarnation over `dataplane` to its one exit and returns the port for the release beside the
 /// outcome: the transport as the incarnation returned it, or the port its stop took and stopped
 /// (ONE-COMPOSITION, STOP-ORDER).
@@ -605,24 +837,15 @@ fn connected<'l, D, T>(
              keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
         ),
     );
-    match pending.part_grant() {
-        Some(((read, write), commands)) if read < write => said(
+    if let Some(((read, write), commands)) = pending.part_grant() {
+        said(
             err,
             format_args!(
-                "part_bytes={read} write_part_bytes={write}: the queue is short, so a read above {read} bytes leaves as \
-                 up to {} equal parts while the reads' share of the queue holds them, a write of at most {write} bytes \
-                 leaves as one command, and one queue pair holds {commands} commands",
-                write / read
+                "read_part_bytes={read} write_part_bytes={write}: a large read and a large write beside another leave \
+                 in parts of about these lengths as far as the queue's free commands hold them, and one queue pair \
+                 holds {commands} commands"
             ),
-        ),
-        Some(((part, _), commands)) => said(
-            err,
-            format_args!(
-                "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
-                 bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
-            ),
-        ),
-        None => {}
+        );
     }
     let connected = installed(pending);
     // The run's last line names either refusal of an install. The fencer keeps an install's attach error
@@ -696,6 +919,8 @@ where
             })
         };
     let late = Cell::new(None::<String>);
+    // The statistics handle of a connect that held, which the page ask reads its driver through.
+    let paged = Cell::new(None::<StatisticsHandle>);
     // A waiting role's wait (STANDBY-WAITS). Its witness clock is the turn clock, read anew at each call; its
     // enrollment makes the local record durable through the owner lock; and the volume's controller is this
     // host's, since the stage attached the mapped controller under its bound claim ahead of this body.
@@ -715,10 +940,9 @@ where
         *dataplane.budget,
     )
     .rereading(&mut dataplane.transport);
-    let (file, serving) = (
-        path.to_path_buf(),
-        (config.table.clone(), config.region.clone()),
-    );
+    let file = path.to_path_buf();
+    let (table, state) = (config.table.clone(), config.state.clone());
+    let serving = (table, config.region.clone(), config.host, state);
     let reads = std::thread::Builder::new().spawn(move || {
         let placed = cpus.apply_current();
         reader.run(|| match &placed {
@@ -748,7 +972,7 @@ where
         format_args!(
             "the owner writes the forms of a shared page (record header 4, journal kinds 4 and 5, checkpoint \
              version 4): {}",
-            plan.shares_tails()
+            plan.writes_tails()
         ),
     );
     let composition = Composition {
@@ -770,7 +994,7 @@ where
         plane: &mut listing,
         refusals: &mut refusals,
         device: Device {
-            connect,
+            connect: Paged(connect, &paged),
             arena,
             clock: fencing,
             single,
@@ -827,6 +1051,7 @@ where
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
+    let waiting = AtomicBool::new(false);
     let ending = std::thread::scope(|threads| {
         if let Some(mut pipe) = status {
             let cell = &link.status;
@@ -856,6 +1081,9 @@ where
             }
         }
         let _publishing = publishing;
+        // The helper runs for as long as this side stands, which the scope's body drops at its end, behind
+        // the incarnation's return and where it unwinds (PAGES-IN-TURN).
+        let mut paging = paging(threads, (cpus, &config.state), &waiting, err);
         let lane = |client: &mut Option<Client<S, L>>| {
             let start = |client: &mut Option<Client<S, L>>| {
                 Lane::start(gate, threads, client, storage, cpus)
@@ -877,6 +1105,9 @@ where
             now_us,
             (vet, lane, opened, |_| false),
             |owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
+                if paging.asked() || waiting.load(Ordering::Relaxed) {
+                    paging.turn(&paged, || owner.service_disk());
+                }
                 if now.saturating_sub(checked) < CHECK_US {
                     return None;
                 }

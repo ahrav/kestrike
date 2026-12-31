@@ -1586,7 +1586,7 @@ fn bytes_repeat_the_first_line_under_later_line_words_and_keep_prefixes() {
 }
 
 /// The extent `fill` holds.
-fn locator_of(
+pub(super) fn locator_of(
     storage: &Storage<TestPlatform>,
     fill: &WritableFill<'_, '_, TestPlatform>,
 ) -> ExtentLocator {
@@ -4538,7 +4538,7 @@ fn an_offered_body_of_two_commands_sends_none_into_one_place_and_both_behind_the
 }
 
 #[test]
-fn a_run_that_reaches_a_two_command_body_s_end_sends_and_rings_the_second_segment_ahead_of_the_first_segment_s_lends()
+fn a_run_that_reaches_a_two_command_body_s_end_lends_every_piece_and_then_sends_the_second_segment_first()
  {
     let (storage, buffers) = sixteen_chunk_storage();
     let (mut dev, mut fill, payload, packets, mut pieces) =
@@ -4562,14 +4562,14 @@ fn a_run_that_reaches_a_two_command_body_s_end_sends_and_rings_the_second_segmen
     let first_behind = seen.borrow().iter().find(|seen| seen.0 == 1).copied();
     assert_eq!(
         first_behind,
-        Some((1, 16)),
-        "the first read of the drive's loss behind one accepted write finds the second segment's sixteen pieces lent and no piece of the first segment's fifteen"
+        Some((1, 31)),
+        "the first read of the drive's loss behind one accepted write finds every piece lent"
     );
     let rung: Vec<usize> = dev.control.rung()[rings..]
         .iter()
         .map(|writes| writes - before)
         .collect();
-    assert_eq!(rung, [1, 2], "a ring behind each of the two commands");
+    assert_eq!(rung, [2], "one ring behind the two commands");
     settle(&mut dev.volume, &dev.control);
     assert_eq!(
         write_lens_behind(&dev.control, mark),
@@ -4740,7 +4740,7 @@ fn an_offer_of_unstated_length_that_ends_inside_the_second_segment_lends_its_pie
 }
 
 #[test]
-fn a_revocation_or_a_cutoff_while_a_body_s_last_run_is_pulled_sends_no_command_and_refuses_the_run_s_first_piece()
+fn a_revocation_or_a_cutoff_while_a_body_s_last_run_is_pulled_sends_no_command_and_refuses_the_piece_in_hand()
  {
     for stop in [ReceiveError::Revoked, ReceiveError::Closed] {
         let (storage, buffers) = sixteen_chunk_storage();
@@ -4765,8 +4765,8 @@ fn a_revocation_or_a_cutoff_while_a_body_s_last_run_is_pulled_sends_no_command_a
                 offered.map_err(|(taken, _, refusal)| (taken, refusal)),
                 super::volume_fixture::writes(&dev.control) - before
             ),
-            (Err((0, stop)), 0),
-            "no piece of the run is taken and no command of the fill leaves"
+            (Err((20, stop)), 0),
+            "the pieces ahead are taken and no command of the fill leaves"
         );
         drop(offer);
         fill.abort();
@@ -4882,7 +4882,7 @@ fn a_piece_of_another_arena_at_the_first_a_middle_or_the_last_place_of_a_run_is_
 }
 
 #[test]
-fn a_second_segment_the_drive_refuses_once_leaves_with_the_header_s_flush_at_its_own_place() {
+fn a_second_segment_the_drive_refuses_once_leaves_ahead_of_the_header_at_the_next_receive() {
     let (storage, buffers) = sixteen_chunk_storage();
     let (mut dev, mut fill, payload, packets, mut pieces) =
         sixteen_begun(&storage, &buffers, 39, SIXTEEN.0);
@@ -4896,8 +4896,9 @@ fn a_second_segment_the_drive_refuses_once_leaves_with_the_header_s_flush_at_its
             offered.map_err(|(taken, _, refusal)| (taken, refusal)),
             fill.submit_refused()
         ),
-        (Ok(31), false)
+        (Ok(31), true)
     );
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
     let rung: Vec<usize> = dev.control.rung()[rings..]
         .iter()
         .map(|writes| writes - before)
@@ -4947,7 +4948,7 @@ fn a_second_segment_sent_first_behind_a_counted_piece_and_a_copied_chunk_is_coun
         .iter()
         .map(|writes| writes - before)
         .collect();
-    assert_eq!(rung, [1, 2], "premise: the second segment left first");
+    assert_eq!(rung, [2], "premise: both commands left");
     for range in &fragments[2..] {
         let checksum = crc.checksum(&payload[range.clone()]);
         assert!(fill.verified(range.start as u64, checksum));
@@ -6431,6 +6432,135 @@ fn two_small_fills_side_by_side_leave_in_one_joined_command_on_a_receive_write_b
             .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
             .unwrap();
         assert_eq!(dev.read(&lease), payload);
+    }
+}
+
+/// A run of one small record holds the record's own buffer up to its command's end. It takes a receive-write buffer
+/// at the first segment behind it that needs the room, and where none stands free the segment opens a run of its own.
+#[test]
+fn a_small_fill_that_no_other_joins_leaves_from_the_buffer_it_came_in() {
+    use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
+    let mut config = wide_config(8, 128);
+    config.volume.write_join = 2 * BUFFER;
+    let payload = bytes(3 * IO_UNIT - 200, 6);
+    for (fills, taken, held, commands) in [(1, 0, (1, 2), 1), (2, 0, (2, 1), 1), (2, 2, (0, 0), 2)]
+    {
+        let named = format!("{fills} fills beside {taken} taken receive-write buffers");
+        let storage = wide_from(2, &config);
+        let buffers = arena_classed((2, 2 * BUFFER), (2, SMALL_EXTENT));
+        let (volume, control) = attach_with(&storage, &buffers, 2 * BUFFER);
+        let mut dev = Device { volume, control };
+        let free = || [ReceiveSmall, ReceiveWrite].map(|kind| buffers.report(kind).free);
+        let others: Vec<_> = (0..taken)
+            .map(|_| dev.volume.acquire_write_buffer().unwrap())
+            .collect();
+        let mut fills: Vec<_> = (1..=fills)
+            .map(|n| reserve(&storage, &key(n), 0, payload.len()).unwrap())
+            .collect();
+        let before = dev.control.accepted(Operation::Write);
+        for fill in &mut fills {
+            let taken = fill.receive(&mut dev.volume, &payload, &mut ample_io());
+            assert_eq!(taken, Ok(payload.len()), "{named}");
+        }
+        assert_eq!(free(), <[u32; 2]>::from(held), "{named}");
+        dev.volume.flush_writes();
+        let sent = dev.control.accepted(Operation::Write) - before;
+        assert_eq!((sent, free()), (commands, held.into()), "{named}");
+        settle(&mut dev.volume, &dev.control);
+        drop(others);
+        assert_eq!(free(), [2, 2], "{named}");
+        for fill in fills {
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert_eq!(dev.read(&lease), payload, "{named}");
+        }
+    }
+}
+
+/// A record of four units fills the small buffer that its run keeps. A one-page record behind it is laid in the run and
+/// needs a fifth unit there, so the run moves to a receive-write buffer ahead of the page; with none free the page goes
+/// from a buffer of its own.
+#[test]
+fn a_page_laid_behind_a_full_small_buffer_moves_the_run_to_a_receive_write_buffer() {
+    use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
+    let mut config = wide_config(8, 128);
+    config.volume.write_join = 2 * BUFFER;
+    let payloads = [bytes(4 * IO_UNIT - 200, 6), bytes(1_000, 4)];
+    for (taken, held, commands) in [(0, [2, 1], 1), (2, [0, 0], 2)] {
+        let named = format!("{taken} taken receive-write buffers");
+        let storage = wide_from(2, &config);
+        let buffers = arena_classed((2, 2 * BUFFER), (2, SMALL_EXTENT));
+        let (volume, control) = attach_with(&storage, &buffers, 2 * BUFFER);
+        let mut dev = Device { volume, control };
+        let free = || [ReceiveSmall, ReceiveWrite].map(|kind| buffers.report(kind).free);
+        let others: Vec<_> = (0..taken)
+            .map(|_| dev.volume.acquire_write_buffer().unwrap())
+            .collect();
+        let before = dev.control.accepted(Operation::Write);
+        let mut fills = Vec::new();
+        for (n, payload) in (1..).zip(&payloads) {
+            let mut fill = reserve(&storage, &key(n), 0, payload.len()).unwrap();
+            let received = fill.receive(&mut dev.volume, payload, &mut ample_io());
+            assert_eq!(received, Ok(payload.len()), "{named}: fill {n}");
+            fills.push(fill);
+        }
+        assert_eq!(free(), held, "{named}");
+        dev.volume.flush_writes();
+        let sent = dev.control.accepted(Operation::Write) - before;
+        assert_eq!(sent, commands, "{named}");
+        settle(&mut dev.volume, &dev.control);
+        drop(others);
+        assert_eq!(free(), [2, 2], "{named}");
+        for (fill, payload) in fills.into_iter().zip(&payloads) {
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert_eq!(dev.read(&lease), *payload, "{named}");
+        }
+    }
+}
+
+/// Small fills hold one receive-write buffer between the two of them that join, and none for one that stands alone.
+/// A large body behind them, which stages its two segments in one each, therefore takes the last two in their turn, ahead
+/// of any flush. Its second segment joins the run of its first, and one buffer stands free again.
+#[test]
+fn a_large_body_takes_the_last_free_buffers_in_the_turn_of_the_small_fills_ahead_of_it() {
+    use super::device::PoolKind::ReceiveWrite;
+    let mut config = wide_config(8, 128);
+    config.volume.write_join = 2 * BUFFER;
+    let (short, long) = (
+        bytes(3 * IO_UNIT - 200, 6),
+        bytes(BUFFER as usize + 1_000, 4),
+    );
+    for (smalls, taken) in [(1, 1), (2, 0)] {
+        let named = format!("{smalls} small fills beside {taken} taken buffers");
+        let storage = wide_from(3, &config);
+        let buffers = arena_classed((3, 2 * BUFFER), (2, SMALL_EXTENT));
+        let (volume, control) = attach_with(&storage, &buffers, 2 * BUFFER);
+        let mut dev = Device { volume, control };
+        let others: Vec<_> = (0..taken)
+            .map(|_| dev.volume.acquire_write_buffer().unwrap())
+            .collect();
+        let payloads: Vec<_> = (0..smalls).map(|_| &short).chain([&long]).collect();
+        let mut fills = Vec::new();
+        for (n, payload) in (1..).zip(&payloads) {
+            let mut fill = reserve(&storage, &key(n), 0, payload.len()).unwrap();
+            let taken = fill.receive(&mut dev.volume, payload, &mut ample_io());
+            assert_eq!(taken, Ok(payload.len()), "{named}: fill {n}");
+            fills.push(fill);
+        }
+        assert_eq!(buffers.report(ReceiveWrite).free, 1, "{named}");
+        dev.volume.flush_writes();
+        settle(&mut dev.volume, &dev.control);
+        drop(others);
+        assert_eq!(buffers.report(ReceiveWrite).free, 3, "{named}");
+        for (fill, payload) in fills.into_iter().zip(payloads) {
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert_eq!(&dev.read(&lease), payload, "{named}");
+        }
     }
 }
 
@@ -9875,6 +10005,46 @@ fn a_record_that_may_not_join_leaves_no_page_in_the_run_and_goes_whole_on_its_re
     retire_all(&storage, &records.map(|(k, _)| k));
 }
 
+/// No write buffer of six is free, and each receive of the first page is refused for want of one and leaves no write
+/// set behind. The first receive with a buffer free takes that one for the run, and the two pages behind it join with
+/// none free.
+#[test]
+fn a_page_that_joins_asks_for_no_write_buffer_and_one_refused_for_want_of_a_buffer_leaves_no_write_set()
+ {
+    let (storage, buffers) = joining(JOIN, 4096);
+    let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+    let write = super::device::PoolKind::ReceiveWrite;
+    let mut kept: Vec<_> = (0..6).map(|_| buffers.acquire(write).unwrap()).collect();
+    let payload = bytes(1_000, 80);
+    let mut fills = [1, 2, 3].map(|n| reserve(&storage, &key(n), 0, 1_000).unwrap());
+    dev.control.clear_capture();
+    for _ in 0..1_000 {
+        let taken = fills[0].receive(&mut dev.volume, &payload, &mut ample_io());
+        assert_eq!(taken, Err(ReceiveError::PoolExhausted));
+    }
+    drop(kept.pop());
+    for fill in &mut fills {
+        let taken = fill.receive(&mut dev.volume, &payload, &mut ample_io());
+        assert_eq!(taken, Ok(1_000));
+    }
+    assert!(
+        buffers.acquire(write).is_err(),
+        "premise: the run holds the one buffer"
+    );
+    dev.volume.flush_writes();
+    let first = super::volume_fixture::device_byte(&storage, locator_of(&storage, &fills[0]));
+    assert_eq!(
+        write_ranges(&dev.control),
+        [(first as u64, 3 * IO_UNIT as u32)]
+    );
+    settle(&mut dev.volume, &dev.control);
+    for fill in fills {
+        let lease = (fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).unwrap();
+        assert!(dev.read(&lease) == payload);
+    }
+    retire_all(&storage, &[1, 2, 3].map(key));
+}
+
 /// The bytes of the second of three records changed behind their check. Its receive is refused and no command of the
 /// run holds its page: the records beside it leave in a command each, and its place on the drive keeps its old bytes.
 #[test]
@@ -9915,6 +10085,15 @@ fn a_record_whose_bytes_changed_behind_their_check_joins_no_run() {
         drop((fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).unwrap());
     }
     retire_all(&storage, &[records[0].0, records[2].0]);
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let ledger = access.tables().state.ledger;
+    access.release();
+    assert_eq!(
+        ledger.free,
+        live.records().len(),
+        "every slot returned: {ledger:?}"
+    );
 }
 
 #[path = "writable_parts_tests.rs"]

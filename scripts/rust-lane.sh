@@ -220,8 +220,11 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
 # its lab module and, behind them, the cases of its word `run` and then those of its words `supervise`,
-# `status` and `launch` and of the exercise's four words.
-LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
+# `status` and `launch`, of the exercise's four words and of `page`. The workspace receipt binds the step's
+# lab-test.txt, and `listed_gap` of the tool `verify-receipts` reads this declaration from this file's text for
+# the credit, so each case stands unquoted on a line of its own behind two spaces.
+LAB_CASES=(
+  lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_stored_assignment_under_another_key_verifies_to_no_assignment
@@ -275,7 +278,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
   run::tests::a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock
   run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
-  run::tests::a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them
+  run::tests::a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_the_mode_of_their_directory
   run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
   run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
   run::tests::a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_again
@@ -290,10 +293,12 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_waiting_role_s_first_period_stops_its_controller_ahead_of_its_sleep_and_each_looks_for_a_witness
   run::tests::a_wait_halts_the_handle_it_takes_ahead_of_its_first_sleep_and_looks_no_more_behind_an_error
   run::tests::the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_the_stop_it_raised
-  run::tests::the_reader_refuses_a_reread_file_that_names_another_table_or_region_than_the_serving_one_s
+  run::tests::the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_request_too_short
   run::tests::no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle
   run::tests::no_vetting_step_passes_behind_a_client_whose_own_tally_names_an_end_of_the_cycle
   run::tests::no_persist_step_runs_behind_a_vetting_step_that_kept_an_end_of_the_cycle
+  run::tests::the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_service_once
+  run::tests::the_hook_leaves_the_helper_s_flag_set_until_a_turn_received_the_request
   run::tests::a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took
   run::tests::a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error
   run::tests::an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_a_cycle_s_end
@@ -316,6 +321,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end
   run::tests::an_owner_s_contained_panic_leaves_its_neighbour_s_cycle_whole
   run::tests::a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iommu_contains_its_devices
+  run::tests::a_run_of_two_owners_relays_each_owner_s_statuses_and_names_a_range_whose_last_status_the_pipe_did_not_take
   run::tests::a_start_says_which_clock_source_it_loaded_directly_ahead_of_the_call_that_builds_its_clocks
   run::tests::both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word
   run::tests::both_clocks_of_an_owner_follow_its_configuration_s_word
@@ -323,6 +329,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::ranges::tests::each_way_that_a_process_of_two_owners_ends_has_its_own_status_and_its_line_is_the_run_s_last
   run::ranges::tests::a_start_that_a_stop_gave_back_ends_with_status_0_where_nothing_stays_and_1_where_a_mark_or_a_directory_does
   run::ranges::tests::a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_runs_no_exit_handler
+  run::ranges::tests::the_word_of_the_process_s_last_end_and_its_number_reach_the_owners_loop_and_each_range_s_relay
   run::ranges::tests::a_start_of_two_owners_holds_the_drive_on_a_processor_of_its_own_and_ends_with_status_1_at_a_refused_bring_up
   run::ranges::tests::a_start_behind_no_record_makes_each_range_s_first_records_ahead_of_the_drive_and_a_store_of_another_split_is_refused
   run::ranges::tests::a_run_that_stands_on_the_processor_of_another_owner_is_refused_by_that_processor_s_number
@@ -350,8 +357,13 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does
   supervise_tests::stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound
   supervise_tests::supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one
+  supervise_tests::a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supervised_restart_with_no_kill
   supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
-  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report)
+  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report
+  supervise_tests::page_prints_its_answer_s_lines_alone_and_ends_with_status_1_where_no_answer_comes
+  supervise_tests::the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name
+)
+readonly LAB_CASES
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the store session's open, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -409,7 +421,7 @@ KANI_MEASURED_SECONDS=12600
 # The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
-# `unheld_gap` of the tool `verify-receipts` reads this declaration for the credit. The tool `lane-read unheld` reads
+# `listed_gap` of the tool `verify-receipts` reads this declaration for the credit. The tool `lane-read unheld` reads
 # it from this file's text for that step, so each case stands unquoted on a line of its own behind two spaces.
 MOUNT_CASE=(
   bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
@@ -767,7 +779,7 @@ case ${1:-} in
   workspace | loom)
     [[ $1 = loom && -z ${2:-} ]] \
       || EARLIER=("$RECORD" receipt.json selection.json
-        {commit,exit,failure,run,pins,list,ignored,loom-env,contract,unheld,peak-rss}.txt)
+        {commit,exit,failure,run,pins,list,ignored,loom-env,contract,unheld,peak-rss,lab-test}.txt)
     ;;
   barriers | tag-compare-x86-64 | tag-compare-aarch64)
     EARLIER=(report.json receipt.json failure.txt end.txt)
@@ -1732,6 +1744,15 @@ workspace() {
   # other's build lock inside their deadlines. A lane that is killed with no handler run leaves its directory
   # under `target`, which a clean of the checkout takes. Each run so builds the lab tree from an empty directory,
   # the state in which the figures above were read.
+  # Behind `lab-refused-empty`, the lane case's last probe and the last of the lane's lab commands, the lane
+  # appends one line to lab-test.txt: that each lab command returned 0. Each command of the step and of the
+  # lane case fails the lane where it returns another status than 0, and so does each check of a log's lines
+  # between them, so the line stands only in the log of a run whose every lab command returned 0. A lane that is
+  # lost among those commands leaves a log without the line, though the log may hold each case's passing line:
+  # the test command prints those ahead of its return, and the log stands at its name from the command's start.
+  # The workspace receipt binds the log, and `listed_gap` of the tool `verify-receipts` requires the line there
+  # once and as the log's last line, in these words. The lane appends where the log's name holds a regular file
+  # and no link, and fails where it cannot.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
@@ -1776,6 +1797,9 @@ workspace() {
   rm -f -- "$EVIDENCE/lab-refused-empty.txt" 2> /dev/null || true
   step lab-refused-empty deadline 1m bash scripts/tool.sh lane-probe 101 error "error[E0080]: evaluation panicked: $lab_guard" env -u CARGO_ENCODED_RUSTFLAGS "${lab_marker%%=*}=" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
   set +o noclobber
+  [ -f "$EVIDENCE/lab-test.txt" ] && [ ! -L "$EVIDENCE/lab-test.txt" ] \
+    && printf '%s\n' 'lab commands ended: every command returned 0' >> "$EVIDENCE/lab-test.txt" \
+    || fail "the lane could not write the end of its lab commands into lab-test.txt in the evidence"
   unheld_kept
 }
 
@@ -1910,6 +1934,9 @@ asan() {
   # the system allocator returns.
   export RUSTFLAGS="$ASAN_RUSTFLAGS" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
   [ "$machine" != aarch64 ] || RUSTFLAGS+=" -Ctarget-feature=+lse"
+  # The sanitizer lays guard bytes around the locals of a frame, so a case that keeps to a test thread's 2 MiB of
+  # stack elsewhere can pass them here. Each thread that states no stack of its own takes these 16 MiB.
+  export RUST_MIN_STACK=16777216
   sysroot=$(rustc "+$NIGHTLY" --print sysroot)
   runtime=$sysroot/lib/rustlib/$target/lib/librustc-nightly_rt.asan.a
   [ -f "$runtime" ] || fail "the nightly supplies no address sanitizer runtime at $runtime"
@@ -1922,7 +1949,7 @@ asan() {
     || fail "llvm-symbolizer is missing from PATH; the overflow control needs named frames; provision LLVM on the runner"
   version=$("$symbolizer" --version 2>&1) \
     || fail "llvm-symbolizer --version failed; provision LLVM on the runner"
-  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
+  printf '%s\n' "${PINS[@]}" "- RUST_MIN_STACK=$RUST_MIN_STACK; RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
   measured=$(bash scripts/tool.sh lane-read measured-rows "$EVIDENCE/native-archive-rows.txt" "$SPDK_SYS_ARCHIVES") \
     || code=$?
@@ -1960,8 +1987,8 @@ asan() {
   LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --test cell_unit)
   listings --cfg asan
   RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --test cell_unit --no-fail-fast)
-  printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
-    "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
+  printf 'RUST_MIN_STACK=%s CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
+    "$RUST_MIN_STACK" "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   judge "${ASAN_RUN_MINUTES}m" --cfg asan
 }
 
@@ -3253,7 +3280,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix apalache workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
+  local prefix apalache tlc workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
   local kind=run
   local -a argv identity=() artifact=() sources=() inputs=() built old=()
   local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
@@ -3352,6 +3379,10 @@ quint() {
     --apalache "$prefix/home/$apalache" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
+  tlc=$(tlc_prefix)
+  step tlctools tlc_tools "$tlc"
+  TLA_TOOLS_JAR=$(realpath "$tlc/tla2tools.jar") || fail "the path of the TLA+ tools jar does not resolve: $tlc/tla2tools.jar"
+  export TLA_TOOLS_JAR
   unset -v QUINT_TOOLS
   trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
   mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"

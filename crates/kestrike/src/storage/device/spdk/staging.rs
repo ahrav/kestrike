@@ -35,6 +35,12 @@ const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
 const PINS: usize = 256;
 
+#[cfg(test)]
+thread_local! {
+    /// `LOOKED` counts the read ranges that placements of new reads compared on this thread.
+    pub(super) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `out` counts the qpair's commands that await a terminal, and `rung` counts those of them whose entry a
 /// submission doorbell covered: `out` as the qpair's last ordinary completion poll left it, less the terminals its
 /// reaping polls staged for the qpair since. An ordinary completion poll rings the submission doorbell and a
@@ -265,7 +271,14 @@ impl Staging {
     }
 
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
-        let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
+        if self.queues.len() == 1 {
+            return self.accept_on(token, 0);
+        }
+        let joins = |&(began, ended): &(u64, u64)| {
+            #[cfg(test)]
+            LOOKED.set(LOOKED.get() + 1);
+            ended == start || began == end
+        };
         let beside = (self.ranges.iter().zip(&self.placed))
             .find(|&(range, &pair)| joins(range) && self.queues[pair as usize].out < self.commands);
         let pair = beside.map_or_else(|| self.open(end - start), |(_, &pair)| pair as usize);
@@ -287,6 +300,23 @@ impl Staging {
     pub(crate) fn reading(&self) -> (u32, u32) {
         let out = self.ranges.iter().filter(|&&range| range != NO_READ);
         (out.count() as u32, self.free.len() as u32)
+    }
+
+    pub(crate) fn standing(&self, reads: bool, most: u32) -> u32 {
+        let mut seen = [0; 8];
+        let most = seen.len().min(most as usize);
+        let mut count = 0;
+        for (record, range) in self.records.iter().zip(&self.ranges) {
+            let Record::Accepted { token } = *record else {
+                continue;
+            };
+            let counts = (*range != NO_READ) == reads && !seen[..count].contains(&token);
+            if counts && count < most {
+                seen[count] = token;
+                count += 1;
+            }
+        }
+        count as u32
     }
 
     pub(crate) fn list(&mut self, index: u32, pieces: impl Iterator<Item = (*mut c_void, u32)>) {

@@ -39,9 +39,10 @@
 //!   holds the field's text is a start with no digest, and a line whose field states a digest reads as
 //!   that digest whatever its command line holds. The reader carries no digest from one `start` line to
 //!   another.
-//! - RUNS-BY-ORDER: [`runs`] reads each `start` line as one child and gives it the `status` lines and the
-//!   `end` line that stand behind it, ahead of the next whole `start` line, whether or not that line reads
-//!   as a child, and name its volume and its incarnation. A child takes no line behind its `end` line.
+//! - RUNS-BY-ORDER: [`runs`] reads each `start` line as one child and gives it the `status` lines, the
+//!   `line` lines under [`CUSTODY`] and the `end` line that stand behind it, ahead of the next whole `start`
+//!   line, whether or not that line reads as a child, and name its volume and its incarnation. A child
+//!   takes no line behind its `end` line.
 //!   [`read`] takes a line behind a child's `end` line as it takes every line: a `status` or a `line`
 //!   only where it names the newest start, an `end` whatever it names. [`runs`] compares no
 //!   time and no two incarnations, as NEWEST-BY-ORDER states, so the child behind another in the list is
@@ -68,7 +69,13 @@ use crate::version::{DIGEST, digest};
 pub(crate) const TAIL_BYTES: u64 = 1 << 24;
 /// The most kept lines of the newest start that a reading returns.
 pub const KEPT_LINES: usize = 16;
-/// A line with this prefix makes the reading report `KeepsCustody` for the rest of the start.
+/// The prefix of a custody line's text. A `line` line with it that names the newest start sets
+/// [`Reading::custody`], and one that a child takes sets [`Run::custody`]. The two readers ask one
+/// predicate of a line and take a start's lines by their own rules, so they differ over records that this
+/// build's writer does not write. Behind a whole `start` line that [`read`] does not take as a start, it
+/// goes on taking lines for the start ahead of it, and [`runs`] ends the child ahead at every whole
+/// `start` line. Behind the `end` line of the newest start, [`read`] takes a custody line of that start
+/// again, and [`runs`] gives a child no line behind its end.
 pub const CUSTODY: &str = "custody ";
 
 /// A `start` line: the child the shell started as `incarnation`.
@@ -141,7 +148,8 @@ pub struct Reading {
     pub start: Option<Started>,
     /// The phase of the newest start's last `status` line, and `None` for a start with none.
     pub phase: Option<Phase>,
-    /// Whether the newest start printed a line under [`CUSTODY`] and no `end` line names that start.
+    /// Whether a `line` line under [`CUSTODY`] names the newest start with no `end` line of that start
+    /// behind it.
     pub custody: bool,
     /// The kept lines of the newest start, oldest first (KEPT-LINES-OF-THE-NEWEST-START).
     pub lines: Vec<Kept>,
@@ -176,6 +184,10 @@ pub struct Run {
     pub last_status_us: Option<u64>,
     /// The time of the child's first `status` line of the phase `Serving`.
     pub serving_us: Option<u64>,
+    /// Whether the child printed a line under [`CUSTODY`]: the record holds such a `line` line of the child
+    /// behind its `start` line and ahead of its end. It stays set behind the child's `end` line, as the
+    /// phase does, so a reader asks `end` for a child that still keeps its custody.
+    pub custody: bool,
     /// The child's `end` line, and `None` while the record holds none behind its start.
     pub end: Option<Finished>,
 }
@@ -284,8 +296,8 @@ pub fn read(record: &[u8]) -> Reading {
                 }
             }
             b"line" if names_start => {
+                reading.custody |= keeps_custody(own);
                 if let Some(text) = own.strip_prefix(b"text=") {
-                    reading.custody |= text.starts_with(CUSTODY.as_bytes());
                     if kept.len() == KEPT_LINES {
                         kept.pop_front();
                     }
@@ -355,6 +367,7 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
                     }
                 }
             }
+            b"line" => run.custody |= keeps_custody(own),
             b"end" => {
                 if let Some(end) = finished(&head, own) {
                     run.end = Some(end);
@@ -405,6 +418,7 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
         first_status_us: None,
         last_status_us: None,
         serving_us: None,
+        custody: false,
         end: None,
     })
 }
@@ -438,6 +452,14 @@ fn phased(own: &[u8]) -> Option<(Phase, Option<Withdrawal>)> {
         }
     };
     words.next().is_none().then_some((phase, withdrawal))
+}
+
+/// Whether `own`, the own fields of a `line` line, are those of a child that keeps its custody: `text=` and
+/// a text that opens with [`CUSTODY`]. [`read`] and [`runs`] both ask it, so the two say the same of one
+/// line. Which lines a start takes is each reader's own rule, and [`CUSTODY`] states where the two differ.
+fn keeps_custody(own: &[u8]) -> bool {
+    let text = own.strip_prefix(b"text=");
+    text.is_some_and(|text| text.starts_with(CUSTODY.as_bytes()))
 }
 
 /// An `end` line from its head and its own fields: its wait status, then a final `label=` word that

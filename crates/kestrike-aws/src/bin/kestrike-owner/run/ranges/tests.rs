@@ -2,23 +2,31 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild};
 use kestrike::bind::{DeviceKind, Host, NvmeBinding, OwnerBudgets, OwnerLock, Seating};
+use kestrike::failover::report::Ended;
+use kestrike::host::BuiltHere;
+use kestrike::host::config::Config;
+use kestrike::host::keys::PrincipalKeys;
+use kestrike::host::link::StatusCell;
 use kestrike::host::range_process::{Finished, Way};
+use kestrike::host::several::{Road, road};
+use kestrike::host::time_namespace::Source;
 use kestrike::native::DmaObserved;
 use kestrike::storage::CpuSet;
 
 use super::super::exits::End;
 use super::super::hold::Unproven;
 use super::super::lines::Lines;
-use super::super::start::{Start, finished};
+use super::super::start::{Start, Words, finished};
 use super::super::tests::{
     Kept, RUNS, UNCONTAINED, Unread, alone, changed, keyed_host, line, one_case_child, patient,
     words,
 };
-use super::{closed, contained, undone};
+use super::{Composed, closed, contained, undone};
 use crate::lab_tests::{
     BOOT, INSTANCE, identity_host, locking, mapping, opened, record, simulated, snapshot,
 };
@@ -271,6 +279,66 @@ impl World {
             std::fs::remove_dir_all(dir).expect("the directory's removal");
         }
     }
+}
+
+#[test]
+fn the_word_of_the_process_s_last_end_and_its_number_reach_the_owners_loop_and_each_range_s_relay()
+{
+    let _locks = locking();
+    let world = World::new("run-ranges-word");
+    let config = Config::load(&world.config).expect("the configuration");
+    let others = CpuSet::from_cpus(&(0..10).collect::<Vec<usize>>()).expect("the processors");
+    let Ok(Road::Ranges(several)) = road(&config, others, &world.drive) else {
+        panic!("two owners take the road of ranges");
+    };
+    let principals = [11, 12];
+    let keys = PrincipalKeys::load(&config.keys, &principals, &config.put).expect("the keys");
+    let lines = patient(io::sink(), Kept::default()).expect("the handoffs");
+    let stop = AtomicBool::new(false);
+    for (number, word, ended) in [("7", "fault", Some(Ended::Fault)), ("1", "none", None)] {
+        let given = words(&line(&world.config, number, word));
+        let given = Words::read(&given).expect("the words of a run");
+        let composed = Composed {
+            here: BuiltHere::no_device(),
+            host: &world.host,
+            metadata: &Unread,
+            locks: &world.table,
+            keys: &keys,
+            several: &several,
+            controller: &world.drive.bdf,
+            permitted: &[],
+            standing: world.standing,
+            stop: &stop,
+            status: None,
+            words: &given,
+            lines: &lines,
+        };
+        let (time, mut now_us, mut park) = (Source::host(), || 0, || {});
+        let pace = composed.pace(&time, &mut now_us, &mut park);
+        assert_eq!(pace.ended, ended, "{word}");
+        let cells = [StatusCell::default(), StatusCell::default()];
+        let relays = composed.relays(&cells).expect("the ranges' names");
+        let named: Vec<(u32, &str, u64)> = (relays.iter())
+            .map(|relay| {
+                let named = &relay.named;
+                (
+                    named.shard.get(),
+                    named.volume.as_str(),
+                    named.process.get(),
+                )
+            })
+            .collect();
+        let process = number.parse().expect("a number");
+        assert_eq!(
+            named,
+            [
+                (1, "vol-0123456789abcd20", process),
+                (2, "vol-0123456789abcd21", process)
+            ]
+        );
+    }
+    lines.finish();
+    world.removed();
 }
 
 #[test]

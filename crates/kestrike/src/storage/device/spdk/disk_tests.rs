@@ -285,6 +285,9 @@ pub(super) struct Script {
     /// Accepted reads of the Changed Namespace List by the driver, awaiting an admin poll: callback, argument and
     /// payload. A successful detach runs their callbacks with an abort status.
     lists: VecDeque<(sys::spdk_nvme_cmd_cb, *mut c_void, *mut c_void)>,
+    /// While set, admin polls leave the driver's accepted reads of the Changed Namespace List queued: the
+    /// controller has not completed them.
+    pub(super) lists_held: bool,
     /// Results for the driver's next submits of a Changed Namespace List read; an empty queue answers 0.
     pub(super) list_rc: VecDeque<i32>,
     /// Raw NVMe status words for the next completions of those reads; an empty queue answers success.
@@ -1480,7 +1483,10 @@ unsafe impl Native for Scripted {
             }
             run_admin(callback, arg, raw);
         }
-        let lists: Vec<_> = SCRIPT.with_borrow_mut(|script| script.lists.drain(..).collect());
+        let lists: Vec<_> = SCRIPT.with_borrow_mut(|script| match script.lists_held {
+            true => Vec::new(),
+            false => script.lists.drain(..).collect(),
+        });
         for &(callback, arg, payload) in &lists {
             let (list, raw) = SCRIPT.with_borrow_mut(|script| {
                 let raw = script.list_status.pop_front().unwrap_or(0);
@@ -1707,7 +1713,7 @@ unsafe impl Native for Scripted {
 ///
 /// Both reap alike. Where the script retries, the layer takes the completion entry of the oldest finished
 /// commands, runs no callback for them and writes each command again, unrung, as the library does for a status it
-/// retries; each counts in the poll's result. A [`Call::Poll`] then rings: it returns every unrung command to
+/// retries; each counts in the poll's result. A [`Call::Poll`] then rings: it returns unrung commands to
 /// the queued ones, for a later poll to finish, and notes how many it released. A [`Call::Reap`] rings nothing.
 /// Either poll takes entries from the pair's scripted completion ring. With `posts` set it reaps no more
 /// commands than the ring holds posted entries and takes one entry for each, so the ring and the driver's place,
@@ -1789,7 +1795,9 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
     }
     if call == Call::Poll {
         SCRIPT.with_borrow_mut(|script| {
-            let released = std::mem::take(&mut script.unrung);
+            let (released, kept): (Vec<usize>, Vec<usize>) = (script.unrung.drain(..))
+                .partition(|&submission| script.submits[submission].qpair == polled);
+            script.unrung = kept;
             script.rings.push(released.len());
             script.queued.extend(released);
         });

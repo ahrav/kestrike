@@ -186,6 +186,7 @@ use sha2::{Digest, Sha256};
 use super::config::{Config, OWNERS, user};
 use super::keys::{KeysError, PrincipalKeys};
 use super::plan::range_entry;
+use crate::bind::supervise::page::DIRECTORY_NAME as PAGE_NAME;
 use crate::bind::supervise::{
     KILL_NAME, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, REPORT_NAME, WITNESS_NAME,
     emptied_in_place, reset_files,
@@ -375,8 +376,8 @@ impl fmt::Display for Unplaced {
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
 /// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
 /// record, the open file, the registrant file, the report file of a supervised host, the kill file, the
-/// witness file of a lab nomination, an entry of the store session's watermark log
-/// ([`log_entry`](super::owner_store::log_entry)) or of a nomination's
+/// witness file of a lab nomination, the directory of the page exchange, an entry of the store
+/// session's watermark log ([`log_entry`](super::owner_store::log_entry)) or of a nomination's
 /// ([`log_entry`](super::nominate::log_entry)), or by its prefix a
 /// retained record, the mark of the boot or an entry that a removal of the mark set aside. The three record
 /// files of the supervisor and the report file stand under the names the supervisor's shell gives them
@@ -385,7 +386,9 @@ impl fmt::Display for Unplaced {
 /// replaces it by, and a reset leaves it, as it leaves
 /// the witness file and a nomination's log, which the next nomination replaces: until then the first look
 /// of a waiting owner delivers the witness file a reset left, and its wait judges that witness as any
-/// other (NO-AUTHORITY in `bind::supervise::witness`). A record's
+/// other (NO-AUTHORITY in `bind::supervise::witness`). The page exchange's directory stands under the name
+/// its module gives it (`bind::supervise::page`): a reset leaves it, and a serving owner removes its requests
+/// and answers at its start. A record's
 /// staging name is refused ahead of this, wherever its file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
@@ -402,6 +405,7 @@ fn entry(name: &OsStr) -> bool {
         REPORT_NAME,
         KILL_NAME,
         WITNESS_NAME,
+        PAGE_NAME,
     ];
     let opens = |prefix: &&str| {
         (name.get(..prefix.len())).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))

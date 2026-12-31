@@ -182,6 +182,7 @@ struct Standby<'t> {
     denies: Rc<Cell<bool>>,
     /// The attach error the fencer's connect returns in place of the driver.
     refused: Option<crate::storage::SpdkAttachError>,
+    unready: Option<crate::storage::SpdkAttachError>,
     time: Source<'static>,
     /// Each read of the wait's clock advances `now` by `step_us` microseconds.
     step_us: u64,
@@ -272,6 +273,7 @@ fn standby<'t>(
         sees: &|_| true,
         denies: Rc::default(),
         refused: None,
+        unready: None,
         time: Source::INITIAL,
         step_us: 0,
         unsettled: false,
@@ -318,9 +320,17 @@ fn stood(
     let (disk, control) = driver_of(run.registry, pair, 2);
     let reserved = crate::storage::Disk::reservation_limits(&disk).unwrap_or_else(limits);
     let (attaches, refused) = (connected(disk, pair), run.refused.clone());
-    let connect = move || match refused {
-        Some(error) => Err(crate::storage::device::connect::ConnectError::Attach(error)),
-        None => attaches(),
+    let unready = run.unready.clone();
+    let connect = move || match (refused, unready) {
+        (Some(error), _) => Err(crate::storage::device::connect::ConnectError::Attach(error)),
+        (None, Some(error)) => attaches().and_then(|(disk, _)| {
+            let install = crate::storage::device::connect::Unready::Install(error);
+            let disk = Box::new(disk);
+            Err(crate::storage::device::connect::ConnectError::Unready(
+                disk, install,
+            ))
+        }),
+        (None, None) => attaches(),
     };
     let clock = run.clock.unwrap_or(&ticking);
     assert!(
@@ -1473,6 +1483,41 @@ fn a_takeover_whose_attach_refuses_a_changed_size_reruns_and_its_sealed_entry_na
         let next = role(&mut client(&store), shard(), &holder_of(c_host()));
         assert_eq!(next, Ok(Role::Restart), "{refused:?}");
     }
+}
+
+#[test]
+fn an_install_s_attach_error_is_the_cause_of_the_takeover_whose_host_id_step_it_fails() {
+    use super::cause::Cause;
+    use crate::storage::{HostIdFailure, OpenReason, SpdkAttachError};
+    let timed_out = SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Timeout);
+    let store = store(shard_record(), with_c());
+    fence_owner(&store);
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(0);
+    let run = Standby {
+        unready: Some(timed_out.clone()),
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
+    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!(
+        stood.recovery.check,
+        Some(RecoveryCheck::HostId),
+        "the refusal names the host-ID step"
+    );
+    let cause = Cause::Open(OpenReason::Driver(timed_out));
+    assert_eq!(
+        stood.cause.as_ref(),
+        Some(&cause),
+        "the install's attach error is the cause, in place of a host-ID check that carries no value"
+    );
+    assert_eq!(
+        cause.to_string(),
+        "SpdkAttachError::HostIdUnconfirmed failure=Timeout"
+    );
+    assert_eq!(stood.device, "driver", "the attached driver comes back");
+    assert_eq!(writes(&stood.calls), [Key::Shard(shard())], "the one CAS");
 }
 
 /// A takeover whose compare-and-swap was acknowledged and whose first Report is accepted and never completes ends

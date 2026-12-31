@@ -286,12 +286,16 @@ pub const CASES: &[(&str, fn())] = &[
         a_failed_fetch_publishes_nothing_until_a_fetch_succeeds,
     ),
     (
+        "a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error",
+        a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error,
+    ),
+    (
         "a_directory_at_the_built_binary_is_kept_and_nothing_builds",
         a_directory_at_the_built_binary_is_kept_and_nothing_builds,
     ),
     (
-        "a_skipped_head_is_tried_again_when_main_returns_to_it",
-        a_skipped_head_is_tried_again_when_main_returns_to_it,
+        "a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher",
+        a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher,
     ),
     (
         "a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome",
@@ -3844,9 +3848,21 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     let git = calls(&case, "git");
     assert_eq!(
         git[0]["args"],
-        json!(["fetch", "--quiet", "origin", "main"])
+        json!([
+            "fetch",
+            "--no-tags",
+            "origin",
+            "refs/heads/verified:refs/remotes/origin/verified"
+        ])
     );
-    assert_eq!(git[1]["args"], json!(["rev-parse", "origin/main"]));
+    assert_eq!(
+        git[1]["args"],
+        json!([
+            "rev-parse",
+            "--verify",
+            "refs/remotes/origin/verified^{commit}"
+        ])
+    );
     assert_eq!(
         calls(&case, "cargo")[0]["args"],
         json!([
@@ -4166,17 +4182,27 @@ fn an_unbuilt_binary_or_an_unclean_archive_publishes_nothing() {
     );
 }
 
-/// A fetch that fails leaves `origin/main` at the head it fetched last, and
-/// the publisher builds and stores nothing until a later fetch succeeds.
+/// A failed fetch can leave a stale tracking ref. The publisher builds
+/// and stores nothing until a later fetch succeeds.
 fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
-    let case = Case::new("publish-fetch");
+    failed_fetch("publish-fetch", "remote", "unable to access the remote");
+}
+
+fn a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error() {
+    failed_fetch(
+        "publish-lock",
+        "lock",
+        "cannot lock ref 'refs/remotes/origin/verified'",
+    );
+}
+
+fn failed_fetch(name: &str, failure: &str, reason: &str) {
+    let case = Case::new(name);
     let (stale, remote) = ("8".repeat(40), "9".repeat(40));
-    // `origin/main` names an unpublished head, and the remote has moved on;
-    // a publisher that went on after a failed fetch would build the stale
-    // head.
-    fs::write(case.dir.join("git.fetched"), &stale).expect("a stale origin/main");
+    // The stale head has no stored build. Resolving it would start Cargo.
+    fs::write(case.dir.join("git.fetched"), &stale).expect("a stale origin/verified");
     fs::write(case.dir.join("git.head"), &remote).expect("the remote head");
-    fs::write(case.dir.join("git.fetch.fail"), "").expect("a failing fetch");
+    fs::write(case.dir.join("git.fetch.fail"), failure).expect("a failing fetch");
     let publisher = publish(&case);
     case.wait_for("two failed fetches", |case| {
         case.events("git", "fetch-failed").len() >= 2
@@ -4210,7 +4236,7 @@ fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
     assert!(
         failed["reason"]
             .as_str()
-            .is_some_and(|reason| reason.contains("unable to access the remote")),
+            .is_some_and(|text| text.contains(reason)),
         "{failed:#}"
     );
     fs::remove_file(case.dir.join("git.fetch.fail")).expect("a working fetch");
@@ -4219,7 +4245,7 @@ fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
     assert!(case.object(&format!("commits/{stale}.json")).is_none());
     assert_eq!(calls(&case, "cargo").len(), 1);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unable to access the remote"), "{stderr}");
+    assert!(stderr.contains(reason), "{stderr}");
 }
 
 /// The publisher removes the built binary's path as one file before it
@@ -4251,7 +4277,7 @@ fn a_directory_at_the_built_binary_is_kept_and_nothing_builds() {
     assert!(case.object(&format!("commits/{head}.json")).is_none());
 }
 
-fn a_skipped_head_is_tried_again_when_main_returns_to_it() {
+fn a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher() {
     let case = Case::new("publish-return");
     let heads = ["1".repeat(40), "2".repeat(40)];
     fs::write(case.dir.join("git.head"), &heads[0]).expect("the head");
@@ -4266,7 +4292,38 @@ fn a_skipped_head_is_tried_again_when_main_returns_to_it() {
     fs::write(case.dir.join("git.head"), &heads[1]).expect("the next head");
     case.wait_for("the second head", |case| published(case, &heads[1]));
     assert!(case.object(&format!("commits/{}.json", heads[0])).is_none());
-    fs::write(case.dir.join("git.head"), &heads[0]).expect("the first head again");
+    fs::write(
+        case.dir.join("git.rewind"),
+        format!("{} {}", heads[1], heads[0]),
+    )
+    .expect("the fetch that would move the tracking ref back");
+    let next = case.dir.join("next-head");
+    fs::write(&next, &heads[0]).expect("the first head again");
+    fs::rename(next, case.dir.join("git.head")).expect("the remote moves back");
+    case.wait_for("two refused rewinds", |case| {
+        case.events("git", "rewind-refused").len() >= 2
+    });
+    let failed = publisher_records(&case)
+        .into_iter()
+        .find(|(_, record)| record["outcome"] == "failed")
+        .expect("the first refused fetch")
+        .1;
+    assert!(
+        failed["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("non-fast-forward")),
+        "{failed:#}"
+    );
+    stop(publisher);
+    let tracking = case.dir.join("git.fetched");
+    assert_eq!(
+        fs::read_to_string(&tracking).expect("tracking ref"),
+        heads[1]
+    );
+    assert!(published(&case, &heads[1]));
+    assert!(case.object(&format!("commits/{}.json", heads[0])).is_none());
+    fs::write(tracking, &heads[0]).expect("the operator restores the checked tracking ref");
+    let publisher = publish(&case);
     case.wait_for("the first head", |case| published(case, &heads[0]));
     stop(publisher);
 }

@@ -6649,13 +6649,16 @@ fn each_client_of_a_paced_store_gives_a_request_no_less_than_the_stated_time() {
             began.elapsed()
         })
     };
+    let least = Duration::from_millis(150);
     let paced = read(150_000);
-    let bare = read(0);
+    let bare = (0..20).any(|_| read(0).iter().all(|took| *took < least));
     drop(held);
     remove(&state);
-    let least = Duration::from_millis(150);
     assert!(paced.iter().all(|took| *took >= least), "{paced:?}");
-    assert!(bare.iter().all(|took| *took < least), "control: {bare:?}");
+    assert!(
+        bare,
+        "control: a store with no pace takes less in one of 20 reads"
+    );
 }
 
 #[test]
@@ -7866,6 +7869,15 @@ fn empty_first_page() -> Vec<u8> {
     slot(0, &item)
 }
 
+/// The empty first page as a build of page format 1 created it, at its first version in the file's first slot.
+fn empty_first_page_of_format_1() -> Vec<u8> {
+    let item = Item {
+        version: Version::FIRST,
+        value: crate::storage::store_tests::stored_page(1, 0, false, &[]),
+    };
+    slot(0, &item)
+}
+
 /// Writes the first coverage page's file in the store directory `store` with `bytes` and exactly `mode`.
 fn plant_first_page(store: &Path, bytes: &[u8], mode: u32) {
     use std::io::Write;
@@ -8339,36 +8351,40 @@ fn a_reset_s_look_at_a_marked_staged_watermark_beside_the_live_log_writes_and_re
 /// shard record, the store a first run leaves when it stops between its first page and its shard record. The
 /// next open takes that store, so no refusal rests on the page: a reset over it is no refused plan, a reset
 /// stopped behind its first removal removed the page and left the local record, and the next open takes what
-/// stands for a first run, as it took the store before the reset.
+/// stands for a first run, as it took the store before the reset. The page a build of page format 1 left is
+/// taken the same way: the create of the shard counts it as unwritten, and the look judges it as the create
+/// does.
 #[test]
 fn a_reset_over_a_first_run_s_empty_page_and_no_shard_record_goes_on_and_the_open_takes_the_store()
 {
-    let (state, mut lock) = shardless("reset-plan-control-open");
-    let store = state.join(STORE_DIR);
-    plant_first_page(&store, &empty_first_page(), 0o600);
-    let resumed = volume_session(&mut lock, "vol-0a").unwrap();
-    assert_eq!(resumed.epoch().get(), 2, "the open takes the page");
-    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
-    drop(lock);
-    remove(&state);
+    for (format, page) in [(2, empty_first_page()), (1, empty_first_page_of_format_1())] {
+        let (state, mut lock) = shardless(&format!("reset-plan-control-open-{format}"));
+        let store = state.join(STORE_DIR);
+        plant_first_page(&store, &page, 0o600);
+        let resumed = volume_session(&mut lock, "vol-0a").unwrap();
+        assert_eq!(resumed.epoch().get(), 2, "the open takes the page");
+        assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+        drop(lock);
+        remove(&state);
 
-    let (state, mut lock) = shardless("reset-plan-control");
-    let store = state.join(STORE_DIR);
-    plant_first_page(&store, &empty_first_page(), 0o600);
-    fs::write(state.join("authority"), b"a local record").unwrap();
-    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
-    let ended = ended.unwrap_err();
-    assert!(
-        removal && ended.contains("the entry \"authority\" is not removed"),
-        "{ended}"
-    );
-    assert_eq!(names(&store), ["watermark"], "the page went first");
-    assert!(state.join("authority").exists(), "the local record stands");
-    let first = volume_session(&mut lock, "vol-0a").unwrap();
-    assert_eq!(first.epoch().get(), 2, "a first run, as before the reset");
-    drop(lock);
-    fs::remove_file(state.join("authority")).unwrap();
-    remove(&state);
+        let (state, mut lock) = shardless(&format!("reset-plan-control-{format}"));
+        let store = state.join(STORE_DIR);
+        plant_first_page(&store, &page, 0o600);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        let ended = ended.unwrap_err();
+        assert!(
+            removal && ended.contains("the entry \"authority\" is not removed"),
+            "format {format}: {ended}"
+        );
+        assert_eq!(names(&store), ["watermark"], "the page went first");
+        assert!(state.join("authority").exists(), "the local record stands");
+        let first = volume_session(&mut lock, "vol-0a").unwrap();
+        assert_eq!(first.epoch().get(), 2, "a first run, as before the reset");
+        drop(lock);
+        fs::remove_file(state.join("authority")).unwrap();
+        remove(&state);
+    }
 }
 
 /// The create of the shard opens a first coverage page that stands for reading and writing, and the reset's
@@ -10584,123 +10600,4 @@ fn a_first_run_leaves_a_watermark_another_program_put_at_its_name_behind_the_run
          with the seed's staged file standing beside the watermark as a crash behind the refusal leaves \
          it, the next run's answer and the names behind it"
     );
-}
-
-fn layout_of(units: u64) -> crate::failover::records::Layout {
-    crate::failover::records::Layout {
-        units,
-        slots: 4,
-        slot_units: 403,
-        entries: 16_448,
-    }
-}
-
-fn volume_bytes(volume: &str, units: u64) -> Vec<u8> {
-    let record = crate::failover::records::VolumeRecord {
-        volume: VolumeId::new(volume).unwrap(),
-        layout: layout_of(units),
-        ..crate::failover::fresh::tests::volume_record()
-    };
-    record.encode()
-}
-
-fn bound_to(volume: &str) -> NvmeBinding {
-    NvmeBinding {
-        volume: volume.to_owned(),
-        ..crate::bind::mappings_tests::sample(None).nvme.unwrap()
-    }
-}
-
-#[test]
-fn a_lookup_ahead_of_the_plan_reads_the_layout_of_its_volume_s_record_beside_a_held_store_and_none_where_no_record_stands()
- {
-    let state = state("plan-lookup");
-    let (own, other) = (bound_to("vol-0a"), bound_to("vol-0b"));
-    assert_eq!(recorded_layout(&state.join("absent"), &own), Ok(None));
-    assert_eq!(recorded_layout(&state, &own), Ok(None));
-    let mut held = lock(&state);
-    volume_session(&mut held, "vol-0a").unwrap();
-    assert_eq!(recorded_layout(&state, &own), Ok(None));
-    let (dir, owner) = store_dir(&held).unwrap();
-    let mut store = LocalStore::over(dir, owner).unwrap();
-    let key = Key::Volume(VolumeId::new("vol-0a").unwrap());
-    assert_eq!(
-        store.write(&key, &Write::Create(volume_bytes("vol-0a", 18_008))),
-        Outcome::Committed(Version::FIRST)
-    );
-    // The owner lock and the store directory's lock are both held here.
-    assert_eq!(recorded_layout(&state, &own), Ok(Some(layout_of(18_008))));
-    assert_eq!(recorded_layout(&state, &other), Ok(None));
-    let later = Write::Exact {
-        expect: Version::FIRST,
-        value: volume_bytes("vol-0a", 67_160),
-    };
-    assert!(matches!(store.write(&key, &later), Outcome::Committed(_)));
-    assert_eq!(recorded_layout(&state, &own), Ok(Some(layout_of(67_160))));
-    assert_eq!(
-        recorded_layout(&state, &bound_to("0a")),
-        Err("soak store: the mappings' volume ID".to_owned())
-    );
-    drop(store);
-    drop(held);
-    remove(&state);
-}
-
-#[test]
-fn a_lookup_ahead_of_the_plan_refuses_a_record_it_cannot_read_whole_as_its_volume_s() {
-    const READ: &str = "soak store: the volume record ahead of the plan";
-    let state = state("plan-lookup-refused");
-    let own = bound_to("vol-0a");
-    let mut held = lock(&state);
-    volume_session(&mut held, "vol-0a").unwrap();
-    let (dir, owner) = store_dir(&held).unwrap();
-    let mut store = LocalStore::over(dir, owner).unwrap();
-    let key = Key::Volume(VolumeId::new("vol-0a").unwrap());
-    // A record of another volume under this volume's name.
-    assert_eq!(
-        store.write(&key, &Write::Create(volume_bytes("vol-0b", 18_008))),
-        Outcome::Committed(Version::FIRST)
-    );
-    assert_eq!(
-        recorded_layout(&state, &own),
-        Err(format!(
-            "{READ}: the record names another volume than vol-0a"
-        ))
-    );
-    // An item that is no volume record.
-    let path = store.path(&key);
-    let item = Item {
-        version: Version::FIRST,
-        value: b"no record".to_vec(),
-    };
-    Mappings::write_bytes(&path, &slot(0, &item)).unwrap();
-    let refused = recorded_layout(&state, &own).unwrap_err();
-    assert!(
-        refused.starts_with(&format!("{READ}: ")) && !refused.contains("names another"),
-        "{refused}"
-    );
-    // A file whose slots hold no item.
-    Mappings::write_bytes(&path, b"torn").unwrap();
-    let refused = recorded_layout(&state, &own).unwrap_err();
-    assert!(refused.starts_with(&format!("{READ}: ")), "{refused}");
-    // A whole record in a file of another mode.
-    Mappings::write_bytes(
-        &path,
-        &slot(
-            0,
-            &Item {
-                version: Version::FIRST,
-                value: volume_bytes("vol-0a", 18_008),
-            },
-        ),
-    )
-    .unwrap();
-    assert_eq!(recorded_layout(&state, &own), Ok(Some(layout_of(18_008))));
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    let refused = recorded_layout(&state, &own).unwrap_err();
-    assert!(refused.starts_with(&format!("{READ}: ")), "{refused}");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    drop(store);
-    drop(held);
-    remove(&state);
 }

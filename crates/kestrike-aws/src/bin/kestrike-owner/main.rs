@@ -14,8 +14,8 @@
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
-//! The lab build recognizes fourteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `nominate`. For an empty argument list, an unknown
+//! The lab build recognizes fifteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
+//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop`, `page` and `nominate`. For an empty argument list, an unknown
 //! first argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
@@ -30,8 +30,8 @@
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
 //! from the qualification of a verified assignment, the cases of the word `run` and the cases of the words
-//! `supervise` and `status` (`supervise_tests`), with those of the word `launch` and of the exercise's four
-//! words.
+//! `supervise` and `status` (`supervise_tests`), with those of the word `launch`, of the exercise's four
+//! words and of the word `page`.
 //! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
 //! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
 //! `reset` each load the configuration their command line names and work on the files that the lab module's
@@ -49,7 +49,8 @@
 //! qualification of the state directory's verified assignment, and serves the volume of its mappings through
 //! the incarnation function, behind the bound claim of the mapped device entry. The bound claim requires the
 //! instance mark recorded at bind time and rejects every format 4 entry before dataplane acquisition.
-//! The seventh, the eighth and the ninth word, `supervise`, `status` and `launch`, are the module `supervise`.
+//! The seventh, the eighth and the ninth word, `supervise`, `status` and `launch`, and the fourteenth, `page`,
+//! are the module `supervise`.
 //! `supervise` is the owner's supervisor, the command of the
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
 //! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
@@ -64,18 +65,31 @@
 //! the entry shows a regular file. Each line states a digest that was read or
 //! `unread` with its cause. The first is the running supervisor's own digest only where that supervisor
 //! was started from the same file and the file was not replaced since, which the word does not show.
-//! The last four words are the module `exercise`, the commands of the exercise on a lab host pair. `start`
+//! The tenth to the thirteenth word are the module `exercise`, the commands of the exercise on a lab host pair. `start`
 //! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
-//! status 0, and ends once the supervisor's record shows its newest child serving, or waiting at the phase
-//! `Standby` as a host the records name standby or in no role does, and that child's process
-//! runs. `kill` sends `SIGKILL`
+//! status 0, and ends at 0 once the supervisor's record shows its newest child serving, with no end and no
+//! custody line of it, and that child's process runs, or waiting at the phase `Standby` as a host the
+//! records name standby or in no role does; it ends at status 1, behind one line that names the
+//! child, where that child has no end, keeps its custody and its process runs, a process held to the
+//! process ID, the start tick and the command line of its `start` line: over a parked child whose `start`
+//! line holds no start tick it waits on. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
-//! kill. `stop` asks the unit to stop and ends once it reads inactive. None of the four starts an owner.
+//! kill; it ends at status 1 over the record's newest child, whatever its volume, where that child has no
+//! end and keeps its custody while its process runs, in two cases: where no kill file names a child of
+//! the record, as `start` ends over such a child, and where the record shows the killed child's end by
+//! signal 9 and no child of the killed one's volume served behind it. In the second case
+//! that end is one look's reading, as the module states (WAITS-HAVE-NO-BOUND). `stop` asks the unit to
+//! stop and ends once it reads
+//! inactive. None of the four starts an owner.
 //! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
 //! gives, which acts on what its own words name, and no word checks that those name the configuration's
 //! volume or state directory; the child that `kill` ends holds its device.
-//! The fourteenth word, `nominate`, is the module `nominate`: on the standby's host of a lab pair, beside
+//! `page` hands one request for a reading of the volume's statistics page, for the run and the edge its
+//! command line names, to the owner that serves the state directory on the same host, through files of
+//! that directory, and prints that owner's answer, the lines of the raw volume case, on standard output.
+//! It takes no gate, no owner lock and no device.
+//! The fifteenth word, `nominate`, is the module `nominate`: on the standby's host of a lab pair, beside
 //! that host's supervised owner, it builds the standby gate from the qualification of the state directory's
 //! verified assignment, which it reads under no owner lock, opens the configuration's table and runs the
 //! nomination of its own host through the lab door. It starts no owner and opens no device.
@@ -116,7 +130,7 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 #[cfg(kestrike_lab)]
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and nominate, and this command line opens with none of them";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop, page and nominate, and this command line opens with none of them";
 
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
 /// writes `UNANSWERED` to standard error and exits with status 2.

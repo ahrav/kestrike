@@ -4,6 +4,7 @@
 //! `header_bytes` depends on the payload length under the configured `chunk_len`: the fixed fields plus a chunk table of `ceil(payload_len / chunk_len) + 1` entries, an upper bound on the record-aligned windows a payload of that length can overlap.
 //! Window `k` is record bytes `[k * chunk_len, (k + 1) * chunk_len)`; chunk `i` covers the payload bytes of the `i`-th window that holds a payload byte, so every chunk lies in one window and every chunk boundary after the first lies at a multiple of `chunk_len` from the record start.
 //! Table entries past `chunk_count` are zero.
+//! A compact header holds one entry for each chunk and no spare one. Its chunks are the fewest windows, counted from the record's start, that hold the header and the payload; an empty payload has none.
 //! The record spans `ceil((header_bytes + payload_len) / IO_UNIT)` units; the tail past the last payload byte is padding.
 
 use std::ops::Range;

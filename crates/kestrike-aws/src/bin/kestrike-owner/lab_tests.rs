@@ -172,6 +172,7 @@ fn configured(attachment: &str) -> Config {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        engine_absent: false,
         clock: ClockSource::Fixture,
         store_call_us: 0,
         volume_iops: None,
@@ -974,19 +975,7 @@ fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does
     // 300 ms loads and gives the open its client's settings.
     let (files, state, fixture) = lab_host("table-served", None);
     let text = std::fs::read_to_string(&fixture).expect("the fixture's file");
-    let lines = [
-        ("view_us=50000\n", "view_us=2500000\n"),
-        ("listing_us=1000000\n", "listing_us=2500000\n"),
-        ("store_deadline_us=5000\n", "store_deadline_us=400000\n"),
-        (
-            "store_request_deadline_us=4000\n",
-            "store_request_deadline_us=300000\n",
-        ),
-    ];
-    let served = lines.iter().fold(text, |text, (from, to)| {
-        assert_eq!(text.matches(from).count(), 1, "{from:?}");
-        text.replace(from, to)
-    });
+    let served = served(&text);
     let path = files.join("served.conf");
     let mut file = std::fs::OpenOptions::new();
     let file = file.write(true).create_new(true).mode(0o600).open(&path);
@@ -1268,6 +1257,25 @@ pub(crate) fn lab_host(
         .expect("the configuration file");
     file.write_all(text.as_bytes()).expect("the configuration");
     (files, state, config)
+}
+
+/// The text `fixture` of [`lab_host`]'s file with four lines changed: a view and a listing period of 2.5 s,
+/// a store call of 400 ms and a request of 300 ms, which the loader takes and the store client's settings
+/// take.
+pub(crate) fn served(fixture: &str) -> String {
+    let lines = [
+        ("view_us=50000\n", "view_us=2500000\n"),
+        ("listing_us=1000000\n", "listing_us=2500000\n"),
+        ("store_deadline_us=5000\n", "store_deadline_us=400000\n"),
+        (
+            "store_request_deadline_us=4000\n",
+            "store_request_deadline_us=300000\n",
+        ),
+    ];
+    lines.iter().fold(fixture.to_owned(), |text, (from, to)| {
+        assert_eq!(text.matches(from).count(), 1, "{from:?}");
+        text.replace(from, to)
+    })
 }
 
 /// Each regular file of `dirs` by path, mode and bytes, in path order, and each other entry by its path.
@@ -1766,8 +1774,8 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is none of the lab module's four, `init`, `reset`, `retire` and `abandon`, `run` among them,
 /// prints nothing here and is left to the binary's entry, which
-/// answers `run`, `supervise`, `status` and `launch` through their own modules, `format-set` through the lab module's
-/// `format_set` and the exercise's four words through the module `exercise`, and refuses every other.
+/// answers `run`, `supervise`, `status`, `launch` and `page` through their own modules, `format-set` through the lab
+/// module's `format_set` and the exercise's four words through the module `exercise`, and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();

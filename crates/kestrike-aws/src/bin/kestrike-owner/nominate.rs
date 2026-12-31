@@ -372,7 +372,8 @@ impl<S: Store> Nominate<'_, S> {
                 Err(absent) if absent.kind() == io::ErrorKind::NotFound => Vec::new(),
                 Err(error) => return Err(error),
             };
-            let child = serving(&runs, running);
+            // A child that keeps its custody serves nothing: the nomination waits on over it.
+            let child = serving(&runs, running).and_then(Result::ok);
             served.set(child.map(|(run, serving_us)| (run.start.incarnation.get(), serving_us)));
             Ok(served.get().is_some())
         };

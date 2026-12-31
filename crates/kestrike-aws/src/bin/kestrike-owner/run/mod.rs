@@ -79,8 +79,11 @@
 //!   that builds both (`clock`). No reading changes the kind: under `segment` a segment that is absent, that
 //!   nobody writes or that reads untrusted leaves both providers its readers, and the lab clock stands in
 //!   for neither. A run under `fixture` is no evidence for a trusted clock or for expiry across a restart,
-//!   and a change of the word over a volume that is kept goes with a wipe of the volume and a `reset`: no
-//!   record names the provider that wrote a deadline, and no code checks it.
+//!   and a change of the word over a volume that is kept goes with a new cycle: no record names the
+//!   provider that wrote a deadline, and no code checks it. For one owner the cycle is the wipe of the
+//!   volume, the emptying of the table's records of the volume and `reset --config FILE fresh`, since
+//!   behind a wipe and a `reset` alone a shard that has served is refused at its next start. For several
+//!   owners of one drive it is the wipe and a `reset`, which empties their file store.
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
 //!   journal of the process's standard output holds one line for each open.
@@ -123,6 +126,7 @@ mod exits;
 mod hold;
 mod lines;
 mod ranges;
+mod relayed;
 mod stage;
 mod start;
 mod tenure;
