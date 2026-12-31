@@ -843,9 +843,10 @@ fn a_record_published_during_the_first_check_is_the_one_the_launch_identity_name
 }
 
 /// The refusal of an absent mappings file names the path as the program writes it, also where the
-/// path holds an apostrophe: the program then writes it between double quotation marks, with the
-/// apostrophe as it stands. The window runs the scenes of the changed mappings file under a
-/// temporary directory named `it's`, where each scene's own directory lies below that name.
+/// path holds an apostrophe and no double quotation mark: the program then writes it between
+/// double quotation marks, with the apostrophe as it stands. The window runs the scenes of the
+/// changed mappings file under a temporary directory named `it's`, where each scene's own
+/// directory lies below that name.
 #[test]
 fn the_refusal_of_an_absent_mappings_file_holds_under_a_directory_named_with_an_apostrophe() {
     use crate::fis_support::window::{passed, window};
