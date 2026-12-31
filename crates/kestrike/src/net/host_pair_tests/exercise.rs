@@ -3270,7 +3270,7 @@ type Taken = (
 /// volume and the incarnation of its own owner's open file, and a carried record holds a start of the
 /// former open's volume and incarnation. Each row that carries a file of another volume or of another
 /// run fails the rule of that file, and a check that read no volume and no incarnation of its carried
-/// files passes all six.
+/// files passes each of those rows.
 /// Three comparisons of two numbers are held from both sides. A tenure at the former owner's generation
 /// fails at the former owner's epoch and at a lower one, 3.3 under 3.4. The former registrant fails under
 /// an incarnation below its open's and under one above it, 6 and 8 beside 7. And the record's one start,
