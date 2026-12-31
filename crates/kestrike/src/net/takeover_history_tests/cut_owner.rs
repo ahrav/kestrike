@@ -45,10 +45,10 @@
 //!   takeover wrote, and C withdraws on that record ahead of the preempt, with no write held: the witness's label
 //!   is the cut's doing.
 //!
-//! - The journal's reading ([`fills_inside_the_cut`]): a cut-off owner that takes fills sends one suffix step on
-//!   the read its duties held at the cut, that step's write ends unknown, and no step follows while the views are
-//!   refused. The journal's room for one more PUT, read as a PUT's first PREPARE reads it, then refuses, so a load
-//!   of PUTs reaches the device only for as long as that room lasts.
+//! - The journal's reading ([`fills_inside_the_cut`]): a cut-off owner that takes fills sends one shard-record
+//!   write on the read its duties held at the cut, a suffix step by the code's reading, that write ends unknown,
+//!   and no write follows while the views are refused. The journal's room for one more PUT, read as a PUT's first
+//!   PREPARE reads it, then refuses, so a load of PUTs reaches the device only for as long as that room lasts.
 //!
 //! What the history does not show. In the witness C makes no store write inside the cut: its held fill is never
 //! published. It runs no PUT through a client: the fills of the journal's reading are local ones, which the
@@ -430,6 +430,8 @@ struct Room {
     published: u8,
     /// The end of the store cycle that the tally names behind the fills.
     cycle: Option<CycleEnd>,
+    /// The writes of its shard record that C sent from the outage's start on.
+    writes: u64,
 }
 
 /// C under its duties, cut off from the store as in [`run`], takes local fills of keys outside the seeded cut,
@@ -451,6 +453,8 @@ fn fills_inside_the_cut() -> Room {
             other => panic!("the room reads neither an admission nor its refusal: {other:?}"),
         };
         assert!(admits(&cut), "ahead of the cut the journal admits a PUT");
+        let key = crate::storage::store::Key::Shard(world.shard);
+        let started = cut.faults.borrow().sent(C_ACTOR, &key);
         cut.faults.borrow_mut().outage(Some(C_ACTOR), 0, u64::MAX);
         let (mut admitted, mut published, mut refused) = (0, 0, false);
         for n in 0..FILLS {
@@ -476,33 +480,43 @@ fn fills_inside_the_cut() -> Room {
         }
         assert!(refused, "the reading refused a PUT inside {FILLS} fills");
         let cycle = cut.duties.observed().store.as_ref().and_then(CycleEnd::of);
+        let writes = cut
+            .faults
+            .borrow()
+            .sent(C_ACTOR, &key)
+            .since(started)
+            .writes;
         Room {
             admitted,
             published,
             cycle,
+            writes,
         }
     })
 }
 
-/// A cut-off owner's journal stops admitting PUTs. The suffix step that the first fills make due is sent on the
-/// read the duties held at the cut, and its one write ends unknown, so the tally then names an unknown write, the
-/// end that outranks an unavailable read. No step follows while the views are refused, the log's reserved end
-/// stands where the store last moved it, and the journal's room for one more PUT, read as a PUT's first PREPARE
-/// reads it, refuses from then
-/// on, here ahead of the fill that failed. The serving duties name no exit behind the
-/// unknown write and the authority records no withdrawal; a composition whose turn reads the tally, as
-/// `host::range_serves` does, ends the tenure on it. So a load of PUTs reaches the device of a cut-off owner only for as
-/// long as the journal's room behind the last committed end lasts. A journal whose room the store's refusals did
-/// not bound
-/// gets its room back: over a store that is whole the reading refuses a PUT while the log awaits room and admits
-/// one again once the room is back, and the case would fail at its assertion that no reading admits a PUT behind
-/// the first refusal.
+/// A cut-off owner's journal stops admitting PUTs. The shard-record write that the first fills make due, a suffix
+/// step by the code's reading, is sent on the read the duties held at the cut, and it ends unknown, so the tally
+/// then names an unknown write, the end that outranks an unavailable read. No write of the shard record follows
+/// while the views are refused, the log's reserved end stands where the store last moved it, and the journal's
+/// room for one more PUT, read as a PUT's first PREPARE reads it, refuses from then on, here ahead of the fill
+/// that failed. The serving duties name no exit behind the unknown write and the authority records no withdrawal;
+/// a composition whose turn reads the tally, as `host::range_serves` does, ends the tenure on it. So a load of
+/// PUTs reaches the device of a cut-off owner only for as long as the journal's room behind the last committed
+/// end lasts. A journal whose room the store's refusals did not bound gets its room back: over a store that is
+/// whole the reading refuses a PUT while the log awaits room and admits one again once the room is back, and the
+/// case would fail at its assertion that no reading admits a PUT behind the first refusal.
 #[test]
-fn the_journal_of_a_cut_off_owner_stops_admitting_puts_behind_one_step_of_unknown_outcome() {
+fn the_journal_of_a_cut_off_owner_stops_admitting_puts_behind_one_shard_record_write_of_unknown_outcome()
+ {
     let room = fills_inside_the_cut();
     assert!(
         room.admitted > 0 && room.admitted < room.published && room.published < FILLS,
         "the room admitted some fills and refused ahead of the fill that failed: {room:?}"
     );
-    assert_eq!(room.cycle, Some(CycleEnd::Unknown), "{room:?}");
+    assert_eq!(
+        (room.cycle, room.writes),
+        (Some(CycleEnd::Unknown), 1),
+        "{room:?}"
+    );
 }
