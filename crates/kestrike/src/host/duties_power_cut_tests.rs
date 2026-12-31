@@ -1871,8 +1871,7 @@ fn prefix_and_marks(
 }
 
 /// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart. `pass` is
-/// `PassNotes::at_cut` with the count of FILLs first, and `None` also at a cut in the teardown. `witnesses` counts the
-/// rows of `left_to_their_removes` in a shape that states its walk.
+/// `pass_at` of the cut. `witnesses` counts the rows of `left_to_their_removes` in a shape that states its walk.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Row {
     round: u64,
@@ -1882,7 +1881,7 @@ struct Row {
     waiting: String,
     landed: String,
     named: bool,
-    pass: Option<(usize, [usize; 2])>,
+    pass: Option<AtCut>,
     witnesses: usize,
     ledger: usize,
     prefix: Option<usize>,
@@ -2302,7 +2301,7 @@ fn sweep(
                 waits: left.waiting,
                 changed: left.landed,
                 named: left.record.checkpoint.is_some(),
-                pass: (left.passes.at_cut(&left.acked)).filter(|_| left.ended.is_none()),
+                pass: pass_at(&left),
                 witnesses,
                 ledger: left.acked.len(),
                 prefix: served_prefix,
@@ -4914,7 +4913,7 @@ mod replacement_tests;
 
 #[path = "duties_later_walk_tests.rs"]
 mod later_walk_tests;
-use later_walk_tests::walk_removal_tests::{PassNotes, left_to_their_removes};
+use later_walk_tests::walk_removal_tests::{AtCut, PassNotes, left_to_their_removes, pass_at};
 
 pub(crate) use replacement_tests::single_reach_replacements;
 

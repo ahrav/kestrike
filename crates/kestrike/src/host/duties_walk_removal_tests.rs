@@ -1,6 +1,7 @@
 //! An INVALIDATE inside the walk of a capture pass, ahead of the walk's visit to the member, leaves the member's row in
 //! the checkpoint that the pass publishes. The cases judge a restart that loads this checkpoint and learns of the
-//! removal from the journal's REMOVE alone. A further case counts the states of a pass that the warm sweeps cut behind.
+//! removal from the journal's REMOVE alone. Further cases count the states of a pass that a sweep cuts behind: over the
+//! warm sweeps together, and for one pass of one tenure.
 
 use super::*;
 use crate::host::duties::capture_tests::step_of;
@@ -9,12 +10,29 @@ use crate::storage::CaptureError;
 /// The owner's session and the counter of a capture pass.
 type PassOf = (u64, u32);
 
+/// A capture pass that a serving turn left in flight.
+#[derive(Clone, Copy, Debug)]
+struct Stood {
+    of: PassOf,
+    /// Counted from 0 at `Walking` to 6 at `Finishing`.
+    state: usize,
+    /// The ledger's length when the pass began, ahead of the change of that turn.
+    began: usize,
+}
+
+/// The capture pass in flight at a cut, with the FILLs and the INVALIDATEs that the ledger took since it began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) struct AtCut {
+    of: PassOf,
+    state: usize,
+    changes: [usize; 2],
+}
+
 /// What a tenure noted of its capture passes on each turn, behind the duties' part of the turn and behind its change.
 #[derive(Clone, Debug, Default)]
 pub(in super::super) struct PassNotes {
-    /// The pass that the last serving turn left in flight: its state, counted from 0 at `Walking` to 6 at `Finishing`,
-    /// and the ledger's length when it began, ahead of the change of that turn.
-    stood: Option<(usize, usize)>,
+    /// The pass that the last serving turn left in flight.
+    stood: Option<Stood>,
     /// The pass in its walk behind a copied member, with the ledger's length and the side list's ahead of the change.
     walk: Option<(PassOf, usize, Result<usize, CaptureError>)>,
     /// Each INVALIDATE that grew the side list of such a pass, by its index in the ledger.
@@ -32,10 +50,15 @@ impl PassNotes {
         session: u64,
         ledger: usize,
     ) {
-        // The turn that ends a pass leaves `Idle` and starts no other, so no pass takes the start of the one before.
-        let state = pass.map_or(0, |pass| usize::from(step_of(pass).0));
-        let began = self.stood.map_or(ledger, |(_, began)| began);
-        self.stood = (state > 0).then(|| (state - 1, began));
+        self.stood = pass.and_then(|pass| {
+            let of = (session, counter_of(pass)?);
+            let before = self.stood.filter(|stood| stood.of == of);
+            Some(Stood {
+                of,
+                state: usize::from(step_of(pass).0) - 1,
+                began: before.map_or(ledger, |stood| stood.began),
+            })
+        });
         self.walk = match pass {
             Some(Pass::Walking { counter, cut }) if !cut.is_empty() => {
                 let side = storage.capture_side_len(*counter);
@@ -66,14 +89,32 @@ impl PassNotes {
             }
         }
     }
+}
 
-    /// The state of the pass in flight, and the FILLs and the INVALIDATEs that the ledger `acked` took since it began.
-    pub(in super::super) fn at_cut(&self, acked: &[Mutation]) -> Option<(usize, [usize; 2])> {
-        let (state, began) = self.stood?;
-        let fill = |of: &&Mutation| matches!(of, Mutation::Fill(..));
-        let fills = acked[began..].iter().filter(fill).count();
-        Some((state, [fills, acked.len() - began - fills]))
+fn counter_of(pass: &Pass) -> Option<u32> {
+    match pass {
+        Pass::Idle => None,
+        Pass::Walking { counter, .. }
+        | Pass::Walked { counter, .. }
+        | Pass::Encoding { counter }
+        | Pass::Writing { counter, .. }
+        | Pass::Proving { counter, .. }
+        | Pass::Publishing { counter }
+        | Pass::Finishing { counter } => Some(*counter),
     }
+}
+
+/// The pass in flight at the cut of `left`, and `None` also at a cut in the teardown.
+pub(in super::super) fn pass_at(left: &Left) -> Option<AtCut> {
+    let Stood { of, state, began } = left.passes.stood.filter(|_| left.ended.is_none())?;
+    let since = &left.acked[began..];
+    let fill = |of: &&Mutation| matches!(of, Mutation::Fill(..));
+    let fills = since.iter().filter(fill).count();
+    Some(AtCut {
+        of,
+        state,
+        changes: [fills, since.len() - fills],
+    })
 }
 
 #[test]
@@ -82,7 +123,7 @@ fn the_warm_sweeps_cut_behind_each_state_of_a_pass_with_a_change_acknowledged_si
     for (seed, prior) in [(1, 0), (2, 0), (1, 1), (3, 2)] {
         let swept = swept(seed, prior, 4, PLAIN, Base::Warm);
         unmarked("warm", &swept);
-        for (state, changes) in swept.rows.iter().filter_map(|row| row.pass) {
+        for AtCut { state, changes, .. } in swept.rows.iter().filter_map(|row| row.pass) {
             states[state] += usize::from(changes != [0, 0]);
             kinds[0] += usize::from(changes[0] > 0);
             kinds[1] += usize::from(changes[1] > 0);
@@ -102,6 +143,27 @@ const WALKED: Shape = Shape {
     walk: Some(4),
     ..PLAIN
 };
+
+/// The seed of a tenure of [`WALKED`] behind no earlier tenure, and one of its passes.
+const PASS: (u64, PassOf) = (1, (2, 1));
+
+#[test]
+fn one_pass_is_cut_behind_each_of_its_seven_states_with_a_fill_and_an_invalidate_acknowledged_since_it_began()
+ {
+    let (seed, of) = PASS;
+    let swept = swept(seed, 0, 4, WALKED, Base::Warm);
+    unmarked("walk of four slots", &swept);
+    let mut cuts = [0; 7];
+    for pass in swept.rows.iter().filter_map(|row| row.pass) {
+        cuts[pass.state] += usize::from(pass.of == of && !pass.changes.contains(&0));
+    }
+    let counts = format!(
+        "cuts of pass {of:?} of seed {seed} with a FILL and an INVALIDATE acknowledged since it began, by its state \
+         from Walking to Finishing: {cuts:?}"
+    );
+    println!("{counts}");
+    assert!(!cuts.contains(&0), "premise: {counts}");
+}
 
 /// The rows that a restart behind the cut loads from the named checkpoint and drops by a REMOVE alone, each with its
 /// INVALIDATE's index in the ledger, by the tenure's own notes. The pass of that checkpoint saved the row ahead of its
