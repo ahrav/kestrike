@@ -450,7 +450,7 @@ pub(super) fn checkout(dir: &Path) -> PathBuf {
 /// The TLC registry of the checkout `top` declares a jar of `bytes`.
 pub(super) fn declares_jar(top: &Path, bytes: &[u8]) {
     let declared = format!(
-        "{{\"jar\": {{\"sha256\": \"{}\", \"banner\": \"b\"}}}}\n",
+        "{{\"jar\": {{\"sha256\": \"{}\", \"banner\": \"TLC2 Version\"}}}}\n",
         hexdigest(bytes)
     );
     let registry = top.join("verification/tlc/expected.json");

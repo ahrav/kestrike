@@ -853,7 +853,8 @@ fn a_run_copies_the_jar_that_its_checkout_declares_and_no_other() {
     fs::create_dir_all(&registry).unwrap();
     // The SHA-256 of the three bytes `own`.
     let digest = "5b3975651c3cab92d044c096dc30a1c2d9525497457472de48c51ecb363d1f4a";
-    let declared = format!("{{\"jar\": {{\"sha256\": \"{digest}\", \"banner\": \"b\"}}}}\n");
+    let declared =
+        format!("{{\"jar\": {{\"sha256\": \"{digest}\", \"banner\": \"TLC2 Version\"}}}}\n");
     fs::write(registry.join("expected.json"), declared).unwrap();
     let output = scratch.0.join("out");
     fs::create_dir(&output).unwrap();

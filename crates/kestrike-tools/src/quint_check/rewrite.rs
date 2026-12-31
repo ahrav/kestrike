@@ -437,7 +437,7 @@ pub(super) const FAMILY: Family = Family {
         let bindings = forms::bindings(CONSTANTS, case);
         forms::framed(case, source, FAMILY_NAME, &bindings, grouped)
     },
-    argv: |case, quint, directory, port, _| match case.fields().temporal.as_deref() {
+    argv: |case, quint, directory, port, _| match case.fields().temporal() {
         Some(property) => {
             let main = format!("{FAMILY_NAME}Case");
             Ok(forms::temporal_argv(

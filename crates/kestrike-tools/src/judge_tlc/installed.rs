@@ -26,6 +26,9 @@ fn held(what: &str, path: &Path, found: &str, declared: &Value) -> Result<(), Er
     )))
 }
 
+/// The words with which each TLC opens the line that names its version.
+pub const BANNER: &str = "TLC2 Version";
+
 /// What the registry declares for the TLA+ tools jar: its SHA-256, and the line in which its TLC names its
 /// own version in the log of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +47,7 @@ pub struct JarRegistry {
 ///
 /// The error of [`registry`] for a file whose bytes it could not read. `jar` holds each other one of its
 /// errors, [`Error::Key`] and [`Error::Type`] for a registry without a member, and a tool failure for a
-/// digest other than 64 lowercase hexadecimal digits or a banner that is no string.
+/// digest other than 64 lowercase hexadecimal digits or a banner other than one line that holds [`BANNER`].
 pub fn jar_registry(top: &Path) -> Result<JarRegistry, Error> {
     let (digest, declaration) = registry_read(top)?;
     let jar = declaration.and_then(|declaration| jar_of(&Value::Object(declaration)));
@@ -67,7 +70,11 @@ fn jar_of(registry: &Value) -> Result<DeclaredJar, Error> {
     };
     Ok(DeclaredJar {
         sha256: member("sha256", is_hex, "not 64 lowercase hexadecimal digits")?,
-        banner: member("banner", |_| true, "no string")?,
+        banner: member(
+            "banner",
+            |text| text.contains(BANNER) && !text.contains(['\n', '\r']),
+            "not one line that holds `TLC2 Version`",
+        )?,
     })
 }
 
