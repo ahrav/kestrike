@@ -106,11 +106,13 @@
 //! `0010-ena-keep-queues-of-a-failed-start.patch`. [`ENA_START_MARKED`]
 //! records whether the archive contains the mark.
 //!
-//! It checks no install for the last two.
-//! `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` gives the EAL
+//! It reads the symbols of `librte_eal.a` for the one that
+//! `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` gives the EAL,
 //! `eal_memalloc_set_page_hold`, which the shim names by a weak reference:
 //! [`spdk_sys_page_hold_set`] returns `-ENOSYS` over an install built
 //! without the patch.
+//!
+//! It checks no install for the last one.
 //! `0013-config-find-no-optional-library-of-the-build-host.patch` changes
 //! what DPDK's configuration is given and no archive. The configuration
 //! looks for libfdt, libarchive, libbsd, jansson and libpcap on the build
