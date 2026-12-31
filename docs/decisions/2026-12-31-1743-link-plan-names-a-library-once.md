@@ -13,10 +13,14 @@ run read that file.
 
 What a caller sees: metadata that names `/x/libfoo.a` and `-lfoo` built
 before this decision and handed on no digest of the install's patches.
-It now fails the build. A library named by `-l` alone still links, one
-that stands in the library directory among them, and so does an archive
-that the metadata names more than once by its path. A bindings-only build
-makes no plan and refuses nothing here.
+It now fails the build. The pinned SPDK writes such metadata for ISA-L
+where it is configured with its compression device
+(`CONFIG_VBDEV_COMPRESS`), which the recipe of `native/install.sh` does
+not ask for, so an install of that configuration is refused. A library
+named by `-l` alone still links, one that stands in the library directory
+among them. An archive that the metadata names more than once by its path
+is still staged once; `rustc` refuses its repeated link line, as it did
+before. A bindings-only build makes no plan and refuses nothing here.
 
 The build script's own lookup for such a library, which withheld the
 digest, is gone from `bare_copy` of `crates/spdk-sys/build.rs`: no plan

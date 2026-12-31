@@ -7174,7 +7174,8 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
 /// the host's install whose record states one patch set and holds no row: with a library of the
 /// case's own named bare alone and no measure stated, the build hands on the record's digest and
 /// the library's one link line names its copy. With the archive's path named beside the bare
-/// name, the build fails under either state. A build that took the bare name beside the archive
+/// name, the build fails under either state, and the copies and the link plan of the build that
+/// passed stand as they were. A build that took the bare name beside the archive
 /// would link the library a second time, by its own name, from a file that the script's run did
 /// not check.
 #[cfg(not(spdk_sys_asan))]
@@ -7197,10 +7198,14 @@ fn a_library_named_by_its_archive_s_path_and_bare_is_refused_and_the_bare_name_a
     assert_eq!(digest, Some(APPLIED), "the bare name alone");
     let own = |lib: &&String| lib.contains("kestrike_both_row");
     let own: Vec<&String> = script.libs.iter().filter(own).collect();
-    assert!(
-        matches!(own.as_slice(), [line] if line.starts_with("static:-bundle=")),
-        "{own:?}"
-    );
+    let [line] = own.as_slice() else {
+        std::panic!("{own:?}")
+    };
+    let copy = line.strip_prefix("static:-bundle=").expect("a copy's line");
+    let mut stood = standing(&script);
+    stood.push(sampled(
+        &script.out.join(std::format!("archives/lib{copy}.a")),
+    ));
     warm.links(archive.to_str().unwrap());
     let named = "kestrike_both_row is an archive of the link plan and a system library";
     for measure in [None, Some("measured")] {
@@ -7209,6 +7214,10 @@ fn a_library_named_by_its_archive_s_path_and_bare_is_refused_and_the_bare_name_a
             !refused.passed && refused.stderr.contains(named),
             "the path and the bare name under the measure {measure:?}:\n{}",
             refused.stderr
+        );
+        assert!(
+            resampled(&stood) == stood,
+            "the refused run under the measure {measure:?} changed what the last run published"
         );
     }
 }
