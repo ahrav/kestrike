@@ -93,8 +93,8 @@ pub(super) fn hold_address(bdf: &str) {
     );
 }
 
-/// Each thread here stands for one case. The second one carries the first one's name, and the address stands in the
-/// set while each fixture tries it.
+/// Each thread here stands for one case. The second one carries the first one's name, the address stands in the set
+/// while each fixture tries it, and the last case takes it behind its release.
 #[test]
 fn a_second_case_on_an_address_is_refused_by_both_names_behind_the_first_one_s_end() {
     type Takes = fn(&str);
@@ -109,10 +109,14 @@ fn a_second_case_on_an_address_is_refused_by_both_names_behind_the_first_one_s_e
         hold_address(bdf);
     });
     assert_eq!(first, None, "a case takes its own address again");
-    let others: [(&str, Takes); 5] = [
+    let others: [(&str, Takes); 7] = [
         ("first", take_address),
         ("second", take_address),
         ("holds", hold_address),
+        ("script", |bdf| script(bdf, SERIAL, 9)),
+        ("recorded", |bdf| {
+            script_recorded(bdf, &RECORDED[0], 1 << 21)
+        }),
         ("binds", |bdf| {
             let setup = crate::bind::authority_tests::Setup::new();
             bind_driver(setup.host(), bdf, crate::bind::VFIO);
@@ -121,13 +125,17 @@ fn a_second_case_on_an_address_is_refused_by_both_names_behind_the_first_one_s_e
             SpdkDisk::<Scripted>::scripted(bdf, super::disk_tests::limits(2));
         }),
     ];
-    for (name, takes) in others {
-        let refused = format!(
+    let refusal = |name: &str| {
+        Some(format!(
             "{name} takes the controller address {bdf}, which first took: each case of a test process takes an address of its own"
-        );
-        assert_eq!(case(name, takes), Some(refused));
+        ))
+    };
+    for (name, takes) in others {
+        assert_eq!(case(name, takes), refusal(name));
     }
     assert!(attached().remove(bdf));
+    let later = case("later", take_address);
+    assert_eq!(later, refusal("later"), "the set holds the address no more");
 }
 
 /// Scripts the controller and holds `bdf` in the process's set of attached addresses, as an attach does ahead of
@@ -1204,9 +1212,9 @@ pub(crate) fn recorded_serving_attach(bdf: &str) -> crate::bind::authority_tests
 /// The setup and the scripted controller of `RECORDED[row]` at `bdf`, as `live` alters it.
 ///
 /// While it scripts, the fixture holds `bdf` in the process's set of attached addresses: `script_recorded` puts it
-/// there and this function takes it out before it returns. The attach the case then makes puts it there again, for
-/// as long as the case's driver holds the controller. `bdf` is the case's own, as [`take_address`] states, and one
-/// case may attach it more than once.
+/// there and this function takes it out before it returns. An attach that reaches `mark` puts the address into the set
+/// before the native connect, for as long as the case's driver holds the controller. `bdf` is the case's own, as
+/// [`take_address`] states, and one case may attach it more than once.
 pub(crate) fn recorded_attach(
     row: usize,
     live: Live,

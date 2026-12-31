@@ -4777,6 +4777,11 @@ fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the
     for (name, admission) in rows {
         let mut setup = Setup::new();
         let host = setup.host().clone();
+        let bdf = "0000:af:1e.1";
+        let mut mappings = setup.lock.mappings().unwrap();
+        mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+        mappings.write(&setup.state.join("mappings")).unwrap();
+        crate::storage::device::bind_driver(&host, bdf, "nvme");
         let ahead = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
         let changed = match name {
             "another volume" => NvmeBinding {
