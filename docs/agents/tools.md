@@ -6525,6 +6525,7 @@ bash scripts/tool.sh native-install arm-part FILE
 bash scripts/tool.sh native-install cleared -- COMMAND [ARGUMENT ...]
 bash scripts/tool.sh native-install digest-prefixes INCLUDEDIR PREFIX LINE
 bash scripts/tool.sh native-install identity PATH
+bash scripts/tool.sh native-install lookups FILE [HEADER ...] --libraries [LIBRARY ...] --packages [PACKAGE ...]
 bash scripts/tool.sh native-install named-output RECORD
 bash scripts/tool.sh native-install patches ROOT
 bash scripts/tool.sh native-install prefix PREFIX
@@ -6875,9 +6876,11 @@ preprocesses `#include <NAME>` for each header of the script's `HOST_HEADERS`, w
 `numaif.h`, `execinfo.h` and `linux/userfaultfd.h`, links a program of no statement with
 `-lNAME` for each library of `HOST_LIBRARIES`, which is `numa`, into a file of its scratch tree,
 and starts `pkg-config --exists NAME` for each package of `HOST_PACKAGES`, which is `openssl`.
-The probes run in one shell that the word `cleared` starts, so each runs under the fixed list
-of variables, as `configure` does, with the words of the shell's `CC`, `CFLAGS` and `LDFLAGS`,
-and one start of the tool carries them all. For each one the configuration finds it writes a line into the installed
+The word `lookups` of the tool runs the probes, each under the fixed list of variables, as
+`configure` starts, with the words of `CC`, `CFLAGS` and `LDFLAGS` parted at spaces, tabs and
+line feeds, and one start of the tool carries them all. The word prints nothing at exit 0
+where each probe exits 0; where one exits otherwise or does not start, it prints what the host
+lacks, parted by `, `, at exit 1. For each one the configuration finds it writes a line into the installed
 `rte_build_config.h` (`RTE_HAS_LIBNUMA` and through it `RTE_EAL_NUMA_AWARE_HUGEPAGES` and
 `RTE_LIBRTE_VHOST_NUMA`, `RTE_BACKTRACE`, `RTE_LIBRTE_VHOST_POSTCOPY`, `RTE_HAS_OPENSSL`), and a
 record's header digest covers that header, so a build on a host that lacks one would end at
@@ -7327,12 +7330,18 @@ and the build script with the same two routes behind
 `the installed headers (digest DIGEST) differ from the ones RECORD records;`. For an x86-64
 install whose flags name `-march=native`, each of the two lines ends
 `. On x86-64 a -march=native install of another CPU than the record's digests otherwise as well: crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX builds the portable install`.
+For a sanitized install, each line that names the portable build names it with
+`--target-arch=x86-64-v2 --enable-asan`: the portable sanitized install selects a record of its
+own, and the build named without that option gives an install of no sanitizer.
 `crates/spdk-sys/native/refusal.rs` holds the build script's two texts.
 
-The two routes on are these. A new build takes a PREFIX that is absent or empty, so the refused
+The routes on differ by the refusal. Where no record names the target and core, a build
+repeated on that host names the same core again: an AArch64 host has the regeneration alone,
+and an x86-64 host has the portable build as well. Where the selected record holds another
+header digest, two routes go on. A new build takes a PREFIX that is absent or empty, so the refused
 install stays where it stands and `SPDK_PKG_CONFIG_PATH` names the new prefix's
-`lib/pkgconfig`: on x86-64 with `--target-arch=x86-64-v2`, and on any host with the development
-files the record's host holds. A regeneration records the install as it stands:
+`lib/pkgconfig`: on x86-64 with `--target-arch=x86-64-v2` for a `-march=native` install, and
+on any host with the development files the record's host holds. A regeneration records the install as it stands:
 `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh` and then
 `crates/spdk-sys/native/install.sh record PREFIX`, on a host that `regenerate.sh` serves, which
 is Amazon Linux 2023 with the programs the script's head comment names. It writes tracked
