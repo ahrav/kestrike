@@ -413,7 +413,8 @@ struct Room {
 }
 
 /// C under its duties, cut off from the store as in [`run`], takes local fills of keys outside the seeded cut,
-/// one a round, until a fill fails or [`FILLS`] are published. Ahead of each fill it reads the journal's room for
+/// one at a time, each over the rounds its write takes with no turn of the duties, until a fill fails or
+/// [`FILLS`] are published. Ahead of each fill it reads the journal's room for
 /// one more PUT as a PUT's first PREPARE reads it (`Storage::admits_prepare`): an admission admits, the room's
 /// refusal refuses, and any other reading fails the case. Behind each fill it turns once. It asserts that the room
 /// admits a PUT ahead of the cut, that it never admits one again behind its first refusal, and that no turn names

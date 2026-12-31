@@ -55,9 +55,9 @@
 //! ([`device_round`]), which completes a command the device has not executed with Reservation Conflict once the
 //! takeover's preempt removed the tenure's registration. The parent module documents the script for a command
 //! issued after the preempt, and this history is an exception to its sentence that a stepped tenure holds no
-//! waiting command at a takeover's preempt. The cut owner's history (`cut_owner`) is another: it emits no ownership
-//! step and no oracle judges it, so among the histories that the ownership monitor reads this one stays the only
-//! exception. The simulated device draws no line between a write submitted ahead of
+//! waiting command at a takeover's preempt. The cut owner's history (`cut_owner`) is another: no oracle judges it
+//! and the ownership monitor never reads its steps, so among the histories that monitor reads this one stays the
+//! only exception. The simulated device draws no line between a write submitted ahead of
 //! the preempt and not yet executed and a write issued behind it: the device counts the write accepted at its
 //! submit, and C takes no turn between the submit and the fence, so its next
 //! `Commands` step follows D's `Fenced` step and the ownership monitor records the held write as accepted after the
