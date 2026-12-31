@@ -4,7 +4,9 @@
 //! port stop and the teardown order, and in-place recovery.
 //!
 //! The hardware tests are ignored by default and require
-//! `KESTRIKE_MAPPINGS` to name the mappings file.
+//! `KESTRIKE_MAPPINGS` to name the mappings file. A case whose stage
+//! brings no device starts over its host's record with the controller
+//! left out, whatever that record holds.
 //! Each host has hugepages reserved, its ENI bound with the approved
 //! write-combining modules, and runs as root, alone. The owner host serves
 //! for `KESTRIKE_SERVE_SECONDS` (300 by default) while the client host
@@ -55,17 +57,33 @@
 //! calls the bring-up itself under a configuration that admits a host with
 //! no IOMMU. The runner keeps the direct caller's rule of the bring-up by
 //! the function's stop: it claims the recorded function ahead of its
-//! start, and where the start ends at or behind its environment's native
+//! start. Under that claim a start that its registration, its caller's
+//! attach or its port's attach refuses has the function shown stopped
+//! inside its release, at the port's stop stage, ahead of everything the
+//! release gives back, or its release is held there. Where the start
+//! ends otherwise at or behind its environment's native
 //! initialization with no stop of the port proven, by a refused stage, a
-//! held release or an unwind, it has the function's bus mastering shown
+//! held release or an unwind, the runner has the function's bus mastering shown
 //! off before the case fails, as a hosted start does where its bring-up
 //! returns. Where that is not shown, the case's thread parks for good in
-//! place of failing, behind its attempt at one line on standard error, and
+//! place of failing, through the storage side's `hold`: the park attempts
+//! its notice on standard error at once and again 60 seconds behind the
+//! return of each attempt, for as long as the process lives, and
 //! the process keeps its memory and its lock until the host is contained
-//! from outside. The runner's claim and its reading are the network
-//! function's alone: it claims over its start's inventory with no
-//! controller recorded, a controller beside the port is its role's stage
-//! to stop, and the runner shows nothing of that stop.
+//! from outside. Where the host refuses the thread's timed wait, the
+//! thread keeps its custody and makes no later attempt until its park
+//! returns. The runner's claim is the network function's alone: it
+//! claims over its start's inventory with no controller recorded. A device
+//! that the role's stage attached beside the port, as an owner's
+//! controller, is held to the same rule by that stage's own stop, which
+//! alone proves it: a start that returned shows that stop in its release,
+//! and behind an unwind the runner asks the stage's stop itself, ahead of
+//! the function's. Where no stop of that device is proven, by a stop that
+//! refused or unwound or with no driver left to ask, the case's thread
+//! parks as well, behind a line of its own, and behind both lines where
+//! neither stop is shown, but for a start that its stage's attach refused
+//! and whose release is held at the port's stop, where the park names the
+//! network function alone.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
 //! [`IgnoredTerm`] ahead of its start: from there to the end of its
@@ -76,11 +94,10 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::net::Ipv4Addr;
-use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -90,12 +107,12 @@ use super::client_namespace::ClientRequests;
 use super::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId};
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::{Header, encode_with_body_crc};
-use super::geometry::FRAGMENT_LEN;
+use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{Bundle, Keys, Owner};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key, payload,
-    pool as owner_pool, start,
+    MEASURED_OWNER, OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key,
+    payload, pool as owner_pool, sourced_client, start,
 };
 use super::packet::{PacketPool, PacketPoolError};
 use super::requests::{RequestId, RequestTable};
@@ -106,23 +123,24 @@ use crate::bind::{Mappings, OwnerLock};
 use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
-    ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native, OpsReport, Port,
-    PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages, StartError,
-    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
-    ignore_write_signals, in_reach, probed, run, watched,
+    ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Cause, Dataplane,
+    DataplaneConfig, DataplaneError, DeviceStopped, DmaObserved, DmaPolicy, EnaPort, Ended,
+    Handoff, Link, MarkKeeper, Native, OpsReport, Port, PortError, RecoveryStage, RecoveryWatch,
+    Release, ReleaseStage, Returned, Role, Stages, StartError, StartupReport, Station, StopFailure,
+    Supervisor, Unregistered, Watchdog, Wire, bring_up, ignore_write_signals, in_reach, run,
+    watched,
 };
 use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, Crc32c, EngineBudget, HugepageSize, NodeMask, Platform, PoolKind,
-    PoolSpec,
+    BufferArena, BufferConfig, CacheVersion, CpuSet, Crc32c, EngineBudget, HugepageSize, NodeMask,
+    Platform, PoolKind, PoolSpec,
 };
 
-pub(super) const OWNER_PORT: u16 = 7000;
-pub(super) const CLIENT_PORT: u16 = 9000;
+pub(crate) const OWNER_PORT: u16 = 7000;
+pub(crate) const CLIENT_PORT: u16 = 9000;
 const RECEIVE: u32 = 1024;
 const RESERVE: u32 = 600;
 pub(super) const BATCH: usize = 8;
@@ -153,18 +171,14 @@ pub(super) fn recovery_watch() -> RecoveryWatch {
     RecoveryWatch::new(recovery_deadline(), Arc::new(Unexpected))
 }
 
-/// Containment the tests never expect: a request fails the run. A request
-/// made while its thread unwinds returns: a second panic there aborts the
-/// process, ahead of the shared runner's reading of the function, and the
-/// unwind in flight fails the run. The port that asks keeps its stop
-/// unproven, so no caller reads a stop from the return.
+/// Containment the tests never expect: a request panics wherever it is
+/// made, also while its thread unwinds, and fails the run. A port dropped
+/// there ends the panic in its drop and keeps its stop unproven, so the
+/// unwind in flight reaches the shared runner's reading of the function.
 pub(crate) struct Unexpected;
 
 impl Supervisor for Unexpected {
     fn contain(&self) {
-        if std::thread::panicking() {
-            return;
-        }
         panic!("containment requested");
     }
 }
@@ -214,7 +228,7 @@ fn object(n: usize) -> Vec<u8> {
 /// so no other user can replace the record's entry or the lock's. The file
 /// itself is read through [`locked`], which admits it by its owner and its
 /// mode. Neither check proves anything of the record's contents.
-pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
+pub(crate) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
     let path = Path::new(&path);
@@ -254,8 +268,9 @@ pub(super) fn private_parent(path: &Path) -> Result<(), std::path::PathBuf> {
 ///
 /// The read admits the file it opened only where root or the running user
 /// owns it and it holds no write bit for its group or for others, the rule
-/// the hosted start holds the same file to, since the record chooses the
-/// functions the environment probes as root. This is an admission by owner
+/// the hosted start holds the same file to, through the bind module's one
+/// function, since the record chooses the functions the environment
+/// probes as root. This is an admission by owner
 /// and mode at the read: it rules out neither root, nor the file's owner,
 /// nor a writer that opened the file while its mode still let it.
 ///
@@ -272,7 +287,7 @@ fn locked(path: &Path, ahead_of_the_read: impl FnOnce()) -> (Mappings, &'static 
     ahead_of_the_read();
     let trusted = crate::bind::Trusted::read(crate::bind::fixture::euid()).unwrap();
     let mappings = lock
-        .mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+        .mappings_where(|entry| crate::bind::owned(entry, trusted))
         .unwrap();
     (mappings, Box::leak(Box::new(lock)))
 }
@@ -484,7 +499,7 @@ pub(super) fn now_us(start: Instant) -> u64 {
 /// What every role starts its dataplane with: the pools on 2 MiB pages of
 /// node 0, this host's base `port` and its `peers`, on a host the no-IOMMU
 /// allowlist admits.
-fn config(port: u16, peers: &[(Ipv4Addr, u16)]) -> DataplaneConfig<'_> {
+pub(crate) fn config(port: u16, peers: &[(Ipv4Addr, u16)]) -> DataplaneConfig<'_> {
     DataplaneConfig {
         arena: BufferConfig {
             hugepage: HugepageSize::TwoMiB,
@@ -572,11 +587,24 @@ impl PoolRule {
 /// The role's stage with the page-edge check behind its own check: over the
 /// verified registration and ahead of the receive view, the pools and the
 /// port's start, so a wrong translation at a page edge fails the case while
-/// the device holds no descriptor.
-struct Edges<'c, C>(&'c mut C);
+/// the device holds no descriptor. Each member of the role's stage, its
+/// claim among them, answers through the wrapper as it does without it.
+pub(crate) struct Edges<'c, C>(pub(crate) &'c mut C);
 
 impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     type Error = C::Error;
+
+    /// The role is the wrapped stage's: the page-edge check brings no device.
+    fn brings_device(&self) -> bool {
+        self.0.brings_device()
+    }
+
+    /// The claim is the wrapped stage's, and so is its refusal: the bring-up
+    /// asks it behind the inventory's check and ahead of every acquisition,
+    /// the environment's stage among them.
+    fn claim(&mut self) -> Result<(), C::Error> {
+        self.0.claim()
+    }
 
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), C::Error> {
         self.0.attach(registration)
@@ -596,10 +624,6 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
         self.0.stop()
     }
 
-    fn holds(&self, bdf: &str) -> bool {
-        self.0.holds(bdf)
-    }
-
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), C::Error> {
         self.0.detach(undone)
     }
@@ -607,6 +631,62 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     fn completed(&mut self, stage: crate::native::Stage) {
         self.0.completed(stage);
     }
+
+    fn ahead_of_arena_release(&mut self, view: bool) {
+        self.0.ahead_of_arena_release(view);
+    }
+}
+
+/// The page-edge wrapper answers for its role as the stage it wraps does:
+/// a stage that brings its device, and the unit stage, which brings none.
+/// The shared runner reads the wrapper's answer to choose the record a
+/// start is over.
+///
+/// The case rejects a wrapper that keeps the trait's default: it answers
+/// for a stage with its controller that the stage brings none, and the
+/// runner then starts an owner's stage over the record with no
+/// controller.
+#[test]
+fn the_page_edge_wrapper_answers_for_its_role_as_the_stage_it_wraps_does() {
+    /// A stage that says it brings its device and does nothing else.
+    struct Brings;
+
+    impl CallerStage<TestPlatform> for Brings {
+        type Error = std::convert::Infallible;
+
+        fn brings_device(&self) -> bool {
+            true
+        }
+
+        fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn check(
+            &mut self,
+            _: &ArenaRegistration<'_>,
+            _: &BufferArena<TestPlatform>,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+            Ok(None)
+        }
+
+        fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    assert!(
+        Edges(&mut Brings).brings_device(),
+        "a stage that brings its device"
+    );
+    assert!(
+        !Edges(&mut ()).brings_device(),
+        "the unit stage brings none"
+    );
 }
 
 /// One host's dataplane through the one bring-up, with `caller` as the
@@ -642,9 +722,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 /// the body's assertions among them, unwinds out of the bring-up, which
 /// then runs no release stage. Where the start entered its environment's
 /// native initialization, each of these leaves the call only behind the
-/// function's bus mastering shown off with no request of its own pending,
-/// by [`stopped_or_held`]: where it is not shown, the call neither returns
-/// nor unwinds.
+/// function's bus mastering shown off with no request of its own pending
+/// and behind a proven stop of the device its stage attached, by
+/// [`stopped_or_held`]: where either is not shown, the call neither
+/// returns nor unwinds.
 pub(super) fn served<C>(
     mappings: &Mappings,
     lock: &OwnerLock,
@@ -676,7 +757,7 @@ pub(super) fn served<C>(
 /// release.
 pub(super) fn served_under<C>(
     mappings: &Mappings,
-    _lock: &OwnerLock,
+    lock: &OwnerLock,
     (port, peers): (u16, &[(Ipv4Addr, u16)]),
     supervisor: Arc<dyn Supervisor>,
     caller: &mut C,
@@ -688,7 +769,7 @@ pub(super) fn served_under<C>(
     stopped_or_held(
         &mut Native::default(),
         &config(port, peers),
-        mappings,
+        (mappings, Some(lock)),
         supervisor,
         TestPlatform::linux(),
         &mut Edges(caller),
@@ -715,12 +796,39 @@ pub(super) fn served_under<C>(
 }
 
 /// The notice of a case's thread that parks because its start ended with
-/// its network function in reach: the one line it attempts ahead of
-/// parking. The line is the same where no clear was made, because no port
+/// its network function in reach: the line its park attempts, at once and
+/// again 60 seconds behind the return of each attempt. The line is the
+/// same where no clear was made, because no port
 /// showed the start to control the function, where a clear was made
 /// and did not read back, and where bus mastering read off and a request
 /// of the function's own stayed pending or could not be read.
 const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
+
+/// The notice of a case's thread that parks because its start ended with a
+/// device of its role's stage unstopped: the line its park attempts, at
+/// once and again 60 seconds behind the return of each attempt. The line
+/// is the same where the stage's stop refused, where it
+/// unwound, and where the stage held no driver to ask.
+const HELD_UNSTOPPED: &str = "the device the hardware case's role attached beside its port may still reach memory: no stop of it is proven";
+
+/// Whether the release of a start that returned leaves a device of the
+/// role's stage with no stop proven. Such a release ended at the stage's
+/// stop, where the stop refused, the registration refused its proof or a
+/// lease of the stage stayed with no proof; or it ended with the
+/// registration's count of the stage's leases that no proof retired, which
+/// at the undo is the lease of a stage's attach that refused and kept its
+/// device. Every other release shows the stage's leases retired, or none
+/// made: behind an attach that completed its stages hold the stage's stop,
+/// and behind one that refused the undo's own count of leases passed,
+/// except where the release is held at the port's stop. That release
+/// ended ahead of the count, so it shows nothing of a lease the refused
+/// attach kept, and the runner's park then names the network function
+/// alone.
+fn unstopped<E>(release: &Release<E>) -> bool {
+    release.as_ref().is_err_and(|held| {
+        held.stage == ReleaseStage::CallerStop || matches!(held.cause, Cause::CallerUnstopped(_))
+    })
+}
 
 /// The shared runner's one start over `stages`, with `caller` as the
 /// role's stage, for `body`: it returns the body's value behind a release
@@ -732,15 +840,24 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// bring-up, by the stages' own claim, over a copy of the start's
 /// inventory that records no controller: that claim refuses an inventory
 /// that records a storage controller, and the runner's claim is the
-/// network function's alone. The bring-up runs over the whole inventory.
-/// Where the bring-up's call ends, it
+/// network function's alone. The bring-up runs over the whole inventory
+/// where `caller` brings its device, and over that copy where it brings
+/// none, which is a client's stage: its environment is then given the
+/// port's address alone.
+/// Under that claim a start that its registration, its caller's attach or
+/// its port's attach refuses is asked for the function's stop inside the
+/// bring-up's release, at the port's stop stage, ahead of everything that
+/// release gives back, and a stop that is not shown holds the release
+/// there. Where the bring-up's call ends, the runner
 /// asks whether the function is in reach, by the reading a hosted start
 /// makes where its bring-up returns ([`in_reach`]): nothing is asked for a
-/// start that ended ahead of its environment's native initialization or
-/// whose release shows the port's stop proven, and every other end gets
+/// start that ended ahead of its environment's native initialization,
+/// whose release shows the port's stop proven or whose release asked the
+/// claim's stop itself, and every other end gets
 /// the stages' checked stop, once. An unwind out of the bring-up returns
 /// no release to read and tells nothing of where it began, so it is read
-/// as one behind the probe with no stop proven. Where the stop is not
+/// as one behind the probe with no stop proven, and gets the stages'
+/// stop whether or not its release had asked one. Where the stop is not
 /// shown, the calling thread parks for good with [`HELD_IN_REACH`] as its
 /// notice, and so keeps the process and what it holds: the device may
 /// still write memory that an exit would hand back. Where it is shown, the
@@ -755,27 +872,44 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// write fails, and the failure takes the error's or the unwind's path
 /// through that reading.
 ///
-/// The claim and the reading are the network function's alone. A
-/// controller beside the port, as a volume owner's, is its stage's to
-/// stop, and the runner reads nothing of it: where an unwind skips that
-/// stage's stop, or the stop refuses, the start still ends as its outcome
-/// says, with the controller's stop unproven. Under the runner's claim
-/// the release makes no stop of the functions the environment was
-/// allowed, so the release shows nothing of that controller either.
+/// THE STAGE'S DEVICE STOPS AS THE FUNCTION DOES: a device that the role's
+/// stage attached beside the port, as a volume owner's controller, is held
+/// to the same rule by the stage's own stop, which alone proves it. Under
+/// the runner's claim the release makes no stop of the functions the
+/// environment was allowed: its port's stop stage speaks of the network
+/// function alone, so the stage's stop is the one stop of that
+/// device a release shows. A
+/// start that returned shows that stop in its release ([`unstopped`]). An
+/// unwind returns no release, so the runner asks the stage's stop itself,
+/// once, ahead of the function's stop, as a release orders them: a proof,
+/// or the answer of a stage that holds no device, lets the unwind resume,
+/// and a refusal or a stop that itself unwinds proves nothing. Both stops
+/// are asked before either holds, so a held process has stopped what it
+/// could. Where the stage's device is unstopped, the calling thread parks
+/// with [`HELD_UNSTOPPED`] as its notice. Where neither stop is shown, the
+/// one park's notice holds both sentences, the device's and then the
+/// function's, each on a line of its own: a reader of one line alone would
+/// take the other function for stopped. The one exception is a start that
+/// its stage's attach refused and whose release is held at the port's
+/// stop: that release ended ahead of its count of the stage's leases
+/// ([`unstopped`]), so the park names the network function alone, also
+/// where the attach kept its device. A stage that attaches a device
+/// therefore keeps its driver in reach of its stop on every exit of the
+/// body, and refuses its stop where it holds none.
 ///
 /// # Panics
 ///
 /// Where the kernel refuses a write signal's ignore action, ahead of the
 /// claim. Where the claim refuses, ahead of every stage, with the claim's
 /// refusal.
-/// Behind the reading above: where a stage refused the start, with the
+/// Behind the two readings above: where a stage refused the start, with the
 /// start's error and the release's outcome; where the release held, with
 /// the held release; and where the bring-up unwound, with that unwind's
 /// own payload.
 pub(crate) fn stopped_or_held<P, S, C, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
-    mappings: &Mappings,
+    (mappings, mark): (&Mappings, Option<&OwnerLock>),
     supervisor: Arc<dyn Supervisor>,
     platform: P,
     caller: &mut C,
@@ -788,7 +922,7 @@ where
     C::Error: std::fmt::Debug,
 {
     ignore_write_signals().expect("the write signals accept the ignore action");
-    // The claim is the network function's alone, and the stages' claim refuses an inventory that records a storage controller: the runner claims over the start's inventory with no controller recorded, and starts over the inventory whole.
+    // The claim is the network function's alone, and the stages' claim refuses an inventory that records a storage controller: the runner claims over the start's inventory with no controller recorded. A stage that brings its device starts over the inventory whole, and one that brings none over the record the claim was made over.
     let network = Mappings {
         nvme: None,
         ..mappings.clone()
@@ -796,29 +930,46 @@ where
     if let Err(refused) = Stages::<P>::claim(stages, &network) {
         panic!("the claim of the network function refused: {refused:?}");
     }
+    let inventory = if caller.brings_device() {
+        mappings
+    } else {
+        &network
+    };
     let mut budget = EngineBudget::unlimited();
     let ended = catch_unwind(AssertUnwindSafe(|| {
         run(
             &mut *stages,
             config,
-            mappings,
+            inventory,
+            mark,
             None,
             supervisor,
+            None,
             platform,
             &mut budget,
-            caller,
+            &mut *caller,
             body,
         )
     }));
-    let unstopped = match &ended {
+    let (function, device) = match &ended {
         Ok(Ended { body, release }) => {
-            let probed = body.as_ref().err().is_none_or(probed);
-            in_reach(probed, release, || Stages::<P>::stop_function(stages))
+            let function = in_reach(body.as_ref().err(), release, || {
+                Stages::<P>::stop_function(stages)
+            });
+            (function, unstopped(release))
         }
-        Err(_) => Stages::<P>::stop_function(stages).is_err(),
+        Err(_) => {
+            let stopped = catch_unwind(AssertUnwindSafe(|| caller.stop()));
+            let device = !stopped.is_ok_and(|stop| stop.is_ok());
+            (Stages::<P>::stop_function(stages).is_err(), device)
+        }
     };
-    if unstopped {
-        hold(HELD_IN_REACH);
+    match (device, function) {
+        (false, false) => {}
+        (false, true) => hold(HELD_IN_REACH),
+        (true, false) => hold(HELD_UNSTOPPED),
+        // One park names each function in reach: each attempt of the hold writes both sentences, each on a line of its own.
+        (true, true) => hold(&format!("{HELD_UNSTOPPED}\nkestrike: {HELD_IN_REACH}")),
     }
     let Ended { body, release } = ended.unwrap_or_else(|panic| resume_unwind(panic));
     let value = body.unwrap_or_else(|error| panic!("the start failed at {error:?}: {release:?}"));
@@ -968,8 +1119,10 @@ pub(super) fn served_alone(
 /// The SPDK driver's configuration on the owner's volume.
 pub(super) const SPDK: crate::storage::SpdkConfig = crate::storage::SpdkConfig {
     queue_depth: 10,
-    timeout_io_us: 30_000_000,
+    queue_pairs: 1,
+    timeout_io_us: Some(30_000_000),
     timeout_admin_us: 30_000_000,
+    slice: None,
 };
 
 /// The owner's reservation limits on its volume.
@@ -1076,7 +1229,7 @@ fn pending_ahead_of_stop(bdf: &str) -> Option<bool> {
 /// behind the port's attach and ahead of the view: the caller's stop, the
 /// port's stop, the undo, the port's close, the caller's detach, the
 /// environment's finish and the arena's release.
-const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
+pub(crate) const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
     ReleaseStage::CallerStop,
     ReleaseStage::PortStop,
     ReleaseStage::Undo,
@@ -1087,7 +1240,10 @@ const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
 ];
 
 /// A client's start of `config` over `mappings` whose body hands the
-/// transport back, under a supervisor that panics on containment. Nothing
+/// transport back, under a supervisor that panics on containment. The
+/// start is over `mappings` with the controller left out where `caller`
+/// brings no device, as the shared runner's is, and over `mappings` whole
+/// where it brings one. Nothing
 /// here shows the function's bus mastering off where the start ends, so a
 /// case starts through this only behind [`under_an_iommu`], which starts
 /// it only where the host shows the recorded function itself under an
@@ -1095,23 +1251,89 @@ const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
 fn started<C: CallerStage<TestPlatform>>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
-    lock: &OwnerLock,
+    mark: MarkKeeper<'_>,
     caller: &mut C,
 ) -> Ended<(), C::Error> {
-    bring_up(
+    // No case that starts through this polls its port or runs a recovery, so the writer takes no line. A
+    // sink would drop the reset log of a case that did.
+    let lines =
+        Handoff::over(std::io::sink(), "hardware-case-lines", 1, 1).expect("a drain thread");
+    let network = Mappings {
+        nvme: None,
+        ..mappings.clone()
+    };
+    let inventory = if caller.brings_device() {
+        mappings
+    } else {
+        &network
+    };
+    let lock = match mark {
+        MarkKeeper::Start(lock) | MarkKeeper::Caller(lock) => lock,
+    };
+    let observed = DmaObserved::of_host();
+    let held = observed.listed(config.dma).then(|| {
+        let start = lock.held_start(config.hugepage_dir);
+        Arc::new(start.expect("the state directory reads"))
+    });
+    let ended = bring_up(
         config,
-        mappings,
-        lock,
+        observed,
+        inventory,
+        mark,
+        held.clone(),
         Arc::new(Unexpected),
+        &lines,
         TestPlatform::linux(),
         &mut EngineBudget::unlimited(),
         caller,
         |dataplane, _| (Returned::Transport(dataplane.transport), ()),
-    )
+    );
+    if let Some(held) = held {
+        let cleared = held.clear_behind(ended.release.is_ok());
+        cleared.expect("a released start removes its files");
+    }
+    ended
+}
+
+/// Each packet kind admits one live [`PacketPool`] view. This stage's
+/// check leaves [`PoolKind::PacketReceive`] claimed, so the bring-up's view
+/// stage, which runs next, returns [`PacketPoolError::InUse`].
+/// [`BufferArena::release`] reaches the arena's unmap while the view's
+/// claim stays live.
+pub(crate) struct HoldsView;
+
+impl CallerStage<TestPlatform> for HoldsView {
+    type Error = std::convert::Infallible;
+
+    fn attach(&mut self, _: &mut ArenaRegistration<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn check(
+        &mut self,
+        _: &ArenaRegistration<'_>,
+        arena: &BufferArena<TestPlatform>,
+    ) -> Result<(), Self::Error> {
+        let view = PacketPool::new(arena, PoolKind::PacketReceive, 0)
+            .expect("the receive kind takes its first view");
+        // Forgetting `view` keeps `PoolKind::PacketReceive` claimed after `check` returns.
+        std::mem::forget(view);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<Option<DeviceStopped>, Self::Error> {
+        Ok(None)
+    }
+
+    fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// A start that fails between the port's attach and its start, on the
-/// device: the view's stage refuses a reserve that takes every receive
+/// device: [`HoldsView`] keeps [`PoolKind::PacketReceive`] claimed after
+/// its `check` returns, so the view's stage returns
+/// [`PacketPoolError::InUse`] before the port posts its first receive
 /// buffer. The start ends with the view's typed error and a release that
 /// ran to the arena's, with the port's close in it, and the test process
 /// then exits. The port's close runs over queues that were configured and
@@ -1141,11 +1363,11 @@ fn started<C: CallerStage<TestPlatform>>(
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
     let (mappings, lock) = mappings();
-    let Ended { body, release } = view_start(protected(&mappings), |refused| {
-        started(refused, &mappings, lock, &mut ())
+    let Ended { body, release } = view_start(protected(&mappings), |config| {
+        started(config, &mappings, MarkKeeper::Start(lock), &mut HoldsView)
     });
-    let error = body.expect_err("the view refuses a reserve of every receive buffer");
-    assert_eq!(error, StartError::View(PacketPoolError::Reserve));
+    let error = body.expect_err("the view refuses a kind that the case's stage holds");
+    assert_eq!(error, StartError::View(PacketPoolError::InUse));
     let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
     assert_eq!(report.stages, FAILED_BEHIND_ATTACH);
     eprintln!("observe: failed-start view release {:?}", report.stages);
@@ -1216,12 +1438,6 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// at the function ahead of the attach and the port's identity error
 /// behind it; it does not observe the reads the port makes behind the
 /// stage's, and so not which of them the port refused.
-/// The start gets the altered record with the lock it was read under: the
-/// case writes it into a private directory below the crate's checked
-/// scratch base, reads it back through that directory's lock, and removes
-/// the directory once the release has reported, so the lock's entry stands
-/// for as long as the start holds the lock. The host's own record is not
-/// rewritten, and its lock stays with the process.
 /// The start ends with the port's typed error and a complete release, and
 /// the test process then exits. The refusal stands ahead of the driver's
 /// configure, so the device holds no configured queue: the case passes with
@@ -1245,7 +1461,7 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
-    let (mut altered, _) = mappings();
+    let (mut altered, host) = mappings();
     port_attach_start(protected(&altered), |config| {
         let eni = altered.eni.as_mut().expect("the inventory records an ENI");
         let (bdf, recorded) = (eni.eni.bdf.clone(), eni.eni.mac);
@@ -1253,13 +1469,14 @@ fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
         let base = crate::bind::fixture::temp_base();
         let fixture = crate::scratch::own_dir(&base, "ena-fixture", 0o700);
         altered.write(&fixture.join("mappings")).unwrap();
-        let (mappings, lock) = locked(&fixture.join("mappings"), || {});
+        let (mappings, _) = locked(&fixture.join("mappings"), || {});
         assert_eq!(mappings, altered, "the altered record reads back");
         let mut caller = Probed {
             bdf: &bdf,
             seen: None,
         };
-        let Ended { body, release } = started(config, &mappings, lock, &mut caller);
+        let kept = MarkKeeper::Start(host);
+        let Ended { body, release } = started(config, &mappings, kept, &mut caller);
         assert_eq!(
             caller.seen,
             Some((c"net_ena".to_owned(), recorded)),
@@ -1345,8 +1562,10 @@ impl CallerStage<TestPlatform> for Unwinds {
 /// stopped. So where the host shows the function under none, or the
 /// reading cannot be made, nothing
 /// starts: no environment, and so no probe of the function. The
-/// configuration holds the same rule at the arena's registration, which
-/// also reads the VFIO mode and stands ahead of the port's attach; the
+/// configuration holds the same rule at the start's read of the host's
+/// posture ahead of its arena, which reads the VFIO mode as well, and at
+/// the arena's registration, which reads it again and stands ahead of the
+/// port's attach; the
 /// arena of the warm cycle's process-kill rig registers only under an
 /// IOMMU for the same reason.
 fn under_an_iommu<R>(
@@ -1374,9 +1593,13 @@ fn under_an_iommu<R>(
 /// `vfio-pci`, the kernel lists an IOMMU unit, and the function's own VFIO
 /// group is an IOMMU's. A unit that stands for another device shows
 /// nothing of a function in a no-IOMMU group. The gate reads none of the
-/// registration's other facts, so a start it admits can still be refused
-/// at its registration, behind the probe, as on a host whose VFIO runs in
-/// no-IOMMU mode beside this function's IOMMU group.
+/// registration's other facts, so a start it admits can still be refused.
+/// Ahead of its arena, and so ahead of the probe, the start holds the
+/// host's posture to the registration's rule and refuses there a host
+/// whose VFIO runs in no-IOMMU mode beside this function's IOMMU group.
+/// At its registration, behind the probe, it is refused where the
+/// environment's I/O addresses are physical, or where the posture changed
+/// behind the start's own read.
 ///
 /// # Panics
 ///
@@ -1463,40 +1686,27 @@ fn the_port_attach_case_starts_only_under_an_iommu() {
     }
 }
 
-/// The start of the case whose view refuses, on a host whose reading of
-/// the recorded function is `protected`: `start` runs through
-/// [`under_an_iommu`], with the gate's configuration and, on it, a reserve
-/// of every receive buffer, which the view's stage refuses. Where that
-/// gate starts nothing the case fails here, with `start` not run.
 fn view_start<R>(protected: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
-    under_an_iommu(protected, |config| {
-        start(&DataplaneConfig {
-            reserve: RECEIVE,
-            ..*config
-        })
-    })
-    .expect("the view case starts only where the host shows its function under an IOMMU")
+    under_an_iommu(protected, start)
+        .expect("the view case starts only where the host shows its function under an IOMMU")
 }
 
-/// The view case's start runs once where the host shows its function
-/// under an IOMMU, with a configuration that refuses a host with no
-/// IOMMU and reserves every receive buffer. Where the host shows the
-/// function under none, or the reading cannot be made, the case fails
-/// at its gate and its start does not run. A view case that started from
-/// every role's configuration with its reserve raised, which admits such
-/// a host, or that started on any host, fails here.
+/// [`view_start`] gives the view case a configuration with
+/// `dma.allow_no_iommu == false` that passes
+/// [`DataplaneConfig::check_values`], and panics ahead of `start` when
+/// `protected` is `Some(false)` or `None`.
 #[test]
 fn the_view_case_starts_only_under_an_iommu() {
     let mut runs = 0;
     let configured = view_start(Some(true), |config| {
         runs += 1;
-        (config.dma.allow_no_iommu, config.reserve)
+        (config.dma.allow_no_iommu, config.check_values())
     });
     assert_eq!(
         (configured, runs),
-        ((false, RECEIVE), 1),
+        ((false, Ok(())), 1),
         "the start runs once, under a configuration that refuses a host with no IOMMU and \
-         reserves every receive buffer"
+         passes the bring-up's check of its values"
     );
     for protected in [Some(false), None] {
         let mut runs = 0;
@@ -1534,7 +1744,7 @@ fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
     let mut caller = Unwinds::default();
     let unwound = under_an_iommu(protected(&mappings), |config| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            started(config, &mappings, lock, &mut caller)
+            started(config, &mappings, MarkKeeper::Caller(lock), &mut caller)
         }))
     })
     .expect("the unwind case starts only where the host shows its function under an IOMMU");
@@ -1744,10 +1954,15 @@ fn stop_with_put_data_outstanding<'e>(
     let releases = Releases::new(4, &mut budget).unwrap();
     let (mut requests, mut core, id) = staged_upload(arena, &releases, &mut budget, 0x5500);
     let (staged, taken) = send_data(&mut core, &mut requests, &mut burst);
+    // The count holds a frame the device may hold as well as each frame it accepted; the burst's own word tells the two apart.
+    assert!(
+        !burst.poisoned(),
+        "no post of a DATA frame was uncertain: the burst set no frame aside"
+    );
     assert_eq!(
         (staged.len(), taken),
         (2, 2),
-        "the device accepted both DATA frames"
+        "the transport took both DATA frames and set neither aside, so the device accepted both"
     );
     // The outstanding witness, before the first stop call: no reclaim ran, so the device's references stand.
     let before = outstanding(&burst, arena, &mut core, &staged);
@@ -1928,15 +2143,40 @@ fn the_owner_serves() {
     });
 }
 
+/// Has the reads of `burst`'s egress count made by a thread of the case's process, as an owner's process has, on every CPU but the calling thread's. The thread ends once the burst drops.
+pub(super) fn count_apart<P: Port>(burst: &mut Burst<'_, P>) {
+    let (marks, marked) = mpsc::sync_channel(1);
+    let wake = move || !matches!(marks.try_send(()), Err(mpsc::TrySendError::Full(())));
+    let reader = burst.read_apart(wake).expect("the port reads a count");
+    // SAFETY: both calls read plain values of the host and of this thread.
+    let (cpus, here) = unsafe {
+        (
+            libc::sysconf(libc::_SC_NPROCESSORS_ONLN),
+            libc::sched_getcpu(),
+        )
+    };
+    let others: Vec<usize> = (0..cpus.max(0) as usize)
+        .filter(|cpu| i32::try_from(*cpu) != Ok(here))
+        .collect();
+    std::thread::spawn(move || {
+        let placed = CpuSet::from_cpus(&others).map(|cpus| cpus.apply_current());
+        eprintln!("egress count: read apart, placed {placed:?}");
+        while marked.recv().is_ok() {
+            reader.answer();
+        }
+    });
+}
+
 /// The body of [`the_owner_serves`] over the started `dataplane`: it serves
 /// for `seconds`, closes, drains and shuts down, and returns the port.
 fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) -> EnaPort<'e> {
     let Dataplane {
-        transport: burst,
+        transport: mut burst,
         view,
         arena,
         ..
     } = dataplane;
+    count_apart(&mut burst);
     let storage = heap_storage_on(3 << 20, 512 << 10);
     let mut device = Device::new(&storage, arena);
     for n in 0..BODIES.len() {
@@ -1953,7 +2193,7 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
     let cache_registration = cache.register().unwrap();
     let allowances = burst.port().allowances();
     let mut owner = Owner::start(
-        OWNER,
+        MEASURED_OWNER,
         Bundle {
             cache,
             registration: cache_registration,
@@ -1963,7 +2203,7 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
             principals: &PRINCIPALS[..1],
             entries: &entries()[..1],
             epoch: 1,
-            put: &[],
+            put: &PRINCIPALS[..1],
         },
         burst,
         view,
@@ -1971,6 +2211,12 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
     )
     .map_err(|refused| refused.error)
     .unwrap();
+    let lends = owner.put_report().lends;
+    eprintln!(
+        "observe: put fragments {}",
+        if lends { "lent" } else { "copied" }
+    );
+    assert!(lends, "the receive pool holds 32 data packets for each PUT");
     let start = Instant::now();
     let mut serving = Serving::start(Duration::from_secs(seconds));
     while serving.keep() {
@@ -1991,6 +2237,7 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
     }
     let (served, report) = (owner.serve_report(), owner.report());
     eprintln!("owner report {report:?} serve report {served:?}");
+    eprintln!("put report {:?}", owner.put_report());
     assert!(
         signalled || served.completed >= (ROUNDS * BODIES.len()) as u64,
         "every GET completed"
@@ -2068,6 +2315,78 @@ fn fetch_round<'m, D: Datagrams<'m>>(
     fetched
 }
 
+/// Uploads each body under key `101 + n`, cut as the owner's READY names the first fragment, fetches it back
+/// and requires the object's bytes. Returns the first fragment's length of each upload.
+fn upload_round<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    turn: &mut impl FnMut(&mut Client<'m, D>) -> u64,
+) -> Vec<u32> {
+    let patience = u64::try_from(PATIENCE.as_micros()).unwrap();
+    let mut firsts = Vec::with_capacity(BODIES.len());
+    for (n, body) in BODIES.into_iter().enumerate() {
+        let (object, name) = (object(n), key(n as u8 + 101));
+        let total = object.len() as u64;
+        let begun = turn(client);
+        let id = client
+            .put(name, CacheVersion(0), begun, 30_000_000)
+            .unwrap();
+        let (mut supplied, mut named) = (0, None);
+        loop {
+            let now = turn(client);
+            assert!(now - begun < patience, "upload {n} finished");
+            if let Some(outcome) = client.put_outcome(id) {
+                assert_eq!(outcome, UploadOutcome::Published, "upload {n}");
+                break;
+            }
+            if client
+                .prepare(id, METADATA as u32, body as u32, 60_000)
+                .is_err()
+            {
+                continue;
+            }
+            let Some(first) = client.put_first(id) else {
+                continue;
+            };
+            named = Some(first);
+            while u64::from(supplied) < FragmentGeometry::cut_fragments(first, total) {
+                let range = FragmentGeometry::cut_fragment(first, supplied, total);
+                let bytes = &object[range.start as usize..range.end as usize];
+                if client.supply(id, supplied, bytes).is_err() {
+                    break;
+                }
+                supplied += 1;
+            }
+        }
+        while !client.retire(id) {
+            turn(client);
+        }
+        let begun = turn(client);
+        let get = client.get(name, 64, 1 << 20, begun, 30_000_000).unwrap();
+        let mut bytes = Vec::new();
+        loop {
+            let now = turn(client);
+            assert!(now - begun < patience, "upload {n} was fetched");
+            while let Some(fragment) = client.take(get) {
+                assert_eq!(fragment.offset(), bytes.len() as u64, "in order");
+                bytes.extend_from_slice(fragment.bytes());
+            }
+            if let Some(outcome) = client.outcome(get) {
+                assert_eq!(outcome, Outcome::Complete, "upload {n}");
+                break;
+            }
+        }
+        assert_eq!(bytes, object, "upload {n} is fetched exact");
+        while !client.retire(get) {
+            turn(client);
+        }
+        let first = named.expect("a published upload of a byte or more took its READY");
+        eprintln!(
+            "observe: upload {n} of {total} bytes first fragment {first} published and fetched exact"
+        );
+        firsts.push(first);
+    }
+    firsts
+}
 /// The lowercase hex of `bytes`.
 pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -2254,6 +2573,7 @@ fn fetch_rounds<'e>(
     let Dataplane {
         transport: burst,
         view,
+        arena,
         ..
     } = dataplane;
     let allowances = burst.port().allowances();
@@ -2263,7 +2583,7 @@ fn fetch_rounds<'e>(
         receive: view,
         releases: &releases,
         requests: RequestTable::new(4, 1, 4),
-        sources: Box::default(),
+        sources: crate::net::sources(arena, 4, &mut budget).unwrap(),
         routes: super::client_tests::routes(),
     };
     let keys = [entries()[0]];
@@ -2276,6 +2596,7 @@ fn fetch_rounds<'e>(
         client.poll(now_us(start));
     }
     let mut turn = poll_since(start);
+    upload_round(&mut client, &mut turn);
     let mut held = Vec::new();
     for round in 0..ROUNDS {
         if round == ROUNDS / 2
@@ -2290,6 +2611,11 @@ fn fetch_rounds<'e>(
     drop((held, turn));
     let (report, burst) = client.close(now_us(start));
     assert!(!report.blocked);
+    // A close frame that met an uncertain post counts as taken and leaves the report unblocked; the burst's own word tells such a post from a frame the device accepted.
+    assert!(
+        !burst.poisoned(),
+        "no post of the close was uncertain: the burst set no frame aside"
+    );
     let sent = burst.report();
     eprintln!("burst report {sent:?}");
     assert_eq!(burst.link(), Link::Up);
@@ -2326,7 +2652,7 @@ fn the_client_rounds_complete_against_an_in_memory_owner() {
     let receive = owner_pool();
     let client_pool = owner_pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 1, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 1, [Faults::default(); 2]);
     let objects: Vec<Vec<u8>> = (0..BODIES.len()).map(object).collect();
     let published: Vec<([u8; 32], usize, &[u8])> = objects
         .iter()
@@ -2346,6 +2672,45 @@ fn the_client_rounds_complete_against_an_in_memory_owner() {
         fetch_round(&mut client, round, &mut held, &mut turn);
     }
     check_held(&held);
+}
+
+/// The upload round of [`the_client_fetches`] over an in-memory owner whose receive pool holds 32 data packets
+/// for each PUT of its cap, so the owner's fills take the fragments as device references. Each object counts
+/// the 48 bytes of metadata with its body, and the record's header takes 108 bytes and 4 for each 8,192 bytes
+/// of the object begun and one more: 120 bytes for 8,240 and for 15,791 bytes, which leaves a first fragment
+/// of 8,072, and 232 for 241,059 bytes, which leaves 7,960. A client that cut at 8,192 would have each
+/// fragment dropped and publish nothing.
+#[test]
+fn the_client_uploads_complete_against_an_in_memory_owner_that_lends() {
+    let storage = heap_storage_on(3 << 20, 512 << 10);
+    let buffers = arena_on(TestPlatform::heap(4096), 8, 5);
+    let sourcing = arena_on(TestPlatform::heap(4096), 8, 5);
+    let receive = super::packet::test_pool(8 + 32 * OWNER.put.puts, 8).unwrap();
+    let client_pool = owner_pool();
+    let mut budget = EngineBudget::new(1 << 20);
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let clean = [Faults::default(); 2];
+    let (_idle, idle_end, idle_net) = network(64, 8400, 1, clean);
+    let (client_end, owner_end, net) = network(64, 8400, 2, clean);
+    let ends = vec![idle_end, owner_end];
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], ends);
+    assert!(owner.put_report().lends);
+    let sources = crate::net::sources(&sourcing, 4, &mut budget).unwrap();
+    let mut client = sourced_client(
+        1,
+        &client_pool,
+        &releases,
+        client_end,
+        sources,
+        super::auth::os_entropy,
+    );
+    let nets = [idle_net, net];
+    let mut turn = simulated(&mut owner, &control, &nets);
+    client.session(0);
+    while client.state() != SessionState::Active {
+        assert!(turn(&mut client) < 1_000_000, "the session opened");
+    }
+    assert_eq!(upload_round(&mut client, &mut turn), [8072, 8072, 7960]);
 }
 
 /// In-place recovery on the device through the burst logic: a reset event

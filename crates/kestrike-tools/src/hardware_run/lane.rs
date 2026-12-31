@@ -1,7 +1,8 @@
 //! A [`Lane`] is the state of one role's cases on a host: the role's custody over the resolved
-//! custody directory, its observer log, its clocks, the lane's recorded signal, the groups its holds
-//! found alive and the role's first failure. [`Lane::wait_after`] waits for the predecessor's
-//! readiness, and `relay` appends a case's observations to the log.
+//! custody directory, its observer log, its clocks, the lane's recorded signal, the rows of what
+//! it holds and the role's first failure. A row names a group that a hold found alive or, under
+//! group 0, a host that a marker with no process group holds. [`Lane::wait_after`] waits for the
+//! predecessor's readiness, and `relay` appends a case's observations to the log.
 //!
 //! Within a process, at most one lane holds a claim on each resolved custody directory, so only the
 //! claiming lane writes the process's sentinel there. Every census of a lane reads the process
@@ -19,10 +20,12 @@ use std::time::Duration;
 
 use crate::hardware_host::{
     Clocks, Custody, CustodyError, EventError, Observer, ObserverError, POLL, StopError,
+    TRANSCRIPT_BYTES, read_within,
 };
 use crate::hardware_lane::{OBSERVER_SECONDS, is_episode_name};
 use crate::host_stop::{Delivered, Interrupted, Record};
 use crate::json::{Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths::pure_bytes;
 use crate::process::{Interrupt, own_view};
 use crate::test_run::{REJECTED, Stop};
@@ -256,6 +259,11 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) claim: Vec<u8>,
     pub(super) id: u64,
     pub(super) relayed: Vec<(PathBuf, u64)>,
+    /// A handle of each of the two transcripts the lane made for its last started case, standard
+    /// output's first, kept from ahead of the case's start until the read behind the case takes
+    /// them. While a handle is held its file keeps its device and inode numbers, so that read
+    /// tells the file the lane made from another put at its name.
+    pub(super) transcripts: Option<[File; 2]>,
     pub(super) gate: std::sync::Arc<super::controller::Gate>,
     pub(super) marks: super::controller::Marks,
 }
@@ -381,6 +389,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
             claim,
             id: LANES.fetch_add(1, Ordering::Relaxed),
             relayed: Vec::new(),
+            transcripts: None,
             gate: std::sync::Arc::default(),
             marks,
         })
@@ -393,7 +402,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
 
     /// Each group whose hold found it alive, by its ID, with the custody text the hold set in the
     /// case's entry. The text can name a stop that the hold could not prove or a marker it could not
-    /// write; the custody directory shows whether the marker exists.
+    /// write; the custody directory shows whether the marker exists. A row under group 0 names no
+    /// group: it carries the custody text of a marker with a null `pgid`, a silent controller's
+    /// or an unproven device stop's, which holds the host whatever process lives on it.
     pub fn held(&self) -> &[(u32, Text)] {
         &self.held
     }
@@ -465,7 +476,8 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// rest without a space supplies the whole `name` and an empty `detail`. When the append returns
     /// `Some(event)`, `relay` returns `Error::Entry` if `observed` holds a non-array value.
     /// Otherwise, `relay` adds `event` to the array, creating it if the member is missing. `relay`
-    /// skips a stream when opening, seeking or reading fails.
+    /// skips a stream when opening, seeking or reading fails, and one whose name holds no regular
+    /// file: its open waits on no FIFO.
     ///
     /// # Errors
     ///
@@ -520,9 +532,10 @@ impl<'a, C: Clocks> Lane<'a, C> {
 }
 
 /// `failure` returns `true` for observer errors the lane records as the case's stop: `Directory`,
-/// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`.
+/// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`, and `Written` over one of them.
 pub(super) fn failure(error: &ObserverError) -> bool {
     match error {
+        ObserverError::Written(error) => failure(error),
         ObserverError::Directory(_)
         | ObserverError::Open(_)
         | ObserverError::Lock(_)
@@ -533,8 +546,10 @@ pub(super) fn failure(error: &ObserverError) -> bool {
         | ObserverError::Write(_) => true,
         ObserverError::Interrupted(_)
         | ObserverError::Undecodable { .. }
+        | ObserverError::TooLong { .. }
         | ObserverError::Malformed { .. }
         | ObserverError::Line { .. }
+        | ObserverError::Unterminated { .. }
         | ObserverError::Depth { .. }
         | ObserverError::Event(_) => false,
     }
@@ -548,12 +563,30 @@ fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error>
         ))))
 }
 
+/// The bytes of `stream` from `offset` on, at most [`TRANSCRIPT_BYTES`] of them, or none where
+/// its open, its seek or its read fails or its name holds no regular file. The open goes through
+/// [`open_regular`], which does not wait for a FIFO's writer and gives the file only where its
+/// descriptor names a regular file. A stream that holds more behind the offset than the budget
+/// gives the rest at the relay's next turns, from the offset its caller moves. [`Lane::relay`]
+/// moves that offset past whole lines alone, so a line longer than the budget holds its stream's
+/// relay at the line's start until the case ends; the read of that transcript behind the case
+/// then fails the role.
 fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
-    let mut file = File::open(stream).ok()?;
+    let Ok(Opened::File(mut file)) = open_regular(stream) else {
+        return None;
+    };
     file.seek(SeekFrom::Start(offset)).ok()?;
+    let most = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
     let mut data = Vec::new();
-    file.read_to_end(&mut data).ok()?;
+    file.take(most).read_to_end(&mut data).ok()?;
     Some(data)
+}
+
+/// The text of a case's transcript at `path` for a read during the case, by the host module's
+/// reader within [`TRANSCRIPT_BYTES`]: none for a transcript the reader does not return and for
+/// one past the budget, of which the lane reads no part as the case's output.
+pub(super) fn transcript(path: &Path) -> Option<Text> {
+    read_within(path, TRANSCRIPT_BYTES).unwrap_or(None)
 }
 
 /// `resolved` canonicalizes the longest existing leading part of the absolute `custody` and appends

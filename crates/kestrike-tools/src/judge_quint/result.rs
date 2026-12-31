@@ -50,6 +50,12 @@ pub trait RunnerView {
     /// Returns the model constants the case runs under.
     fn constants(&self, case: &Case) -> Result<Object, Error>;
 
+    /// Returns the member of the case's bounds that states what the case ran under, with its name: `constants` and
+    /// [`RunnerView::constants`], unless the runner states the case otherwise.
+    fn stated(&self, case: &Case) -> Result<(&'static str, Object), Error> {
+        Ok(("constants", self.constants(case)?))
+    }
+
     /// Returns whether the case replays committed traces.
     fn replays(&self, case: &Case) -> Result<bool, Error>;
 
@@ -306,8 +312,8 @@ fn returned(error: &Error) -> bool {
 /// `check_result` runs [`common_checks`] on `result` and then the checks of the case's kind. `pin`
 /// is the case's entry of the registry's `cases` map, or `None` for a judgment that leaves the map
 /// out; the other arguments are those of [`common_checks`]. The bounds open with `command`, the
-/// case's command word, `seconds` and `constants`, the view's constants of the case, and the kind
-/// adds its members in this order:
+/// case's command word, `seconds` and the member of [`RunnerView::stated`], which is `constants` unless the
+/// runner states the case otherwise, and the kind adds its members in this order:
 ///
 /// - a case that replays committed traces, by [`RunnerView::replays`]: `traces` and `actions`;
 /// - the Connect replay: `traces`, `actions`, `longest` and `per_action`;
@@ -316,14 +322,14 @@ fn returned(error: &Error) -> bool {
 ///   has none, `trace` for a violation and `lasso` for a case that requires a loop;
 /// - a typecheck returns the opening members `command`, `seconds` and `constants`.
 ///
-/// After `constants`, the bounds take `distinct` from the fact `states`, default a missing `depth`
+/// After the opening members, the bounds take `distinct` from the fact `states`, default a missing `depth`
 /// to null, and copy the remaining values from `result` as they stand; a `per_action` or
 /// `witnessed` that [`truthy`] holds false is an empty object in the checks and in the bounds.
 ///
 /// # Errors
 ///
 /// It returns the first of these, in order: an error of [`common_checks`]; an error of
-/// [`RunnerView::constants`], then of [`RunnerView::replays`]; then by kind.
+/// [`RunnerView::stated`], then of [`RunnerView::replays`]; then by kind.
 ///
 /// A replay of committed traces: [`Error::Key`] for a result without `traces`, then without
 /// `actions`.
@@ -377,7 +383,8 @@ pub fn check_result(
     let command = fields.command.name();
     bounds.insert("command", Value::String(command.into()));
     bounds.insert("seconds", seconds);
-    bounds.insert("constants", Value::Object(view.constants(case)?));
+    let (member, stated) = view.stated(case)?;
+    bounds.insert(member, Value::Object(stated));
     if view.replays(case)? {
         join(&mut bounds, result, &["traces", "actions"])?;
     } else {

@@ -468,6 +468,7 @@ fn token_of(s: u64, attempt: u64) -> Result<String, String> {
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
         judged: None,
     };
     Ok(receipt.token())
@@ -919,7 +920,7 @@ impl Replay {
                         Ok(retired) => retired,
                         refused => return outcome(refused),
                     };
-                    outcome(reconciler.abandon(&gate(), shard, &observed, &retired, others))
+                    outcome(reconciler.abandon(&gate(), shard, &observed, &retired, others, false))
                 })
             }
             "flip" => {

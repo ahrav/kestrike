@@ -13,7 +13,7 @@ use std::error;
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -46,9 +46,21 @@ pub(crate) const RENEW: Duration = Duration::from_secs(5);
 #[derive(Debug, Default)]
 struct Kept {
     answer: Option<Answer>,
-    began: Option<Instant>,
+    /// Counts the lookups begun. `begin` gives each lookup the count at its
+    /// start as its number.
+    lookups: u64,
+    /// The number of the lookup that supplied the last kept answer. `found`
+    /// clears an expired answer and leaves this number.
+    began: u64,
     renewing: bool,
     started: Option<Instant>,
+}
+
+impl Kept {
+    fn begin(&mut self) -> u64 {
+        self.lookups += 1;
+        self.lookups
+    }
 }
 
 #[derive(Debug)]
@@ -62,17 +74,19 @@ fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
     kept.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// `keep` drops the answer from lookup `nth` if a higher-numbered lookup
+/// supplied the last kept answer.
 /// An answer's age starts at `at`. An empty
 /// answer leaves the kept one in place.
-fn keep(kept: &Mutex<Kept>, target: &str, found: &[SocketAddr], began: Instant, at: Instant) {
+fn keep(kept: &Mutex<Kept>, target: &str, found: &[SocketAddr], nth: u64, at: Instant) {
     if found.is_empty() {
         return;
     }
     let mut kept = lock(kept);
-    if kept.began.is_some_and(|last| began < last) {
+    if nth < kept.began {
         return;
     }
-    kept.began = Some(began);
+    kept.began = nth;
     kept.answer = Some(Answer {
         target: target.to_owned(),
         at,
@@ -142,10 +156,18 @@ fn mark(step: Step, error: ureq::Error) -> ureq::Error {
     }
 }
 
+const IDLE: u8 = 0;
+const PROBING: u8 = 1;
+const REACHED: u8 = 2;
+const OWED: u8 = 3;
+
+/// While a check runs, `Drained` ends each read with `WouldBlock` and each
+/// write with `ConnectionAborted`. A write sets `OWED`, and a read sets
+/// `REACHED` only before the check's first write.
 #[derive(Debug)]
 struct Drained<T> {
     transport: T,
-    probing: Arc<AtomicBool>,
+    probe: Arc<AtomicU8>,
 }
 
 impl<T: Transport> Transport for Drained<T> {
@@ -154,14 +176,22 @@ impl<T: Transport> Transport for Drained<T> {
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        if self.probe.load(Ordering::Relaxed) != IDLE {
+            self.probe.store(OWED, Ordering::Relaxed);
+            return Err(ureq::Error::Io(io::ErrorKind::ConnectionAborted.into()));
+        }
         self.transport.transmit_output(amount, timeout)
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        if self.probing.swap(false, Ordering::Relaxed) {
-            return Err(ureq::Error::Io(io::ErrorKind::WouldBlock.into()));
+        let state = self.probe.load(Ordering::Relaxed);
+        if state == IDLE {
+            return self.transport.await_input(timeout);
         }
-        self.transport.await_input(timeout)
+        if state == PROBING {
+            self.probe.store(REACHED, Ordering::Relaxed);
+        }
+        Err(ureq::Error::Io(io::ErrorKind::WouldBlock.into()))
     }
 
     fn is_open(&mut self) -> bool {
@@ -173,14 +203,10 @@ impl<T: Transport> Transport for Drained<T> {
     }
 }
 
-/// `PROBE` bounds a write that the TLS layer still owes when `Whole` asks
-/// it for input.
-const PROBE: Duration = Duration::from_millis(100);
-
 #[derive(Debug)]
 struct Whole<T> {
     transport: T,
-    probing: Arc<AtomicBool>,
+    probe: Arc<AtomicU8>,
 }
 
 impl<T: Transport> Transport for Whole<T> {
@@ -200,14 +226,14 @@ impl<T: Transport> Transport for Whole<T> {
         if !self.transport.is_open() {
             return false;
         }
-        let probe = NextTimeout {
-            after: time::Duration::Exact(PROBE),
+        let no_time = NextTimeout {
+            after: time::Duration::Exact(Duration::ZERO),
             reason: ureq::Timeout::Global,
             ..NextTimeout::default()
         };
-        self.probing.store(true, Ordering::Relaxed);
-        let _ = self.transport.await_input(probe);
-        !self.probing.swap(false, Ordering::Relaxed)
+        self.probe.store(PROBING, Ordering::Relaxed);
+        let _ = self.transport.await_input(no_time);
+        self.probe.swap(IDLE, Ordering::Relaxed) == REACHED
     }
 
     fn is_tls(&self) -> bool {
@@ -236,21 +262,21 @@ impl Connector<()> for Dial {
         if details.timeout.after.is_zero() {
             return Err(unsent(Step::Connect, io::ErrorKind::TimedOut));
         }
-        let probing = Arc::new(AtomicBool::new(false));
+        let probe = Arc::new(AtomicU8::new(IDLE));
         let tcp = self
             .tcp
             .connect(details, chained)
             .map_err(|error| mark(Step::Connect, error))?
             .map(|transport| Drained {
                 transport,
-                probing: Arc::clone(&probing),
+                probe: Arc::clone(&probe),
             });
         let tls = self
             .tls
             .connect(details, tcp)
             .map_err(|error| mark(Step::Handshake, error))?;
         Ok(tls.map(|transport| {
-            let whole = Whole { transport, probing };
+            let whole = Whole { transport, probe };
             Box::new(whole) as Self::Out
         }))
     }
@@ -266,8 +292,9 @@ impl Connector<()> for Dial {
 ///
 /// KEPT-ANSWER: a helper records each answer that holds an address, also
 /// where the call that started it has returned. A send for the recorded
-/// address that no longer serves fails the connect, which is `Unsent`, and
-/// the send makes one attempt.
+/// target takes that answer while its age is below `KEPT`. Where a recorded
+/// address no longer serves, the connect fails, which is `Unsent`, and the
+/// send makes one attempt.
 #[derive(Debug)]
 pub(crate) struct Lookup {
     helpers: Workers,
@@ -406,14 +433,13 @@ impl Lookup {
         let (resolve, now) = (self.resolve, self.now);
         let _ = self.helpers.run(move || {
             let renewing = renewing;
-            let began = {
+            let nth = {
                 let mut kept = lock(&renewing.0);
-                let began = now();
-                kept.started = Some(began);
-                began
+                kept.started = Some(now());
+                kept.begin()
             };
             if let Ok(found) = resolve(&target) {
-                keep(&renewing.0, &target, &found, began, now());
+                keep(&renewing.0, &target, &found, nth, now());
             }
         });
     }
@@ -429,10 +455,10 @@ impl Lookup {
         let lost = |kind| unsent(Step::Lookup, kind);
         self.helpers
             .run(move || {
-                let began = now();
+                let nth = lock(&kept).begin();
                 let answer = resolve(&target);
                 if let Ok(found) = &answer {
-                    keep(&kept, &target, found, began, now());
+                    keep(&kept, &target, found, nth, now());
                 }
                 let _ = sender.send(answer);
             })

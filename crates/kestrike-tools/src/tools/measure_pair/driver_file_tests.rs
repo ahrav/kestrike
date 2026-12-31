@@ -5,19 +5,21 @@
 //! rows or closing line that the reader does not take fails a case of this crate, for the forms
 //! a clean run on the stand-in writes: no member of the client, no patch set of a native
 //! install, the owner 0 and no instant of an engine's admission on every row, each
-//! request a hit, a miss or an acknowledged fill, and a closing line of a run that closed.
+//! request a hit, a miss or an acknowledged fill, and a closing line of a run that closed. The
+//! file's last case adds the forms of a run that did not go clean: a refused fill, a miss in
+//! the saturation, and the `failed` line of a run that stopped at a hit.
 
 use std::collections::BTreeMap;
 use std::io::BufWriter;
 
-use super::super::super::fixtures::{Desk, held, number, recorded, retried, rows, text};
+use super::super::super::fixtures::{Desk, held, member, number, recorded, retried, rows, text};
 use super::super::Ended;
 use super::targets;
 use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::tools::measure_drive::{
-    Admission, Bound, Client, Counters, Decided, Pair, Patches, Phase, Plan, Poll, Port, StandIn,
-    Stop, Tape, drive,
+    Admission, Bound, Cause, Client, Counters, Decided, Decision, Pair, Patches, Phase, Plan, Poll,
+    Port, StandIn, Stop, Tape, drive,
 };
 
 /// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
@@ -36,7 +38,7 @@ const WORKLOAD: &str = r#"{
 
 /// [`WORKLOAD`] and the tape of its seed 1 under a plan of its values, as the driver's reader
 /// takes them.
-fn taped() -> (Workload, Tape) {
+pub(super) fn taped() -> (Workload, Tape) {
     let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
     let mut taped = Vec::new();
     tape::write(&workload, 1, &mut taped).expect("the tape is written");
@@ -85,7 +87,7 @@ impl Client for Counting {
     }
 
     fn members(&self) -> BTreeMap<String, u64> {
-        let mut members = self.inner.members();
+        let mut members = BTreeMap::new();
         if !self.member.is_empty() {
             members.insert(self.member.clone(), 7);
         }
@@ -151,8 +153,8 @@ fn retries_noted(ended: &Ended, rise: &str) {
 
 /// The driver runs the workload's tape on its stand-in, stated as a build without debug
 /// assertions that linked no native install, and the command takes the file it wrote: exit 0,
-/// with both throughput lines, each line with the mark of a writer that linked no install as
-/// the one member of its `members`.
+/// with both throughput lines. Each line appends `"no_install": 1` after the record's
+/// `"stand_in": 1` in `members`.
 /// The stand-in admits every request and decides it at its next turn, so each closed loop holds
 /// the workload's 4 requests in flight through its whole span, and the record states a mean of
 /// 4 for both. The record states the caller's form that the driver's header states, `polling`.
@@ -192,12 +194,13 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
         let target = format!("\"io2-served.{row}\"");
         assert!(ended.out.contains(&target), "{row}: {:?}", ended.err);
     }
-    let mark = ", \"members\": {\"no_install\": 1}}";
+    let mark = ", \"members\": {\"stand_in\": 1, \"no_install\": 1}}";
     assert!(
         ended.out.lines().all(|line| line.ends_with(mark)),
         "{}",
         ended.out
     );
+    assert_eq!(held(&record, &["members"]), "{\"stand_in\": 1}");
     let means = r#"{"load": 4.0, "saturation": 4.0}"#;
     assert_eq!(held(&record, &["in_flight_mean"]), means);
     assert_eq!(held(&record, &["debug_assertions"]), "false");
@@ -225,8 +228,9 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
 
     let digest = "c4".repeat(32);
     let pair = Pair::new(Some(&digest), &digest).expect("a pair of one digest");
-    let unstated = ", \"members\": {\"owner_unstated\": 1}}";
-    for (owner, mark) in [(Some(pair.clone()), None), (None, Some(unstated))] {
+    let unstated = ", \"members\": {\"stand_in\": 1, \"owner_unstated\": 1}}";
+    let named = ", \"members\": {\"stand_in\": 1}}";
+    for (owner, mark) in [(Some(pair.clone()), named), (None, unstated)] {
         let patches = Patches {
             client: pair.clone(),
             owner,
@@ -244,10 +248,7 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
         let marked = desk.file(&stated, &[]);
         assert_eq!(marked.code, 0, "{:?}", marked.err);
         assert_eq!(marked.out.lines().count(), ended.out.lines().count());
-        let carried = |line: &str| match mark {
-            Some(mark) => line.ends_with(mark),
-            None => !line.contains("members"),
-        };
+        let carried = |line: &str| line.ends_with(mark);
         assert!(marked.out.lines().all(carried), "{}", marked.out);
     }
 }
@@ -454,4 +455,169 @@ fn a_run_stops_at_a_closing_line_a_byte_past_the_reader_s_bound_with_the_phase_s
         "the lines ahead of the closing line alone"
     );
     assert_eq!(client.answers, 2, "no bound of a later phase is asked");
+}
+
+/// The stand-in behind three planted endings, each of one request. Where `ends` is set, the
+/// first PUT of the steady phase, a fill, is handed over refused and the first GET of the
+/// saturation as a miss; where `flips` is set, the first hit of the steady phase is handed
+/// over with one bit of byte 9 of its body flipped. The client learns the phase from the bound
+/// the driver asks at each phase's begin, and keeps what it planted: the key of the fill, the
+/// key of the miss, and the key of the flipped hit with the place of the flipped byte among
+/// the object's bytes, its metadata's ahead of its body's. The stand-in publishes a PUT it is
+/// handed, so a later GET of the refused fill's key hits.
+#[derive(Default)]
+struct Planted {
+    inner: StandIn,
+    ends: bool,
+    flips: bool,
+    phase: Option<Phase>,
+    /// The key of each request the stand-in has yet to decide, by its token.
+    keys: BTreeMap<u64, u64>,
+    /// The token and the key of the refused fill, and of the GET that ends as a miss.
+    refused: Option<(u64, u64)>,
+    missed: Option<(u64, u64)>,
+    /// The key of the flipped hit and the offset of its flipped byte.
+    flipped: Option<(u64, u64)>,
+}
+
+impl Client for Planted {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        self.keys.insert(token, key);
+        if self.ends && self.phase == Some(Phase::Saturation) && self.missed.is_none() {
+            self.missed = Some((token, key));
+        }
+        self.inner.get(token, key)
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        if self.ends && self.phase == Some(Phase::Steady) && self.refused.is_none() {
+            self.refused = Some((token, key));
+        }
+        self.inner.put(token, key, metadata, body)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        let ahead = decided.len();
+        self.inner.poll(decided);
+        let planted = |planted: Option<(u64, u64)>, token: u64| {
+            planted.is_some_and(|(named, _)| named == token)
+        };
+        for one in &mut decided[ahead..] {
+            let key = self.keys.remove(&one.token);
+            if planted(self.refused, one.token) {
+                one.decision = Decision::Refused;
+            } else if planted(self.missed, one.token) {
+                one.decision = Decision::Miss;
+            } else if let Decision::Hit { metadata, body } = &mut one.decision
+                && self.flips
+                && self.phase == Some(Phase::Steady)
+                && self.flipped.is_none()
+            {
+                body[9] ^= 1;
+                let key = key.expect("the hit answers a GET of this client");
+                self.flipped = Some((key, metadata.len() as u64 + 9));
+            }
+        }
+    }
+
+    fn members(&self) -> BTreeMap<String, u64> {
+        self.inner.members()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.inner.now_us()
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.inner.unix_us()
+    }
+
+    fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
+        if bound == Bound::Begin {
+            self.phase = Some(phase);
+        }
+        self.inner.bound(phase, bound)
+    }
+}
+
+/// The command reads what the driver's writer makes of a run that did not go clean. On a
+/// client that refuses one steady fill and ends one saturation GET as a miss the run closes:
+/// the file holds one refused row, the steady fill of the key the client refused, and one miss
+/// in its saturation, the GET of the key the client missed, and the command takes the driver's
+/// own bytes at exit 0 and counts each row under the outcome the row states. The counts the
+/// record is held to are taken here from the text of the file's rows.
+///
+/// On a client that hands one steady hit over with a flipped byte the driver stops at that hit
+/// and writes its `failed` line as the file's last. The command refuses the file at that line,
+/// exit 1 with no line and no record, and names the line's four members: the steady phase, the
+/// key the client flipped, `differs`, and the offset of the byte it flipped.
+///
+/// The case rejects a writer of a refused row, of a row's outcome word or of the `failed`
+/// line's members that the reader does not take, and a reader that takes a `failed` line for
+/// another line of the form or names another member than the line holds.
+#[test]
+fn a_file_of_a_run_with_a_refused_fill_a_miss_and_a_failed_hit_is_read_as_the_driver_wrote_it() {
+    let (_, tape) = taped();
+    let mut client = Planted {
+        ends: true,
+        ..Planted::default()
+    };
+    let mut samples = Vec::new();
+    let driven = drive(&mut client, &tape, false, None, &mut samples);
+    assert!(driven.is_ok(), "the run closes: {driven:?}");
+    let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
+    let lines: Vec<String> = samples.lines().map(str::to_owned).collect();
+    let (_, refused) = client.refused.expect("the steady phase offers a fill");
+    let (_, missed) = client.missed.expect("the saturation offers a GET");
+    // Each row of `phase` that ended as `outcome`: its operation and its key.
+    let ended = |phase: &str, outcome: &str| {
+        let rows = lines[rows(&lines, phase)].iter();
+        let ended = rows.filter(|row| member(row, 6) == outcome);
+        let named = ended.map(|row| (member(row, 3).to_owned(), number(row, 4)));
+        named.collect::<Vec<_>>()
+    };
+    let fill = [("\"fill\"".to_owned(), refused)];
+    assert_eq!(ended("steady", "\"refused\""), fill);
+    let get = [("\"get\"".to_owned(), missed)];
+    assert_eq!(ended("saturation", "\"miss\""), get);
+
+    let desk = Desk::new();
+    desk.put("workload.json", WORKLOAD);
+    let (_, record) = recorded(&desk, &lines, "record.json");
+    let count = |outcome: &str| {
+        let rows = lines.iter().filter(|line| line.starts_with('['));
+        let outcome = format!("\"{outcome}\"");
+        rows.filter(|row| member(row, 6) == outcome).count()
+    };
+    assert_eq!((count("refused"), count("error")), (1, 0));
+    let outcomes = format!(
+        r#"{{"hit": {}, "miss": {}, "acked": {}, "refused": 1, "error": 0}}"#,
+        count("hit"),
+        count("miss"),
+        count("acked")
+    );
+    assert_eq!(held(&record, &["outcomes"]), outcomes);
+
+    let mut client = Planted {
+        flips: true,
+        ..Planted::default()
+    };
+    let mut stopped = Vec::new();
+    let driven = drive(&mut client, &tape, false, None, &mut stopped);
+    let (key, offset) = client.flipped.expect("the steady phase holds a hit");
+    let failed = matches!(
+        driven,
+        Err(Stop::Failed { phase: Phase::Steady, key: named, cause: Cause::Differs(at) })
+            if (named, at) == (key, offset)
+    );
+    assert!(failed, "the run stops at the flipped hit: {driven:?}");
+    let stopped = String::from_utf8(stopped).expect("the samples file is UTF-8");
+    let ended = desk.file(&stopped, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = format!(
+        "line {}: the driver stopped in the phase steady at key {key}: differs, offset {offset}",
+        stopped.lines().count()
+    );
+    assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
+    desk.unrecorded(&stopped, &ended);
 }

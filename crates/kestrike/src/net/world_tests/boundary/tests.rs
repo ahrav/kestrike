@@ -34,6 +34,8 @@ use super::{LARGE_LEN, collision_plan, mixed_size_plan};
 /// one scenario make the same decisions.
 const ROOT: u64 = 3;
 
+const MIXED_SIZE_ROOT: u64 = 1;
+
 /// Source slots the scene gives the uploading client.
 const SOURCE_SLOTS: usize = 4;
 
@@ -162,7 +164,10 @@ fn the_uploaders_get_is_admitted_inside_its_reserve_and_a_full_share_refuses_the
             ran.seen[own[1].issued].live, 2,
             "the refused GET meets a full share"
         );
-        assert!(own[1].issued < own[0].decided);
+        assert!(
+            own[0].decided < own[1].issued,
+            "the refused GET is issued on the wire slot the collected GET left"
+        );
         assert_eq!(ran.own_get, Some(Some(Outcome::Complete)));
         assert!(accepted(&ran, super::super::bundle::FRAGMENTS));
         assert_eq!(ran.get, Some((Some(Outcome::Complete), true)));
@@ -872,7 +877,7 @@ fn a_false_positive_count_collides_only_by_one_rise_from_zero_to_one() {
 fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
         Obligation::History,
-        "a hit of a version no linearized fill published",
+        rule!("a hit of a version no linearized fill published"),
     );
     let planted = super::super::Plan {
         plant: Plant::UnpublishedHit,
@@ -905,7 +910,7 @@ fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_
 fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
         Obligation::History,
-        "a hit of a version no linearized fill published",
+        rule!("a hit of a version no linearized fill published"),
     );
     let (ran, first, [relaunched, served, judged]) = restart_ran(ROOT, true, Plant::UnpublishedHit);
     assert!(ran.acted, "the plant acted on the stranger's read");
@@ -1269,7 +1274,9 @@ fn a_fill_before_the_expiry_lands_past_the_upload() {
 /// client's GET of the upload reads exactly.
 #[test]
 fn a_six_fragment_upload_crosses_its_source_slots_and_window() {
-    let ran = run("boundary-mixed-size");
+    let (profile, plan, goal) = named("boundary-mixed-size", MIXED_SIZE_ROOT).unwrap();
+    let ran = mixed(&profile, plan, goal);
+    assert_eq!((ran.report.end, ran.audit), (End::Done, Verdict::Pass));
     let fragments = LARGE_LEN.div_ceil(super::super::FRAGMENT_LEN);
     assert_eq!(fragments, 6);
     let window = OWNER.put.window;
@@ -1325,12 +1332,16 @@ fn a_one_command_turn_quota_holds_received_data_until_the_next_turn() {
             .collect()
     };
     let fragments = LARGE_LEN.div_ceil(super::super::FRAGMENT_LEN);
-    let at = run_as("boundary-mixed-size", mixed_size_plan(Some(2)));
+    let run_under = |commands| {
+        let (profile, _, goal) = named("boundary-mixed-size", MIXED_SIZE_ROOT).unwrap();
+        mixed(&profile, mixed_size_plan(Some(commands)), goal)
+    };
+    let at = run_under(2);
     assert_eq!((at.report.end, at.audit), (End::Done, Verdict::Pass));
     let at_rises = rises(&at);
     assert_eq!(at_rises.iter().map(|rise| rise.0).max(), Some(2));
     assert!(at.seen.iter().all(|seen| seen.writes.1 == 0));
-    let below = run_as("boundary-mixed-size", mixed_size_plan(Some(1)));
+    let below = run_under(1);
     assert_eq!((below.report.end, below.audit), (End::Done, Verdict::Pass));
     let below_rises = rises(&below);
     assert!(
@@ -1586,7 +1597,7 @@ fn reproduced(bytes: &[u8], _: &super::super::replay::Identity) -> Result<bool, 
 fn changed_record() -> [u8; PAYLOAD] {
     failure_code(&Failure::Violation(
         Obligation::Bytes,
-        "a bound slot's record fails its header or chunk checks",
+        rule!("a bound slot's record fails its header or chunk checks"),
     ))
 }
 

@@ -1,7 +1,8 @@
 //! The capture pass of a serving tenure: one walk of the membership at a cut, the stage's slot reservation, the
 //! cut's whole encode on the recovery helpers, one checkpoint-unit command at a time to write and read back every
-//! unit, then the Publish on the store lane. A turn makes at most one transition of the pass and stages at most one
-//! unit command.
+//! unit, or two where the pass's policy pairs them ([`CapturePolicy::pairs`]), then the Publish on the store lane. A
+//! turn makes at most one transition of the pass beside the adoption of its write behind, and stages at most two unit
+//! commands.
 //!
 //! Invariants:
 //!
@@ -9,20 +10,46 @@
 //!   dispatches the encode, and the encode carries that reservation and the cut alone, so the set stays on the
 //!   owner thread while the helpers encode and a suffix step may take it to the lane meanwhile. The Publish moves
 //!   the set to the lane and holds the duties' one shard-record slot while it runs. A reservation, a refused
-//!   stage's release and a unit command read the set on the owner thread: the pass waits in its dispatch, its
-//!   encode's adoption and its unit commands while a suffix step holds the set, and a unit command fails the
-//!   single-holder check while any other job holds it.
+//!   stage's release and the end of a stage take the set on the owner thread: the pass waits in its dispatch, its
+//!   encode's adoption and at [`Unit::Ended`] while a suffix step holds the set.
+//! - RESERVED-APART: a suffix step leaves the duties a [`UnitTerms`], and the pass's unit commands go on over it while the
+//!   step runs. The step changes neither the layout nor the reservation, and the owner thread reads the stray mark
+//!   itself. The set that returns judges the stage again at its next write and at its Publish. A certify leaves no
+//!   [`UnitTerms`], so the pass's commands wait for it, and a unit command fails the single-holder check while a Publish,
+//!   a Confirm or an Open holds the set.
 //! - STORE-OFF-POLL: the encode runs on a helper thread and the Publish on the lane thread. The walk, the unit
 //!   commands and the proof run on the owner thread, and the lane thread runs the pass's one store request.
 //! - `ReservedBeforeWrite`, `VerifiedBeforePublish`: every unit write goes to the stage's reserved slot under the
 //!   pass's live counter, and the Publish is submitted once every unit read back equal, with the proof and the
 //!   capture epoch the owner thread read directly before the submit.
+//! - `OneReadBackOut`: a run's read-back waits for the result of the run's write and of the read-back ahead of it, and
+//!   the Publish for the last read-back, so a paired pass has out one read-back and the write of the run behind it.
 //! - `QuarantineUntilBarrier`: a pass that ends unpublished after a unit write abandons its stage, which quarantines
 //!   the slot; a Publish whose outcome is unknown leaves its slot possibly named until a later success settles it.
 //! - `CeilingNeedsChange`: a current checkpoint defers a start that the policy's triggers alone make due. The
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
-//!   its head at that read's cut with an empty open block ([`SuffixLog::empty_from`]). The deferred start restarts
-//!   the policy's ceiling ([`CapturePolicy::unchanged`]) and leaves the pass idle.
+//!   at most the policy's `defer_blocks` blocks from that read's cut ([`SuffixLog::blocks_from`]). The deferred
+//!   start restarts the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
+//!   ([`Owner::checkpoint_current`]), both at the turn's sample (TURN-SAMPLE in `duties.rs`), and leaves the pass
+//!   idle. So between deferrals the age a report carries counts
+//!   up to one ceiling while the checkpoint remains current. A turn on which those triggers alone make a start
+//!   due and the duty reaches no decision restarts the owner's age alone where the checkpoint is current: a turn
+//!   whose last view did not read the tenure's record, as in a store outage, and a turn on which a planned exit
+//!   holds every elective start, while a restart is accepted or a planned exit runs. Such a turn leaves the
+//!   policy, its ceiling and every hold of a start as they stand, and reads the log at most once a view period,
+//!   so through an outage or a requested exit the age of an unchanged tenure restarts about once a view period.
+//!   A try of that reading that finds the capture mutex held counts among the pool's lost tries. No decision of
+//!   the duties or the owner reads the age. The age of an unchanged tenure keeps counting where neither a
+//!   deferral nor such a turn comes: between two ceilings, while the open has not reached `Opened`, while the
+//!   duties hold no read of the record behind a Publish, a suffix step or a planned exit's certify whose store
+//!   call failed, while a settling write waits, while a roll is due at the tenure's bound and the log stands
+//!   within the exit reach of the tenure's cut, where the start ends at its reading of the log ahead
+//!   (`publish_ahead`), and once the tenure refuses every later start, as with its storage off `Live`. A turn
+//!   on which a lane job holds the set makes no such reading, and the next turn makes it.
+//! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
+//!   changed membership waits until a record view submitted after the start's first read of the log completes. A
+//!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
+//!   due, and a start that a roll requests, proceed on the views completed so far.
 //! - Kept unit buffers: the tenure keeps the unit buffers of its last stage between passes, and the next encode
 //!   writes its units into them before it allocates; that encode writes every byte of each unit it stages
 //!   ([`StagedCheckpoint::encode`]). Each walk turn and each encode checks the kept buffers with the cut's copy and
@@ -34,8 +61,14 @@
 //!   released bytes.
 //! - `SideListCoversSnapshot`: [`Duties::capturing`] admits a policy whose side list holds at least
 //!   `min(n_max, slot_bound)` entries, the most members of one pass's snapshot. An owner removes up to
-//!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits [`UNIT_ENTRIES`] slots
-//!   a turn, so removals ahead of the cursor can reach every member of the snapshot.
+//!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits the policy's
+//!   `walk_slots` a turn, [`UNIT_ENTRIES`] or [`WALK_SLOTS_MOST`], so removals ahead of the cursor can reach every member
+//!   of the snapshot.
+//! - `WalkShare`: a walk takes a batch of at most [`WALK_BATCH`] slots between two samples of the storage clock and
+//!   then rests 19 times the time between those samples. The 19:1 rest-to-work ratio targets 5% of the owner's
+//!   thread time. A rest lasts at most [`WALK_REST_MOST_US`] microseconds.
+//! - `StandingServesExit`: A transfer, a requested restart, or a roll that falls due during a pass can use the
+//!   standing checkpoint.
 //! - The epoch the owner thread reads before the submit is the one [`checkpoint::publish`] requires its caller to
 //!   read at the call. A pass starts only once the open reached `Opened`, which follows `Live`; a storage attaches
 //!   once, and its attach, every restored install and its load commit run before `Live`. So no replacement of the
@@ -43,33 +76,39 @@
 //!   is unknown until a later own exact-version success.
 //!
 //! [`checkpoint::publish`]: crate::storage::checkpoint::publish
-//! [`SuffixLog::empty_from`]: crate::storage::recovery::suffix::SuffixLog::empty_from
+//! [`SuffixLog::blocks_from`]: crate::storage::recovery::suffix::SuffixLog::blocks_from
 
 use super::super::exit::{Exit, Rerun};
 use super::super::lane::{Job, Publish};
+#[cfg(test)]
+use super::super::lane::{PASS_HOOK, Point};
+use super::super::plan::SUFFIX_REGION;
 use super::{Duties, Open, Set, Unsettled, closed_to_writes};
 use crate::failover::planned::Published;
-use crate::failover::records::{ShardRecord, UNIT_ENTRIES};
+use crate::failover::records::{NamedCheckpoint, ShardRecord, UNIT_ENTRIES};
 use crate::failover::report::{Captures, Gauge, Pressure};
 use crate::net::{Datagrams, INVALIDATIONS, Owner};
 use crate::storage::checkpoint::{
     self, Checkpoint, Cut, PER_UNIT, PossiblyNamed, ReserveRefusal, StageRefusal, StagedCheckpoint,
-    Units, WriteRefused,
+    UnitTerms, Units, WriteRefused,
 };
 use crate::storage::store::{Read, Store, WatermarkLog};
 use crate::storage::{
-    CaptureError, CapturePolicy, Disk, Encode, Encoded, EngineBudget, Leftovers, Panicked,
-    Platform, Readiness, SideMark, UnitDone, UnitRefused, Unvisited,
+    CaptureError, CapturePolicy, Disk, Encode, Encoded, EngineBudget, Panicked, Platform,
+    Readiness, SideMark, UnitDone, UnitRefused, Unvisited, WALK_SLOTS_MOST,
 };
 
-/// The failed or unequal commands of one unit that a pass stages again; one more ends the pass abandoned. The count
-/// starts again at each unit that read back equal, so isolated transient faults across a large stage do not add up,
-/// and a unit that keeps failing ends the pass.
+/// The pass retries three consecutive failed commands or mismatches and abandons on the fourth. A read-back resets
+/// the count when its first unit matches.
 const UNIT_RETRIES: u32 = 3;
+
+pub(super) const WALK_BATCH: usize = 64;
+pub(super) const WALK_SHARE: u64 = 20;
+pub(super) const WALK_REST_MOST_US: u64 = 1_000;
 
 /// An owner's held INVALIDATE pairs number at least the slots the walk visits in a turn, the order
 /// `SideListCoversSnapshot` rests on.
-const _: () = assert!(INVALIDATIONS >= UNIT_ENTRIES as usize);
+const _: () = assert!(INVALIDATIONS >= WALK_SLOTS_MOST as usize);
 
 /// A tenure's capture policy and pass, the budget the walk's copy of a cut and each encode's input and units are
 /// checked against, and the counts [`Duties::captures`] reports.
@@ -97,6 +136,9 @@ pub(super) struct Capture {
     pub(super) refused: u64,
     pub(super) abandoned: u64,
     pub(super) side_list: bool,
+    /// The turns on which the unit cells refused the pass's unit command `Busy`.
+    #[cfg(test)]
+    pub(super) busy: u64,
     #[cfg(test)]
     pub(super) published: u64,
     /// The last Publish's refusal.
@@ -111,11 +153,19 @@ pub(super) struct Capture {
     pub(super) publish_due: bool,
     /// The running pass started while a publication was due, so it serves that publication.
     pub(super) serving_due: bool,
-    /// `CeilingNeedsChange` sets `idled` when it defers a start; a Publish acknowledgment clears `idled`.
-    idled: bool,
-    /// When present, `looked` counts the views already submitted at the first call of `viewed_behind_look` that
-    /// found `idled` set since `looked` was last empty.
-    looked: Option<u64>,
+    /// `looked` records how many views had been submitted when a start held by `StartBehindView` first read the
+    /// log. `viewed_behind_look` clears `looked` when it observes that a view submitted after that read has
+    /// completed. Each pass start also clears `looked`.
+    pub(super) looked: Option<u64>,
+    /// The earliest turn time at which a due turn that reaches no decision next reads whether the checkpoint is
+    /// current (`CeilingNeedsChange`): one view period behind its last reading. The stamp is set ahead of the try
+    /// of the capture mutex, so it stands whether or not the try read the log. That arm of `start` alone reads and
+    /// writes it.
+    rereads_at: u64,
+    /// `looks` counts time-ceiling starts that read the slot list and the log, and the readings of the log that a
+    /// due turn that reaches no decision makes for the owner's age.
+    #[cfg(test)]
+    pub(super) looks: u64,
     /// The last walk's copy, emptied: the next walk fills the chunks it reserved under the budget.
     pub(super) spare: Cut,
     /// The unit buffers of the last stage and the kept buffers it did not take, which the next encode writes before
@@ -126,16 +176,203 @@ pub(super) struct Capture {
     /// The volume's capture pool is discarding kept unit buffers. They remain allocated until
     /// [`Owner::discarded`] reads `true`, so the walk waits for that before reserving a chunk against those bytes.
     yielding: bool,
+    /// `dropped` requests abandonment of the running pass (`StandingServesExit`).
+    pub(super) dropped: bool,
+    began: u64,
+    units_from: Option<u64>,
+    proved: Option<(u64, u64, u64)>,
+    pub(super) measured: Option<(u64, u64)>,
+    measured_units: u64,
+    /// The turn time at which the running pass staged its latest run's write.
+    staged_at: u64,
+    /// `runs_us` accumulates microseconds from write staging to read-back completion for runs whose read-back matches
+    /// during the pass.
+    runs_us: u64,
+    /// The storage's eviction total at the running pass's start.
+    began_evicted: u64,
+    /// `calm` holds the storage's eviction total at the start of the last measured pass if the total stayed constant
+    /// throughout that pass, or if the preceding measured pass was calm and both passes began with the same eviction
+    /// total. A tenure's first measured pass is also calm if it began with an eviction total of zero.
+    calm: Option<u64>,
+    pub(super) share: WalkShare,
+    /// `walking_ns` accumulates the running walk's batch time in nanoseconds and becomes `None` at the first
+    /// unsampled turn.
+    walking_ns: Option<u64>,
+    walked_ns: u64,
+    /// The running pass started on a turn whose projection read the log's head as moving.
+    began_moving: bool,
+    /// `timed` stays true after the tenure measures its first pass that began with a moving head.
+    timed: bool,
+    /// `earlier` stores the two passes preceding `measured`, newest first, each with its `measured_units`.
+    /// Unfilled slots contain `(0, 0, 0)`.
+    pub(super) earlier: [(u64, u64, u64); 2],
+    pub(super) pace: Pace,
+    pub(super) lets: u64,
+    /// `asked` records the inputs of the projection's last run. `due_ahead` records whether that run found a
+    /// publication due ahead of the log, and `lets` holds the same run's count.
+    asked: Option<Asked>,
+    due_ahead: bool,
+    /// The time from which [`Duties::publish_ahead`] reads the log again.
+    ahead_at: u64,
+    pub(super) slow: bool,
+    pub(super) paced_lets: u64,
+    pub(super) apart: bool,
+    takes_ns: u64,
+    pass_ns: u64,
+    pub(super) took_us: u64,
+    turns: u64,
+    pub(super) turn_us: u64,
+    capacity_from: Option<Option<u64>>,
+    ended: u64,
+    /// The suffix LSN that the running pass sealed at its start, the members that its walk has copied, and how it ends
+    /// as it stands.
+    cut: u64,
+    members: u64,
+    outcome: Result<(), Unpublished>,
+    /// The last two passes that ended, the older one first. A due publication starts a pass on the turn behind an end,
+    /// so a caller that looks at times can find two.
+    ends: [Option<PassEnd>; 2],
+    #[cfg(any(test, feature = "measure"))]
+    passes: Passes,
     /// The thread that ran the last encode.
     #[cfg(test)]
     pub(super) encoded_on: Option<String>,
+}
+
+impl Capture {
+    pub(super) fn lets(&self, head: u64) -> u64 {
+        let lets = match self.slow {
+            true => self.paced_lets,
+            false => self.lets,
+        };
+        match lets {
+            0 => 0,
+            lets => lets.max(self.pace.let_in(head)),
+        }
+    }
+}
+
+/// A checkpoint that a shard record names, with the checkpoint family version of its slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedVersion {
+    pub named: NamedCheckpoint,
+    /// `None` where the version is unread.
+    pub version: Option<u32>,
+    /// Whether the running tenure published the checkpoint.
+    pub published: bool,
+}
+
+impl NamedVersion {
+    pub fn covers(&self, later: &Self) -> bool {
+        (self.named.session, self.version) == (later.named.session, later.version)
+    }
+}
+
+impl std::fmt::Display for NamedVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let NamedCheckpoint {
+            slot,
+            session,
+            capture,
+            units,
+        } = self.named;
+        write!(
+            f,
+            "checkpoint: slot {slot} session {session} capture {capture} units {units} version "
+        )?;
+        match self.version {
+            Some(version) => write!(f, "{version}")?,
+            None => f.write_str("unread")?,
+        }
+        f.write_str(match self.published {
+            true => " published",
+            false => " opened, none published yet",
+        })
+    }
+}
+
+/// Why a pass ended with no checkpoint published, as [`PassEnd`] names it in one word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unpublished {
+    /// The tenure ended while the pass ran. A Publish on its way can still commit.
+    Stopped,
+    /// The walk could not go on: a full side list, no memory under the budget, or a membership replaced under it.
+    Walk,
+    /// The stage got no slot, no memory or no place for its encode, or its encode panicked.
+    Stage,
+    /// A unit command failed or read back unequal past its retries, or could not be staged.
+    Unit,
+    /// The cut did not stay intact, so the pass has no proof.
+    Proof,
+    /// The Publish was refused, by its own checks or by the store.
+    Refused,
+    /// The Publish has no known outcome, so it may have committed.
+    Unknown,
+    /// A planned exit uses the standing checkpoint (`StandingServesExit`).
+    Dropped,
+    /// The owner stopped serving or the storage closed to writes.
+    Halted,
+}
+
+/// A capture pass at its end. The owner's program writes each as one line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassEnd {
+    pub capture: u32,
+    pub published: Result<(), Unpublished>,
+    /// The turn clock's time from the pass's start to its end.
+    pub began_us_ago: u64,
+    /// The suffix LSN that the pass sealed at its start.
+    pub cut: u64,
+    /// The suffix log's head at the pass's end, and the most blocks that a checkpoint's cut may lie behind it for a
+    /// planned exit to use that checkpoint. `None` where the storage closed ahead of the end.
+    pub log: Option<(u64, u64)>,
+    /// The members that the walk copied: the whole snapshot, or a part where the pass ended in its walk.
+    pub objects: u64,
+}
+
+impl std::fmt::Display for PassEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let published = match self.published {
+            Ok(()) => "yes",
+            Err(Unpublished::Stopped) => "no:stopped",
+            Err(Unpublished::Walk) => "no:walk",
+            Err(Unpublished::Stage) => "no:stage",
+            Err(Unpublished::Unit) => "no:unit",
+            Err(Unpublished::Proof) => "no:proof",
+            Err(Unpublished::Refused) => "no:refused",
+            Err(Unpublished::Unknown) => "no:unknown",
+            Err(Unpublished::Dropped) => "no:dropped",
+            Err(Unpublished::Halted) => "no:halted",
+        };
+        let said = |block: Option<u64>| block.map_or("none".to_owned(), |block| block.to_string());
+        write!(
+            f,
+            "pass: capture={} published={published} began_us_ago={} cut={} head={} objects={} reach={}",
+            self.capture,
+            self.began_us_ago,
+            self.cut,
+            said(self.log.map(|(head, _)| head)),
+            self.objects,
+            said(self.log.map(|(_, reach)| reach))
+        )
+    }
+}
+
+/// The tenure's passes. `last_us` is the turn-clock time from the start to the end of the pass that ended last, a pass
+/// that ended unpublished among them.
+#[cfg(any(test, feature = "measure"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Passes {
+    pub(crate) begun: u64,
+    pub(crate) ended: u64,
+    pub(crate) last_us: u64,
 }
 
 /// One capture pass, from its start to the end [`finish_capture`](crate::storage::Storage::finish_capture) records.
 #[derive(Debug)]
 pub(super) enum Pass {
     Idle,
-    /// The walk visits [`UNIT_ENTRIES`] slots a turn into `cut`.
+    /// The policy's `walk_slots` caps the number of slots the walk visits per turn.
     Walking {
         counter: u32,
         cut: Cut,
@@ -156,6 +393,7 @@ pub(super) enum Pass {
         staged: StagedCheckpoint,
         unit: Unit,
         retries: u32,
+        behind: Behind,
     },
     /// Every unit read back equal; the proof and the Publish's submit wait for an idle lane, the set on the owner
     /// thread, and a last view that read this tenure's shard record.
@@ -173,13 +411,99 @@ pub(super) enum Pass {
     },
 }
 
-/// A unit command to stage (`Write`, `Read`) or one staged whose result is still to come (`Written`, `Reading`).
+impl Pass {
+    fn counter(&self) -> Option<u32> {
+        match self {
+            Self::Idle => None,
+            Self::Walking { counter, .. }
+            | Self::Walked { counter, .. }
+            | Self::Encoding { counter }
+            | Self::Writing { counter, .. }
+            | Self::Proving { counter, .. }
+            | Self::Publishing { counter }
+            | Self::Finishing { counter } => Some(*counter),
+        }
+    }
+}
+
+impl Capture {
+    fn end_of(&self, counter: u32, log: Option<(u64, u64)>, now: u64) -> PassEnd {
+        PassEnd {
+            capture: counter,
+            published: self.outcome,
+            began_us_ago: now.saturating_sub(self.began),
+            cut: self.cut,
+            log,
+            objects: self.members,
+        }
+    }
+
+    /// Records why the running pass publishes nothing. The first reason stands.
+    fn unpublished(&mut self, why: Unpublished) {
+        if self.outcome == Err(Unpublished::Stopped) {
+            self.outcome = Err(why);
+        }
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PassAt {
+    pass: Option<(u8, u32, Option<Unit>, u32)>,
+    stepping: bool,
+}
+
+/// `Unit` is the pass's next unit command (`Write`, `Rewrite`, `Read`) or the staged command whose result is pending
+/// (`Written`, `Rewritten`, `Reading`). `Write(at)` writes a run starting at `at`. The volume's `pass_run()`
+/// limits the run length. `Rewrite(at, end)` writes unit `at` alone after it read back unequal. `Read(at, end)`
+/// reads back `at..end`, where `end` is the end of the last written run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unit {
     Write(u32),
     Written(u32),
-    Read(u32),
-    Reading(u32),
+    Rewrite(u32, u32),
+    Rewritten(u32, u32),
+    Read(u32, u32),
+    Reading(u32, u32),
+    /// The pass has given up and waits for the result of its write behind.
+    Ended,
+}
+
+/// The write of the run behind [`Unit`]'s run, which a pass that pairs its commands stages while that run's
+/// read-back is out. `Written(at)` awaits the result of the write that starts at `at`, `Landed(at, end)` holds
+/// `at..end` for its read-back, and `Failed(at)` leaves the run's next write to the turn that reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Behind {
+    None,
+    Written(u32),
+    Landed(u32, u32),
+    Failed(u32),
+}
+
+#[cfg(test)]
+impl Pass {
+    /// The point the pass stands at, `None` while it moves between two of them. A unit whose write failed was
+    /// submitted, so its retry stands at none.
+    fn point(&self) -> Option<Point> {
+        match self {
+            Self::Idle => Some(Point::Idle),
+            Self::Walked { .. } => Some(Point::WalkDone),
+            Self::Writing {
+                unit: Unit::Write(at),
+                retries: 0,
+                ..
+            } => (*at > 0).then_some(Point::UnitWritten(*at)),
+            Self::Proving { .. } => Some(Point::UnitsVerified),
+            _ => None,
+        }
+    }
+}
+
+fn again(retries: &mut u32, retry: Unit) -> Option<Unit> {
+    (*retries < UNIT_RETRIES).then(|| {
+        *retries += 1;
+        retry
+    })
 }
 
 #[cfg(test)]
@@ -190,13 +514,20 @@ thread_local! {
     pub(super) static ADMIT_ARENA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Setting `ADMIT_SIDE_LIST` to `true` bypasses the `SideList` refusal in tests.
     pub(super) static ADMIT_SIDE_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `UNSEEN` makes [`Asked::moved_from`] treat selected inputs as unchanged. Bit 0 selects `log.head`; subsequent
+    /// bits follow field order.
+    pub(super) static UNSEEN: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+    /// `AHEAD_TURNS` counts the thread's turns that read the kept projection, the turns that ran it, and the
+    /// turns whose kept answer differed from a run on the turn's inputs.
+    pub(super) static AHEAD_TURNS: std::cell::Cell<(u64, u64, u64)> =
+        const { std::cell::Cell::new((0, 0, 0)) };
+    pub(crate) static KEYED_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static TELLS_THE_BUILD_S: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureRefusal {
-    /// The lane's storage carries a sequence arena, so a fill may place an object of two or more extents. The
-    /// single-extent warm loader rejects a checkpoint containing a multi-extent entry or a suffix recording its INSERT.
     /// Omitting a multi-extent entry's INSERT from the suffix can cause recovery to restore the key's superseded
     /// version from an earlier checkpoint. A load that omits a live multi-extent entry because this installer restores
     /// one extent makes recovery depend on installer capabilities, so a later installer that restores multi-extent
@@ -270,11 +601,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// The caller passes a policy from [`CapturePolicy::new`] with no pass started and no changed bytes fed, built
     /// at a turn time of the owner's turn clock: the duties give the policy each turn's `now`, in microseconds,
-    /// times 1,000. `budget` is the capture's own headroom, held apart from the policy's side-list charge, which
+    /// times 1,000. A pass's start, its pacing and its retry are each due on that sample, the reading of the turn's
+    /// start, and so can come one turn late (TURN-SAMPLE in `duties.rs`). The windows of the journal's block rate
+    /// and the times measured of a pass, on which a publication ahead and a pass's press are decided, each span
+    /// two such samples, and so does the flag `moving` of `Pace::sample`, whether the log's head rose within the
+    /// last view period, which with the blocks a pass lets in picks how many blocks ahead of a turning log's
+    /// capacity a pass starts: a pause in either turn moves an estimate by that pause and can keep the flag set
+    /// for a head that last rose up to that pause longer ago than the view period, and none of them judges a
+    /// lease, a deadline or a stamp.
+    /// `budget` is the capture's own headroom,
+    /// held apart from the policy's side-list charge, which
     /// [`CapturePolicy::new`] took from the engine budget; the checks charge copies of it, so each pass reuses it.
     /// The tenure keeps the chunks of its last walk's copy and the unit buffers of its last stage between passes,
-    /// inside that headroom, so the next walk and the next encode write into memory they already hold; the first
-    /// pass of a tenure reserves them.
+    /// inside that headroom, so the next walk and the next encode write into memory they already hold.
     ///
     /// Under such a policy a pass becomes due on the time ceiling or on a due publication, and `CeilingNeedsChange`
     /// can still defer the start that the ceiling alone brings. The duties feed the byte
@@ -304,7 +643,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         policy: CapturePolicy,
         budget: EngineBudget,
     ) -> Result<Self, Box<Uncaptured<'l, S, L, P>>> {
-        match self.set_capturing(policy, budget) {
+        let members = self.lane.storage().most_members(policy.n_max());
+        let spare = Cut::provided(members, &budget);
+        match self.set_capturing(policy, budget, spare) {
             Ok(()) => Ok(self),
             Err(cause) => Err(Box::new(Uncaptured {
                 duties: self,
@@ -323,6 +664,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         policy: CapturePolicy,
         budget: EngineBudget,
+        spare: Cut,
     ) -> Result<(), CaptureRefusal> {
         #[cfg(test)]
         super::tests::building(super::tests::Builder::Capturing);
@@ -337,6 +679,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if let Some(cause) = refusal {
             return Err(cause);
         }
+        let slow = policy.paced_unit_ns() > policy.hurried_unit_ns();
         self.capture.get_or_insert(Capture {
             policy,
             budget,
@@ -345,6 +688,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             refused: 0,
             abandoned: 0,
             side_list: false,
+            #[cfg(test)]
+            busy: 0,
             #[cfg(test)]
             published: 0,
             #[cfg(test)]
@@ -355,11 +700,50 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             ceiling_ends_hold: false,
             waits_ceiling: false,
             spent: false,
-            idled: false,
             looked: None,
-            spare: Cut::new(),
+            rereads_at: 0,
+            #[cfg(test)]
+            looks: 0,
+            spare,
             kept: Vec::new(),
             yielding: false,
+            dropped: false,
+            began: 0,
+            units_from: None,
+            proved: None,
+            measured: None,
+            measured_units: 0,
+            staged_at: 0,
+            runs_us: 0,
+            began_evicted: 0,
+            calm: None,
+            share: WalkShare::default(),
+            walking_ns: None,
+            walked_ns: 0,
+            began_moving: false,
+            timed: false,
+            earlier: [(0, 0, 0); 2],
+            pace: Pace::default(),
+            lets: 0,
+            asked: None,
+            due_ahead: false,
+            ahead_at: 0,
+            slow,
+            paced_lets: 0,
+            apart: false,
+            takes_ns: 0,
+            pass_ns: 0,
+            took_us: 0,
+            turns: 0,
+            turn_us: 0,
+            capacity_from: None,
+            ended: 0,
+            cut: 0,
+            members: 0,
+            outcome: Err(Unpublished::Stopped),
+            ends: [None; 2],
+            #[cfg(any(test, feature = "measure"))]
+            passes: Passes::default(),
             #[cfg(test)]
             encoded_on: None,
         });
@@ -393,6 +777,79 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     #[cfg(test)]
+    pub(crate) fn passing(&self) -> bool {
+        (self.capture.as_ref()).is_some_and(|capture| !matches!(capture.pass, Pass::Idle))
+    }
+
+    /// The checkpoint that the restart's read of the shard record named, which an owner's warm load is given. A
+    /// caller asks for it behind a warm open alone.
+    #[cfg(test)]
+    pub(crate) fn loaded_from<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<NamedCheckpoint> {
+        super::super::serve::named_read(owner)?.value().checkpoint
+    }
+
+    /// `pass_stepped` returns `true` if the pass or the suffix step differs from `stood`, and updates `stood`.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn pass_stepped(&self, stood: &mut PassAt) -> bool {
+        let capture = self.capture.as_ref();
+        let walks = capture.is_some_and(|capture| {
+            matches!(capture.pass, Pass::Walking { .. }) && !capture.yielding
+        });
+        let pass = capture.map(|capture| match &capture.pass {
+            Pass::Idle => (0, 0, None, 0),
+            Pass::Walking { counter, .. } => (1, *counter, None, 0),
+            Pass::Walked { counter, .. } => (2, *counter, None, 0),
+            Pass::Encoding { counter } => (3, *counter, None, 0),
+            Pass::Writing {
+                counter,
+                unit,
+                retries,
+                ..
+            } => (4, *counter, Some(*unit), *retries),
+            Pass::Proving { counter, .. } => (5, *counter, None, 0),
+            Pass::Publishing { counter } => (6, *counter, None, 0),
+            Pass::Finishing { counter } => (7, *counter, None, 0),
+        });
+        let stands = PassAt {
+            pass,
+            stepping: self.stepping,
+        };
+        std::mem::replace(stood, stands) != stands || walks
+    }
+
+    /// The last two passes of the tenure that ended, the older one first. A later pass has a higher `capture`.
+    pub fn pass_ends(&self) -> impl Iterator<Item = PassEnd> {
+        let ends = self
+            .capture
+            .as_ref()
+            .map_or([None; 2], |capture| capture.ends);
+        ends.into_iter().flatten()
+    }
+
+    /// [`pass_ends`](Self::pass_ends) on the turn at `now` that ends the tenure, and behind them the pass that this
+    /// end cuts off, where one runs.
+    pub(in crate::host) fn last_passes<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) -> Vec<PassEnd> {
+        let running = self.capture.as_ref().and_then(|capture| {
+            let counter = capture.pass.counter()?;
+            let log = (owner.storage()).with_suffix(|log| (log.head(), log.exit_reach()));
+            Some(capture.end_of(counter, log.ok(), now))
+        });
+        self.pass_ends().chain(running).collect()
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn passes(&self) -> Passes {
+        (self.capture.as_ref()).map_or_else(Passes::default, |capture| capture.passes)
+    }
+
+    #[cfg(test)]
     pub(crate) fn owe_publication(&mut self) {
         if let Some(capture) = self.capture.as_mut() {
             capture.publish_due = true;
@@ -405,9 +862,27 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
     ) -> Option<Exit> {
-        let capture = self.capture.as_mut()?;
+        let Some(capture) = self.capture.as_mut() else {
+            let held = owner.replacing() || owner.holds_every_fill();
+            let planned = self.roll_active() || self.restart_accepted();
+            let ends = held && !planned && !closed_to_writes(owner);
+            return ends.then_some(Exit::Rerun(Rerun::Withdrawn));
+        };
+        let dropped = std::mem::take(&mut capture.dropped);
+        capture.apart |= dropped;
         if std::mem::take(&mut capture.landed) {
             return None;
+        }
+        // A held turn makes no transition and starts no pass, and leaves a requested drop for the first turn behind
+        // the hold.
+        #[cfg(test)]
+        if let Some(hook) = PASS_HOOK.get() {
+            let named = (self.read.as_ref()).and_then(|read| read.value().checkpoint);
+            let own = named.filter(|named| named.session == owner.tenure().get());
+            if hook(capture.pass.point(), own) {
+                capture.dropped = dropped;
+                return None;
+            }
         }
         if matches!(capture.pass, Pass::Idle) {
             // The idle pass stays in place: a turn with no start due moves no pass state.
@@ -424,7 +899,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let pass = std::mem::replace(&mut capture.pass, Pass::Idle);
         let next = match pass {
             Pass::Idle => unreachable!("the idle pass returned above"),
-            Pass::Walking { counter, cut } => self.walk(owner, counter, cut),
+            Pass::Walking { counter, cut } | Pass::Walked { counter, cut, .. } if dropped => {
+                self.retire(cut);
+                self.abandon(counter, Unpublished::Dropped)
+            }
+            Pass::Writing {
+                counter,
+                staged,
+                unit: Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..),
+                behind,
+                ..
+            } if dropped => self.give_up((counter, staged), behind, Unpublished::Dropped),
+            Pass::Proving { counter, staged } if dropped && !self.writing && self.set_here() => {
+                self.end_stage(staged);
+                self.abandon(counter, Unpublished::Dropped)
+            }
+            Pass::Walking { counter, cut } => self.walk(owner, (counter, cut), now),
             Pass::Walked {
                 counter,
                 cut,
@@ -436,6 +926,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 None => Pass::Encoding { counter },
                 Some(Err(Panicked)) => {
                     // The reservation dropped with the job; the caller drops the duties at this exit.
+                    self.counts().unpublished(Unpublished::Stage);
                     self.counts().pass = Pass::Finishing { counter };
                     return Some(Exit::Rerun(Rerun::Unwound));
                 }
@@ -446,10 +937,20 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 staged,
                 unit,
                 retries,
-            } => self.unit(owner, (counter, staged), (unit, retries), now),
+                behind,
+            } => self.unit(
+                owner,
+                (counter, staged),
+                (unit, retries, behind),
+                (now, dropped),
+            ),
             Pass::Proving { counter, staged } => self.prove(owner, counter, staged),
             Pass::Publishing { counter } => Pass::Publishing { counter },
-            Pass::Finishing { counter } => self.finish(owner, counter, now),
+            Pass::Finishing { counter } => {
+                let next = self.finish(owner, counter, now);
+                self.price_units(owner);
+                next
+            }
         };
         self.counts().pass = next;
         None
@@ -463,8 +964,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Starts a pass when the policy is due, the tenure open reached `Opened`, the last view read this tenure's
     /// shard record, and the set is on the owner thread. A start that `CeilingNeedsChange` defers restarts the
-    /// policy's ceiling and leaves the pass idle; a busy capture mutex at the read of the log keeps the start owed.
-    /// A refused start waits one view period. A halted tenure
+    /// policy's ceiling and the owner's age of the current checkpoint, and leaves the pass idle; a busy capture mutex
+    /// at the read of the log keeps the start owed. A turn on which the policy's triggers alone make a start due
+    /// and the duty reaches no decision, because its last view did not read the tenure's record or a planned exit
+    /// holds every elective start, restarts the owner's age alone where the checkpoint is current, reads the log
+    /// for it at most once a view period, and stays idle. Under a roll that is due at the tenure's bound the turn
+    /// ends ahead of that, at the reading of the log ahead, while the log stands within the exit reach of the cut.
+    /// A refused start waits one view period. `StartBehindView` holds a start that the time ceiling alone makes due
+    /// over a changed membership, while `publish_due` is clear and the set holds a free slot, until a view submitted
+    /// after the start's first read of the log completes. Each turn between that read and the completion returns
+    /// before the slot list and the capture mutex. A halted tenure
     /// refuses every later start from the first turn on which one is due. The log reopen's placement, owed after an
     /// open that settled with the log closed, takes the capture mutex before the start and shares its outcomes: a
     /// busy mutex keeps the start owed, and a poisoned mutex or a closed storage refuses every later start.
@@ -474,11 +983,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Result<Pass, Exit> {
         let planned = self.roll_asks_start();
-        if owner.replacing() {
+        if owner.replacing() || owner.awaits_publish() {
             self.counts().publish_due = true;
         }
         // Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so.
         if !planned {
+            if self.publish_ahead(owner, now).unwrap_or(true) {
+                return Ok(Pass::Idle);
+            }
             let capture = self.counts();
             let policy_due = (capture.policy).due(nanos(now), false, false);
             let held = now < capture.start_at && !(capture.ceiling_ends_hold && policy_due);
@@ -496,17 +1008,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let exiting = self.roll_active() || self.restart_accepted();
             return self.unreplaced(owner, planned || exiting);
         }
-        // A planned exit under way and an accepted restart each hold the elective starts.
-        if (self.roll_active() || self.restart_accepted()) && !planned {
-            return Ok(Pass::Idle);
-        }
+        // A planned exit holds every elective start: a roll is active, a restart is accepted or a roll starts.
+        let exiting = !planned
+            && (self.roll_active() || self.restart_accepted() || self.roll_starting(owner, now));
         let (planned_restart, fill_stopped) = (planned, planned);
-        let ready = self.open == Open::Opened
-            && self.viewed_tenure
+        let settled = self.open == Open::Opened
             && self.read.is_some()
             && self.settling.is_none()
             && owner.readiness() == Readiness::Live
             && self.set_here();
+        let ready = settled && self.viewed_tenure && !exiting;
         let capture = self.counts();
         let serving_due = capture.publish_due;
         // The duties feed the byte trigger nothing between passes, so behind a held start the policy is due by
@@ -520,19 +1031,43 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let due = now >= capture.start_at || unheld;
         let due = due && (capture.policy).due(nanos(now), planned_restart, fill_stopped);
         if ready && due && !planned && !serving_due {
+            if self.awaits_view() {
+                return Ok(Pass::Idle);
+            }
+            #[cfg(test)]
+            {
+                self.counts().looks += 1;
+            }
             let free = matches!(&self.possible, Set::Here(set) if set.free_slot().is_some());
             match self.checkpoint_current(owner) {
-                Ok(true) => {
-                    let capture = self.counts();
-                    capture.policy.unchanged(nanos(now));
-                    capture.idled = true;
+                Ok(Some(named)) => {
+                    self.counts().policy.unchanged(nanos(now));
+                    owner.checkpoint_current(named, now);
                     return Ok(Pass::Idle);
                 }
                 Err(CaptureError::Unavailable) => return Ok(Pass::Idle),
-                Ok(false) if free && !self.viewed_behind_look() => return Ok(Pass::Idle),
+                Ok(None) if free && !self.viewed_behind_look() => return Ok(Pass::Idle),
                 // The start path handles `Poisoned` and `Closed`.
-                Ok(false) | Err(_) => {}
+                Ok(None) | Err(_) => {}
             }
+        }
+        // The policy's triggers alone make a start due, and the turn reaches neither a start nor a deferral: its
+        // last view did not read the tenure's record, or a planned exit holds every elective start. A current
+        // checkpoint restarts the owner's age alone (`CeilingNeedsChange`).
+        if settled && !ready && due && !planned && !serving_due {
+            let view_us = self.periods.view_us;
+            let capture = self.counts();
+            if now >= capture.rereads_at {
+                capture.rereads_at = now.saturating_add(view_us);
+                #[cfg(test)]
+                {
+                    capture.looks += 1;
+                }
+                if let Ok(Some(named)) = self.checkpoint_current(owner) {
+                    owner.checkpoint_current(named, now);
+                }
+            }
+            return Ok(Pass::Idle);
         }
         let Set::Here(possible) = &self.possible else {
             return Ok(Pass::Idle);
@@ -553,7 +1088,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             _ => Ok(false),
         };
         let capture = self.counts();
-        let started = placed.and_then(|_| {
+        let kept = placed.and_then(|_| owner.storage().keep_side_list(capture.spare.side_list()));
+        let started = kept.and_then(|()| {
             (owner.storage()).try_start_capture(
                 &mut capture.policy,
                 nanos(now),
@@ -567,7 +1103,30 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.serving_due = serving_due;
                 (capture.ceiling_ends_hold, capture.waits_ceiling) = (false, false);
                 capture.start_at = 0;
-                let cut = std::mem::take(&mut capture.spare);
+                capture.looked = None;
+                (capture.began, capture.units_from, capture.proved) = (now, None, None);
+                (capture.cut, capture.members) = (started.cut, 0);
+                capture.outcome = Err(Unpublished::Stopped);
+                capture.runs_us = 0;
+                capture.apart = false;
+                #[cfg(any(test, feature = "measure"))]
+                {
+                    capture.passes.begun += 1;
+                }
+                capture.began_moving = capture.asked.is_some_and(|asked| asked.moving);
+                (capture.share, capture.walking_ns) = (WalkShare::at(now), Some(0));
+                capture.began_evicted = owner.storage().maintain_totals().evicted;
+                capture.pace.pass_starts();
+                capture.capacity_from = None;
+                capture.turns = 0;
+                let mut cut = std::mem::take(&mut capture.spare);
+                let marked = crate::storage::CHECKPOINT_MARKED_VERSION;
+                let stated = crate::storage::CHECKPOINT_WRITTEN_VERSION >= marked;
+                #[cfg(test)]
+                let stated = stated && !KEYED_ALONE.get();
+                if stated {
+                    cut.state_marks();
+                }
                 self.roll_pass(started.counter);
                 Ok(Pass::Walking {
                     counter: started.counter,
@@ -597,51 +1156,281 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    fn publish_ahead<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) -> Result<bool, CaptureError> {
+        #[cfg(test)]
+        if self.period_only || self.margin_only {
+            return Ok(false);
+        }
+        let view_us = self.periods.view_us.max(1);
+        let trips_us = self.periods.store_deadline_us.saturating_mul(2);
+        let rolls = self.rolls_at_the_bound();
+        if self.counts().publish_due && !rolls {
+            return Ok(false);
+        }
+        let capture = self.counts();
+        if !rolls && now < capture.ahead_at {
+            capture.turns += 1;
+            return Ok(false);
+        }
+        let storage = owner.storage();
+        let read = storage.with_suffix_counted(|log| Ahead::read(log));
+        let log = match read {
+            Ok(read) => read,
+            Err(CaptureError::Unavailable) => return Err(CaptureError::Unavailable),
+            Err(_) => return Ok(false),
+        };
+        if log.room.is_none() {
+            return Ok(false);
+        }
+        let (head, reach) = (log.head, log.reach);
+        let cut = self.own_cut(owner).map(|(_, cut)| cut);
+        if rolls {
+            return Ok(cut.is_some_and(|cut| head.saturating_sub(cut) <= reach));
+        }
+        let record = (self.read.is_some(), cut);
+        let margin = self.bounds.margin;
+        let capture = self.counts();
+        capture.ahead_at = now.saturating_add(AHEAD_REST_US);
+        let capacity = log.room.map(|(left, _)| head.saturating_add(left));
+        let seen = capture.capacity_from.replace(capacity).unwrap_or(capacity);
+        if capacity > seen {
+            let waited = now.saturating_sub(capture.ended);
+            capture.measured = (capture.measured)
+                .map(|(run_us, beside_us)| (run_us, beside_us.saturating_add(waited)));
+        }
+        capture.turns += 1;
+        let sampled = capture.pace.sample(view_us, now, head);
+        let spent_us = sampled.spent_us;
+        if sampled.idle {
+            capture.turns = 0;
+        }
+        let turn_us = match capture.turn_us {
+            0 => spent_us / capture.turns.max(1),
+            turn_us => turn_us,
+        };
+        if sampled.rolled {
+            capture.turn_us = spent_us / capture.turns.max(1);
+            capture.turns = 0;
+        }
+        let halves = capture.policy.presses() && log.reach >= SUFFIX_REGION / 2;
+        let asked = Asked {
+            log,
+            record,
+            margin,
+            seen: sampled.seen,
+            moving: sampled.moving,
+            members: storage.members() as u64,
+            run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
+            unit_ns: (
+                capture.policy.hurried_unit_ns(),
+                capture.policy.paced_unit_ns(),
+            ),
+            graded: capture.policy.graded(),
+            timed: capture.timed && !halves,
+            pass: match capture.measured {
+                Some((run_us, beside_us)) => PassTime::Measured {
+                    passes: [
+                        (run_us, beside_us, capture.measured_units),
+                        capture.earlier[0],
+                        capture.earlier[1],
+                    ],
+                    evicting: (capture.calm)
+                        .is_some_and(|calm| storage.maintain_totals().evicted > calm),
+                },
+                None => PassTime::Walked {
+                    trips_us,
+                    n_max: capture.policy.n_max() as u64,
+                    walk_slots: u64::from(capture.policy.walk_slots()),
+                    turn_us,
+                    walked_ns: capture.walked_ns,
+                },
+            },
+        };
+        let share = |units, journal| owner.unit_share_span(units, journal);
+        #[cfg(test)]
+        let asked = Asked {
+            members: super::capture_tests::projected_members().unwrap_or(asked.members),
+            ..asked
+        };
+        #[cfg(test)]
+        let kept = capture.asked.is_some_and(|last| !asked.moved_from(&last));
+        if capture.asked.is_none_or(|last| asked.moved_from(&last)) {
+            (
+                capture.lets,
+                capture.due_ahead,
+                capture.takes_ns,
+                capture.slow,
+                capture.paced_lets,
+            ) = asked.projected(share);
+            capture.asked = Some(asked);
+        }
+        #[cfg(test)]
+        {
+            let ran = asked.projected(share);
+            let stood = (
+                capture.lets,
+                capture.due_ahead,
+                capture.takes_ns,
+                capture.slow,
+                capture.paced_lets,
+            );
+            let differs = kept && stood != ran;
+            assert!(
+                !differs || UNSEEN.with(std::cell::Cell::get).is_some(),
+                "the kept projection differs from a run on the turn's inputs: {asked:?}"
+            );
+            let (kepts, runs, differed) = AHEAD_TURNS.with(std::cell::Cell::get);
+            let turns = (
+                kepts + u64::from(kept),
+                runs + u64::from(!kept),
+                differed + u64::from(differs),
+            );
+            AHEAD_TURNS.with(|counts| counts.set(turns));
+        }
+        let takes_ns = capture.takes_ns;
+        if capture.pass_ns != takes_ns {
+            let given = storage.with_suffix_counted(|log| log.paces(takes_ns, margin));
+            capture.pass_ns = given.map_or(capture.pass_ns, |()| takes_ns);
+        }
+        let due = capture.due_ahead;
+        if due && matches!(&self.possible, Set::Here(set) if set.spare_slot()) {
+            self.counts().publish_due = true;
+        }
+        Ok(false)
+    }
+
+    /// The checkpoint of the owner's tenure that the duties' read names, with that read's cut.
+    pub(super) fn own_cut<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<(NamedCheckpoint, u64)> {
+        let session = owner.tenure().get();
+        let record = self.read.as_ref().map(Read::value)?;
+        let named = (record.checkpoint).filter(|named| named.session == session)?;
+        Some((named, record.cut))
+    }
+
+    /// The views of the shard and volume records that these duties submitted, the outstanding one included.
+    pub const fn views(&self) -> u64 {
+        self.views
+    }
+
+    /// The checkpoint that the duties' last read of the shard record names, with its slot's version.
+    pub fn named_version<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<NamedVersion> {
+        let named = self.read.as_ref()?.value().checkpoint?;
+        let published = named.session == owner.tenure().get();
+        let version = match published {
+            true => (self.wrote.iter())
+                .find(|(own, _)| *own == named)
+                .and_then(|(_, version)| *version),
+            false => owner.recovery_report().warm.slot_version,
+        };
+        #[cfg(test)]
+        let version = match TELLS_THE_BUILD_S.get() {
+            true => Some(crate::storage::CHECKPOINT_WRITTEN_VERSION),
+            false => version,
+        };
+        Some(NamedVersion {
+            named,
+            version,
+            published,
+        })
+    }
+
+    fn press_by_journal(&mut self, storage: &crate::storage::Storage<P>, now_ns: u64) {
+        let margin = self.bounds.margin;
+        let capture = self.counts();
+        if capture.policy.pressed() {
+            return;
+        }
+        let lets = capture.lets.max(margin);
+        let graded = capture.policy.graded();
+        let read = storage.with_suffix_counted(|log| (log.headroom(), log.exit_reach()));
+        let Ok((Some((left, _)), half)) = read else {
+            return;
+        };
+        let capture = self.counts();
+        if left <= lets || (graded && left < half / 2) {
+            capture.policy.press(now_ns);
+        } else if graded && left < half {
+            capture.policy.press_half(now_ns);
+        }
+    }
+
+    fn hurried(&mut self, storage: &crate::storage::Storage<P>) -> bool {
+        if self.exit_presses() {
+            return true;
+        }
+        let margin = self.bounds.margin;
+        let lets = self.counts().lets.saturating_sub(margin);
+        let near = margin.saturating_add(lets / 2);
+        let left = storage.with_suffix_counted(|log| log.headroom());
+        matches!(left, Ok(Some((left, _))) if left <= near)
+    }
+
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         planned: bool,
     ) -> Result<Pass, Exit> {
-        match owner.replacing() && !planned && !closed_to_writes(owner) {
+        let ends = owner.replacing() || owner.holds_every_fill() || self.first_unplaced();
+        match ends && !planned && !closed_to_writes(owner) {
             true => Err(Exit::Rerun(Rerun::Withdrawn)),
             false => Ok(Pass::Idle),
         }
     }
 
-    /// `checkpoint_current` returns `Ok(true)` when the duties' read names a checkpoint of the owner's tenure and
-    /// the open suffix log satisfies [`SuffixLog::empty_from`] at the read's cut (`CeilingNeedsChange`).
+    fn first_unplaced(&self) -> bool {
+        let unnamed = (self.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_none());
+        let spent = matches!(&self.possible, Set::Here(set) if set.free_slot().is_none());
+        unnamed && self.unsettled.is_none() && spent
+    }
+
+    /// `checkpoint_current` returns the checkpoint the duties' read names when it is a checkpoint of the owner's
+    /// tenure and [`SuffixLog::blocks_from`] counts at most the policy's `defer_blocks` from the read's cut,
+    /// and `Ok(None)` otherwise.
     ///
     /// # Errors
     ///
     /// A busy capture mutex returns `Unavailable` and increments the owner thread's `capture_lost` count by one.
     /// The suffix read can also return `Poisoned` or `Closed`.
     ///
-    /// [`SuffixLog::empty_from`]: crate::storage::recovery::suffix::SuffixLog::empty_from
+    /// [`SuffixLog::blocks_from`]: crate::storage::recovery::suffix::SuffixLog::blocks_from
     fn checkpoint_current<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
-    ) -> Result<bool, CaptureError> {
-        let session = owner.tenure().get();
-        let own = (self.read.as_ref().map(Read::value))
-            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session));
-        match own {
-            Some(record) => {
-                let cut = record.cut;
-                (owner.storage()).with_suffix_counted(|log| log.empty_from(cut))
+    ) -> Result<Option<NamedCheckpoint>, CaptureError> {
+        match self.own_cut(owner) {
+            Some((named, cut)) => {
+                let most =
+                    (self.capture.as_ref()).map_or(0, |capture| capture.policy.defer_blocks());
+                let blocks = (owner.storage()).with_suffix_counted(|log| log.blocks_from(cut))?;
+                Ok(blocks.is_some_and(|blocks| blocks <= most).then_some(named))
             }
-            None => Ok(false),
+            None => Ok(None),
         }
     }
 
-    /// `viewed_behind_look` returns `true` when `idled` is clear. With `idled` set, it stores the count of
-    /// submitted views in an empty `looked`, returns `true` once a view submitted after that count has completed,
-    /// and clears `looked` before returning `true` (`IdleStartBehindView`).
+    /// `StartBehindView` keeps the start idle until a view submitted after the first log read completes.
+    fn awaits_view(&self) -> bool {
+        let completed = self.views - u64::from(self.viewing.is_some());
+        (self.capture.as_ref())
+            .and_then(|capture| capture.looked)
+            .is_some_and(|looked| completed <= looked)
+    }
+
+    /// `viewed_behind_look` stores the count of submitted views in an empty `looked`, returns `true` once a view
+    /// submitted after that count has completed, and clears `looked` before returning `true` (`StartBehindView`).
     fn viewed_behind_look(&mut self) -> bool {
         let (submitted, outstanding) = (self.views, u64::from(self.viewing.is_some()));
         let capture = self.counts();
-        if !capture.idled {
-            return true;
-        }
         let behind = submitted - outstanding > *capture.looked.get_or_insert(submitted);
         if behind {
             capture.looked = None;
@@ -673,10 +1462,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn walk<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        counter: u32,
-        cut: Cut,
+        (counter, cut): (u32, Cut),
+        now: u64,
     ) -> Pass {
         let capture = self.counts();
+        let Some(lent_ns) = capture.share.lent_ns(now) else {
+            return Pass::Walking { counter, cut };
+        };
         if capture.yielding {
             if !owner.discarded() {
                 return Pass::Walking { counter, cut };
@@ -694,18 +1486,34 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 budget
             }
         };
-        match walk_turn(owner.storage(), held, counter, cut) {
+        let slots = self.counts().policy.walk_slots() as usize;
+        let storage = owner.storage();
+        let lent_ns = (!self.hurried(storage)).then_some(lent_ns);
+        let asked = (counter, slots, WALK_BATCH);
+        let (walked, own_ns) = walk_shared(storage, held, asked, cut, lent_ns);
+        let copied = match &walked {
+            Walked::More(cut) | Walked::Done(cut, _) | Walked::Abandoned { cut, .. } => cut.len(),
+        };
+        let capture = self.counts();
+        capture.members = copied as u64;
+        let walking_ns = (capture.walking_ns.zip(own_ns)).map(|(sum, own)| sum.saturating_add(own));
+        capture.walking_ns = walking_ns;
+        capture.share = WalkShare::behind(now, own_ns.unwrap_or(0), lent_ns.unwrap_or(0));
+        match walked {
             Walked::More(cut) => Pass::Walking { counter, cut },
-            Walked::Done(cut, input) => Pass::Walked {
-                counter,
-                cut,
-                input,
-            },
+            Walked::Done(cut, input) => {
+                capture.walked_ns = walking_ns.unwrap_or(capture.walked_ns);
+                Pass::Walked {
+                    counter,
+                    cut,
+                    input,
+                }
+            }
             Walked::Abandoned { cut, side_list } => {
                 self.counts().side_list |= side_list;
                 self.release(owner);
-                self.retire(owner, cut);
-                self.abandon(counter)
+                self.retire(cut);
+                self.abandon(counter, Unpublished::Walk)
             }
         }
     }
@@ -735,7 +1543,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let reservation = match possible.reserve_stage(checkpoint, &cut) {
             Ok(reservation) => reservation,
             Err(refusal) => {
-                self.retire(owner, cut);
+                self.retire(cut);
                 return self.stage_refused(counter, StageRefusal::Reserve(refusal));
             }
         };
@@ -758,8 +1566,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 } = *encode;
                 self.counts().kept = kept;
                 self.here_mut().release(reservation);
-                self.retire(owner, cut);
+                self.retire(cut);
                 self.counts().refused += 1;
+                self.counts().unpublished(Unpublished::Stage);
                 self.planned_pass(Some(counter), Published::Refused);
                 Pass::Finishing { counter }
             }
@@ -782,6 +1591,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 staged,
                 unit: Unit::Write(0),
                 retries: 0,
+                behind: Behind::None,
             },
             Err((refusal, reservation)) => {
                 self.here_mut().release(reservation);
@@ -795,117 +1605,254 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     pub(super) fn stage_refused(&mut self, counter: u32, refusal: StageRefusal) -> Pass {
         let placement = matches!(refusal, StageRefusal::Reserve(ReserveRefusal::Placement(_)));
         self.counts().refused += 1;
+        self.counts().unpublished(Unpublished::Stage);
         self.bound_refused(Some(counter), placement);
         Pass::Finishing { counter }
     }
 
-    /// Stages or adopts one unit command: a write the policy paces, then its read-back. A busy journal cell, an
+    /// Stages or adopts the pass's unit commands: a write the policy paces, then its read-back. While the policy
+    /// pairs commands ([`CapturePolicy::pairs`]) and a run's read-back is out, the turn also stages the write of the
+    /// run behind it; that run's read-back waits for this one's. An
     /// unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a
-    /// later turn. A failed command and a unit that read back unequal are staged again, at most [`UNIT_RETRIES`]
-    /// times a unit; past that, and on any other refusal, the pass ends abandoned. Units go in order, so every unit
-    /// below the one read back is verified and the read-back checks that unit's flag alone.
+    /// later turn, as does a command the unit cells refuse `Busy`; a build for tests counts the turns of that
+    /// refusal in the tenure's `busy`.
     pub(super) fn unit<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         (counter, mut staged): (u32, StagedCheckpoint),
-        (unit, mut retries): (Unit, u32),
-        now: u64,
+        (unit, mut retries, mut behind): (Unit, u32, Behind),
+        (now, dropped): (u64, bool),
     ) -> Pass {
-        if self.stepping {
-            // A suffix step or a certify holds the set on the lane. Staging a unit command and ending the stage over
-            // the set wait for its return; the volume keeps a unit command's result until the pass takes it.
+        if self.stepping && !matches!(self.possible, Set::Away(Some(_))) {
+            // A certify holds the set on the lane. Staging a unit command and ending the stage over the set wait for
+            // its return; the volume keeps a unit command's result until the pass takes it.
             return Pass::Writing {
                 counter,
                 staged,
                 unit,
                 retries,
+                behind,
             };
         }
-        let storage = owner.storage();
-        let mut again = |retry: Unit| {
-            (retries < UNIT_RETRIES).then(|| {
-                retries += 1;
-                retry
-            })
-        };
-        let kept = |refused: UnitRefused| match refused {
-            UnitRefused::Busy | UnitRefused::Buffer | UnitRefused::Unadmitted => Some(unit),
-            UnitRefused::Unreserved
-            | UnitRefused::Range
-            | UnitRefused::Encoding
-            | UnitRefused::Tenure
-            | UnitRefused::Layout => None,
-        };
+        if let Behind::Written(at) = behind {
+            behind = match owner.take_unit_at(&mut staged, at) {
+                None => behind,
+                Some(UnitDone::Written { count, .. }) => {
+                    Behind::Landed(at, at.saturating_add(count))
+                }
+                Some(UnitDone::Failed { .. }) => Behind::Failed(at),
+                Some(UnitDone::Read { .. }) => {
+                    unreachable!("a run's read-back waits for the result of its write")
+                }
+            };
+        }
         let units = staged.units().len() as u32;
         // A halted pass ends at a unit with no command outstanding, so the volume keeps the custody of one it issued.
-        if matches!(unit, Unit::Write(_) | Unit::Read(_)) && self.halted(owner) {
-            self.end_stage(staged);
-            self.release(owner);
-            return self.abandon(counter);
+        let unstaged = !matches!(
+            unit,
+            Unit::Written(_) | Unit::Rewritten(..) | Unit::Reading(..)
+        );
+        if unstaged && self.halted(owner) {
+            let pass = self.give_up((counter, staged), behind, Unpublished::Halted);
+            if matches!(pass, Pass::Finishing { .. }) {
+                self.release(owner);
+            }
+            return pass;
         }
+        let run = self.counts().policy.run_units().min(owner.pass_run());
         let next = match unit {
-            Unit::Write(at) => {
-                // The walk took the side list, and no removal saves into it after that.
-                if self.counts().policy.unit_due(nanos(now), 0) {
-                    let possible = self.here();
-                    let written = storage.submit_capture_unit(counter, || {
-                        owner.stage_unit_write(possible, &mut staged, at)
-                    });
-                    match written {
-                        Ok(Ok(())) => {
-                            let capture = self.counts();
-                            capture.spent = true;
-                            let _ = capture.policy.submitted(nanos(now));
-                            Some(Unit::Written(at))
-                        }
-                        Ok(Err(refused)) => kept(refused),
-                        Err(CaptureError::Unavailable) => Some(unit),
-                        Err(_) => None,
+            Unit::Ended => None,
+            Unit::Write(at) | Unit::Rewrite(at, _) => {
+                let (count, written) = match unit {
+                    Unit::Rewrite(_, end) => (1, Unit::Rewritten(at, end)),
+                    _ => (run.min(units.saturating_sub(at)), Unit::Written(at)),
+                };
+                let write = (counter, &mut staged);
+                (self.stage_write(owner, write, (at, count), now)).map(|out| match out {
+                    true => written,
+                    false => unit,
+                })
+            }
+            Unit::Read(at, end) => {
+                let (run, count) = ((staged.slot(), at), end.saturating_sub(at));
+                self.price_units(owner);
+                if owner.unit_share_holds(count) {
+                    match owner.stage_unit_read_run(self.held(owner), run, count) {
+                        Ok(()) => Some(Unit::Reading(at, end)),
+                        Err(refused) => self.later(refused).then_some(unit),
                     }
                 } else {
                     Some(unit)
                 }
             }
-            Unit::Read(at) => match owner.stage_unit_read(self.here(), (staged.slot(), at)) {
-                Ok(()) => Some(Unit::Reading(at)),
-                Err(refused) => kept(refused),
-            },
-            Unit::Written(at) => match owner.take_unit_for(&mut staged) {
+            Unit::Written(at) | Unit::Rewritten(at, _) => match owner.take_unit_at(&mut staged, at)
+            {
                 None => Some(unit),
-                Some(UnitDone::Failed { .. }) => again(Unit::Write(at)),
-                Some(UnitDone::Written { .. }) => Some(Unit::Read(at)),
+                Some(UnitDone::Failed { .. }) => again(
+                    &mut retries,
+                    match unit {
+                        Unit::Rewritten(_, end) => Unit::Rewrite(at, end),
+                        _ => Unit::Write(at),
+                    },
+                ),
+                Some(UnitDone::Written { count, .. }) => Some(match unit {
+                    Unit::Rewritten(_, end) => Unit::Read(at, end),
+                    _ => Unit::Read(at, at.saturating_add(count)),
+                }),
                 Some(UnitDone::Read { .. }) => {
-                    unreachable!("the journal cell holds one unit command: the staged write")
+                    unreachable!("a run's read-back waits for the result of its write")
                 }
             },
-            Unit::Reading(at) => match owner.take_unit_for(&mut staged) {
+            Unit::Reading(at, end) => match owner.take_unit_at(&mut staged, at) {
                 None => Some(unit),
-                Some(UnitDone::Failed { .. }) => again(Unit::Read(at)),
+                Some(UnitDone::Failed { .. }) => again(&mut retries, Unit::Read(at, end)),
                 Some(UnitDone::Written { .. }) => {
-                    unreachable!("the journal cell holds one unit command: the staged read-back")
-                }
-                Some(UnitDone::Read { .. }) if !staged.unit_verified(at) => again(Unit::Write(at)),
-                Some(UnitDone::Read { .. }) if at + 1 == units => {
-                    return Pass::Proving { counter, staged };
+                    unreachable!("a run is written again behind the result of its read-back")
                 }
                 Some(UnitDone::Read { .. }) => {
-                    retries = 0;
-                    Some(Unit::Write(at + 1))
+                    let unequal = (at..end).find(|&unit| !staged.unit_verified(unit));
+                    if unequal != Some(at) {
+                        retries = 0;
+                    }
+                    if unequal.is_none() {
+                        let capture = self.counts();
+                        capture.runs_us += now.saturating_sub(capture.staged_at);
+                    }
+                    match unequal {
+                        Some(unit) => again(&mut retries, Unit::Rewrite(unit, end)),
+                        None if end >= units => {
+                            let runs = u64::from(units.div_ceil(run.max(1)));
+                            self.counts().proved = Some((now, runs, u64::from(units)));
+                            return Pass::Proving { counter, staged };
+                        }
+                        None => match std::mem::replace(&mut behind, Behind::None) {
+                            Behind::None => Some(Unit::Write(end)),
+                            Behind::Written(at) => Some(Unit::Written(at)),
+                            Behind::Landed(at, end) => Some(Unit::Read(at, end)),
+                            Behind::Failed(at) => again(&mut retries, Unit::Write(at)),
+                        },
+                    }
                 }
             },
         };
-        match next {
-            Some(unit) => Pass::Writing {
+        let Some(unit) = next else {
+            return self.give_up((counter, staged), behind, Unpublished::Unit);
+        };
+        if let (Unit::Reading(_, end), Behind::None) = (unit, behind)
+            && end < units
+            && !dropped
+            && self.counts().policy.pairs()
+        {
+            let write = (counter, &mut staged);
+            behind = match self.stage_write(owner, write, (end, run.min(units - end)), now) {
+                Some(true) => Behind::Written(end),
+                Some(false) => Behind::None,
+                None => Behind::Failed(end),
+            };
+        }
+        Pass::Writing {
+            counter,
+            staged,
+            unit,
+            retries,
+            behind,
+        }
+    }
+
+    /// Stages the write of `count` units from unit `at` where the policy's pace and the recovery I/O share admit it
+    /// now, and returns whether it staged it. `None` is a refusal that a later turn meets again.
+    fn stage_write<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        (counter, staged): (u32, &mut StagedCheckpoint),
+        (at, count): (u32, u32),
+        now: u64,
+    ) -> Option<bool> {
+        let storage = owner.storage();
+        if self.pass_awaited(owner) || !self.counts().slow {
+            self.counts().policy.hurry(nanos(now));
+        }
+        // The walk took the side list, and no removal saves into it after that.
+        let due = self.counts().policy.unit_due(nanos(now), 0);
+        if due {
+            self.press_by_journal(storage, nanos(now));
+        }
+        self.price_units(owner);
+        if !due || !owner.unit_share_holds(count) {
+            return Some(false);
+        }
+        let held = self.held(owner);
+        let staging = storage.hold_capture(counter).and_then(|()| {
+            storage.submit_capture_unit(counter, || owner.stage_unit_run(held, staged, (at, count)))
+        });
+        match staging {
+            Ok(Ok(())) => {
+                let capture = self.counts();
+                capture.spent = true;
+                capture.units_from.get_or_insert(now);
+                capture.staged_at = now;
+                let _ = capture.policy.submitted_run(nanos(now), count);
+                Some(true)
+            }
+            Ok(Err(refused)) => self.later(refused).then_some(false),
+            Err(CaptureError::Unavailable) => Some(false),
+            Err(_) => None,
+        }
+    }
+
+    /// Whether a stop, a roll or the tenure's first publication waits for the running pass.
+    fn pass_awaited<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> bool {
+        self.exit_presses() || self.own_cut(owner).is_none()
+    }
+
+    fn price_units<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    ) {
+        let policy = &self.counts().policy;
+        owner.price_units(policy.unit_price(), policy.pairs());
+    }
+
+    /// Whether a later turn can stage the unit command that `refused` names. A build for tests counts a `Busy`
+    /// refusal in `busy`.
+    fn later(&mut self, refused: UnitRefused) -> bool {
+        #[cfg(test)]
+        if matches!(refused, UnitRefused::Busy) {
+            self.counts().busy += 1;
+        }
+        match refused {
+            UnitRefused::Busy | UnitRefused::Buffer | UnitRefused::Unadmitted => true,
+            UnitRefused::Unreserved
+            | UnitRefused::Range
+            | UnitRefused::Encoding
+            | UnitRefused::Tenure
+            | UnitRefused::Layout => false,
+        }
+    }
+
+    /// Ends the pass abandoned once the set is here and no write behind is out, and holds it at [`Unit::Ended`] until
+    /// then, so a stage ends over the set and with no command of its own on the device.
+    fn give_up(
+        &mut self,
+        (counter, staged): (u32, StagedCheckpoint),
+        behind: Behind,
+        why: Unpublished,
+    ) -> Pass {
+        self.counts().unpublished(why);
+        if matches!(behind, Behind::Written(_)) || !self.set_here() {
+            return Pass::Writing {
                 counter,
                 staged,
-                unit,
-                retries,
-            },
-            None => {
-                self.end_stage(staged);
-                self.abandon(counter)
-            }
+                unit: Unit::Ended,
+                retries: 0,
+                behind,
+            };
         }
+        self.end_stage(staged);
+        self.abandon(counter, why)
     }
 
     /// Mints the pass's proof, reads the capture epoch after it, and submits the Publish over the duties' read. A
@@ -921,7 +1868,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if !self.writing && matches!(self.possible, Set::Here(_)) && self.halted(owner) {
             self.end_stage(staged);
             self.release(owner);
-            return self.abandon(counter);
+            return self.abandon(counter, Unpublished::Halted);
         }
         let here = self.lane.outstanding() == 0
             && self.viewed_tenure
@@ -937,7 +1884,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(CaptureError::Unavailable) => return Pass::Proving { counter, staged },
             Err(_) => {
                 self.end_stage(staged);
-                return self.abandon(counter);
+                return self.abandon(counter, Unpublished::Proof);
             }
         };
         // The module header states why this read satisfies the caller duty of `checkpoint::publish`.
@@ -956,6 +1903,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             cut,
             epoch,
             staged,
+            holds: super::again_holds(self.periods.view_us),
             loss: owner.loss_word(),
         };
         match self.lane.submit(Job::Publish(Box::new(publish))) {
@@ -991,7 +1939,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         published: Result<Read<ShardRecord>, WriteRefused>,
     ) {
         self.writing = false;
-        let submitted = staged.named();
+        let (submitted, version) = (staged.named(), staged.version());
         let slot = staged.slot();
         staged.abandon(&mut possible);
         self.returned(possible);
@@ -1017,23 +1965,28 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let open_again = std::mem::take(&mut self.open_again);
         match published {
             Ok(read) => {
-                let capture = self.counts();
-                (capture.idled, capture.looked) = (false, None);
+                self.counts().outcome = Ok(());
                 self.publication_settled();
+                self.step_behind_publish();
                 self.read = Some(read);
                 self.unsettled = None;
-                self.wrote = vec![submitted];
+                self.wrote = vec![(submitted, version)];
                 if first || open_again {
                     self.reopen(Open::Opening);
                 }
             }
             Err(refusal) => {
                 self.counts().abandoned += 1;
+                let unknown = matches!(refusal, WriteRefused::Store(error) if error.may_commit());
+                self.counts().unpublished(match unknown {
+                    true => Unpublished::Unknown,
+                    false => Unpublished::Refused,
+                });
                 if let WriteRefused::Store(error) = refusal {
                     self.read = None;
                     // The record may name this checkpoint only where the request may have committed.
                     if error.may_commit() {
-                        self.wrote.push(submitted);
+                        self.wrote.push((submitted, version));
                     }
                     if let Some(prior) = prior {
                         let unsettled = self.unsettled.get_or_insert(Unsettled {
@@ -1046,6 +1999,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         self.reopen(Open::Viewing);
                     } else {
                         self.settling = Some(slot);
+                    }
+                    if error.may_commit() {
+                        self.view_at = 0;
                     }
                 } else {
                     self.open_again = open_again;
@@ -1083,12 +2039,43 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             None => (self.unsettled.as_ref()).is_some_and(|unsettled| unsettled.prior.is_none()),
         };
         let capture = self.counts();
-        match owner.storage().finish_capture(&mut capture.policy, counter) {
-            Ok(()) => {}
+        let log = match owner.storage().end_capture(&mut capture.policy, counter) {
+            Ok(log) => Some(log),
             Err(CaptureError::Unavailable) => return Pass::Finishing { counter },
-            Err(_) => capture.policy.finished(),
+            Err(_) => {
+                capture.policy.finished();
+                None
+            }
+        };
+        capture.ends = [capture.ends[1], Some(capture.end_of(counter, log, now))];
+        #[cfg(any(test, feature = "measure"))]
+        {
+            capture.passes.ended += 1;
+            capture.passes.last_us = now.saturating_sub(capture.began);
         }
         let spent = std::mem::take(&mut capture.spent);
+        if let (Some(from), Some((proved, runs, units))) =
+            (capture.units_from, capture.proved.take())
+        {
+            let written = proved.saturating_sub(from);
+            let beside = now.saturating_sub(capture.began).saturating_sub(written);
+            if let Some(last) = capture.measured {
+                capture.earlier = [(last.0, last.1, capture.measured_units), capture.earlier[0]];
+            }
+            let run_us = match capture.policy.stretched() {
+                true => capture.runs_us,
+                false => written,
+            };
+            capture.measured = Some((run_us.div_ceil(runs.max(1)), beside));
+            capture.took_us = beside.saturating_add(run_us);
+            capture.measured_units = units;
+            let evicted = owner.storage().maintain_totals().evicted;
+            let began_calm = capture.began_evicted == capture.calm.unwrap_or(0);
+            capture.calm =
+                (began_calm || evicted == capture.began_evicted).then_some(capture.began_evicted);
+            capture.timed |= capture.began_moving;
+            capture.ended = now;
+        }
         if std::mem::take(&mut capture.serving_due) && capture.publish_due {
             if cold && spent {
                 capture.waits_ceiling = true;
@@ -1100,7 +2087,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         Pass::Idle
     }
 
-    fn abandon(&mut self, counter: u32) -> Pass {
+    fn abandon(&mut self, counter: u32, why: Unpublished) -> Pass {
+        self.counts().unpublished(why);
         self.planned_pass(Some(counter), Published::Refused);
         self.counts().abandoned += 1;
         Pass::Finishing { counter }
@@ -1115,19 +2103,39 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn here_mut(&mut self) -> &mut PossiblyNamed {
         match &mut self.possible {
             Set::Here(possible) => possible,
-            Set::Unbuilt | Set::Away => {
+            Set::Unbuilt | Set::Away(_) => {
                 panic!("PossNamedCoversStore: a reservation ends over the set on the owner thread")
             }
         }
     }
 
+    #[cfg(test)]
     pub(super) fn here(&self) -> &PossiblyNamed {
         match &self.possible {
             Set::Here(possible) => possible,
-            Set::Unbuilt | Set::Away => {
-                panic!("PossNamedCoversStore: a unit command reads the set on the owner thread")
-            }
+            Set::Unbuilt | Set::Away(_) => panic!("the set is on the owner thread"),
         }
+    }
+
+    /// What the pass's unit commands read of the set: from the set while it is here, and from what a suffix step left
+    /// of it, under the storage's stray mark as it stands now, while the step holds it.
+    pub(super) fn held<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> UnitTerms {
+        let mut held = match &self.possible {
+            Set::Here(possible) => return UnitTerms::from(possible),
+            Set::Away(Some(held)) => *held,
+            Set::Unbuilt | Set::Away(None) => {
+                panic!(
+                    "PossNamedCoversStore: a unit command reads the set or a suffix step's copy of it"
+                )
+            }
+        };
+        if owner.storage().strayed() {
+            held.stray();
+        }
+        held
     }
 
     /// Ends `staged` over the set, which quarantines its slot once a unit write exposed it, refreshes the gauge, and
@@ -1150,10 +2158,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Gives the kept unit buffers to the volume's helpers to free; the budget no longer counts them.
     fn release<'a, D: Disk, T: Datagrams<'a>>(&mut self, owner: &mut Owner<'_, 'a, '_, P, D, T>) {
         let units = std::mem::take(&mut self.counts().kept);
-        let accepted = owner.discard(Leftovers {
-            saved: Vec::new(),
-            units,
-        });
+        let accepted = owner.discard(units);
         self.counts().yielding |= accepted;
     }
 
@@ -1170,19 +2175,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// Empties the copy of a pass that ends before its encode and keeps its chunks for the next walk; the volume's
-    /// helpers free its side list.
-    fn retire<'a, D: Disk, T: Datagrams<'a>>(
-        &mut self,
-        owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        mut cut: Cut,
-    ) {
-        let saved = cut.recycle();
+    /// Empties the copy of a pass that ends before its encode and keeps its chunks for the next walk.
+    fn retire(&mut self, mut cut: Cut) {
+        cut.recycle();
         self.counts().spare = cut;
-        owner.discard(Leftovers {
-            saved,
-            units: Vec::new(),
-        });
     }
 }
 
@@ -1209,7 +2205,7 @@ pub(super) fn turn_budget(budget: EngineBudget, kept: usize, cut: &Cut) -> Optio
     })
 }
 
-/// Visits one batch of slots, then, once the cursor passed the last slot, takes the side list. The copy packs each
+/// Visits one batch of `slots` slots, then, once the cursor passed the last slot, takes the side list. The copy packs each
 /// member into word chunks of a fixed size, so a turn's copy moves no member of an earlier turn, and it reserves a
 /// chunk only when the budget holds the copy with it: a copy the budget or the allocator cannot hold ends the pass
 /// abandoned. The side list's entries move into the cut under the policy's own charge. The encode later checks the
@@ -1217,15 +2213,15 @@ pub(super) fn turn_budget(budget: EngineBudget, kept: usize, cut: &Cut) -> Optio
 pub(super) fn walk_turn<P: Platform>(
     storage: &crate::storage::Storage<P>,
     budget: EngineBudget,
-    counter: u32,
+    (counter, slots): (u32, usize),
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_visit_marked(counter, UNIT_ENTRIES as usize, |entry| {
-        copied = copied && cut.push(entry, &budget).is_ok();
+    let visited = storage.capture_walk(counter, slots, |entry, captured| {
+        copied = copied && cut.push_captured(entry, captured, &budget).is_ok();
     });
     match visited {
-        // `copied` turns false only inside the sink, which `capture_visit_marked` runs for an unabandoned pass.
+        // `copied` turns false only inside the sink, which `capture_walk` runs for an unabandoned pass.
         _ if !copied => Walked::Abandoned {
             cut,
             side_list: false,
@@ -1257,7 +2253,515 @@ pub(super) fn walk_turn<P: Platform>(
     }
 }
 
+/// Runs [`walk_turn`] in batches of at most [`WALK_BATCH`] slots until the batches' time reaches `lent_ns` or the
+/// turn has asked for `slots` slots. Returns the last batch's outcome and the batches' time in nanoseconds.
+/// If `lent_ns` is `None` or the first sample fails, `walk_shared` runs one [`walk_turn`] for `slots` slots and
+/// returns its outcome without a timing measurement.
+pub(super) fn walk_shared<P: Platform>(
+    storage: &crate::storage::Storage<P>,
+    budget: EngineBudget,
+    (counter, slots, most): (u32, usize, usize),
+    mut cut: Cut,
+    lent_ns: Option<u64>,
+) -> (Walked, Option<u64>) {
+    let from = lent_ns.and_then(|_| storage.clock_ticks());
+    let (Some(lent_ns), Some(from)) = (lent_ns, from) else {
+        return (walk_turn(storage, budget, (counter, slots), cut), None);
+    };
+    let mut left = slots;
+    loop {
+        let batch = left.min(most);
+        left -= batch;
+        let walked = walk_turn(storage, budget, (counter, batch), cut);
+        let own_ns = (storage.clock_ticks()).map(|at| at.saturating_sub(from));
+        match walked {
+            Walked::More(more) if left > 0 && own_ns.is_some_and(|own| own < lent_ns) => cut = more,
+            walked => return (walked, own_ns),
+        }
+    }
+}
+
+/// The turn time in microseconds at which a walk's rest ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WalkShare {
+    rests_us: u64,
+}
+
+impl WalkShare {
+    pub(crate) fn at(now: u64) -> Self {
+        Self { rests_us: now }
+    }
+
+    /// If `now` precedes the rest's end, `lent_ns` returns `None`. Otherwise it grants 1 ns of walking per 19 ns of
+    /// elapsed turn time.
+    pub(crate) fn lent_ns(&self, now: u64) -> Option<u64> {
+        let over_us = now.checked_sub(self.rests_us)?;
+        Some(over_us.saturating_mul(1_000) / (WALK_SHARE - 1))
+    }
+
+    /// The rest starts at `now` and lasts `own_ns` plus 19 times
+    /// the part of `own_ns` above `lent_ns`, rounded up to a microsecond and capped at [`WALK_REST_MOST_US`].
+    pub(crate) fn behind(now: u64, own_ns: u64, lent_ns: u64) -> Self {
+        let owed_ns = own_ns.saturating_sub(lent_ns);
+        let rest_ns = (owed_ns.saturating_mul(WALK_SHARE - 1)).saturating_add(own_ns);
+        let rest_us = rest_ns.div_ceil(1_000).min(WALK_REST_MOST_US);
+        Self::at(now.saturating_add(rest_us))
+    }
+}
+
 /// The capture policy's nanoseconds for the duties' turn time `now` in microseconds.
 pub(super) fn nanos(now: u64) -> u64 {
     now.saturating_mul(1_000)
+}
+
+/// One turn's readings of an open suffix log, which [`publish_ahead_due`] decides on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ahead {
+    pub(crate) head: u64,
+    pub(crate) room: Option<(u64, u64)>,
+    pub(crate) turning: Option<(u64, u64)>,
+    pub(crate) reach: u64,
+}
+
+impl Ahead {
+    pub(crate) fn read(log: &crate::storage::SuffixLog) -> Self {
+        let under = |floor: u64| log.recorded().start.saturating_sub(floor);
+        Self {
+            head: log.head(),
+            room: log.headroom(),
+            turning: log.turning().map(|floor| (floor, under(floor))),
+            reach: log.exit_reach(),
+        }
+    }
+}
+
+/// The least time between two readings of the log by [`Duties::publish_ahead`]. The projection that a reading feeds leads the log by the blocks of one whole pass and the margin, and a log takes a few blocks in this time.
+const AHEAD_REST_US: u64 = 20;
+
+/// The windows over which a tenure samples the growth of its log's head. Each window holds blocks and a span in
+/// microseconds; `paced` and `spanned` hold a window's start as a time and a head.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Pace {
+    /// The start of the running window.
+    paced: Option<(u64, u64)>,
+    /// The start of the window that the last pass's start closed, until the first sample behind that pass.
+    spanned: Option<(u64, u64)>,
+    /// The two kept windows, the later one first.
+    pub(super) rates: [(u64, u64); 2],
+    /// The head at the last sample.
+    head: Option<u64>,
+    /// `risen` records the most recent sample time when `head` exceeded its previous sampled value.
+    risen: Option<u64>,
+}
+
+/// One sample of [`Pace`]: the three windows a projection reads, whether the head rose at a sample within the last
+/// view period, the age of the running window in microseconds, whether `head` is at or below the window's
+/// starting head, and whether the sample closed the running window.
+pub(crate) struct Sampled {
+    pub(crate) seen: [(u64, u64); 3],
+    pub(crate) moving: bool,
+    spent_us: u64,
+    idle: bool,
+    rolled: bool,
+}
+
+impl Pace {
+    /// Closes the running window at a pass's start. The first sample behind the pass measures from that window's
+    /// start.
+    pub(crate) fn pass_starts(&mut self) {
+        self.spanned = self.paced.take();
+    }
+
+    fn let_in(&self, head: u64) -> u64 {
+        self.spanned
+            .map_or(0, |(_, from)| head.saturating_sub(from))
+    }
+
+    /// `seen[0]` holds the running window's blocks over its age once that age reaches `view_us.div_ceil(4)`, and
+    /// `(0, view_us.div_ceil(4))` before that threshold.
+    pub(crate) fn sample(&mut self, view_us: u64, now: u64, head: u64) -> Sampled {
+        if self.head.replace(head).is_some_and(|last| head > last) {
+            self.risen = Some(now);
+        }
+        let moving = (self.risen).is_some_and(|risen| now.saturating_sub(risen) <= view_us);
+        if let Some((since_us, since_head)) = self.spanned.take() {
+            let span_us = now.saturating_sub(since_us).max(view_us);
+            self.rates = [(head.saturating_sub(since_head), span_us); 2];
+        }
+        let (mut from_us, from_head) = *self.paced.get_or_insert((now, head));
+        let idle = head <= from_head;
+        if idle {
+            // Resetting the sample origin excludes leading idle time from the running rate estimate.
+            (self.paced, from_us) = (Some((now, head)), now);
+        }
+        let spent_us = now.saturating_sub(from_us);
+        let quarter_us = view_us.div_ceil(4);
+        let rolled = spent_us >= view_us;
+        let running = match spent_us >= quarter_us {
+            true => (head.saturating_sub(from_head), spent_us),
+            false => (0, quarter_us),
+        };
+        if rolled {
+            (self.rates, self.paced) = ([running, self.rates[0]], Some((now, head)));
+        }
+        Sampled {
+            seen: [running, self.rates[0], self.rates[1]],
+            moving,
+            spent_us,
+            idle,
+            rolled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PassTime {
+    /// `passes` stores the tenure's last three measured passes, newest first. Each entry holds the microseconds
+    /// of one run of units, the microseconds beside the units and the units the pass was timed at; unfilled
+    /// entries contain `(0, 0, 0)`. The projection takes the maximum of the three projected durations.
+    Measured {
+        passes: [(u64, u64, u64); 3],
+        evicting: bool,
+    },
+    Walked {
+        trips_us: u64,
+        n_max: u64,
+        walk_slots: u64,
+        turn_us: u64,
+        walked_ns: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    log: Ahead,
+    record: (bool, Option<u64>),
+    margin: u64,
+    seen: [(u64, u64); 3],
+    moving: bool,
+    members: u64,
+    run: u64,
+    unit_ns: (u64, u64),
+    graded: bool,
+    pass: PassTime,
+    timed: bool,
+}
+
+impl Asked {
+    fn moved_from(&self, last: &Self) -> bool {
+        #[cfg(test)]
+        let last = &self.unseen_in(*last);
+        self != last
+    }
+
+    #[cfg(test)]
+    fn unseen_in(&self, mut last: Self) -> Self {
+        let Self {
+            log,
+            record,
+            margin,
+            seen,
+            moving,
+            members,
+            run,
+            unit_ns,
+            graded,
+            pass,
+            timed,
+        } = *self;
+        let Ahead {
+            head,
+            room,
+            turning,
+            reach,
+        } = log;
+        let unseen = UNSEEN.with(std::cell::Cell::get).unwrap_or(0);
+        let mut bit = 0;
+        let mut named = || {
+            bit += 1;
+            unseen & (1 << (bit - 1)) != 0
+        };
+        if named() {
+            last.log.head = head;
+        }
+        if named() {
+            last.log.room = room;
+        }
+        if named() {
+            last.log.turning = turning;
+        }
+        if named() {
+            last.log.reach = reach;
+        }
+        if named() {
+            last.record = record;
+        }
+        if named() {
+            last.margin = margin;
+        }
+        if named() {
+            last.seen = seen;
+        }
+        if named() {
+            last.moving = moving;
+        }
+        if named() {
+            last.members = members;
+        }
+        if named() {
+            last.run = run;
+        }
+        if named() {
+            last.unit_ns = unit_ns;
+        }
+        if named() {
+            last.graded = graded;
+        }
+        if named() {
+            last.pass = pass;
+        }
+        if named() {
+            last.timed = timed;
+        }
+        last
+    }
+
+    fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64, bool, u64) {
+        let (hurried_ns, longest_ns) = self.unit_ns;
+        let (paced_lets, due, pass_ns) = self.reckoned(hurried_ns, &share);
+        if longest_ns > hurried_ns {
+            let (lets, due, pass_ns) = self.reckoned(longest_ns, &share);
+            if lets.saturating_sub(self.margin) < self.log.reach {
+                return (lets, due, pass_ns, true, paced_lets);
+            }
+        }
+        (paced_lets, due, pass_ns, false, paced_lets)
+    }
+
+    fn reckoned(&self, unit_ns: u64, share: &impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64) {
+        let units = self.members.div_ceil(UNIT_ENTRIES).saturating_add(1);
+        let runs = units.div_ceil(self.run);
+        let fastest = (self.seen.iter()).fold((0, 1), |fastest: (u64, u64), window| {
+            let faster = u128::from(window.0) * u128::from(fastest.1)
+                > u128::from(fastest.0) * u128::from(window.1);
+            if faster { *window } else { fastest }
+        });
+        let unit_us = unit_ns.div_ceil(1_000);
+        let paced_us = (runs - 1).saturating_mul(self.run).saturating_mul(unit_us);
+        let shared_us = share(units.saturating_mul(2), fastest);
+        let asked_us = u128::from(paced_us.max(shared_us));
+        let (pass_us, outgrown) = match self.pass {
+            PassTime::Measured { passes, evicting } => {
+                let taken = |(run_us, beside_us, timed): (u64, u64, u64)| {
+                    let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
+                    let (beside_us, outgrown) = beside_over(beside_us, units, timed);
+                    let (measured_us, beside_us) = match evicting {
+                        true => (evicted_over(measured_us), evicted_over(beside_us)),
+                        false => (measured_us, beside_us),
+                    };
+                    (
+                        beside_us.saturating_add(measured_us.max(asked_us)),
+                        outgrown,
+                    )
+                };
+                let [newest, earlier, earliest] = passes.map(taken);
+                (newest.0.max(earlier.0).max(earliest.0), newest.1)
+            }
+            PassTime::Walked {
+                trips_us,
+                n_max,
+                walk_slots,
+                turn_us,
+                walked_ns,
+            } => {
+                let walked_us = walked_over(n_max.div_ceil(walk_slots), turn_us, walked_ns);
+                let pass_us = u128::from(trips_us)
+                    .saturating_add(u128::from(walked_us))
+                    .saturating_add(asked_us);
+                (pass_us, false)
+            }
+        };
+        let (seen, moving) = (self.seen, self.moving);
+        let blocks_in = blocks_let_in(pass_us, seen);
+        let lets = blocks_in.saturating_add(self.margin);
+        let half = moving && (!self.timed || outgrown);
+        let due = publish_ahead_due(
+            &self.log,
+            self.record,
+            self.margin,
+            pass_us,
+            seen,
+            (moving, half, self.graded),
+        );
+        let pass_ns = u64::try_from(pass_us.saturating_mul(1_000)).unwrap_or(u64::MAX);
+        (lets, due, pass_ns)
+    }
+}
+
+pub(crate) fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
+    let let_in = |(blocks, span_us): (u64, u64)| {
+        let came = pass_us.saturating_mul(u128::from(blocks));
+        u64::try_from(came.div_ceil(u128::from(span_us.max(1)))).unwrap_or(u64::MAX)
+    };
+    seen.map(let_in).into_iter().max().unwrap_or(0)
+}
+
+pub(crate) fn beside_over(beside_us: u64, units: u64, timed: u64) -> (u128, bool) {
+    if timed == 0 {
+        return (u128::from(beside_us), false);
+    }
+    let twice = timed.saturating_mul(2);
+    let counted = u128::from(units.clamp(timed, twice));
+    let grown = (u128::from(beside_us) * counted).div_ceil(u128::from(timed));
+    (grown, units > twice)
+}
+
+/// Returns one and a half times `calm_us`, rounded up.
+pub(crate) fn evicted_over(calm_us: u128) -> u128 {
+    calm_us.saturating_add(calm_us.div_ceil(2))
+}
+
+/// Returns the longer of `turns` turns of `turn_us` and 20 times `walked_ns`, in microseconds.
+pub(crate) fn walked_over(turns: u64, turn_us: u64, walked_ns: u64) -> u64 {
+    let shared_us = walked_ns.saturating_mul(WALK_SHARE).div_ceil(1_000);
+    turns.saturating_mul(turn_us).max(shared_us)
+}
+
+/// `publish_ahead_due` returns whether a checkpoint publication is due ahead of the log's capacity or its bound.
+/// `record` holds whether the caller holds a read of the shard record and the cut of the checkpoint that the tenure
+/// published. `pass_us` is the time of one pass in microseconds. Each entry of `seen` holds the blocks that entered
+/// the log over a span in microseconds. `moving` is whether the log's head rose within the last view period. With
+/// `half`, a log that turns leads its capacity by at least `reach`, half its region.
+pub(crate) fn publish_ahead_due(
+    log: &Ahead,
+    (read, cut): (bool, Option<u64>),
+    margin: u64,
+    pass_us: u128,
+    seen: [(u64, u64); 3],
+    (moving, half, graded): (bool, bool, bool),
+) -> bool {
+    let Some((left, short)) = log.room else {
+        return false;
+    };
+    let (head, reach, turning) = (log.head, log.reach, log.turning);
+    let to_bound = left.saturating_add(short);
+    let behind = cut.map(|cut| head.saturating_add(to_bound).saturating_sub(cut));
+    let unpublished = read && behind.is_none();
+    let blocks_in = blocks_let_in(pass_us, seen);
+    let lets = blocks_in.saturating_add(margin);
+    let outside = unpublished || behind.is_some_and(|behind| behind > reach);
+    let for_capacity = match turning {
+        // A log that turns has no bound: each pass leads the capacity by the blocks it lets in and the margin,
+        // once the capacity counts the recorded cut. When `moving` and `blocks_in >= reach.saturating_mul(2)`, the
+        // `margin` lead for a counted cut lets the pass start with at most `margin` blocks left and free the region
+        // less the margin; otherwise the lead is `lets`. An unpublished tenure starts a pass regardless of `left`
+        // when the turning floor lies more than the margin under the log's start.
+        Some((floor, under)) => {
+            let counted = cut.is_some_and(|cut| cut <= floor);
+            let lead = if graded {
+                lets.min(reach)
+            } else if moving && blocks_in >= reach.saturating_mul(2) {
+                margin
+            } else {
+                lets
+            };
+            let first = match half {
+                true => reach,
+                false => 0,
+            };
+            let led =
+                (unpublished && left <= lets.max(first)) || (counted && left <= lead.max(first));
+            (unpublished && under > margin) || led
+        }
+        None => unpublished && short > margin,
+    };
+    let edge = blocks_in.saturating_mul(2).saturating_add(margin);
+    let end = match unpublished && turning.is_none() {
+        true => left,
+        false => to_bound,
+    };
+    let near = to_bound <= reach && end <= edge;
+    let for_bound = outside && lets <= reach.saturating_mul(2) && near;
+    for_capacity || for_bound
+}
+
+#[cfg(test)]
+mod held_tests {
+    use std::cell::Cell;
+    use std::sync::atomic::Ordering;
+
+    use super::super::capture_tests::{capture_duties_under, policy_every};
+    use super::{NamedCheckpoint, PASS_HOOK, Pass, Point, Unit};
+    use crate::host::Exit;
+    use crate::host::lane::LANE_HOOK;
+    use crate::host::serve::loop_tests::staged_over;
+    use crate::host::serve::tests::warm_volume_certified;
+
+    thread_local! {
+        static HOLDS: Cell<bool> = const { Cell::new(true) };
+        /// Whether the hook of the pass was last handed a checkpoint.
+        static NAMED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The set stands on the owner's thread at each hold, and the lane is inline: the Publish of the pass that
+    /// follows runs no hook of the lane.
+    #[test]
+    fn a_drop_that_arrives_while_a_pass_is_held_abandons_it_on_the_first_turn_behind_the_hold() {
+        const HELD_TURNS: u32 = 3;
+        for at in [Point::WalkDone, Point::UnitWritten(1), Point::UnitsVerified] {
+            HOLDS.set(true);
+            PASS_HOOK.set(Some(Box::leak(Box::new(
+                move |point, named: Option<NamedCheckpoint>| {
+                    NAMED.set(named.is_some());
+                    point == Some(at) && HOLDS.get()
+                },
+            ))));
+            let turns = staged_over(warm_volume_certified(0), |mut stage| {
+                let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
+                LANE_HOOK.set(Some(&|point| {
+                    panic!("an inline lane told its hook {point:?}")
+                }));
+                let (held, ended, published) = (Cell::new(0), Cell::new(None), Cell::new(false));
+                let (served, _) = stage.serve_until(
+                    |_, _, stop| {
+                        if published.get() {
+                            stop.store(true, Ordering::Release);
+                        }
+                    },
+                    |owner, now| {
+                        let exit = duties.turn(owner, now);
+                        let read = (duties.read.as_ref()).and_then(|it| it.value().checkpoint);
+                        let capture = duties.capture.as_mut().unwrap();
+                        published.set(capture.published > 0);
+                        if HOLDS.get() && capture.pass.point() == Some(at) {
+                            let stands = match (&capture.pass, at) {
+                                (Pass::Walked { .. }, Point::WalkDone)
+                                | (Pass::Proving { .. }, Point::UnitsVerified) => true,
+                                (Pass::Writing { unit, .. }, Point::UnitWritten(1)) => {
+                                    *unit == Unit::Write(1)
+                                }
+                                _ => false,
+                            };
+                            assert!(stands, "the pass at {at:?}");
+                            // The warm record names the checkpoint of another session.
+                            assert!(read.is_some() && !NAMED.get(), "{read:?}");
+                            // The drop arrives once, ahead of further held turns.
+                            capture.dropped |= held.get() == 0;
+                            held.set(held.get() + 1);
+                            HOLDS.set(held.get() <= HELD_TURNS);
+                        } else if !HOLDS.get() && ended.get().is_none() {
+                            let finishing = matches!(capture.pass, Pass::Finishing { .. });
+                            ended.set(Some((finishing, capture.abandoned)));
+                        }
+                        exit
+                    },
+                );
+                assert_eq!(served.exit, Exit::Stopped);
+                (held.get(), ended.get())
+            });
+            assert_eq!(turns, (HELD_TURNS + 1, Some((true, 1))), "{at:?}");
+        }
+        PASS_HOOK.set(None);
+        LANE_HOOK.set(None);
+    }
 }

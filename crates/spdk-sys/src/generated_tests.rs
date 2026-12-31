@@ -4,7 +4,8 @@ use std::string::String;
 use std::vec::Vec;
 use std::{format, fs};
 
-use crate::metadata::{Answers, QUERIES, answers};
+use crate::answer::{BUILD, asked};
+use crate::metadata::{Answers, answers};
 use crate::select::{Install, OUTPUTS, digest_words, recorded};
 
 const GENERATOR_DIGEST: &str = "// Generator digest: ";
@@ -35,6 +36,7 @@ fn outputs() -> Vec<PathBuf> {
 fn script(name: &str, arg: Option<&Path>) -> String {
     let output = Command::new(crate_dir().join("native").join(name))
         .args(arg)
+        .env_remove("BASH_ENV")
         .output()
         .unwrap();
     assert!(
@@ -604,27 +606,13 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
     );
 }
 
-/// What the build keeps of the answers `pkg-config` gives its queries, `metadata::QUERIES`, from
+/// What the build keeps of the answers `pkg-config` gives the queries of `answer::BUILD`, from
 /// the metadata directory the build script reads: the one `SPDK_PKG_CONFIG_PATH` names, or
-/// `/usr/local/lib/pkgconfig` where the variable is unset.
+/// `/usr/local/lib/pkgconfig` where the variable is unset. The reader the build asks through
+/// starts the queries and checks each answer.
 pub(crate) fn install_answers() -> Answers {
-    let directory =
-        std::env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| "/usr/local/lib/pkgconfig".into());
-    answers(QUERIES.map(|query| {
-        let output = Command::new("pkg-config")
-            .args(query)
-            .env("PKG_CONFIG_PATH", &directory)
-            .env("PKG_CONFIG_LIBDIR", &directory)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "pkg-config {query:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(output.stdout)
-    }))
-    .unwrap()
+    let directory = crate::select_tests::install_metadata();
+    answers(asked(&directory, &BUILD)).unwrap()
 }
 
 /// The build script and `regenerate.sh` start `native/header-digest.sh` and
@@ -670,6 +658,7 @@ fn each_digest_script_prints_its_one_digest_under_a_cdpath() {
                 .args(args)
                 .current_dir(crate_dir())
                 .env("CDPATH", cdpath)
+                .env_remove("BASH_ENV")
                 .output()
                 .unwrap();
             let printed = String::from_utf8(output.stdout).unwrap();

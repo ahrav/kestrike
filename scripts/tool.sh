@@ -151,10 +151,13 @@ prepare() {
   # `--fresh-build` requires an empty directory, so Cargo starts with a clean build state. The launcher
   # rejects the directory if the subshell cannot verify that it is empty: a directory without read
   # permission and a glob setting the subshell cannot make can each hide an entry.
+  # Cargo expands `{...}` in `CARGO_BUILD_BUILD_DIR` as a path template, so the launcher rejects a
+  # directory whose path holds a brace.
   if [[ -n $output ]]; then
     # A trailing slash forces path resolution to follow the final symlink.
     [[ -d $output && ! -L ${output%"${output##*[!/]}"} ]] || fail "$output is not a directory"
     [[ ${output%"${output##*[!/]}"} != */. ]] || fail "$output ends in a dot component"
+    [[ $output != *[{}]* ]] || fail "$output holds a brace, which Cargo reads as a template"
     ([[ -r $output ]] && GLOBIGNORE= && set +f && shopt -u failglob && shopt -s nullglob dotglob &&
       set -- "$output"/* && (($# == 0))) 2>/dev/null || fail "$output is not an empty directory"
   fi

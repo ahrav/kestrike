@@ -258,13 +258,13 @@ fn release_of_a_format_3_record_names_both_formats_and_moves_nothing() {
     let outcome = release_after(&fixture, DeviceRequest::ebs(VOLUME), |fixture, text| {
         let older: String = (text.lines())
             .filter(|line| {
-                !["nvme.kind=", "nvme.serial=", "nvme.pci="]
+                !["nvme.kind=", "nvme.serial=", "nvme.pci=", "nvme.mark="]
                     .iter()
                     .any(|key| line.starts_with(key))
             })
             .map(|line| format!("{line}\n"))
             .collect();
-        edit_record(fixture, &older, "format=4", "format=3");
+        edit_record(fixture, &older, "format=5", "format=3");
     });
     let build = super::MAPPINGS_VERSION;
     let expected = (
@@ -819,7 +819,7 @@ fn each_new_key_missing_or_malformed_answers_format_naming_it() {
 }
 
 #[test]
-fn a_file_of_format_3_or_5_answers_version_whatever_its_keys_and_a_bind_beside_it_names_both_formats()
+fn a_file_of_format_3_or_6_answers_version_whatever_its_keys_and_a_bind_beside_it_names_both_formats()
  {
     let dir = scratch("other-format");
     let path = dir.join("mappings");
@@ -836,7 +836,7 @@ fn a_file_of_format_3_or_5_answers_version_whatever_its_keys_and_a_bind_beside_i
         .map(|line| format!("{line}\n"))
         .collect();
     let mut files = Vec::new();
-    for (format, record) in [("format=3", 3), ("format=5", 5)] {
+    for (format, record) in [("format=3", 3), ("format=6", 6)] {
         files.push((record, text.replacen("format=4", format, 1)));
         files.push((record, without_new_keys.replacen("format=4", format, 1)));
         files.push((
@@ -899,5 +899,48 @@ fn the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs() {
         stated,
         Vec::<(String, String)>::new(),
         "a row whose serial is stated holds no recorded pair"
+    );
+}
+
+#[test]
+fn a_disk_of_kind_nvme_is_refused_under_a_name_that_reads_as_a_range_and_bound_under_any_other() {
+    let fixture = retyped(INSTANCE_MODEL, 0xcd01, STATED);
+    let found = |volume: &'static str| {
+        let device = DeviceRequest {
+            kind: DeviceKind::Nvme,
+            volume,
+            serial: Some(STATED),
+        };
+        fixture.host.resolve(&device).map(|found| found.bdf)
+    };
+    // 14 digits, then the count of 2 to 8 and an index below it.
+    for range in [
+        "vol-0123456789abcd20",
+        "vol-0123456789abcd21",
+        "vol-0123456789abcd32",
+        "vol-0123456789abcd43",
+        "vol-0123456789abcd50",
+        "vol-0123456789abcd87",
+        "vol0123456789abcd21",
+    ] {
+        assert_eq!(found(range), Err(IdentityError::VolumeId), "{range}");
+    }
+    for whole in [
+        "vol-0123456789abcd",
+        "vol-0123456789abcd22",
+        "vol-0123456789abcd88",
+        "vol-0123456789abcd90",
+        "vol-0123456789abcd1f",
+        "vol-0123456789abcde21",
+        "vol-0123456789abc21",
+    ] {
+        assert_eq!(found(whole), Ok(BDF.to_owned()), "{whole}");
+    }
+    let volume = retyped(EBS_MODEL, 0x8061, "vol0123456789abcde21");
+    let device = DeviceRequest::stated(None, "vol-0123456789abcde21", None);
+    assert_eq!(
+        volume.host.resolve(&device).map(|found| found.bdf),
+        Ok(BDF.to_owned()),
+        "a volume ID of the provider that ends in a count and an index binds as before"
     );
 }

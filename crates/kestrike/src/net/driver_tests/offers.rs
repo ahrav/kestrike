@@ -1,11 +1,12 @@
 //! The stops of a turn's offers and the driver's counts of refused gets, held through the driver over the simulated link: what a second turn asks of the engine behind gets that wait for its room, what the stops leave as it was, and what each field of the driver's refusals counts.
 //!
-//! Every case turns one driver beside one owner, as the scenes of the parent module do. Two readings stand side by side: the engine client's own count of refused get calls, which counts every refused offer, and the driver's [`Counters::refusals`](crate::net::driver::Counters::refusals), which counts a get once a cause. The fixtures' client holds 16 receive boxes and reserves four for a get's window, and it takes the owner's four request slots, so four gets in flight hold every box and the engine refuses a fifth for receive room, which it checks ahead of its request table. Under two request slots two gets in flight hold both slots and eight boxes, and the engine refuses a third for a request slot. The cases of several endpoints stand among the cases for several owners: one get that both endpoints of its slot refuse, a refusal for room at one endpoint beside an offer to another, and a signal at one endpoint that lifts the stop of another.
+//! Every case turns one driver beside one owner, as the scenes of the parent module do. Two readings stand side by side: the engine client's own count of refused get calls, which counts every refused offer, and the driver's [`Counters::refusals`](crate::net::driver::Counters::refusals), which counts a get once a cause. The fixtures' client holds 16 receive boxes and reserves four for a get's window, and it takes the owner's session slot cap of four as its request slots, so four gets in flight hold every box and the engine refuses a fifth for receive room, which it checks ahead of its request table. Under two request slots two gets in flight hold both slots and eight boxes, and the engine refuses a third for a request slot. The cases of several endpoints stand among the cases for several owners: one get that both endpoints of its slot refuse, a refusal for room at one endpoint beside an offer to another, and a signal at one endpoint that lifts the stop of another.
 
 use crate::net::client::AdmissionRefusals;
 use crate::net::datagram::PeerId;
 use crate::net::driver::{OperationId, Outcome, Request, Taken};
 use crate::net::frame::Status;
+use crate::net::link::TxRelease;
 use crate::net::owner_tests::{key, payload};
 
 use super::sessions::put_of;
@@ -119,7 +120,7 @@ fn a_second_turn_behind_64_gets_that_wait_for_a_request_slot_has_the_engine_refu
     );
 }
 
-/// Gets are admitted in submit order as room returns, each in the turn that ends a request ahead of it. Twelve gets of one stored key meet an engine of four request slots, whose four gets in flight hold every receive box, and an owner that answers each: it serves two requests of a peer at once and refuses the others under pressure. A reply of the owner ends a get and retires its engine request in one turn, which returns one slot and four boxes, the room of one get, ahead of that turn's offers. So the first get that waits is admitted in the turn of the first ending, the second in the turn of the second, and so on through the eight that wait, two in one turn where two requests end in it. A stop that outlived its pass, or that took the gets behind it out of the queue, admits none of them; one that let a later get pass an earlier one breaks the order.
+/// Gets are admitted in submit order as room returns, each in the turn that ends a request ahead of it. Twelve gets of one stored key meet an engine of four request slots, whose four gets in flight hold every receive box, and an owner that answers each: it completes the first four, whose records drain while the link withholds their transmit buffers and fill its share of four request records for one peer, and refuses the eight that waited under pressure. A reply of the owner ends a get and retires its engine request in one turn, which returns one slot and four boxes, the room of one get, ahead of that turn's offers. So the first get that waits is admitted in the turn of the first ending, the second in the turn of the second, and so on through the eight that wait, two in one turn where two requests end in it. A stop that outlived its pass, or that took the gets behind it out of the queue, admits none of them; one that let a later get pass an earlier one breaks the order.
 #[test]
 fn gets_are_admitted_in_submit_order_as_room_returns_each_in_the_turn_that_ends_a_request() {
     let stored = payload(30_000, 7);
@@ -130,13 +131,15 @@ fn gets_are_admitted_in_submit_order_as_room_returns_each_in_the_turn_that_ends_
     let published = [(key(1), 0, stored.as_slice())];
     scene_sized(0x0D3, slot_zero, &published, sizes, |mut scene| {
         scene.open(1);
+        scene.net.borrow_mut().set_tx_release(TxRelease::Withheld);
         let ids: Vec<_> = (0..12)
             .map(|_| scene.submit(key(1), Request::Get, &[], WAIT_US))
             .collect();
         let ended: Vec<_> = ids.iter().map(|id| scene.end(*id, 3_000)).collect();
+        let outcomes: Vec<_> = ended.iter().map(|get| get.outcome).collect();
         assert!(
-            (ended.iter()).all(|get| matches!(get.outcome, Outcome::Complete | Outcome::Pressure)),
-            "premise: a reply of the owner ended each get"
+            outcomes[..4] == [Outcome::Complete; 4] && outcomes[4..] == [Outcome::Pressure; 8],
+            "premise: the owner completed the first four and refused the eight that waited: {outcomes:?}"
         );
         let mut endings: Vec<_> = ended.iter().map(|get| get.decided_us).collect();
         endings.sort_unstable();
@@ -151,6 +154,8 @@ fn gets_are_admitted_in_submit_order_as_room_returns_each_in_the_turn_that_ends_
             in_turn,
             "each get that waited is admitted in the turn of the ending that returned its room, in submit order"
         );
+        scene.net.borrow_mut().release_tx();
+        scene.net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
         scene.drain();
     });
 }

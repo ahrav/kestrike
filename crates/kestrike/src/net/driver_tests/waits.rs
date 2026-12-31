@@ -2,16 +2,20 @@
 //!
 //! Every case turns one driver beside one owner, as the scenes of the parent module do, and asserts its premise ahead of its claim: that the transport took no frame, that a device reference holds every source slot, that no datagram stands toward the driver. The interval is the lesser of the client's fetch and upload retry intervals, which the fixtures set to 3,000 microseconds each and three cases set apart.
 
+use crate::net::OwnerConfig;
 use crate::net::driver::{OperationId, Outcome, Request, SessionPolicy, Taken};
-use crate::net::frame::{Header, Kind};
+use crate::net::frame::{Header, Kind, Status};
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::link::{Faults, TxRelease};
-use crate::net::owner_tests::{key, payload};
+use crate::net::owner_tests::{FOUR_SLOTS, key, payload};
+use crate::net::put::PutConfig;
 use crate::net::requests::RequestId;
 use crate::net::rules::Message;
+use crate::net::session::Caps;
+use crate::storage::owner_fixture::Shape;
 
 use super::sessions::put_of;
-use super::{POLICY, SIZES, Scene, Sizes, scene, scene_sized, slot_zero};
+use super::{POLICY, ROUND_US, SIZES, Scene, Sizes, failed_polls, scene, scene_sized, slot_zero};
 
 /// The interval of the fixtures' client: its fetch and its upload retry interval, 3,000 microseconds each.
 const INTERVAL_US: u64 = 3_000;
@@ -35,7 +39,7 @@ fn toward_owner(scene: &Scene<'_, '_>) -> Option<Header> {
     Message::decode(0, 1, 0, &newest).header
 }
 
-/// An INVALIDATE the engine left unsent is offered again one interval of the engine's client on. The owner takes no turn, so no datagram reaches the driver, and every send call toward it takes nothing, once by blocking and once by failing. The turn that offers the INVALIDATE leaves it unsent and returns its own time plus the interval. The link then takes sends again, which no datagram tells the driver, and the turn at the returned time sends the INVALIDATE under the second request field: the refused offer spent the first. Two more invalidates then wait behind a link that takes nothing again: the turn returns the deadline of the one that is due inside the interval, and the turn at that deadline, which ends that one `Expired` and the other by its cancel, returns the deadline of the sent invalidate alone. A driver that asks for a turn at once behind each unsent INVALIDATE returns its own time in the first of these turns.
+/// An INVALIDATE the engine left unsent is offered again one interval of the engine's client on. The owner takes no turn, so no datagram reaches the driver, and every send call toward it takes nothing, once by blocking and once by failing. The turn that offers the INVALIDATE leaves it unsent and returns its own time plus the interval. The link then takes sends again, which no datagram tells the driver, and the turn at the returned time sends the INVALIDATE under the second request field: the refused offer spent the first. Two more invalidates then wait behind a link that takes nothing again: the turn returns the deadline of the one that is due inside the interval, and the turn at that deadline, which ends that one `Expired` and the other by its cancel, returns the time of the sent invalidate's first WHO HOLDS question alone. A driver that asks for a turn at once behind each unsent INVALIDATE returns its own time in the first of these turns. No turn through the deadline's counts a failed poll: the send the link refused or failed in the turn that first offered the INVALIDATE was the offer's and no call of a poll, and the polls behind it count none of it.
 #[test]
 fn an_unsent_invalidate_is_offered_again_one_interval_behind_the_turn_that_left_it_unsent() {
     for failing in [false, true] {
@@ -91,9 +95,14 @@ fn an_unsent_invalidate_is_offered_again_one_interval_behind_the_turn_that_left_
                 (ended, next),
                 (
                     [Some(Outcome::Expired), Some(Outcome::Cancelled)],
-                    Some(now + 40_000)
+                    Some(hinted + 3 * INTERVAL_US)
                 ),
-                "behind the deadline and the cancel no INVALIDATE waits, and the sent one's deadline is left"
+                "behind the deadline and the cancel no INVALIDATE waits, and the sent one's first question is left"
+            );
+            assert_eq!(
+                failed_polls(&scene),
+                (0, None),
+                "an INVALIDATE the transport refuses or fails at its offer is no poll's failure"
             );
             scene.net.borrow_mut().set_faults(1, Faults::default());
             scene.silent = false;
@@ -330,7 +339,7 @@ fn a_get_refused_for_receive_room_adds_no_wake_and_is_admitted_in_the_turn_that_
     });
 }
 
-/// An offer taken behind a poll whose send took nothing is bounded by the engine's retry time. Every send call toward the owner would block. A turn admits a first get, whose GET the next turn's poll offers and the port refuses; that turn's offers admit a second get behind the refused send. No turn at once follows: the turn returns a later time, within the engine's retry interval of the refused send. The port then takes sends, and the turn at the returned time sends both GETs. A driver whose turn leaves out the engine's own deadline names the gets' deadline, 400 milliseconds out.
+/// An offer taken behind a poll whose send took nothing is bounded by the engine's retry time. Every send call toward the owner would block. A turn admits a first get, whose GET the next turn's poll offers and the port refuses; that turn's offers admit a second get behind the refused send. No turn at once follows: the turn returns a later time, within the engine's retry interval of the refused send, and that time is the engine's own, read from the engine's client behind the turn. The port then takes sends, and the turn at the returned time sends both GETs. A driver whose turn leaves out the engine's own deadline names the gets' deadline, 400 milliseconds out.
 #[test]
 fn an_offer_taken_behind_a_poll_whose_send_took_nothing_waits_within_the_engines_retry() {
     scene(0x1DA, |mut scene| {
@@ -356,6 +365,12 @@ fn an_offer_taken_behind_a_poll_whose_send_took_nothing_waits_within_the_engines
             next.is_some_and(|at| now < at && at <= now + INTERVAL_US),
             "the turn behind that offer returned {next:?} at {now}"
         );
+        // The engine's own time is the earliest the turn knows: the gets' deadline lies 400 milliseconds out, the policy's record holds no deadline, and no wait armed the interval.
+        assert_eq!(
+            next,
+            scene.driver.client().next_deadline_us(),
+            "the turn returns the engine's own time"
+        );
         scene.net.borrow_mut().set_faults(1, Faults::default());
         scene.turn_at(next.expect("a time"));
         scene.round();
@@ -368,6 +383,149 @@ fn an_offer_taken_behind_a_poll_whose_send_took_nothing_waits_within_the_engines
         for id in [first, second] {
             assert_eq!(scene.end(id, 2_000).outcome, Outcome::Missing);
         }
+        scene.drain();
+    });
+}
+
+fn with_a_put_of_twenty_fragments(
+    window: u32,
+    body: impl FnOnce(&mut Scene<'_, '_>, OperationId, &[u8]),
+) {
+    let owner = OwnerConfig {
+        caps: Caps {
+            window,
+            ..FOUR_SLOTS.caps
+        },
+        put: PutConfig {
+            puts: 1,
+            run_waiters: 1,
+            window,
+            ..FOUR_SLOTS.put
+        },
+        ..FOUR_SLOTS
+    };
+    let sizes = Sizes {
+        batch: 32,
+        sources: Some(32),
+        owner,
+        shape: Some(Shape {
+            units: 512,
+            slots: 16,
+        }),
+        ..SIZES
+    };
+    let (asked, bytes) = put_of(20 * FRAGMENT_LEN as usize - 200, 7);
+    scene_sized(0x1D9, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        let id = scene.submit(key(2), asked, &bytes, 1_000_000);
+        body(&mut scene, id, &bytes);
+    });
+}
+
+fn copied(scene: &Scene<'_, '_>) -> usize {
+    let slots = scene.driver.client().sources().iter();
+    slots.filter(|slot| slot.piece().is_some()).count()
+}
+
+fn standing_data(scene: &Scene<'_, '_>) -> Vec<u32> {
+    let mut sent = Vec::new();
+    scene.net.borrow_mut().retain(1, |bytes| {
+        let header = Message::decode(0, 1, 0, bytes).header;
+        let data = header.filter(|header| header.kind == Kind::PutData);
+        sent.extend(data.map(|header| header.index));
+        true
+    });
+    sent
+}
+
+/// The scene stands behind the turn that read the owner's READY and copied the first piece, and the owner takes no turn.
+fn behind_the_first_piece(scene: &mut Scene<'_, '_>) -> Option<u64> {
+    for _ in 0..1_000 {
+        let next = scene.round();
+        if copied(scene) > 0 {
+            scene.silent = true;
+            assert!(
+                standing_data(scene).is_empty(),
+                "premise: no fragment has left"
+            );
+            return next;
+        }
+    }
+    panic!("the owner grants the put");
+}
+
+#[test]
+fn a_put_of_twenty_fragments_copies_and_sends_eight_a_turn() {
+    let rows = [
+        (
+            32,
+            [(8, 0, true), (16, 8, true), (20, 16, true), (20, 20, false)],
+        ),
+        (
+            4,
+            [(8, 0, true), (16, 4, true), (20, 4, false), (20, 4, false)],
+        ),
+    ];
+    for (window, expected) in rows {
+        with_a_put_of_twenty_fragments(window, |scene, id, bytes| {
+            let mut next = behind_the_first_piece(scene);
+            let mut turns = Vec::new();
+            for turn in 0..4 {
+                if turn > 0 {
+                    next = scene.round();
+                }
+                let now = scene.now() - ROUND_US;
+                let sent = standing_data(scene);
+                assert_eq!(sent, (0..sent.len() as u32).collect::<Vec<_>>());
+                let at_once = next.is_some_and(|at| at <= now);
+                turns.push((copied(scene), sent.len(), at_once));
+            }
+            assert_eq!(turns, expected, "a window of {window}");
+            scene.silent = false;
+            assert_eq!(scene.end(id, 4_000).outcome, Outcome::Published);
+            let get = scene.submit(key(2), Request::Get, &[], 400_000);
+            assert_eq!(scene.end(get, 4_000).bytes(), bytes);
+            scene.drain();
+        });
+    }
+}
+
+#[test]
+fn a_put_cancelled_between_two_pieces_copies_no_more_and_publishes_nothing() {
+    with_a_put_of_twenty_fragments(32, |scene, id, _| {
+        behind_the_first_piece(scene);
+        assert!(scene.cancel(id));
+        for _ in 0..4 {
+            scene.round();
+        }
+        let sent = standing_data(scene);
+        assert!(sent.len() <= 8, "{sent:?}");
+        scene.silent = false;
+        assert_ne!(scene.end(id, 4_000).outcome, Outcome::Published);
+        let get = scene.submit(key(2), Request::Get, &[], 400_000);
+        assert_eq!(scene.end(get, 4_000).outcome, Outcome::Missing);
+        scene.drain();
+    });
+}
+
+#[test]
+fn a_byte_changed_in_the_first_piece_ahead_of_the_second_ends_the_put_and_publishes_nothing() {
+    with_a_put_of_twenty_fragments(32, |scene, id, _| {
+        behind_the_first_piece(scene);
+        let mut slots = scene.driver.client().sources().iter();
+        let slot = slots.position(|slot| slot.piece().is_some());
+        let slot = slot.expect("the first piece's slot");
+        scene.driver.client_mut().change_source(slot, 4_000);
+        scene.round();
+        assert_eq!(copied(scene), 16, "premise: the second piece came behind");
+        scene.silent = false;
+        let ended = scene.end(id, 8_000);
+        assert_eq!(
+            (ended.outcome, ended.status),
+            (Outcome::Failed, Some(Status::IntegrityError))
+        );
+        let get = scene.submit(key(2), Request::Get, &[], 400_000);
+        assert_eq!(scene.end(get, 4_000).outcome, Outcome::Missing);
         scene.drain();
     });
 }

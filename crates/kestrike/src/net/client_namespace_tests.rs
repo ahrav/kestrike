@@ -2,13 +2,13 @@
 
 use crate::storage::EngineBudget;
 
-use super::client_namespace::{ClientNamespace, ClientRecord, IdentityPressure, Left};
+use super::client_namespace::{ClientNamespace, ClientRecord, IdentityPressure, Left, Receipt};
 use super::datagram::PeerId;
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Header, Kind, Status};
 use super::namespace::{Operated, Operation};
 use super::requests::{RequestCensus, RequestId, RequestPressure, RequestTable};
-use super::serve::header;
+use super::serve::{Manifest, header};
 use super::session::{Admitted, Caps};
 
 struct Record {
@@ -458,8 +458,87 @@ fn left(peer: u16, wire: u64, operation: Operation) -> Left {
     }
 }
 
-fn start(wire: u64) -> Header {
-    header(Kind::Start, wire, [7; 32])
+/// Admission takes free slots below `cap` in two groups: slots with pending ACKs in deadline order, then the remaining slots in slot-number order.
+#[test]
+fn the_next_request_takes_the_free_wire_slot_whose_receipt_waits_longest() {
+    let peer = PeerId(0);
+    let receipt = Receipt {
+        manifest: Manifest {
+            allocation: 1,
+            metadata_len: 0,
+            body_len: 1,
+        },
+        grant: 1,
+    };
+    let completed = [(2, 500), (1, 700), (3, 900)];
+    for (ripe_us, cap, expected) in [
+        (0, 4, vec![2, 1, 3, 0]),
+        (500, 4, vec![1, 3, 0, 2]),
+        (0, 2, vec![1, 0]),
+        (900, 4, vec![0, 1, 2, 3]),
+    ] {
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let mut requests = namespace(&releases, RequestTable::new(4, 1, 4));
+        let all: Vec<_> = (0..4)
+            .map(|_| admit(&mut requests, Operation::Get, peer, 4).unwrap())
+            .collect();
+        for (slot, due_us) in completed {
+            requests.leave_received(left(0, all[slot].1, Operation::Get), receipt, due_us);
+        }
+        assert_eq!(
+            admit(&mut requests, Operation::Get, peer, 4),
+            Err(IdentityPressure::Requests(RequestPressure::Peer)),
+            "a completed request holds its wire slot until it is released"
+        );
+        for (id, _) in &all {
+            assert!(requests.release(*id));
+        }
+        requests.ripen(ripe_us);
+        let taken: Vec<u32> =
+            std::iter::from_fn(|| admit(&mut requests, Operation::Get, peer, cap).ok())
+                .map(|(_, wire)| u32::from(RequestId::from_wire(wire).slot()))
+                .collect();
+        assert_eq!(taken, expected, "ACKs due by {ripe_us}, cap {cap}");
+    }
+}
+
+/// Across word boundaries, admission takes free slots below `cap` in two groups: slots with pending ACKs in deadline order, then the remaining slots in slot-number order.
+#[test]
+fn the_next_request_takes_a_waiting_receipt_s_slot_past_one_word_of_wire_slots() {
+    let peer = PeerId(0);
+    let receipt = Receipt {
+        manifest: Manifest {
+            allocation: 1,
+            metadata_len: 0,
+            body_len: 1,
+        },
+        grant: 1,
+    };
+    let completed = [(70, 500), (3, 700), (129, 900)];
+    for (cap, first) in [(130u32, vec![70u32, 3, 129]), (100, vec![70, 3])] {
+        let releases = Releases::new(130, &mut EngineBudget::new(1 << 22)).unwrap();
+        let mut requests = namespace(&releases, RequestTable::new(130, 1, 130));
+        let all: Vec<_> = (0..130)
+            .map(|_| admit(&mut requests, Operation::Get, peer, 130).unwrap())
+            .collect();
+        for (slot, due_us) in completed {
+            requests.leave_received(left(0, all[slot].1, Operation::Get), receipt, due_us);
+        }
+        for (id, _) in &all {
+            assert!(requests.release(*id));
+        }
+        let taken: Vec<u32> =
+            std::iter::from_fn(|| admit(&mut requests, Operation::Get, peer, cap).ok())
+                .map(|(_, wire)| u32::from(RequestId::from_wire(wire).slot()))
+                .collect();
+        let rest = (0..cap).filter(|slot| !first.contains(slot));
+        let expected: Vec<u32> = first.iter().copied().chain(rest).collect();
+        assert_eq!(taken, expected, "cap {cap}");
+    }
+}
+
+fn fragment(wire: u64) -> Header {
+    header(Kind::Data, wire, [7; 32])
 }
 
 #[test]
@@ -478,34 +557,34 @@ fn a_wire_slot_keeps_the_identity_of_the_last_request_ended_on_it_and_a_frame_of
         epoch: 4,
         ..SESSION
     };
-    let other_key = header(Kind::Start, first, [8; 32]);
+    let other_key = header(Kind::Data, first, [8; 32]);
     for (session, frame) in [
-        (other_peer, start(first)),
-        (other_session, start(first)),
+        (other_peer, fragment(first)),
+        (other_session, fragment(first)),
         (SESSION, other_key),
-        (SESSION, start(second)),
-        (SESSION, start(3 << 48 | 5)),
+        (SESSION, fragment(second)),
+        (SESSION, fragment(3 << 48 | 5)),
     ] {
         requests.answer(session, &frame);
         assert!(!requests.left_due(), "{session:?} {:#x}", frame.request);
     }
-    requests.answer(SESSION, &start(first));
-    requests.answer(SESSION, &start(first));
+    requests.answer(SESSION, &fragment(first));
+    requests.answer(SESSION, &fragment(first));
     assert_eq!(
         (requests.take_left(), requests.take_left()),
         (Some(get), None)
     );
 
-    requests.answer(SESSION, &start(first));
+    requests.answer(SESSION, &fragment(first));
     let later = left(0, second, Operation::Get);
     requests.leave(later);
     assert!(
         !requests.left_due(),
         "a replaced identity's CANCEL is dropped"
     );
-    requests.answer(SESSION, &start(first));
+    requests.answer(SESSION, &fragment(first));
     assert!(!requests.left_due(), "a frame of the replaced identity");
-    requests.answer(SESSION, &start(second));
+    requests.answer(SESSION, &fragment(second));
     requests.unsend_left(first);
     assert_eq!(
         (requests.take_left(), requests.take_left()),
@@ -523,15 +602,15 @@ fn a_wire_slot_keeps_the_identity_of_the_last_request_ended_on_it_and_a_frame_of
         left(2, 1, Operation::Get),
     ] {
         requests.leave(outside);
-        requests.answer(SESSION, &start(outside.wire));
+        requests.answer(SESSION, &fragment(outside.wire));
         assert!(
             !requests.left_due(),
             "an identity outside the wire slots is not kept"
         );
     }
-    requests.answer(SESSION, &start(second));
+    requests.answer(SESSION, &fragment(second));
     requests.forget_left();
-    requests.answer(SESSION, &start(second));
+    requests.answer(SESSION, &fragment(second));
     assert_eq!(requests.take_left(), None, "a forgotten identity");
 }
 
@@ -547,7 +626,7 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
             peer: PeerId(1),
             ..SESSION
         },
-        &start(put.wire),
+        &fragment(put.wire),
     );
     requests.refused(PeerId(0));
     assert!(
@@ -578,7 +657,7 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
         peer: PeerId(1),
         ..SESSION
     };
-    requests.answer(peer, &start(get.wire));
+    requests.answer(peer, &fragment(get.wire));
     requests.refused(PeerId(1));
     assert_eq!(
         (
@@ -589,7 +668,7 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
         (Some(get), Some(put), None),
         "the slot's GET and its upload are due together"
     );
-    requests.answer(peer, &start(get.wire));
+    requests.answer(peer, &fragment(get.wire));
     requests.settle(peer, &header(Kind::PutError, put.wire, put.key));
     requests.refused(PeerId(1));
     assert_eq!(
@@ -599,7 +678,7 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
     );
     let later = left(1, 1 << 48 | 9, Operation::Put);
     requests.leave(later);
-    requests.answer(peer, &start(get.wire));
+    requests.answer(peer, &fragment(get.wire));
     requests.heard();
     assert_eq!(
         (
@@ -678,10 +757,62 @@ fn an_upload_the_owner_never_answered_leaves_the_earlier_ended_upload_of_its_wir
 }
 
 #[test]
-fn the_namespace_charges_two_identities_of_64_bytes_for_each_wire_slot() {
+fn an_upload_its_spent_resends_ended_marks_its_wire_slot_and_an_ended_get_marks_none() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(4, 2, 4));
+    let next = |requests: &mut ClientNamespace<'_, Record>, peer: u16| {
+        let (id, wire) = admit(requests, Operation::Put, PeerId(peer), 4).unwrap();
+        (id, wire, RequestId::from_wire(wire).slot())
+    };
+    let (get, wire, _) = next(&mut requests, 0);
+    requests.leave(left(0, wire, Operation::Get));
+    assert!(requests.release(get));
+    let (first, wire, slot) = next(&mut requests, 0);
+    assert_eq!(slot, 0, "an ended GET leaves its wire slot unmarked");
+    let held = Left {
+        serial: 5,
+        ..left(0, wire, Operation::Put)
+    };
+    requests.leave(held);
+    assert!(requests.release(first));
+    let (other, _, slot) = next(&mut requests, 1);
+    assert_eq!(slot, 0, "another peer's wire slot 0 carries no mark");
+    assert!(requests.release(other));
+    let later = [(); 4].map(|()| next(&mut requests, 0));
+    assert_eq!(
+        later.map(|(_, _, slot)| slot),
+        [1, 2, 3, 0],
+        "the ended upload's wire slot is taken behind every free unmarked one"
+    );
+    requests.leave(left(0, later[3].1, Operation::Put));
+    for (id, _, _) in later {
+        assert!(requests.release(id));
+    }
+    requests.heard();
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(held), None),
+        "the unanswered upload left the earlier upload's identity in place"
+    );
+    let (second, _, slot) = next(&mut requests, 0);
+    assert_eq!(
+        slot, 1,
+        "an unanswered upload behind an earlier one marks the wire slot again"
+    );
+    assert!(requests.release(second));
+    requests.forget_refused();
+    assert_eq!(
+        next(&mut requests, 0).2,
+        0,
+        "the ended session cleared the mark"
+    );
+}
+
+#[test]
+fn the_namespace_charges_two_identities_of_64_bytes_a_receipt_and_a_due_time_for_each_wire_slot() {
     let table = RequestTable::<Record>::new(8, 2, 4);
-    let wire_slot = size_of::<u16>() + 2 * 64;
-    let words = 6 * size_of::<u64>();
+    let wire_slot = size_of::<u16>() + 2 * 64 + 32 + size_of::<u64>();
+    let words = 7 * size_of::<u64>();
     assert_eq!(
         ClientNamespace::charge(&table),
         Some(2 * (4 * wire_slot + words))

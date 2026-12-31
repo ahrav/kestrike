@@ -1,3 +1,4 @@
+use super::family::HANDOFF_REPLAY;
 use super::reclaim_cases::bounded;
 use super::*;
 use crate::json::Integer;
@@ -196,6 +197,18 @@ pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
     let at = at.ok_or_else(|| Refusal(format!("tenure: the reclaim cases hold no case {last}")))?;
     cases.splice(at + 1..at + 1, ready_cases()?);
     cases.extend(resume_cases(&*RESUME_RUNS, &RESUME_CONTROLS)?);
+    cases.extend(mark_cases()?);
+    cases.extend(settle_cases()?);
+    cases.extend(again_cases()?);
+    cases.extend(pause_cases()?);
+    cases.extend(doubt_cases()?);
+    cases.extend(held_cases()?);
+    cases.extend(asked_cases()?);
+    cases.push(Case::try_from(CaseFields {
+        command: Command::Replay,
+        family: "tenure".into(),
+        ..CaseFields::new(HANDOFF_REPLAY)
+    })?);
     Ok(cases)
 }
 

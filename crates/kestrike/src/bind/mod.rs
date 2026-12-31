@@ -77,9 +77,10 @@
 //!   left alone where the ENI's own listing already holds it and appended
 //!   behind the other route where it does not; every other recorded route
 //!   is replaced. Release tells the ENI's routes in the host's listing by
-//!   the name its link line gives in the same read, and writes over no
+//!   the name the link listing of the same read gives the device at its
+//!   index, and writes over no
 //!   route it read as another device's; a route gained behind the read, one
-//!   the kernel's listing left out while the route table changed, and the
+//!   that every run of the read left out, and the
 //!   route of a device that took the ENI's vacated name inside the read are
 //!   not seen as such, and a route's command can still fail on one or write
 //!   over it (`HostRoutes` in `eni.rs` lists what the read does not see). A
@@ -98,7 +99,11 @@
 //!   whichever network namespace it resides, and release recreates none of
 //!   them, so the deployment keeps every other network namespace free of a
 //!   device stacked on the ENI's device over the same interval.
-//! - Each peer's next-hop MAC comes from a `REACHABLE` neighbor entry, the
+//! - A bind takes 1 to 65,535 peers, each the address of one station by the
+//!   four classes the ENI's own address is held to, inside the ENI's subnet
+//!   or outside it, and refuses any other list of peers ahead of every
+//!   check of a device.
+//!   Each peer's next-hop MAC comes from a `REACHABLE` neighbor entry, the
 //!   kernel's confirmation, or a `PERMANENT` one, which the deployment
 //!   trusts as configuration. A bind resolves next hops after its first
 //!   checks pass, under the ENI's device lock with the ENI still on `ena`:
@@ -117,10 +122,21 @@
 //!   digest and declared `srcversion`, and each loaded module's
 //!   `srcversion`. The tool only reads module state, and runs its network
 //!   tools with a cleared environment and a fixed search path.
-//!   A bind and a release that name an ENI run under an `ip` of iproute2
-//!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
-//!   other `ip` process and a release ahead of its first driver write, and
-//!   a release reads its first link listing in the closed form of the
+//!   A bind that names an ENI and a release that restores one run under
+//!   an `ip` of iproute2
+//!   6.2.0 or newer alone: a bind refuses an older one ahead of its first
+//!   other `ip` process and a release ahead of its first driver write. A
+//!   bind that names an ENI also needs an `ip` that prints the kernel's
+//!   message for an absent proxy entry, which the version does not show:
+//!   with another `ip` no next hop is shown absent, and each bind that
+//!   resolves a next hop is refused. A
+//!   release that clears the record of an earlier boot starts no `ip`
+//!   and meets no floor, under its own checks. A
+//!   bind reads its capture's address listing, the two listings of each
+//!   neighbor read, the proxy entries
+//!   of every device and the ordinary entries of the ENI's, and the
+//!   entries that such a read's lookups of its next hops print, and
+//!   a release reads each of its two link listings, in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
@@ -146,7 +162,7 @@
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. That user must differ from the kernel's
 //!   overflow user ID, and the caller must be able to read
-//!   `/proc/sys/kernel/overflowuid`. [`prepare_state_dir`] and
+//!   `/proc/sys/kernel/overflowuid` on procfs. [`prepare_state_dir`] and
 //!   [`private_state_dir`] reject a state directory when the reported owner
 //!   of any checked entry matches the overflow user ID, or when reading
 //!   `/proc/sys/kernel/overflowuid` fails to yield a user ID. A bind refuses
@@ -171,8 +187,8 @@
 //!   the host holds them, each main-table route whose preferred source is
 //!   one of them. That lock is taken last, behind the owner lock and the
 //!   device locks, and nothing is acquired under it.
-//!   It waits for its holder, for 180 seconds at the most, where every
-//!   other lock of the module refuses at once. A replay keeps it for one
+//!   It waits for its holder, for 180 seconds at the most, where the owner
+//!   lock and the device locks refuse at once. A replay keeps it for one
 //!   route read and the route commands behind it, and a bind for the
 //!   ENI's second check and the driver writes of its move. A route of the
 //!   recorded key that
@@ -182,6 +198,13 @@
 //!   does not close that case.
 //!   The state directory and every entry on the way to it must reside on a
 //!   local file system type.
+//! - A bind and a release act on a mappings record that root or the owner of
+//!   the record's state directory owns. The record's permission bits must
+//!   reserve write access to the file owner. `Trusted::ruled` in `binder.rs`
+//!   checks record ownership and write permissions on the descriptor opened
+//!   for reading. The consult reads a record only if the directory's
+//!   permission bits reserve write access to its owner and the owner's user
+//!   ID differs from the overflow user ID (`Trusted::of_directory`).
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -216,10 +239,14 @@
 //!   `<n>` is the device directory's file descriptor in the calling thread's
 //!   own descriptor table. [`OwnerLock::acquire`] reads
 //!   `/proc/sys/kernel/overflowuid`, reads the owner of `/proc/thread-self`
-//!   where no lock entry stands and `/proc/thread-self/status` for its
-//!   staging sweep, and opens a lock file that stands, and a staged record
-//!   the sweep reads, through `/proc/thread-self/fd/<n>`, where `<n>` is
-//!   its pin of the entry.
+//!   where no lock entry stands, or where a regular lock file of the
+//!   directory's owner stands with no owner write bit, and
+//!   `/proc/thread-self/status` for its staging sweep, and opens a lock file
+//!   that stands, and a staged record the sweep reads, through
+//!   `/proc/thread-self/fd/<n>`, where `<n>` is its pin of the entry. Where
+//!   the calling thread's user owns such a lock file, of one name and on
+//!   its directory's mount, `acquire` sets its mode to `0o600` through that
+//!   path ahead of the open.
 //!   [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
 //!   mount over `/proc` determines what the fixed-path reads see. It also
@@ -273,8 +300,21 @@
 //!   `kept_threads::descriptor::of_child` opened for it, behind that
 //!   function's wait and parent check. It signals through that descriptor
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
-//!   (`supervise`, `descriptor`).
+//!   (`supervise`, `descriptor`). The kill of the lab exercise, a function
+//!   of the same module that another process than the supervisor calls,
+//!   sends one `SIGKILL` through a descriptor of its own, which
+//!   `kept_threads::descriptor::of_process` opened for the process ID of the
+//!   supervisor's record. From that open on the signal cannot move to
+//!   another process; ahead of it the process is taken for that child where
+//!   its start tick and its command line are the ones that record states
+//!   (`supervise::exercise`).
+//! - The device lock directory holds one locked budget entry per running
+//!   owner. `owner_budgets` rejects a start if adding the owner's budget
+//!   would push the total above the host's `MemTotal`.
 
+mod aside;
+#[cfg(test)]
+mod aside_tests;
 #[cfg(test)]
 mod attachment_change_tests;
 mod authority;
@@ -298,6 +338,8 @@ mod boot_mark;
 mod boot_mark_tests;
 #[cfg(test)]
 mod capture_closing_tests;
+#[cfg(test)]
+mod capture_listing_tests;
 #[cfg(test)]
 mod changed_pci_identity_tests;
 mod changes;
@@ -332,11 +374,17 @@ mod entering_ring_tests;
 #[cfg(test)]
 mod entering_task_tests;
 #[cfg(test)]
+mod equated_names_tests;
+#[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
 #[cfg(test)]
 mod fake_links;
+#[cfg(test)]
+mod fake_neighbors;
+#[cfg(test)]
+mod fake_routes;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -353,6 +401,7 @@ mod guest_tests;
 mod held_directory;
 #[cfg(test)]
 pub(crate) mod held_directory_tests;
+mod held_memory;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;
@@ -373,6 +422,8 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+#[cfg(test)]
+mod lent_entry_tests;
 mod listing;
 #[cfg(test)]
 mod listing_tests;
@@ -389,15 +440,25 @@ mod lock_held_tests;
 #[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
+mod lock_name_tests;
+#[cfg(test)]
 mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
+mod mark_guard;
+#[cfg(test)]
+mod marked_directory_tests;
 mod metadata;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]
 mod mount_order_tests;
+mod names;
+#[cfg(test)]
+mod names_tests;
+#[cfg(test)]
+mod neighbor_listing_tests;
 #[cfg(test)]
 mod network_tests;
 #[cfg(test)]
@@ -406,6 +467,16 @@ mod next_hop_recheck_tests;
 mod next_hop_refusal_tests;
 #[cfg(test)]
 mod other_format_tests;
+mod owner_budgets;
+#[cfg(test)]
+mod owner_budgets_tests;
+mod owners_root;
+#[cfg(test)]
+mod owners_root_tests;
+#[cfg(test)]
+mod peer_station_tests;
+#[cfg(test)]
+mod proxy_lookup_tests;
 #[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
@@ -420,7 +491,7 @@ mod record_reads_tests;
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
-mod refusal_marker_tests;
+pub(crate) mod refusal_marker_tests;
 #[cfg(test)]
 mod release_listing_tests;
 #[cfg(test)]
@@ -433,6 +504,8 @@ mod release_retry_record_tests;
 mod release_same_key_tests;
 #[cfg(test)]
 mod release_two_owners_tests;
+#[cfg(test)]
+mod release_volume_tests;
 #[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
@@ -453,7 +526,13 @@ mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
 #[cfg(test)]
+mod route_listing_tests;
+#[cfg(test)]
 mod route_step_lock_tests;
+#[cfg(test)]
+mod ruled_read_tests;
+#[cfg(test)]
+mod ruled_record_tests;
 #[cfg(test)]
 mod shown_ids_tests;
 #[cfg(test)]
@@ -462,7 +541,8 @@ mod starts;
 #[cfg(test)]
 mod starts_tests;
 // The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
-// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
+// lab build of the owner binary, whose word `supervise` runs it, whose word `status` reads its record and
+// whose four words of the exercise read that record, end its child and run a bind command.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;
@@ -499,6 +579,8 @@ mod wc_tests;
 #[cfg(test)]
 mod wc_value_equals_tests;
 
+pub use aside::{ESCALATE, Unmoved, move_kept};
+pub(crate) use aside::{kept_record, kept_stage};
 pub use authority::FreshRecords;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
@@ -507,24 +589,26 @@ pub(crate) use authority::{
 };
 #[cfg(test)]
 pub(crate) use authority::{authority_directory, private_read};
+pub(crate) use behind_open::Opened;
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
 pub use binder::SESSION_SPAN;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
-    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, Left,
+    OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
+    Unruled, VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path,
     prepare_state_dir, private_state_dir, shell_word,
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
-pub(crate) use binder::{Trusted, VFIO};
+pub(crate) use binder::{Trusted, VFIO, owned};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
-pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
-#[cfg(test)]
+pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id, one_station};
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use group::{GroupError, vfio_request};
 pub(crate) use held_directory::{
     Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
@@ -535,10 +619,16 @@ pub(crate) use held_directory::{
 };
 pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
+pub(crate) use held_memory::ScratchStart;
+pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
+#[cfg(test)]
+pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, UNRECORDED, step as removal_step};
+#[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
 pub use host::{
-    Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id, serial_of,
+    Census, Fed, Host, InstanceMark, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id,
+    serial_of,
 };
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
@@ -548,30 +638,107 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use lock::swept_name;
 pub use lock::{
-    DEVICE_LOCKS, DeviceLock, LOCK_NAME, LockOwnerRefusal, OverflowUserRefusal, OwnerLock,
+    DEVICE_LOCKS, DeviceLock, DirectoryLockRefusal, LOCK_NAME, LockNameRefusal, LockOwnerRefusal,
+    OverflowUserRefusal, OwnerLock, Unlent, path_still_names,
 };
 pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;
-pub use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{
     CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
 };
 pub use mappings::{
-    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding,
+    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, Marks, NOT_THE_WRITER,
+    NvmeBinding, left_in_place,
 };
+pub(crate) use mappings::{DisplacedTaken, Unconfirmed, Unlooked, Unsynced};
+pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
 pub(crate) use mappings::{
-    Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
-    sweep, sweep_at,
+    Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
-pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
+pub use mark_guard::{Custody, Unguarded, guarded};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use names::NamesRefusal;
+pub use owner_budgets::{
+    BudgetsRefusal, Counted, NodePages, OWNER_PROCESSORS, OwnerBudgets, PORT_HEAP, PROBE_HEAP,
+    Seat, Seating, Short, node_of, share,
+};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use owners_root::recorded_owners;
+pub(crate) use owners_root::recorded_volumes;
+pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
+#[cfg(test)]
+pub(crate) use replay_control::ahead_of;
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
-pub(crate) use tool::{Word, raw};
+pub(crate) use tool::{Word, idle, raw};
 pub use wc::{
     KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,
     WcModule,
 };
+
+/// `canonical_number` accepts `b"0"` or a sequence of ASCII digits starting with `1`–`9`, provided `T::from_str`
+/// accepts the spelling.
+pub fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Option<T> {
+    let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    let spelled = digits.first().is_some_and(u8::is_ascii_digit);
+    (spelled && number.to_string().as_bytes() == digits).then_some(number)
+}
+
+/// The host agent of a supervisor's process (`supervise::agent`), for a supervisor whose one read
+/// (`supervise::keyed`) returned `assignment`, verified under its host's key: the agent's constructor over
+/// this build's gate and `time`, with its other inputs as that constructor takes them.
+///
+/// The gate is a local of this function and goes to that one call (HOST-GATE of `host::gate`): a lab build
+/// makes it from the assignment's qualification, and a build without the lab cfg, which compiles this
+/// function for its tests alone, takes the fixture's gate behind the same verified assignment. Nothing else
+/// of the shell holds, takes or returns a gate.
+///
+/// What the gate's caller owes, as `host::gate` states it of a lab build's qualification, and what this
+/// caller does with each of the two. That the key is this host's own: the read took it under the owner lock
+/// from the state directory the supervisor holds, and verified the assignment under it (ONE-READ of
+/// `supervise::keyed`). That the assignment names the running instance and the volume a sequence serves:
+/// the assignment names the instance the supervision's configuration names for the attachment and the
+/// volume the directory's mappings record binds (AS-INTENDED of `supervise::keyed`), and the premise has no
+/// further object here, since this caller runs no sequence behind the gate, admits no attach by it, and
+/// writes no ownership, durability or fencing state: the gate reaches this constructor alone. The instance
+/// the host shows of itself, where it shows one, is compared with nothing here and is sealed as report
+/// data. A reader compares it with the assignment's instance or with the volume's listed attachment, which
+/// it takes from another source: the report's entries name no instance. That the instance is the running
+/// one is a child's admission to confirm.
+///
+/// # Errors
+///
+/// The constructor's.
+#[cfg(any(test, kestrike_lab))]
+fn supervised_agent(
+    assignment: &crate::failover::assignment::AuthenticatedAssignment,
+    time: &crate::host::time_namespace::Source<'_>,
+    host: (crate::failover::records::Host, [u8; 16], u64),
+    (watch, keys): (
+        crate::failover::detect::host::WatchBounds,
+        crate::host::agent::Keys,
+    ),
+    report: (
+        crate::failover::report::Writer,
+        crate::failover::report::BuildIdentity,
+        Option<crate::failover::attachments::InstanceId>,
+    ),
+) -> Result<crate::host::agent::Agent, crate::host::agent::Unbuilt> {
+    #[cfg(kestrike_lab)]
+    let gate = {
+        // The supervisor opens no device: its child asks the host for itself ahead of its own.
+        let here = crate::host::BuiltHere::no_device();
+        crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment, here))
+    };
+    #[cfg(not(kestrike_lab))]
+    let gate = {
+        let _ = assignment;
+        crate::host::HostGate::qualified()
+    };
+    crate::host::agent::Agent::new((&gate, time), host, watch, keys, report)
+}

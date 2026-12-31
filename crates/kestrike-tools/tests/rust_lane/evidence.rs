@@ -16,7 +16,7 @@ use super::tool::evidenced;
 
 const KEPT: &str = "toolchains.txt";
 
-const SUITE: [&str; 14] = [
+const SUITE: [&str; 15] = [
     "report.json",
     "receipt.json",
     "selection.json",
@@ -31,6 +31,7 @@ const SUITE: [&str; 14] = [
     "contract.txt",
     "unheld.txt",
     "peak-rss.txt",
+    "lab-test.txt",
 ];
 
 const CHECKER: [&str; 5] = [
@@ -59,7 +60,7 @@ const TLC: [&str; 15] = [
     "tlc/results.json",
 ];
 
-fn lanes() -> [(&'static [&'static str], &'static [&'static str]); 8] {
+fn lanes() -> [(&'static [&'static str], &'static [&'static str]); 9] {
     [
         (&["workspace"], &SUITE),
         (&["loom", "a_module"], &SUITE),
@@ -69,6 +70,7 @@ fn lanes() -> [(&'static [&'static str], &'static [&'static str]); 8] {
         (&["kani-compare", "a_harness"], &CHECKER[..4]),
         (&["tag-compare-x86-64"], &CHECKER[..3]),
         (&["tag-compare-aarch64"], &CHECKER[..3]),
+        (&["barriers"], &CHECKER[..3]),
     ]
 }
 
@@ -209,12 +211,18 @@ fn a_start_removes_every_untracked_record_ahead_of_its_lock_digest() {
 fn the_workspace_and_the_loom_lane_record_their_commit_ahead_of_their_first_command() {
     let lane = Lane::new();
     let seen = lane.path("seen");
-    let probe = "#!/bin/bash\n[ -e \"$SEEN\" ] || cat \"$EVIDENCE/commit.txt\" > \"$SEEN\"\nexit ";
-    executable(&lane.bin().join("pkg-config"), &format!("{probe}1\n"));
-    executable(&lane.bin().join("rustc"), &format!("{probe}0\n"));
     let loom = &["loom", "a_module"][..];
     for (words, hard) in [(&["workspace"][..], false), (loom, false), (loom, true)] {
         let root = tooled(&lane, &format!("first-{}-{hard}", words[0]));
+        // The lane asks `pkg-config` through the reader, which starts it without its caller's
+        // variables, so each probe names the two files by their paths.
+        let probe = format!(
+            "#!/bin/bash\n[ -e {seen} ] || cat {commit} > {seen}\nexit ",
+            seen = shell_word(&seen),
+            commit = shell_word(&root.join("evidence/commit.txt"))
+        );
+        executable(&lane.bin().join("pkg-config"), &format!("{probe}1\n"));
+        executable(&lane.bin().join("rustc"), &format!("{probe}0\n"));
         let head = git(&lane, &root, &["rev-parse", "HEAD"]);
         seeded(&root, &SUITE);
         let outside = root.join("outside.txt");
@@ -226,7 +234,7 @@ fn the_workspace_and_the_loom_lane_record_their_commit_ahead_of_their_first_comm
             false => symlink(&outside, &environment).expect("a symbolic link"),
         }
         let mut command = script(&lane, &root, words);
-        command.env("SEEN", &seen).env("STUB_EXIT", "1");
+        command.env("STUB_EXIT", "1");
         let step = lane.run(command);
         let shows = format!("{words:?} over a hard link: {hard}: {step:?}");
         assert_eq!(step.code, Some(1), "{shows}");
@@ -237,6 +245,112 @@ fn the_workspace_and_the_loom_lane_record_their_commit_ahead_of_their_first_comm
             let made = fs::symlink_metadata(&environment).expect("the lane's own record");
             assert!(made.is_file() && made.len() == 0, "{shows}");
         }
+    }
+}
+
+const JUDGED: [&[&str]; 26] = [
+    &["preflight"],
+    &["workspace"],
+    &["long-run"],
+    &["campaigns"],
+    &["search"],
+    &["search-nightly"],
+    &["loom", "a_module"],
+    &["miri"],
+    &["sweep"],
+    &["asan"],
+    &["tsan"],
+    &["litmus"],
+    &["qemu"],
+    &["rc11"],
+    &["verus"],
+    &["genmc", "pr"],
+    &["kani", "pr"],
+    &["kani-compare", "a_harness"],
+    &["tlc", "pr"],
+    &["fuzz"],
+    &["fuzz-smoke"],
+    &["quarantine"],
+    &["hardware"],
+    &["barriers"],
+    &["tag-compare-x86-64"],
+    &["tag-compare-aarch64"],
+];
+
+#[test]
+fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of_another() {
+    let lane = Lane::new();
+    let seen = lane.path("seen");
+    let first = "[ -e \"$SEEN\" ] || cat \"$EVIDENCE/commit.txt\" > \"$SEEN\" 2>/dev/null";
+    let failing = format!("#!/bin/bash\n{first}\nexit 1\n");
+    for program in [
+        "cargo",
+        "rustc",
+        "rustup",
+        "pkg-config",
+        "herd7",
+        "llvm-symbolizer",
+        "sha256sum",
+    ] {
+        executable(&lane.bin().join(program), &failing);
+    }
+    let launcher = format!(
+        "#!/bin/bash\ncase \"$1 ${{2-}}\" in\n  'lane-read evidence') exit 0 ;;\n  \
+         'lane-read provisioned-apart') exit 0 ;;\n  \
+         'lane-supervise '*) case $3 in git) shift 2; exec \"$@\" ;; esac ;;\nesac\n{first}\nexit 1\n"
+    );
+    for (at, words) in JUDGED.into_iter().enumerate() {
+        let root = checkout(&lane, &format!("judged-{at}"));
+        fs::create_dir(root.join("scripts")).expect("the scripts directory is made");
+        executable(&root.join("scripts/tool.sh"), &launcher);
+        let inputs = root.join("evidence/../guest-inputs.env");
+        let named = "KESTRIKE_GUEST_QEMU=/q\nKESTRIKE_GUEST_KERNEL=/k\nKESTRIKE_GUEST_INITRD=/i\n";
+        let artifact = root.join("artifact.json");
+        fs::write(&artifact, "{}\n").expect("the artifact reference");
+        let named = format!("{named}KESTRIKE_GUEST_ARTIFACT={}\n", artifact.display());
+        fs::write(&inputs, named).expect("the guest's inputs");
+        let head = git(&lane, &root, &["rev-parse", "HEAD"]);
+        seeded(&root, &["commit.txt"]);
+        let mut command = script(&lane, &root, words);
+        command
+            .env("SEEN", &seen)
+            .env("KESTRIKE_GUEST_INPUTS", &inputs)
+            .env("KANI", "0.68.0")
+            .env("TMPDIR", lane.dir());
+        let step = lane.run(command);
+        let shows = format!("{words:?}: {step:?}");
+        assert_ne!(step.code, Some(0), "{shows}");
+        assert_eq!(read(&seen), Some(format!("{head}\n")), "{shows}");
+        fs::remove_file(&seen).expect("the first tool's reading leaves");
+    }
+}
+
+#[test]
+fn a_lane_started_with_git_pointed_elsewhere_records_the_commit_of_its_own_checkout() {
+    let lane = Lane::new();
+    let root = tooled(&lane, "own");
+    let other = tooled(&lane, "other");
+    git(&lane, &other, &["commit", "-q", "--amend", "-m", "another"]);
+    let tree = |root: &Path| git(&lane, root, &["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(tree(&root), tree(&other), "premise: one tree under both");
+    let own = git(&lane, &root, &["rev-parse", "HEAD"]);
+    assert_ne!(own, git(&lane, &other, &["rev-parse", "HEAD"]));
+    let empty = lane.path("empty");
+    fs::create_dir(&empty).expect("an empty directory");
+    let (foreign, absent) = (other.join(".git"), empty.join("index"));
+    for pointed in [
+        &[("GIT_DIR", &foreign), ("GIT_WORK_TREE", &root)][..],
+        &[("GIT_WORK_TREE", &other)],
+        &[("GIT_COMMON_DIR", &foreign)],
+        &[("GIT_OBJECT_DIRECTORY", &empty)],
+        &[("GIT_INDEX_FILE", &absent)],
+    ] {
+        seeded(&root, &TLC);
+        let mut command = script(&lane, &root, &["tlc", "pr"]);
+        command.envs(pointed.iter().copied());
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(0), "{pointed:?}: {step:?}");
+        assert_eq!(record(&root), Some(format!("{own}\n")), "{pointed:?}");
     }
 }
 
@@ -297,7 +411,7 @@ fn a_tlc_lane_writes_its_0_behind_every_check_of_the_lock_and_the_checkout() {
     let script = lane_script();
     let zero = |line: &&str| line.contains(r"printf '0\n'") && line.contains("/exit.txt");
     let zeros: Vec<&str> = script.lines().filter(zero).collect();
-    let end: Vec<&str> = script.lines().rev().take(4).collect();
+    let end: Vec<&str> = script.lines().rev().skip(3).take(4).collect();
     let created = "[ \"$LANE_WORD\" = quint ] || set -C";
     assert_eq!(end, [zeros[0], created, "commit_check", "lock_check"]);
     assert_eq!(zeros.len(), 1, "{zeros:?}");

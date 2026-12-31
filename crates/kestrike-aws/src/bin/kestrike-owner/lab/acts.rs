@@ -1,0 +1,175 @@
+//! `retire` and `abandon`: each opens the store of the state directory its configuration names, runs one act of
+//! `kestrike::failover::acts` and reports each record's read and write outcomes, including known versions, on one
+//! line.
+//!
+//! Each command acquires the state directory's owner lock without waiting and holds it throughout the client's
+//! lifetime. If another command or owner holds that directory's lock, the command exits with [`FAILED`].
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use kestrike::bind::OwnerLock;
+use kestrike::failover::acts::{self, Act};
+use kestrike::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, Touched, Written};
+use kestrike::failover::records::VolumeId;
+use kestrike::host::lab::{lab_client, lab_provision};
+use kestrike::host::{BuiltElsewhere, BuiltHere, LabQualification};
+use kestrike::net::ownership::Shard;
+
+use super::{DONE, FAILED, Lab, REFUSED};
+
+pub(crate) const UNWRITTEN: u8 = 8;
+/// `retire` and `abandon` return `UNKNOWN` when a write's outcome remains unresolved.
+pub(crate) const UNKNOWN: u8 = 12;
+
+const USAGE: &str = "usage: kestrike-owner retire --config FILE --shard ID --volume ID\n       kestrike-owner abandon --config FILE --shard ID --volume ID --others N";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Retire,
+    Abandon(usize),
+}
+
+struct Words<'a> {
+    word: &'static str,
+    config: &'a Path,
+    shard: Shard,
+    volume: VolumeId,
+    asked: Asked,
+}
+
+fn number<N: std::str::FromStr + ToString>(word: &OsString) -> Option<N> {
+    let text = word.to_str()?;
+    let number: N = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
+}
+
+impl<'a> Words<'a> {
+    fn read(word: &'static str, rest: &'a [OsString]) -> Option<Self> {
+        let [config, file, shard, id, flag, volume, count @ ..] = rest else {
+            return None;
+        };
+        if config != "--config" || shard != "--shard" || flag != "--volume" {
+            return None;
+        }
+        let asked = match (word, count) {
+            ("retire", []) => Asked::Retire,
+            ("abandon", [flag, others]) if flag == "--others" => Asked::Abandon(number(others)?),
+            _ => return None,
+        };
+        Some(Self {
+            word,
+            config: Path::new(file),
+            shard: Shard::new(number(id)?)?,
+            volume: VolumeId::new(volume.to_str()?)?,
+            asked,
+        })
+    }
+}
+
+fn acted(
+    lock: &mut OwnerLock,
+    words: &Words<'_>,
+    call_us: u64,
+    built: impl FnOnce() -> Result<BuiltHere, BuiltElsewhere>,
+) -> Result<Act, String> {
+    let assignment =
+        (lock.verified_assignment()).map_err(|error| format!("the assignment: {error:?}"))?;
+    let mappings = lock
+        .mappings()
+        .map_err(|error| format!("the mappings: {error:?}"))?;
+    let nvme = mappings.nvme.ok_or("the mappings record no volume")?;
+    let (_, client, _) = lab_client(lock, &nvme, call_us)?;
+    let mut reconciler = Reconciler::new(client);
+    let (shard, volume) = (words.shard, words.volume);
+    Ok(match words.asked {
+        Asked::Retire => acts::retire(&mut reconciler, shard, volume),
+        Asked::Abandon(others) => {
+            let here = built().map_err(|refused| refused.to_string())?;
+            let gate = StandbyGate::lab(&LabQualification::new(&assignment, here));
+            acts::abandon(&mut reconciler, &gate, shard, volume, others)
+        }
+    })
+}
+
+fn told(record: &str, touched: Option<Touched>, unwritten: &str) -> String {
+    let Some(Touched { read, written }) = touched else {
+        return format!("{record} not read");
+    };
+    let written = match written {
+        Written::No => unwritten.to_owned(),
+        Written::At(version) => format!("written at {}", version.get()),
+        Written::Unknown => "its write unknown".to_owned(),
+    };
+    format!("{record} read at {}, {written}", read.get())
+}
+
+fn line(act: &Act, asked: Asked) -> String {
+    let (unwritten, retired) = ("not written", "already retired");
+    let end = match act.end {
+        Ok(()) if act.wrote() => "committed".to_owned(),
+        Ok(()) => retired.to_owned(),
+        Err(error) if act.unknown() => format!("unknown {error:?}, sent once"),
+        Err(error @ ReconcileError::Store(_)) => format!("failed {error:?}"),
+        Err(error) => format!("refused {error:?}"),
+    };
+    let noted = act.noted;
+    let kept = if act.end.is_ok() { retired } else { unwritten };
+    let mut records = vec![
+        told("volume record", noted.volume, kept),
+        told("shard record", noted.shard, unwritten),
+    ];
+    if let Asked::Abandon(_) = asked {
+        if noted.page.is_some() {
+            records.push(told("page 0", noted.page, unwritten));
+        }
+        records.push(told("receipt", noted.receipt, unwritten));
+        if let Some(found) = &act.found {
+            let volume = found.phase.volume();
+            let volume = volume.as_ref().map_or("no volume", VolumeId::as_str);
+            records.push(format!("attempt {} recorded {volume}", found.attempt));
+        }
+        if let Some(left) = &act.left {
+            let held = if left.held { "held" } else { "with no hold" };
+            records.push(format!("attempt {} opened {held}", left.attempt));
+        }
+    }
+    format!("{end}: {}", records.join("; "))
+}
+
+impl Lab<'_> {
+    pub(super) fn act(&mut self, word: &str, rest: &[OsString]) -> Option<u8> {
+        let word = ["retire", "abandon"].into_iter().find(|own| *own == word)?;
+        let Some(words) = Words::read(word, rest) else {
+            return Some(self.ended(REFUSED, USAGE));
+        };
+        Some(self.acts(&words).unwrap_or_else(|status| status))
+    }
+
+    fn acts(&mut self, words: &Words<'_>) -> Result<u8, u8> {
+        let word = words.word;
+        let (_, config) = self.admitted(word, lab_provision(words.config, self.host))?;
+        let (mut lock, swept) = self.locked(word, &config)?;
+        let built = || (self.built)(self.host);
+        let act = acted(&mut lock, words, config.store_call_us, built);
+        drop(lock);
+        self.swept(word, &swept, &config.state);
+        let act = act.map_err(|short| self.ended(FAILED, format!("{word}: {short}")))?;
+        Ok(self.reported(word, words.asked, &act))
+    }
+
+    pub(crate) fn reported(&mut self, word: &str, asked: Asked, act: &Act) -> u8 {
+        let line = format!("{word}: {}", line(act, asked));
+        if act.end.is_err() {
+            let status = if act.unknown() { UNKNOWN } else { FAILED };
+            return self.ended(status, line);
+        }
+        match writeln!(self.out, "{line}").and_then(|()| self.out.flush()) {
+            Ok(()) => DONE,
+            Err(error) => {
+                let line = format!("{word}: standard output refused the line: {error}: {line}");
+                self.ended(UNWRITTEN, line)
+            }
+        }
+    }
+}

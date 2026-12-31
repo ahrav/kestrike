@@ -5,6 +5,7 @@
 use super::super::IO_UNIT;
 use super::super::extent::{ExtentLocator, LOCATOR_LEN_LIMIT};
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
+use super::super::kept::KEPT_MAX;
 use super::super::ledger::EngineBudget;
 use super::super::record::{RecordConfig, RecordPricer};
 use super::capture::CaptureEntry;
@@ -23,6 +24,10 @@ pub struct LoadLimits {
     /// Most entries a checkpoint may carry.
     pub n_max: usize,
     pub record_chunk_len: u32,
+    /// The extent count above which suffix replay filters a range-checked INSERT from its live entries.
+    pub extents: usize,
+    #[cfg_attr(test, serde(default))]
+    pub tails: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
@@ -67,11 +72,13 @@ pub enum LoadCause {
     Limit,
     /// The recovery clock's verdict.
     Clock,
+    /// A slot of a later family version than this build reads.
+    Later,
 }
 
 impl LoadCause {
     /// Whether the cold fallback may drop the checkpoint of a load refused with this cause: `Saved` and `Limit`.
-    /// A load the clock refused keeps its checkpoint.
+    /// A load refused with the cause `Clock` or `Later` keeps its checkpoint.
     pub const fn droppable(self) -> bool {
         matches!(self, Self::Saved | Self::Limit)
     }
@@ -273,6 +280,18 @@ pub(super) fn checked(limits: LoadLimits) -> Result<(RecordPricer, u64), LoadRef
 /// `EXTENT_LIMIT` extents, and a tail inside one unit.
 pub(super) fn entry_in_bounds(extents: usize, tail: u16) -> bool {
     extents > 0 && extents <= EXTENT_LIMIT as usize && usize::from(tail) < IO_UNIT
+}
+
+pub(super) fn apart_in_bounds(extents: usize, tail: u16) -> bool {
+    let tail = usize::from(tail).checked_sub(IO_UNIT);
+    extents == 1 && tail.is_some_and(|tail| (1..=KEPT_MAX).contains(&tail))
+}
+
+pub(super) fn end_fits(record: &RecordPricer, last: u64, tail: u16) -> bool {
+    match apart_in_bounds(1, tail) {
+        true => ExtentLocator::from_bits(last).len_units() > 0,
+        false => last_fits(record, last, tail),
+    }
 }
 
 /// The units `[start, end)` extent `bits` covers, when its length is positive and at most `DIRECT_UNITS` and it lies

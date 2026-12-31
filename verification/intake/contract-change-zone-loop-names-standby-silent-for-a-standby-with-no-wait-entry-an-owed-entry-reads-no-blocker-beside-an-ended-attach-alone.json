@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry-an-owed-entry-reads-no-blocker-beside-an-ended-attach-alone",
+  "kind": "contract-change",
+  "changed": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry changes in the clause on the row of a slot host whose wait entry is owed. The clause gave that row no blocker for the owed entry beside any named standby. Zone::enroll asks Zone::choose of a slot host that displaces a named standby whose host reads Live with a live attach of the active volume, Zone::choose passes over a host whose wait entry is owed (Zone::waits), and the row then carries NoEligibleHost with no step, as the record's later clause on a draining named standby states and survey::a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wait_entry_stands holds. The row carries no blocker for the owed entry where the named standby holds no live attach, as the record's clause on a named standby whose attach has ended states. The code and the cases are unchanged. It read: \"the row of a host whose entry is owed carrying no blocker for it,\" It reads: \"the row of a host whose entry is owed beside a named standby with no live attach of the active volume carrying no blocker for it,\"",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry",
+    "reason": "That record states which blocker the row of an enrolled slot host carries while its wait entry is owed, and its clause now covers the one case in which the row carries none."
+  }
+}

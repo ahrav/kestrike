@@ -1,9 +1,10 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use super::command::witness;
+use super::command::{cited, declared, witness};
+use super::judge::Lane;
 use super::test_support::{top, val as text};
-use super::{Census, Judgment, Store};
+use super::{Census, End, Judgment, Store, Witness};
 use crate::json::{self, Value};
 use crate::production_text::Analysis;
 use crate::text::{Text, newlines};
@@ -29,6 +30,40 @@ static JUDGE: LazyLock<Census> = LazyLock::new(|| {
 });
 static READ: LazyLock<Mutex<Sources>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The texts of the committed census's witnesses by their test and lane, which one judgment of
+/// that census asks one reader for.
+static TEXTS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    let catalog = committed("verification/obligations.json");
+    let inventory = committed("scripts/test-inventory.json");
+    let inventory = declared(&top(), &catalog, &inventory).unwrap();
+    let texts = cited(&top(), &catalog, &inventory, |cited| {
+        let mut texts = HashMap::new();
+        let mut source = |test: &Value, lane: Option<Lane<'_>>| {
+            let read = witness(cited, test, lane)?;
+            if let Witness::Text(text) = &read {
+                texts.insert(format!("{test:?} {lane:?}"), text.clone());
+            }
+            Ok(read)
+        };
+        let judged = JUDGE.judge(&mut Store::new(&top()), &CENSUS, &mut source);
+        assert!(judged.unwrap().refusals.is_empty());
+        texts
+    });
+    texts.unwrap()
+});
+
+/// `witness` for the witnesses of the committed census, over the committed catalog, inventory and
+/// registry. Any other test of a job that the check reads is an end.
+fn committed_witness(test: &Value, lane: Option<Lane<'_>>) -> Result<Witness, End> {
+    if let Some(text) = TEXTS.get(&format!("{test:?} {lane:?}")) {
+        return Ok(Witness::Text(text.clone()));
+    }
+    let mut unread = |test: &Text, _: &Text, _: Option<&Text>| {
+        Err(format!("{test} is no witness of the committed census"))
+    };
+    witness(&mut unread, test, lane)
+}
+
 fn raw(path: &str) -> String {
     newlines(std::fs::read_to_string(top().join(path)).unwrap())
 }
@@ -49,9 +84,7 @@ fn edited(path: &str, edits: &[(&str, &str)]) -> String {
 /// Judges `census` over the checkout, each path of `edits` answered from its edited text. Every other
 /// path uses the source cached in `READ` if present and falls back to the checkout on a cache miss.
 fn judged(census: &Value, edits: &[(&str, &[(&str, &str)])]) -> Judgment {
-    let root = top();
-    let mut source = |test: &Value, job: Option<&Value>| witness(&root, test, job);
-    judged_by(&JUDGE, census, edits, &mut source)
+    judged_by(&JUDGE, census, edits, &mut committed_witness)
 }
 
 type Source<'a> = super::judge::WitnessSource<'a>;
@@ -399,10 +432,9 @@ fn a_commented_out_witness_assertion_refuses() {
         (format!("/* {observes} */"), observes.clone()),
         (format!("// {observes}"), format!("// {observes}")),
     ];
-    let root = top();
     for (comment, quoted) in rows {
-        let mut source = |t: &Value, job: Option<&Value>| {
-            let found = witness(&root, t, job)?;
+        let mut source = |t: &Value, lane: Option<Lane<'_>>| {
+            let found = committed_witness(t, lane)?;
             match found {
                 super::Witness::Text(body) if t == &text(&test) => {
                     assert_eq!(body.matches(&observes).count(), 1);
@@ -438,9 +470,7 @@ fn a_witness_of_a_job_the_tool_does_not_read_refuses() {
         w.insert("check", text("a-tlc-record"));
         w.insert("test", text("SomeCase"));
     });
-    let root = top();
-    let mut source = |t: &Value, job: Option<&Value>| witness(&root, t, job);
-    let judgment = judged_by(&judge, &census, &[], &mut source);
+    let judgment = judged_by(&judge, &census, &[], &mut committed_witness);
     assert_eq!(codes(&judgment), set(&[("irrelevant-witness", ATTACH)]));
     let Value::Object(refusal) = &judgment.refusals[0] else {
         panic!("a refusal")
@@ -451,6 +481,48 @@ fn a_witness_of_a_job_the_tool_does_not_read_refuses() {
             "SomeCase is a witness of the job tlc, whose text this check does not read"
         ))
     );
+}
+
+/// Two records of the job `loom` cite one test in two modules, and the surface's check names one of
+/// them. The reader is asked for the test in that record's module, whichever record stands first.
+#[test]
+fn a_witness_is_read_in_the_module_of_the_record_that_its_check_names() {
+    let record = |module: &str| {
+        parsed(&format!(
+            r#"{{"id": "{module}-record", "job": "loom", "module": "{module}", "tests": ["m::same"], "controls": []}}"#
+        ))
+    };
+    for (first, second) in [("left", "right"), ("right", "left")] {
+        let mut catalog = committed("verification/obligations.json");
+        let Value::Object(o) = &mut catalog else {
+            panic!("a catalog")
+        };
+        let Some(Value::Array(records)) = o.get_mut("records") else {
+            panic!("records")
+        };
+        records.extend([record(first), record(second)]);
+        let judge = Census::new(&catalog, &committed("scripts/test-inventory.json")).unwrap();
+        let census = planted(ATTACH, |s| {
+            s.insert("checks", parsed(r#"["right-record"]"#));
+            let w = witness_mut(s);
+            w.insert("check", text("right-record"));
+            w.insert("test", text("m::same"));
+        });
+        let mut asked = Vec::new();
+        let mut source = |test: &Value, lane: Option<Lane<'_>>| {
+            if test != &text("m::same") {
+                return committed_witness(test, lane);
+            }
+            let mut cited = |test: &Text, job: &Text, module: Option<&Text>| {
+                asked.push((test.clone(), job.clone(), module.cloned()));
+                Ok(String::new())
+            };
+            witness(&mut cited, test, lane)
+        };
+        judged_by(&judge, &census, &[], &mut source);
+        let right = ("m::same".into(), "loom".into(), Some("right".into()));
+        assert_eq!(asked, [right], "{first} stands first");
+    }
 }
 
 #[test]
@@ -693,7 +765,7 @@ fn planted_writes_and_calls_outside_the_guarded_writers_refuse() {
                 "reserve.rs",
                 &[(
                     close,
-                    "    pub fn close(&self) {\n        let _ = Self::evict_step;",
+                    "    pub fn close(&self) {\n        let _ = Self::removal_step;",
                 )],
             )],
             vec![("unguarded-caller", EVICT)],

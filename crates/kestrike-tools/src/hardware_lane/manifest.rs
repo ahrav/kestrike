@@ -73,16 +73,24 @@ pub(crate) fn read_checked(
     }
 }
 
-/// `read_whole` opens `path` as a pure POSIX path and reads the file to its end. `close` takes the file
-/// once the read has ended; its error stands ahead of the read's.
-pub(super) fn read_whole(
-    path: &Path,
+/// `read_whole` opens `path` as a pure POSIX path and reads the file to its end through
+/// [`read_open`].
+fn read_whole(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
+    read_open(File::open(spelled)?, usize::MAX, close)
+}
+
+/// `read_open` reads `file` through a read that stops one byte past `most`, so it returns more
+/// than `most` bytes only for a file that holds more. `close` takes the file once the read has
+/// ended; its error stands ahead of the read's.
+pub(super) fn read_open(
+    file: File,
+    most: usize,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
-    let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
-    let mut file = File::open(spelled)?;
+    let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
-    let read = file.read_to_end(&mut bytes);
+    let read = (&file).take(past).read_to_end(&mut bytes);
     close(file)?;
     read?;
     Ok(bytes)
@@ -577,14 +585,24 @@ const LANE_SET: [&str; 2] = ["KESTRIKE_EPISODE", "KESTRIKE_RECORD_SHA256"];
 
 /// The checks of one case, in order; `env` is its role's `env`, where the role holds one.
 ///
-/// The last check counts the names of [`PATH_INPUTS`] among the case's `inputs` and the keys of
-/// `env`, the names the lane gives the case. The lane and the judge take a case's mappings file from
-/// `KESTRIKE_MAPPINGS` ahead of `KESTRIKE_RELEASE_STATE_DIR`, while a case that releases its binding
-/// reads the state directory's file, so a case that can receive both names has two selectors of one
-/// file and is refused, whatever the values and also where both name one file.
-///
 /// A case's `inputs` and its role's `env` name no variable of [`LANE_SET`]: the lane sets each of
 /// them in the case's environment itself and takes none of them as an input.
+///
+/// The check of the two selectors counts the names of [`PATH_INPUTS`] among the case's `inputs` and
+/// the keys of `env`, the names the lane gives the case. The lane and the judge take a case's
+/// mappings file from `KESTRIKE_MAPPINGS` ahead of `KESTRIKE_RELEASE_STATE_DIR`, while a case that
+/// releases its binding reads the state directory's file, so a case that can receive both names has
+/// two selectors of one file and is refused, whatever the values and also where both name one file.
+///
+/// The last check reads `env` for the names of [`CHANNEL`]. A case's `inputs` are the one place
+/// that names its containment channel: for a case that names it there the lane requires a
+/// containment controller, makes the channel and sets both names to the paths it made, and the
+/// judge asks an acknowledged exchange of that case. The lane gives a case the names of `env` as
+/// well, so a name of the channel there would hand a case that names no channel among its `inputs`
+/// a channel path the lane did not make, with no controller required and no exchange judged. A
+/// case whose role's `env` holds one is refused, also where the case names the channel among its
+/// `inputs`: the refusal says that the `env` gives the case the name and that a case names its
+/// channel among its `inputs` alone.
 fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
     let names = keys(case);
     need(
@@ -660,7 +678,18 @@ fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
             state_directory,
             ", two selectors of its mappings file"
         )
-    })
+    })?;
+    for name in CHANNEL {
+        need(!env.is_some_and(|env| env.get(name).is_some()), || {
+            text!(
+                at,
+                " is given ",
+                name,
+                " by its role's env, and a case names its channel among its inputs alone"
+            )
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

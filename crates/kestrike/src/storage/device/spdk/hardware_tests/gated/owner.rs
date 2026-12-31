@@ -10,7 +10,8 @@
 //!   over the layout to be seeded initializes.
 //! - PAIR-BEFORE-CONNECT: The connect hands out the rig's driver only when the host-local record holds the caller's
 //!   whole pair and the adapter's driver issues as that pair.
-//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. The connect takes the fencer's driver
+//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. Over a volume that two hosts reach,
+//!   the connect takes the fencer's driver
 //!   from [`Inside::gated`], and the device adapter's driver admits reads and writes at the gate pass for its own
 //!   pair.
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
@@ -36,19 +37,23 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::super::super::disk::SpdkDisk;
+use super::super::Unreachable;
 use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put, told};
-use super::super::cell::device::{Spdk, requested};
-use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
+use super::super::cell::device::{Spdk, asked_of, granted, no_iommu_allowed, noted, queued};
+use super::super::cell::exercise::{
+    CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals, record_name,
+};
+use super::super::cell::inputs::Base;
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, FORM, MARKED, Opened, Refused, Shape, variant};
@@ -57,7 +62,9 @@ use super::super::cell::state;
 use super::clock::{self, Provider, Source};
 use super::endings;
 use super::ops::{Memory, Wire};
+use super::pass::{Loaded, Named};
 use super::relay::Relayed;
+use super::replayed::Replayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
 use super::successor::{Stated, Taking};
 use crate::bind::FreshRecords;
@@ -71,15 +78,16 @@ use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
-    Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    Layout, Lineage, NamedCheckpoint, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::{Ended, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::cause::Cause;
-use crate::host::duties::{Open, Periods};
+use crate::host::duties::{Open, Periods, STATUS_US};
 use crate::host::fallback::Fallback;
-use crate::host::fencer::{Admit, Admitted, Connect, Connected, Kept};
+use crate::host::fencer::{Admitted, Connect, Kept};
 use crate::host::incarnation::{
     self, Announce, Composition, Device, Fell, Held, Opening, Point, Single, incarnate,
 };
@@ -87,30 +95,37 @@ use crate::host::link::Status;
 use crate::host::recover::Role;
 use crate::host::serve::{Attachment, Endpoint};
 use crate::host::{Exit, HostGate, Inputs, Lane, Refusal, Rerun, time_namespace};
+use crate::native::{ArenaRegistration, DmaPolicy, Watchdog};
 use crate::net::link::Faults;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::net::{Keys, OwnerConfig, PacketPool};
 use crate::storage::checkpoint::SuffixBounds;
-use crate::storage::device::spdk::connect::{Compared, ConnectError, FreshAdmission};
+use crate::storage::device::ShapeHeld;
+use crate::storage::device::spdk::connect::{
+    Compared, ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
+    connect_single_restart,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, CommandTable, Disk, DomainReport, EngineBudget,
-    OpenReason, PoolKind, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError,
-    Storage,
+    AttachShape, BootClock, BufferArena, CaptureConfig, CommandTable, Disk, DomainReport,
+    EngineBudget, IO_UNIT, OpenReason, PoolKind, ReservationLimits, ServingAuthority, ServingClock,
+    SpdkAttachError, Storage,
 };
 
-const START_FORM: u64 = 1;
+const START_FORM: u64 = 3;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
 /// The start record includes `RESTART_PLAYED` in `played` when `Attacher::Rig` supplies the driver for a single-host restart.
 pub(crate) const RESTART_PLAYED: &str = "restart-attach";
 pub(crate) const RESTART_REFUSED: &str = "the cache's restart attach refused the device";
+pub(crate) const FRESH_REFUSED: &str = "the cache's fresh attach refused the device";
+pub(crate) const SHAPE_REFUSED: &str = "attach-shape";
 const WORDS: (&str, &str) = ("gated", "store");
 pub(crate) const WINDOW_US: u64 = 10_000_000;
-const REPORT_PERIOD_US: u64 = 100_000;
+pub(crate) const REPORT_PERIOD_US: u64 = 100_000;
 const VIEW_US: u64 = 50_000;
 const LISTING_US: u64 = 1_000_000;
 const STORE_DEADLINE_US: u64 = 5_000;
@@ -121,7 +136,7 @@ const PACED_UNIT_NS: u64 = 100_000;
 /// whose limits fall below that minimum returns a `bounds` refusal before writing to the store.
 pub(crate) const DEADLINE_FLOOR_US: u64 = 100_000;
 
-const CAPTURE: CaptureConfig = CaptureConfig {
+pub(super) const CAPTURE: CaptureConfig = CaptureConfig {
     n_max: sizing::CAPTURE_SLOTS,
     slot_bound: sizing::CAPTURE_SLOTS,
     byte_trigger: u64::MAX,
@@ -175,6 +190,7 @@ pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     },
     step: 64,
     margin: 32,
@@ -207,15 +223,28 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
 
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk;
 
-    fn single(&self, _rig: &R) -> Option<crate::bind::NvmeBinding> {
-        None
+    fn single<'s>(
+        &self,
+        _rig: &R,
+        _local: &FreshRecords<'s>,
+    ) -> Result<Option<Single<'s>>, String> {
+        Ok(None)
     }
+
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+        storage: &Stored,
+    ) -> Result<(R::Disk, Attacher), Refused>;
 
     fn restart(
         &mut self,
         rig: &mut R,
         _local: &FreshRecords<'_>,
         _held: Restarting<'_>,
+        _storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
         self.gated(rig).map(|disk| (disk, Attacher::Rig))
     }
@@ -239,27 +268,40 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     }
 }
 
-/// The device rig's adapter hands the rig's capped driver to the cache unchanged.
+/// The device rig's adapter hands the rig's capped driver to the cache unchanged. `spare` is the count of queue
+/// slots its driver starts with beside the rig's table depth, for commands that the cache's table does not issue.
 pub(crate) struct Direct {
     limits: ReservationLimits,
+    spare: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Attacher {
     Rig,
-    Restart,
+    Cache(Compared),
+}
+
+impl Attacher {
+    fn compared(self) -> Compared {
+        match self {
+            Self::Rig => Compared::assumed(),
+            Self::Cache(compared) => compared,
+        }
+    }
 }
 
 pub(crate) type Restarting<'r> = (LocalRecord, Reach, &'r crate::bind::NvmeBinding);
 
-/// `restart_gated` starts the single-host restart driver under the rig's medium gate.
-pub(crate) trait RestartGated<'l> {
-    fn restart_gated(&mut self, held: Restarting<'_>) -> Result<Capped<SpdkDisk<'l>>, Refused>;
-}
+pub(crate) type Admitting = (FreshAdmission, Reach);
+
+pub(crate) type Stored = Storage<TestPlatform>;
 
 impl Direct {
     pub(crate) fn new(limits: ReservationLimits) -> Self {
-        Self { limits }
+        Self::sparing(limits, 0)
+    }
+
+    pub(crate) fn sparing(limits: ReservationLimits, spare: u16) -> Self {
+        Self { limits, spare }
     }
 }
 
@@ -280,7 +322,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     }
 
     fn gated(&mut self, rig: &mut Spdk<'a, 'l>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        rig.start_gated()
+        let depth = rig.depth;
+        rig.depth = depth.saturating_add(self.spare);
+        let started = rig.start_gated();
+        rig.depth = depth;
+        started
     }
 
     /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name
@@ -312,9 +358,31 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         disk
     }
 
-    fn single(&self, rig: &Spdk<'a, 'l>) -> Option<crate::bind::NvmeBinding> {
-        let mapped = rig.lock.0.mappings().ok()?.nvme?;
-        (crate::bind::identity_reach(mapped.kind, mapped.pci) != Reach::Shared).then_some(mapped)
+    fn single<'s>(
+        &self,
+        rig: &Spdk<'a, 'l>,
+        local: &FreshRecords<'s>,
+    ) -> Result<Option<Single<'s>>, String> {
+        let mappings = (rig.lock.0.mappings()).map_err(|error| format!("mappings {error:?}"))?;
+        let alone = |mapped: &crate::bind::NvmeBinding| {
+            crate::bind::identity_reach(mapped.kind, mapped.pci) != Reach::Shared
+        };
+        let mapped = mappings.nvme.filter(alone);
+        Ok(mapped.map(|mapped| admitting(mapped, local, rig.depth)))
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut Spdk<'a, 'l>,
+        local: &FreshRecords<'_>,
+        (admitted, reach): Admitting,
+        storage: &Stored,
+    ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
+        let (limits, metadata) = (self.limits, local.metadata);
+        let started = connected(rig, FRESH_REFUSED, |host, lock, registration| {
+            connect_single_fresh(host, lock, metadata, registration, admitted, reach, limits)
+        });
+        shaped(rig, started?, storage)
     }
 
     fn restart(
@@ -322,9 +390,114 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         rig: &mut Spdk<'a, 'l>,
         _: &FreshRecords<'_>,
         held: Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
-        rig.restart_gated(held)
-            .map(|disk| (disk, Attacher::Restart))
+        let pairs = AttachShape::queue_pairs(held.2.kind);
+        let (limits, config) = (self.limits, asked_of(rig.depth, Some(pairs)));
+        let started = connected(rig, RESTART_REFUSED, |host, lock, registration| {
+            connect_single_restart(host, lock, registration, config, held, limits)
+        });
+        shaped(rig, started?, storage)
+    }
+}
+
+pub(crate) fn admitting<'s>(
+    mapped: crate::bind::NvmeBinding,
+    local: &FreshRecords<'s>,
+    depth: u16,
+) -> Single<'s> {
+    let (host, lock, metadata) = (local.host, local.lock, local.metadata);
+    let config = asked_of(depth, Some(AttachShape::queue_pairs(mapped.kind)));
+    let admit = Box::new(move |reach| {
+        admit_fresh(host, lock, metadata, config, reach)
+            .inspect_err(|refusal| noted("admission", refusal))
+    });
+    Single { mapped, admit }
+}
+
+const TEARDOWN: Duration = Duration::from_secs(30);
+
+fn connected<'a, 'l>(
+    rig: &mut Spdk<'a, 'l>,
+    refusing: &str,
+    connect: impl FnOnce(
+        &crate::bind::Host,
+        &'l crate::bind::OwnerLock,
+        &mut ArenaRegistration<'a>,
+    ) -> SingleConnected<SpdkDisk<'l>>,
+) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
+    let policy = DmaPolicy {
+        allow_no_iommu: no_iommu_allowed(),
+    };
+    let registered = ArenaRegistration::register(rig.env, rig.arena, policy);
+    let mut registration = registered.map_err(|error| {
+        noted("register", &error);
+        rig.unstopped |= error.retained;
+        Refused::new("registration")
+    })?;
+    let lock: &'l crate::bind::OwnerLock = &rig.lock.0;
+    let ended = match connect(&rig.host.0, lock, &mut registration) {
+        Ok((disk, _, compared)) => {
+            rig.started.push(registration.report());
+            Ok((disk, compared))
+        }
+        Err(ConnectError::Attach(error)) => {
+            noted("attach", &error);
+            let undone = (Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).ok())
+                .and_then(|watchdog| registration.unregister(&watchdog).ok());
+            rig.unstopped |= undone.is_none();
+            return Err(Refused {
+                reason: Some(format!("{refusing}: {error:?}")),
+                ..Refused::new(variant(&error))
+            });
+        }
+        Err(ConnectError::Controller(disk)) => Err((*disk, Refused::new("controller"))),
+        Err(ConnectError::Unready(disk, unready)) => {
+            noted("ready", &unready);
+            Err((*disk, Refused::new(variant(&unready))))
+        }
+    };
+    rig.registration = Some(registration);
+    let (disk, compared) = match ended {
+        Ok(connected) => connected,
+        Err((disk, refused)) => return Err(halted(rig, disk, refused)),
+    };
+    match Capped::new(disk, rig.bytes) {
+        Ok(capped) => Ok((capped, Attacher::Cache(compared))),
+        Err((error, disk)) => Err(halted(rig, disk, Refused::new(variant(&error)))),
+    }
+}
+
+/// `halted` rounds capacity down to a multiple of `IO_UNIT` because `stop_driver` takes a `Capped` driver.
+fn halted<'l>(rig: &mut Spdk<'_, 'l>, disk: SpdkDisk<'l>, refused: Refused) -> Refused {
+    let capacity = disk.geometry().capacity;
+    match Capped::new(disk, capacity - capacity % IO_UNIT as u64) {
+        Ok(whole) => refused.behind(rig.stop_driver(whole)),
+        Err(_) => {
+            rig.unstopped = true;
+            refused.behind(Err(Cut::unproven("driver-stop")))
+        }
+    }
+}
+
+pub(crate) fn shaped<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    (disk, attacher): (R::Disk, Attacher),
+    storage: &Stored,
+) -> Result<(R::Disk, Attacher), Refused> {
+    let depth = rig.planner().table_depth;
+    let held = ShapeHeld::of(storage, rig.arena());
+    let kind = disk.attach_facts().map(|facts| facts.kind);
+    let driver = (disk.geometry(), disk.reservation_limits());
+    match AttachShape::admit_derived(&held, driver, kind, depth, &sizing::grant()) {
+        Ok(_) => Ok((disk, attacher)),
+        Err(refusal) => {
+            let refused = Refused {
+                reason: Some(format!("{refusal:?}")),
+                ..Refused::new(SHAPE_REFUSED)
+            };
+            Err(refused.behind(rig.stop_driver(disk)))
+        }
     }
 }
 
@@ -340,9 +513,11 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
 /// directory its owner lock holds.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8], Put) -> io::Result<()> + Sync + 'p;
 
+pub(crate) type Started<D> = Result<(D, Pair, Attacher), ConnectError<D>>;
+
 pub(crate) trait Reaching {
     fn connector<'c, D: 'c>(
-        connect: impl FnOnce(Option<Kept>) -> Connected<D> + 'c,
+        connect: impl FnOnce(Option<Kept>) -> Started<D> + 'c,
     ) -> impl Connect<D> + 'c;
 }
 
@@ -352,18 +527,18 @@ pub(crate) struct Alone;
 
 impl Reaching for Networked {
     fn connector<'c, D: 'c>(
-        connect: impl FnOnce(Option<Kept>) -> Connected<D> + 'c,
+        connect: impl FnOnce(Option<Kept>) -> Started<D> + 'c,
     ) -> impl Connect<D> + 'c {
-        move || connect(None)
+        move || connect(None).map(|(disk, pair, _)| (disk, pair))
     }
 }
 
 impl Reaching for Alone {
     fn connector<'c, D: 'c>(
-        connect: impl FnOnce(Option<Kept>) -> Connected<D> + 'c,
+        connect: impl FnOnce(Option<Kept>) -> Started<D> + 'c,
     ) -> impl Connect<D> + 'c {
         Admitted(move |kept| {
-            connect(Some(kept)).map(|(disk, pair)| (disk, pair, Compared::assumed()))
+            connect(Some(kept)).map(|(disk, pair, attacher)| (disk, pair, attacher.compared()))
         })
     }
 }
@@ -371,6 +546,10 @@ impl Reaching for Alone {
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
 pub(crate) fn boot_ticks() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME)
+}
+
+pub(crate) fn boot_clock() -> Box<dyn ServingClock> {
+    Box::new(BootClock::default())
 }
 
 pub(crate) struct Gated<'g> {
@@ -398,6 +577,7 @@ pub(crate) struct Gated<'g> {
     /// The serving turn takes requests from the socket only while `intake` returns true.
     pub(crate) intake: &'g dyn Fn() -> bool,
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
+    pub(crate) serving_clock: &'g dyn Fn() -> Box<dyn ServingClock>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) time: &'g time_namespace::Source<'g>,
@@ -589,6 +769,14 @@ struct Scope<'d> {
     offered: OnceLock<(String, String)>,
     read: OnceLock<(u64, u64)>,
     restart_played: AtomicBool,
+    /// Each successful connect replaces `queue`, so subsequent start records report the latest driver's queue grant.
+    queue: Mutex<Value>,
+    /// The time ceiling of the tenure's capture policy, in nanoseconds of the turn clock.
+    ceiling_ns: u64,
+    /// What the first serving turn read of the recovery of a restart that opened warm, and null for every other
+    /// accepted open: the entries that its load installed, those that its conversion omitted, and the suffix records
+    /// that the recovery read whole ([`Replayed`]).
+    recovered: OnceLock<Value>,
 }
 
 impl Scope<'_> {
@@ -644,6 +832,7 @@ impl Scope<'_> {
     ) -> Result<(), String> {
         let restart = (self.restart_played.load(Ordering::Acquire)).then_some(RESTART_PLAYED);
         let played: Vec<&str> = PLAYED.into_iter().chain(restart).collect();
+        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let value = json!({
             "form": START_FORM,
             "run": self.run,
@@ -657,7 +846,11 @@ impl Scope<'_> {
             "first_publish": first.map(|turn_us| first_publish(named, turn_us)),
             "seed": self.pattern.0,
             "keys": self.pattern.1,
+            "queue": *queue,
+            "ceiling_ns": self.ceiling_ns,
+            "recovery": self.recovered.get(),
         });
+        drop(queue);
         let name = self.start_name();
         (self.written(&name, format!("{value}\n").as_bytes(), Put::Replacing))
             .map_err(|error| self.failure(&name, &error))
@@ -674,6 +867,18 @@ impl Scope<'_> {
         let name = super::successor::record_name(self.ordinal);
         (self.written(&name, line.as_bytes(), Put::Replacing))
             .map_err(|error| format!("successor record {:?}", error.kind()))
+    }
+
+    /// Writes the record of the checkpoint that the start's warm load was given, ahead of the open record: an
+    /// accepted open stands beside it. An entry that stands at its name stays, and no open is accepted beside it.
+    fn loaded(&self, open: Opened, checkpoint: Option<Named>) -> Result<(), String> {
+        if open == Opened::Warm && checkpoint.is_none() {
+            return Err("loaded record: a warm open names no checkpoint".to_owned());
+        }
+        let of = (self.run.as_str(), self.cycle, self.ordinal);
+        let (name, line) = Loaded::of(of, checkpoint);
+        (self.written(&name, line.as_bytes(), Put::First))
+            .map_err(|error| format!("loaded record {:?}", error.kind()))
     }
 
     fn line(
@@ -795,6 +1000,35 @@ impl Scope<'_> {
             Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
         }
     }
+
+    /// A readable start record for the same run and cycle establishes an earlier start if its ordinal is below
+    /// `self.ordinal`.
+    fn started_earlier(&self) -> bool {
+        let base = Base {
+            run: self.run.clone(),
+            cycle: self.cycle,
+            ..super::authority::based(PathBuf::new())
+        };
+        let earlier = ordinals(&self.dir, WORDS.0).unwrap_or_default();
+        (earlier.into_iter())
+            .filter(|ordinal| *ordinal < self.ordinal)
+            .any(|ordinal| matches!(held(&self.dir, WORDS.0, ordinal, &base), Ok(Some(_))))
+    }
+
+    fn stated(&self, status: &Status, ended: bool) {
+        let name = record_name(super::status::STATUS, self.ordinal);
+        let of = (self.run.as_str(), self.cycle, self.ordinal);
+        let written = super::status::kept((status, ended), of)
+            .map_err(|error| format!("{error:?}"))
+            .and_then(|line| {
+                (self.written(&name, line.as_bytes(), Put::Replacing))
+                    .map_err(|error| record_error(&error))
+            });
+        if let Err(why) = written {
+            told(format_args!("{name}: {why}"));
+        }
+    }
+
     fn noted(&self, record: &ShardRecord) {
         let generation = record.generation.get();
         let session = (u32::try_from(generation).ok())
@@ -820,6 +1054,16 @@ fn exit_code(exit: &Exit) -> String {
         Exit::Rerun(rerun) => format!("{} {rerun:?}", ended_code(Ended::Rerun)),
         exit => ended_code(Ended::from(exit)),
     }
+}
+
+fn looked_code(held: &crate::storage::Unwritten, exit: &Exit) -> String {
+    use crate::storage::{MetadataOutcome, OpenReason, Unwritten};
+    let outcome = match held {
+        Unwritten::Roots(outcome) => *outcome,
+        Unwritten::Guard(_) => MetadataOutcome::Unformatted,
+        Unwritten::Area => return exit_code(exit),
+    };
+    OpenReason::Metadata(outcome).to_string()
 }
 
 fn exit_reason(exit: &Exit) -> Option<String> {
@@ -883,13 +1127,15 @@ fn seed<S: Store, L: WatermarkLog>(
     client: Client<S, L>,
     record: ShardRecord,
     layout: Layout,
+    holder: &Holder,
 ) -> Result<Vec<String>, Ending> {
     let shard = record.shard.get();
     let pages = (0..record.pages.get()).map(|page| format!("page-{shard}-{page}"));
     let seeded = (pages.chain([format!("shard-{shard}")]))
         .chain([format!("volume-{}", record.active.as_str())])
         .collect();
-    match Reconciler::new(client).create_first(record, layout, ERA) {
+    let named = (record.reach != Reach::Shared).then_some(holder.instance);
+    match Reconciler::new(client).create_first(record, layout, ERA, named) {
         Ok(_) => Ok(seeded),
         Err(ReconcileError::Store(error)) => Err(Ending::clean(store_code(&error))),
         Err(error) => Err(Ending::clean(format!(
@@ -899,18 +1145,47 @@ fn seed<S: Store, L: WatermarkLog>(
     }
 }
 
+/// Binds the volume record's first attach to the holder's instance; the seed of a disk that one host reaches
+/// has named it already. `expected` is the volume record the caller
+/// holds the write to: the one the seed wrote, as [`records`] states it, for the seeding start, and the one the
+/// survey read and [`unbound`] judged for a later start. The read that the write is conditioned on is held to
+/// its shard and its events: a record that names another shard or holds other events was replaced behind the
+/// seed or behind the survey, and the event that stands first in it may be another host's attach. The tenure
+/// then ends refused `store` with no write, as it does for a record that holds no event.
 fn bind<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     holder: &Holder,
+    expected: &VolumeRecord,
 ) -> Result<(), Ending> {
     let refused = |error: StoreError| Ending::clean(store_code(&error));
     let read = client.read::<VolumeRecord>(Key::Volume(holder.volume));
     let read = read.map_err(refused)?;
-    let mut record = read.value().clone();
-    if let Some(attach) = record.events.first_mut() {
-        attach.instance = Some(holder.instance);
-    }
+    let held = read.value();
+    let mut record = held.clone();
+    let attach = match record.events.first_mut() {
+        Some(attach) if held.shard == expected.shard && held.events == expected.events => attach,
+        _ => {
+            let why = format!(
+                "the volume record names the shard {:?} with the events {:?}, and this tenure expected the shard \
+                 {:?} with the events {:?}",
+                held.shard, held.events, expected.shard, expected.events
+            );
+            return Err(Ending::named("store")(why));
+        }
+    };
+    attach.instance = Some(holder.instance);
     client.replace(&read, record).map(drop).map_err(refused)
+}
+
+/// `unbound` recognizes the records of a seeding start that ended between its seed and its bind.
+fn unbound(role: &Role, (record, volume): (&ShardRecord, &VolumeRecord), holder: &Holder) -> bool {
+    let seeded = matches!(role, Role::Fresh) && record.generation.get() == 1;
+    let first = volume.events.first();
+    seeded
+        && first.is_some_and(|attach| {
+            let own = attach.kind == EventKind::Attach && attach.host == holder.host;
+            own && attach.instance.is_none()
+        })
 }
 
 pub(crate) fn tenure<'a, R, W>(rig: &mut R, inside: &mut W, gated: Gated<'_>) -> Tenured
@@ -936,13 +1211,17 @@ where
         offered: OnceLock::new(),
         read: OnceLock::new(),
         restart_played: AtomicBool::new(false),
+        queue: Mutex::new(Value::Null),
+        ceiling_ns: gated.ceiling_ns,
+        recovered: OnceLock::new(),
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
-    let single = inside.single(rig);
+    let single = inside.single(rig, &gated.local);
     let opened = match single {
-        None => opened::<_, _, Networked>(rig, inside, gated, &scope, None),
-        single => opened::<_, _, Alone>(rig, inside, gated, &scope, single),
+        Err(why) => Err(Ending::named("binding")(why)),
+        Ok(None) => opened::<_, _, Networked>(rig, inside, gated, &scope, None),
+        Ok(single) => opened::<_, _, Alone>(rig, inside, gated, &scope, single),
     };
     let mut tenured = match opened {
         Ok(mut tenured) => {
@@ -1024,6 +1303,10 @@ fn joined(first: Option<String>, then: Option<String>) -> Option<String> {
 /// generation and session it serves at.
 type Accepted = (Opened, bool, (u64, u64));
 
+/// What the serving turn that read the tenure's first Publish hands the writer: its reading of the turn clock, the
+/// accepted open, the successor's line, the clock's members and the checkpoint that the warm load was given.
+type Submitted = (u64, Accepted, Option<String>, clock::Stated, Option<Named>);
+
 /// What a start's record states of its tenure's first Publish: a cause word and the turn that read it committed.
 /// The word classes the start by `named`, whether its store named a checkpoint as the start began, and observes
 /// no trigger. `cold-open` stands for a start whose store named none: its tenure opens cold, and the duties set
@@ -1035,6 +1318,31 @@ fn first_publish(named: bool, turn_us: Option<u64>) -> Value {
         false => "cold-open",
     };
     json!({"cause": cause, "turn_us": turn_us})
+}
+
+/// Whether `named`, the checkpoint a read of the shard record names, is the committed first Publish of the tenure
+/// that serves at `session`. The serving turn that hands the open to its writer and the read at the tenure's end
+/// both ask here, so a start's record states a first Publish by one rule.
+///
+/// The session says whose the checkpoint is: a tenure's session is its own acknowledged bump of the attempt
+/// counter, and the record takes a new checkpoint only from a Publish, whose stage states its tenure's session.
+/// The unit count says that a Publish stands behind it: a Publish names the units of its stage, and a stage holds
+/// its unit 0 whatever its rows, so a checkpoint of the session that names no unit is one that no Publish of the
+/// tenure submitted.
+///
+/// A checkpoint of the session that names a unit reads as the tenure's own, whoever wrote the record: the rule
+/// refuses no such checkpoint that the tenure did not submit. One takes a write to the store's files, which lie
+/// in the state directory beside the records this answer goes to. The serving turn asks only while the duties'
+/// open stands `Opened`. While the duties hold their read of the record, a view of a newer record stops that
+/// open where it names a checkpoint that is neither the one their read names nor one that an unsettled Publish
+/// of theirs submitted. A tenure that holds no read, which a store error at a write or a reservation that the
+/// chain refused leaves, is judged by less: with no Publish unsettled, a tenure over a warm layout takes the
+/// next record it views as its base, whatever checkpoint that record names, and stays `Opened`, and only a
+/// tenure whose attach loaded no checkpoint stops there, unless the record names none or one that its own
+/// Publish wrote. Over a warm layout the duties therefore refuse nothing ahead of this rule for a checkpoint
+/// that was written while they held no read.
+fn first_publish_committed(named: Option<NamedCheckpoint>, session: u64) -> bool {
+    named.is_some_and(|named| named.session == session && named.units != 0)
 }
 
 /// The reason code of an accepted open: warm, or cold behind a restart, or fresh behind a first acquisition.
@@ -1080,6 +1388,12 @@ fn refused(
                 (Exit::Retire(_), Cause::Fresh(check)) => retire_code(check),
                 (Exit::Retire(_), Cause::Restart(check)) => retire_code(check),
                 (Exit::Retire(_), Cause::Takeover(check)) => retire_code(check),
+                (
+                    _,
+                    Cause::Fresh(crate::failover::fresh::Check::Activation(
+                        crate::storage::activation::Fault::Held(held),
+                    )),
+                ) => looked_code(held, exit),
                 _ => exit_code(exit),
             };
             (code, why)
@@ -1090,7 +1404,9 @@ fn refused(
         Some(Fell::Back(Fallback::Dropped(_))) => Some("dropped"),
         Some(Fell::Back(Fallback::Held(_))) => Some("held"),
         Some(Fell::Back(Fallback::Refused(StoreError::Log))) => Some("dropped-log-error"),
-        Some(Fell::Back(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))))
+        Some(Fell::Back(Fallback::Refused(
+            StoreError::Unknown | StoreError::Throttled | StoreError::Regression(_),
+        )))
         | Some(Fell::Unwound) => Some("unknown"),
         Some(Fell::Back(Fallback::Refused(
             StoreError::Unavailable
@@ -1126,7 +1442,8 @@ struct Prepared<S, L> {
     named: bool,
     seeded: Vec<String>,
     storage: Result<Storage<TestPlatform>, Ending>,
-    /// The shard record and the volume's layout the owner-only sizing checks read.
+    /// The shard record and the volume's layout the owner-only sizing checks read. For a role that owns, the
+    /// storage is built and pool-checked for that layout.
     sized_on: (ShardRecord, Layout),
 }
 
@@ -1162,7 +1479,7 @@ fn pooled(
 /// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
 /// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
 /// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
-/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// places, less the ones that a takeover's disk borrows. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
 /// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
 /// width that the plan still holds.
 ///
@@ -1237,11 +1554,18 @@ fn prepared(
             started(&[], false)?;
             let storage = carried(&sized.layout)?;
             pooled(arena, &storage)?;
-            let (record, _) = records((shard, &holder, namespace), sized);
-            let seeded = seed(client, ShardRecord { reach, ..record }, sized.layout)?;
+            let (record, provisioned) = records((shard, &holder, namespace), sized);
+            let seeded = seed(
+                client,
+                ShardRecord { reach, ..record },
+                sized.layout,
+                &holder,
+            )?;
             started(&seeded, false)?;
             client = (crate::soak::gated_client(lock).map_err(Ending::named("store"))?).0;
-            bind(&mut client, &holder)?;
+            if reach == Reach::Shared {
+                bind(&mut client, &holder, &provisioned)?;
+            }
             (false, seeded, Some(storage))
         }
         Err(error) => return Err(Ending::clean(store_code(&error))),
@@ -1259,6 +1583,19 @@ fn prepared(
     if ours {
         sizing::carried(&recorded.layout, &sized.layout)
             .map_err(Ending::named("sizing-carried"))?;
+        // The seeded arm built its storage and checked its pool for the sized layout ahead of the survey's read.
+        // A record that reads another layout there was replaced behind the seed's write; the check above passes
+        // one that differs by a larger prefix alone, for the arm that builds its storage from the record. This
+        // tenure's storage carries the sized layout alone, so the tenure ends under the layout check's code,
+        // ahead of every write of its sequence.
+        if built.is_some() && recorded.layout != sized.layout {
+            let why = format!(
+                "pattern: the volume record's layout {:?} differs from the layout {:?} that this tenure seeded \
+                 and built its storage for",
+                recorded.layout, sized.layout
+            );
+            return Err(Ending::named("sizing-carried")(why));
+        }
     }
     if ours && record.page_cap.get() as usize > ITEM_LIMIT {
         let why = format!(
@@ -1286,6 +1623,12 @@ fn prepared(
         }
         (None, false) => carried(&sized.layout),
     };
+    if gated.successor.is_none()
+        && unbound(&role, (&record, &recorded), &holder)
+        && scope.started_earlier()
+    {
+        bind(&mut client, &holder, &recorded)?;
+    }
     Ok(Prepared {
         client,
         holder,
@@ -1455,18 +1798,21 @@ const RECEIVE_RESERVE: u32 = 8;
 pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
     let values = shape.values();
     let response = arena.config().pool(PoolKind::ReadResponse).count;
-    let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
+    let held = crate::net::buffers_a_read(values.read_ahead, u32::MAX);
+    let backed = crate::net::read_backed(values.read_ops, response, held);
     let puts = sizing::put_cap(shape);
     let slots = puts.saturating_add(backed);
+    let share = |count: u32| count / super::cut::peers();
     let mut config = crate::net::owner_tests::OWNER;
-    (config.request_slots, config.peer_requests) = (slots, slots);
-    (config.get_reserve, config.peer_get_reserve) = (backed, backed);
-    (config.caps.slots, config.serve.slots) = (slots, slots);
+    (config.request_slots, config.peer_requests) = (slots, share(slots));
+    (config.get_reserve, config.peer_get_reserve) = (backed, share(backed));
+    (config.caps.slots, config.serve.slots) = (share(slots), slots);
+    config.serve.replies = config.serve.replies.max(slots);
     (
         config.put.puts,
         config.put.peer_puts,
         config.put.run_waiters,
-    ) = (puts, puts, puts);
+    ) = (puts, share(puts), puts);
     config
 }
 
@@ -1481,7 +1827,7 @@ fn opened<'a, R, W, K>(
     inside: &mut W,
     gated: Gated<'_>,
     scope: &Scope<'_>,
-    single: Option<crate::bind::NvmeBinding>,
+    single: Option<Single<'_>>,
 ) -> Result<Tenured, Ending>
 where
     R: CellRig<'a>,
@@ -1514,7 +1860,7 @@ where
         (STORE_DEADLINE_US, LISTING_DEADLINE_US),
     )
     .map_err(|error| bounded(&error))?;
-    let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
+    let sized = sizing::sized(gated.shape, gated.pattern, &gated.shape.bounds())
         .map_err(Ending::named("sizing-pattern"))?;
     if crate::storage::contain(gated.ticks_ns)
         .unwrap_or(None)
@@ -1523,8 +1869,8 @@ where
         gated.stop.store(true, Ordering::Release);
         return Err(Ending::clean("clock"));
     }
-    let reach = single.as_ref().map_or(Reach::Shared, |mapped| {
-        crate::bind::identity_reach(mapped.kind, mapped.pci)
+    let reach = single.as_ref().map_or(Reach::Shared, |single| {
+        crate::bind::identity_reach(single.mapped.kind, single.mapped.pci)
     });
     let provider = (gated.clock.open)().map_err(Ending::named("clock-provider"))?;
     let Prepared {
@@ -1544,6 +1890,7 @@ where
     let receive = PacketPool::new(&packets, PoolKind::PacketReceive, RECEIVE_RESERVE)
         .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     inside.laid(&sized_on.1);
+    super::cut::laid(sized_on.1.units.saturating_mul(IO_UNIT as u64));
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
             hook();
@@ -1573,8 +1920,9 @@ where
     let entries = crate::net::owner_tests::entries();
     let memory = Memory::new().map_err(Ending::named("wire"))?;
     let pool = memory.pool().map_err(Ending::named("wire"))?;
-    let (near, owner_end, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
-    let principals = &crate::net::owner_tests::PRINCIPALS[..1];
+    let (near, owner_end, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
+    let carried = super::cut::carried(owner_end).map_err(Ending::named("wire"))?;
+    let principals = &crate::net::owner_tests::PRINCIPALS[..super::cut::peers() as usize];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
@@ -1588,6 +1936,7 @@ where
     // sequence's own checks'.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
     let restarting = Cell::new(None::<Reach>);
+    let replayed = Rc::<Replayed>::default();
     let vet =
         |client: &mut Client<_, _>, read: Role, volume: &VolumeRecord, record: &ShardRecord| {
             VETTING.with(|hook| {
@@ -1596,12 +1945,17 @@ where
                 }
             });
             restarting.set(matches!(read, Role::Restart).then_some(record.reach));
-            let outdated = match sized_as_owner {
-                false => {
+            if matches!(read, Role::Restart) {
+                replayed.begun(&volume.layout);
+            }
+            let outdated = match (read, sized_as_owner) {
+                // `vet` requires owner sizing only for `Fresh` and `Restart` reads.
+                (Role::Standby { .. } | Role::Unnamed, _) => None,
+                (_, false) => {
                     let why = "the role read ahead of the sizing named no owner".to_owned();
                     Some(Ending::named("role")(why))
                 }
-                true => sized_still(client, (volume, record), &sized_on).err(),
+                (_, true) => sized_still(client, (volume, record), &sized_on).err(),
             };
             match outdated {
                 Some(barring) => {
@@ -1613,7 +1967,7 @@ where
             }
         };
     let tap = gated.successor.map(Taking::tap);
-    let connect = |built: Option<&crate::bind::NvmeBinding>| {
+    let connect = |kept: Option<Kept>| {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
         let held = LocalSource::local(lock);
         let barring = match held.as_ref().map(|record| record.pair()) {
@@ -1626,26 +1980,37 @@ where
             let refused = SpdkAttachError::Authority(AdmissionError::Key);
             return Err(ConnectError::Attach(refused));
         }
-        let restart = held.ok().zip(restarting.get()).zip(built);
-        let started = match restart {
-            Some(((record, reach), entry)) => {
-                let held = (record, reach, entry);
-                let started =
-                    (inside.borrow_mut()).restart(&mut **rig.borrow_mut(), &gated.local, held);
+        let restart = held.ok().zip(restarting.get());
+        let started = match (kept, restart, storage.as_ref()) {
+            (Some(Kept::Admission(admitted)), _, Ok(storage)) => {
+                let (mut inside, mut rig) = (inside.borrow_mut(), rig.borrow_mut());
+                inside.fresh(&mut **rig, &gated.local, (admitted, reach), storage)
+            }
+            (Some(Kept::Built(entry)), Some((record, reach)), Ok(storage)) => {
+                let held = (record, reach, &entry);
+                let (mut inside, mut rig) = (inside.borrow_mut(), rig.borrow_mut());
+                let started = inside.restart(&mut **rig, &gated.local, held, storage);
                 started.inspect(|(_, attach)| {
-                    let played = *attach == Attacher::Rig;
+                    let played = matches!(attach, Attacher::Rig);
                     scope.restart_played.store(played, Ordering::Release);
                 })
             }
-            None => {
+            _ => {
                 let started = inside.borrow_mut().gated(&mut **rig.borrow_mut());
                 started.map(|disk| (disk, Attacher::Rig))
             }
         };
         match started {
-            Ok((capped, _)) => {
+            Ok((capped, attacher)) => {
+                let (stated, _) = queued(json!({}), granted(capped.attach_facts()));
+                *scope.queue.lock().unwrap_or_else(PoisonError::into_inner) =
+                    stated["queue"].clone();
                 let capped = inside.borrow_mut().wrap(capped, pair);
-                Ok((Relayed::tapped(capped, tap), pair))
+                Ok((
+                    Relayed::tapped(capped, tap, Rc::clone(&replayed)),
+                    pair,
+                    attacher,
+                ))
             }
             Err(refused) => {
                 let stop = match (refused.unproven, refused.stop) {
@@ -1675,23 +2040,7 @@ where
             *barred.borrow_mut() = Some(Ending::clean("binding"));
             return Err(ConnectError::Attach(bound()));
         }
-        connect(match &kept {
-            Some(Kept::Built(built)) => Some(built),
-            Some(Kept::Admission(_)) | None => None,
-        })
-    });
-    let single = single.map(|mapped| {
-        let (entry, depth) = (mapped.clone(), planner.table_depth);
-        let admit: Admit<'_> = Box::new(move |_| {
-            if locked().as_ref() != Some(&entry) {
-                return Err(bound());
-            }
-            let record = LocalSource::local(lock)
-                .map_err(|_| SpdkAttachError::Authority(AdmissionError::Record))?;
-            let authority = crate::bind::AttachAuthority::of(record, entry.clone());
-            Ok(FreshAdmission::of(authority, requested(depth)))
-        });
-        Single { mapped, admit }
+        connect(kept)
     });
     let mut plane = crate::failover::sim::Plane {
         listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
@@ -1737,12 +2086,13 @@ where
         config,
         keys: Keys {
             principals,
-            entries: &entries[..1],
+            entries: &entries[..principals.len()],
             epoch: 1,
             put: principals,
         },
-        transport: owner_end,
+        transport: carried,
         receive: &receive,
+        body_check_cpus: Vec::new(),
     };
     let link = Rc::new(crate::host::link::Link::default());
     if let Some(taking) = gated.successor {
@@ -1774,6 +2124,7 @@ where
             link: &link,
             run: crate::host::link::tests::run(std::process::id()),
             ended: None,
+            unsettled: false,
             tries: std::num::NonZeroU32::MIN,
             taken_us: 0,
         },
@@ -1781,6 +2132,7 @@ where
         instance: &unbound,
         execution: Execution::new([0; EXECUTION]),
         client,
+        state: local.lock.state_dir(),
         local: &mut local,
         plane: &mut plane,
         refusals: &mut refusals,
@@ -1790,24 +2142,35 @@ where
             clock: &turns,
             single,
         },
-        clock: Box::new(BootClock::default()),
+        clock: (gated.serving_clock)(),
         recovery: &mut status,
         attachment: Attachment {
             storage,
             clock: provider,
             depth: planner.table_depth,
+            grant: sizing::grant(),
             tick: planner.tick,
         },
         endpoint,
         budget: &mut budget,
         serving: incarnation::Serving {
             plane: None,
-            bounds: BOUNDS,
+            bounds: gated.shape.bounds(),
             periods,
-            capture: Some((captured, EngineBudget::unlimited())),
+            capture: Some((
+                captured,
+                EngineBudget::unlimited(),
+                incarnation::PassShape {
+                    run_units: 1,
+                    walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
+                    defer_blocks: 0,
+                    spread_unit_ns: 0,
+                },
+            )),
             roll: None,
+            spaced: false,
             requests: None,
-            status_us: None,
+            status_us: Some(STATUS_US),
             next_start: None,
         },
         stop: &halt,
@@ -1914,6 +2277,8 @@ where
     let serving: RefCell<Option<Result<Serving<'_, '_>, String>>> = RefCell::new(None);
     let release = |held: Held<'_, '_, '_, TestPlatform, Relayed<W::Inner>, _>| {
         halt.store(true, Ordering::Release);
+        // The lane's thread is joined behind this stop: by the duties' end, or by their drop where the stop unwinds.
+        super::instants::lane_ends();
         // The operations' wire and server end here, with the driver's stop and ahead of the store lane's end.
         let serving = serving.borrow_mut().take();
         let serving = serving.as_ref().and_then(|serving| serving.as_ref().ok());
@@ -1946,10 +2311,13 @@ where
             // A custody whose release unwound was dropped in the frame that unwound, the driver with it: no
             // stop of it is proven, whatever the transport that is left.
             Held::Unwound(_) => Err(Cut::unproven("release unwound")),
-            // An end that parks with no disk hands over its transport alone. The gated transport is the
-            // in-memory link, which holds no device. This stop answers where the connect left a driver's start
-            // with its stop unproven or unfinished: that verdict stands for this stop too.
-            Held::Transport(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
+            // An end whose connect never ran and that parks hands over its transport alone. The gated transport
+            // is the in-memory link, which holds no device, and no connect kept one.
+            Held::Transport(_) => Ok(()),
+            // The custody says that the connect ran and refused. What the gated connect kept is a driver's
+            // start that it refused, whose stop the rig ran and the connect recorded: this stop answers with
+            // that verdict, so a start whose stop stayed unproven or unfinished is followed by no park.
+            Held::Refused(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
                 Some(Stopped::Unproven(what)) => Err(Cut::unproven(what.clone())),
                 Some(Stopped::Unfinished(what)) => Err(Cut::new(what.clone())),
                 _ => Ok(()),
@@ -1969,19 +2337,22 @@ where
             None => released,
         }
     };
+    let latest = Cell::new(None);
     let (incarnated, write) = std::thread::scope(|threads| {
         let waiting = Cell::new(gated.successor.is_some_and(Taking::waits));
-        let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>, clock::Stated)>();
+        let (submit, submitted) = mpsc::channel::<Submitted>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
         let seeded_here = &seeded;
         let writer = move || {
-            let Ok((turn_us, (open, fresh, session), succeeded, stated)) = submitted.recv() else {
+            let Ok((turn_us, accepted, succeeded, stated, loaded)) = submitted.recv() else {
                 return;
             };
+            let (open, fresh, session) = accepted;
             let code = open_code(open, fresh);
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, Some(Some(turn_us))))
                     .and_then(|()| scope.succeeded(succeeded.as_deref()))
+                    .and_then(|()| scope.loaded(open, loaded))
                     .and_then(|()| scope.accepted(open, &code, session, &stated))
             });
             let panicked = || "open record writer panicked".to_owned();
@@ -1989,6 +2360,18 @@ where
             drop(report.send(written));
         };
         let write = RefCell::new(Write::Idle);
+        let (state, stated) = mpsc::channel::<Status>();
+        let keeper = move || {
+            while let Ok(first) = stated.recv() {
+                scope.stated(&stated.try_iter().last().unwrap_or(first), false);
+            }
+        };
+        let kept = std::thread::Builder::new()
+            .name("status-record-writer".to_owned())
+            .spawn_scoped(threads, keeper);
+        if let Err(error) = kept {
+            told(format_args!("status record writer {:?}", error.kind()));
+        }
         // The owner is `Live`: the writer thread, the operations' wire and the store lane start here.
         let lane = |client: &mut Option<_>| {
             live.set(true);
@@ -2051,8 +2434,11 @@ where
             started
         };
         let gates = (&gate, StandbyGate::qualified());
-        let starts = (vet, lane, opened);
+        // The gated owner runs under no supervisor that keeps a restart's request to retire: its intake refuses,
+        // and the request comes back in the incarnation's end.
+        let starts = (vet, lane, opened, |_: incarnation::Retiring| false);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+        let open_writes = super::cut::armed_here().map(|armed| armed.open_writes);
         let incarnated = incarnate(
             gates,
             incarnation,
@@ -2060,6 +2446,14 @@ where
             starts,
             |owner, duties, now| {
                 dutied.set(true);
+                if let Some(most) = open_writes {
+                    owner.bound_open_writes(most);
+                }
+                if let Some(status) = link.status.take() {
+                    latest.set(Some(status));
+                    let _ = state.send(status);
+                }
+                super::takeover::turned();
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
@@ -2073,6 +2467,30 @@ where
                         return Some(Exit::Fault(why.clone()));
                     }
                     let (open, fresh, session) = accepted.get()?;
+                    if scope.recovered.get().is_none() {
+                        let recovery = match (open, restarting.get()) {
+                            (Opened::Warm, Some(_)) => {
+                                let loaded = crate::host::serve::tests::loaded_record(owner);
+                                let loaded = loaded.zip(owner.warm_layout());
+                                let seal = super::super::cell::binding::seal(storage);
+                                let counted = (loaded.zip(seal)).and_then(|(loaded, seal)| {
+                                    replayed.counted((&loaded.0, &loaded.1), seal)
+                                });
+                                let Some(counted) = counted else {
+                                    return Some(Exit::Fault("replayed records".to_owned()));
+                                };
+                                let warm = owner.recovery_report().warm;
+                                let (installed, omitted) = (warm.installed, warm.omitted);
+                                json!({"installed": installed, "omitted": omitted, "replayed": counted})
+                            }
+                            _ => {
+                                replayed.ended();
+                                Value::Null
+                            }
+                        };
+                        let _ = scope.recovered.set(recovery);
+                    }
+                    let refused = || owner.authority_report().refusal.is_some();
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }
@@ -2087,8 +2505,10 @@ where
                             capture_lost: (reported.lane_lost, reported.capture_lost),
                             storage,
                             session: session.1,
+                            held_invalidations: owner.held_invalidations(),
                             ending: duty_ended.get() || serving.drain.is_some(),
                             stopped: &stopped,
+                            refused: &refused,
                             dir: &scope.dir,
                             publish: &published,
                         }
@@ -2099,7 +2519,7 @@ where
                                 .then(|| owner.report_entry(now, &duties.observed()))
                                 .flatten()
                                 .and_then(|entry| entry.checkpoint);
-                            let named = checkpoint.is_some_and(|named| named.session == session.1);
+                            let named = first_publish_committed(checkpoint, session.1);
                             if named && !turns.failed() && serving.wire.ready() {
                                 observed.set(Some(now));
                                 let line = gated.successor.map(|taking| {
@@ -2118,7 +2538,11 @@ where
                                     &owner.volume_report().clock,
                                     &owner.recovery_report(),
                                 );
-                                let accepted = (now, (open, fresh, session), line, stated);
+                                let of = (open, fresh, session);
+                                let loaded =
+                                    (open == Opened::Warm).then(|| duties.loaded_from(owner));
+                                let loaded = loaded.flatten().map(Named::from);
+                                let accepted = (now, of, line, stated, loaded);
                                 *write = match submit.send(accepted) {
                                     Ok(()) => Write::Running,
                                     Err(_) => Write::Done(Err("open record writer".to_owned())),
@@ -2163,7 +2587,7 @@ where
                 true
             },
         );
-        drop(submit);
+        drop((submit, state));
         let mut write = write.into_inner();
         if let Write::Running = write {
             let lost = |_| Err("open record writer".to_owned());
@@ -2181,6 +2605,9 @@ where
         stopped: released,
         client,
         refusal: class,
+        unreceived: _,
+        counted: _,
+        passes: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),
@@ -2189,7 +2616,11 @@ where
     if read == Some(Role::Unnamed) && waited {
         return Err(clocked(Ending::clean(WAITS)));
     }
-    PARKED.set(Some((left, link.status.take())));
+    let last = link.status.take();
+    PARKED.set(Some((left, last)));
+    if let Some(status) = last.or(handed.get().flatten()).or(latest.get()) {
+        scope.stated(&status, true);
+    }
     if fallback.is_some() {
         UNBROUGHT_EXIT.set(Some(exit.clone()));
     }
@@ -2232,23 +2663,25 @@ where
         (Write::Done(Ok(())), _) => Ok(false),
         (_, Some(mut client)) => (client.read::<ShardRecord>(Key::Shard(shard)))
             .map_err(|error| format!("first publish read {}", store_code(&error)))
-            .map(|read| {
-                let checkpoint = read.value().checkpoint;
-                checkpoint.is_some_and(|checkpoint| checkpoint.session == session.1)
-            }),
+            .map(|read| first_publish_committed(read.value().checkpoint, session.1)),
     };
     let written = match write {
         Write::Done(done) => Some(done),
         Write::Idle | Write::Running => None,
     };
     if !matches!(written, Some(Ok(()))) {
-        let record = match named_at_end {
-            Ok(true) => {
-                let turn_us = observed.or_else(|| turns.read());
-                scope.start(named, &seeded, Some(turn_us)).err()
+        // A turn that saw the tenure's first Publish is its witness: the start's record states the Publish from
+        // that turn whatever the end's read answers, since the read can fail, the client can be lost and the
+        // record can name a later pointer by then. The read's error stands beside the record's. The read alone
+        // answers for a Publish that no turn saw.
+        let record = match (observed, named_at_end) {
+            (Some(turn_us), read) => {
+                let restated = scope.start(named, &seeded, Some(Some(turn_us))).err();
+                joined(restated, read.err())
             }
-            Ok(false) => None,
-            Err(why) => Some(why),
+            (None, Ok(true)) => scope.start(named, &seeded, Some(turns.read())).err(),
+            (None, Ok(false)) => None,
+            (None, Err(why)) => Some(why),
         };
         let (code, reason) = refusal(written, &exit);
         return Err(clocked(Ending {

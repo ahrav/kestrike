@@ -1,7 +1,7 @@
 //! The simulation runs one [`Agent`] per host on a simulated network.
 
 use super::HostGate;
-use super::agent::tests::{keys, record, reporting};
+use super::agent::tests::{directory, keys, record, reporting};
 use super::agent::{Agent, HostSample, Inputs, Synced};
 use super::link::tests::run;
 use super::link::{Inbound, Status};
@@ -13,8 +13,9 @@ use crate::failover::detect::probe;
 use crate::failover::detect::tests::planted;
 use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::Phase;
-use crate::failover::sim::host;
+use crate::failover::sim::{host, on_threads};
 use crate::failover::withhold::{W_US, Withhold};
+use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::seeded::SplitMix64;
 
@@ -47,6 +48,7 @@ pub(crate) fn watch_bounds() -> WatchBounds {
         shards: 16,
         per_tick: 4,
         self_suspect: crate::host::agent::SELF_SUSPECT,
+        sync: None,
     }
 }
 
@@ -60,6 +62,14 @@ pub(crate) struct Process {
     work: u64,
     /// The network time of the first turn whose [`Withhold::withholds`] held.
     pub(crate) withheld_at: Option<u64>,
+    /// The process becomes eligible for a shard-record read when the host's local clock reaches `read_due`.
+    read_due: u64,
+    /// The network time of the last turn whose [`Withhold::withholds`] held.
+    pub(crate) withheld_last: Option<u64>,
+    /// The network time of the first turn after `withheld_at` whose [`Withhold::withholds`] was false.
+    pub(crate) served_again_at: Option<u64>,
+    /// The greatest age, at a turn whose [`Withhold::withholds`] held, of the withhold's peer read time.
+    pub(crate) oldest_peer_read_us: u64,
 }
 
 impl Process {
@@ -73,6 +83,10 @@ impl Process {
             withhold: Withhold::default(),
             work: 0,
             withheld_at: None,
+            read_due: 0,
+            withheld_last: None,
+            served_again_at: None,
+            oldest_peer_read_us: 0,
         }
     }
 
@@ -103,6 +117,7 @@ struct Carried {
     arrives: u64,
     sent: u64,
     from: usize,
+    boots: u8,
     first_copy: bool,
     sender_read: Option<u64>,
     datagram: Datagram,
@@ -112,7 +127,7 @@ pub(crate) struct Node {
     pub(crate) host: Host,
     pub(crate) agent: Agent,
     boots: u8,
-    clock_skew: u64,
+    pub(crate) clock_skew: u64,
     pub(crate) reads_store: bool,
     pub(crate) stopped: bool,
     pub(crate) paused_until: u64,
@@ -127,6 +142,7 @@ pub(crate) struct Node {
 pub(crate) struct Witness {
     pub(crate) at: u64,
     pub(crate) observer: usize,
+    pub(crate) boot: u8,
     pub(crate) owner: Host,
     pub(crate) owner_heard_in_last_window: bool,
 }
@@ -137,6 +153,7 @@ pub(crate) struct Sent {
     pub(crate) to: usize,
     pub(crate) at: u64,
     pub(crate) probe: bool,
+    pub(crate) kind: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,29 +164,62 @@ pub(crate) struct Taken {
     pub(crate) sent: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Wire {
+    pub(crate) sent: u64,
+    pub(crate) taken: u64,
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+    pub(crate) from_boot: u8,
+    pub(crate) asker_boot: u8,
+    pub(crate) kind: u8,
+    pub(crate) suspect: u64,
+    pub(crate) generation: u64,
+    pub(crate) issued: u64,
+    pub(crate) verified: bool,
+}
+
+pub(crate) type Spans = Vec<(usize, std::ops::Range<u64>)>;
+pub(crate) type Placed = Vec<(Host, Partition)>;
+
 pub(crate) struct Hosts {
     pub(crate) now: u64,
     pub(crate) nodes: Vec<Node>,
     pub(crate) records: Vec<ShardRecord>,
-    placement: Vec<(Host, Partition)>,
+    directory: Directory<HostProjection>,
     pub(crate) delivery_delays: Box<dyn FnMut(Sent) -> Vec<u64>>,
     pub(crate) cut_from_every_peer: Vec<(usize, std::ops::Range<u64>)>,
     pub(crate) witnesses: Vec<Witness>,
     pub(crate) first_deliveries: Vec<Taken>,
     pub(crate) reads_dated_late: Vec<(u64, usize)>,
+    /// When a process reaches `read_due`, its next read eligibility begins `view_us` after the host's local `now`.
+    /// [`Hosts::new`] sets `view_us` to `Q`, one turn.
+    pub(crate) view_us: u64,
+    pub(crate) wire: Vec<Wire>,
+    pub(crate) mute: Spans,
+    pub(crate) distrust: Spans,
+    pub(crate) views: Vec<(u64, usize, Placed)>,
+    turns: Vec<(u64, usize)>,
+    bounds: WatchBounds,
 }
 
-fn agent_of(own: Host, boots: u8, peers: &[Host]) -> Agent {
+fn agent_of(own: Host, boots: u8) -> Agent {
+    agent_under(own, boots, watch_bounds())
+}
+
+fn agent_under(own: Host, boots: u8, bounds: WatchBounds) -> Agent {
+    let stamp = u64::from(boots) * 1_000;
+    agent_keyed(own, (boots, stamp), bounds, [own.get() as u8; 32])
+}
+
+fn agent_keyed(own: Host, (boots, stamp): (u8, u64), bounds: WatchBounds, key: [u8; 32]) -> Agent {
     let mut boot = [0x40 | own.get() as u8; 16];
     boot[0] = boots;
-    let peers: Vec<Host> = (peers.iter().copied())
-        .filter(|peer| *peer != own)
-        .collect();
     Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
-        (own, boot, u64::from(boots) * 1_000),
-        watch_bounds(),
-        keys(own, &peers),
+        (own, boot, stamp),
+        bounds,
+        super::agent::Keys::of(&key),
         reporting(own, 3 * H),
     )
     .unwrap()
@@ -177,14 +227,22 @@ fn agent_of(own: Host, boots: u8, peers: &[Host]) -> Agent {
 
 impl Hosts {
     pub(crate) fn new(hosts: usize, records: Vec<ShardRecord>) -> Self {
-        let placement: Vec<(Host, Partition)> = (1..=hosts as u64)
-            .map(|n| (host(n), Partition(n as u32)))
-            .collect();
+        let apart = |n: u64| (host(n), Partition(n as u32));
+        let placement: Vec<(Host, Partition)> = (1..=hosts as u64).map(apart).collect();
+        Self::placed(&placement, records, watch_bounds())
+    }
+
+    pub(crate) fn placed(
+        placement: &[(Host, Partition)],
+        records: Vec<ShardRecord>,
+        bounds: WatchBounds,
+    ) -> Self {
+        let hosts = placement.len();
         let peers: Vec<Host> = placement.iter().map(|(peer, _)| *peer).collect();
         let nodes = (peers.iter().enumerate())
             .map(|(at, &own)| Node {
                 host: own,
-                agent: agent_of(own, 1, &peers),
+                agent: agent_under(own, 1, bounds),
                 boots: 1,
                 clock_skew: at as u64 * 7 * H,
                 reads_store: true,
@@ -204,13 +262,31 @@ impl Hosts {
             now: 0,
             nodes,
             records,
-            placement,
+            directory: directory(1, placement),
             delivery_delays: Box::new(|_| vec![0]),
             cut_from_every_peer: Vec::new(),
             witnesses: Vec::new(),
             first_deliveries: Vec::new(),
             reads_dated_late: Vec::new(),
+            view_us: Q,
+            wire: Vec::new(),
+            mute: Vec::new(),
+            distrust: Vec::new(),
+            views: Vec::new(),
+            turns: (0..hosts)
+                .map(|at| (at as u64 * Q / hosts as u64, at))
+                .collect(),
+            bounds,
         }
+    }
+
+    pub(crate) fn relist(&mut self, directory: Directory<HostProjection>) {
+        self.directory = directory;
+    }
+
+    pub(crate) fn stagger(&mut self, offsets: &[u64]) {
+        self.turns = offsets.iter().map(|offset| offset % Q).zip(0..).collect();
+        self.turns.sort_unstable();
     }
 
     pub(crate) fn node(&self, own: u64) -> usize {
@@ -232,12 +308,18 @@ impl Hosts {
             to,
             at: sent,
             probe: matches!(datagram, Datagram::Probe(_)),
+            kind: match &datagram {
+                Datagram::Beat(_) => 0,
+                Datagram::Probe(bytes) => bytes[2],
+            },
         };
+        let boots = self.nodes[from].boots;
         for (copy, delay) in (self.delivery_delays)(identity).into_iter().enumerate() {
             self.nodes[to].inbox.push(Carried {
                 arrives: sent + delay,
                 sent,
                 from,
+                boots,
                 first_copy: copy == 0,
                 sender_read,
                 datagram: datagram.clone(),
@@ -247,14 +329,16 @@ impl Hosts {
 
     pub(crate) fn run_until(&mut self, end: u64) {
         while self.now < end {
-            for at in 0..self.nodes.len() {
-                self.turn(at, self.now + at as u64 * Q / self.nodes.len() as u64);
+            for turn in 0..self.turns.len() {
+                let (offset, at) = self.turns[turn];
+                self.turn(at, self.now + offset);
             }
             self.now += Q;
         }
     }
 
     fn turn(&mut self, at: usize, network: u64) {
+        let view_us = self.view_us;
         let node = &mut self.nodes[at];
         if node.stopped {
             node.inbox.clear();
@@ -265,6 +349,10 @@ impl Hosts {
         }
         let own = node.host;
         let now = network + node.clock_skew;
+        let within = |spans: &Spans| {
+            (spans.iter()).any(|(node, span)| *node == at && span.contains(&network))
+        };
+        let (mute, distrusted) = (within(&self.mute), within(&self.distrust));
         if node.reads_store {
             let records = &self.records;
             let owned = |p: &Process| {
@@ -275,6 +363,10 @@ impl Hosts {
         }
         for process in &mut node.processes {
             process.work += 1;
+            if now < process.read_due {
+                continue;
+            }
+            process.read_due = now + view_us;
             match (process.tenure, node.reads_store) {
                 (None, _) => {}
                 (Some(_), true) => {
@@ -285,7 +377,10 @@ impl Hosts {
                 (Some(_), false) => process.withhold.failed(now),
             }
         }
-        let statuses: Vec<Status> = node.processes.iter().map(|p| p.status(now)).collect();
+        let statuses: Vec<Status> = (node.processes.iter())
+            .filter(|p| !mute || p.tenure.is_some())
+            .map(|p| p.status(now))
+            .collect();
         let (mut due, later): (Vec<_>, Vec<_>) =
             (node.inbox.drain(..)).partition(|carried| carried.arrives <= network);
         node.inbox = later;
@@ -312,23 +407,53 @@ impl Hosts {
                         });
                     }
                 }
-                Datagram::Probe(bytes) => probes.push(bytes),
+                Datagram::Probe(bytes) => {
+                    probes.push(bytes);
+                    let keys = self.directory.keys();
+                    let key = |sender: Host| keys.probe(sender).map(|key| key.keyed());
+                    self.wire.push(Wire {
+                        verified: probe::open(bytes, own, key).is_ok(),
+                        sent: carried.sent,
+                        taken: network,
+                        from: carried.from,
+                        to: at,
+                        from_boot: carried.boots,
+                        asker_boot: bytes[12],
+                        kind: bytes[2],
+                        suspect: u64::from_be_bytes(bytes[28..36].try_into().unwrap()),
+                        generation: u64::from_be_bytes(bytes[40..48].try_into().unwrap()),
+                        issued: u64::from_be_bytes(bytes[60..68].try_into().unwrap()),
+                    });
+                }
             }
         }
         let sync = node.reads_store.then_some(Synced {
             records: &self.records,
-            placement: &self.placement,
+            directory: &self.directory,
         });
         let inputs = Inputs {
             statuses: &statuses,
+            other_version_statuses: 0,
+            unstarted_owners: None,
             heartbeats: &beats,
             probes: &probes,
             sync,
-            clock: Clock::Trusted { sampled_at: now },
+            clock: match distrusted {
+                true => Clock::Untrusted,
+                false => Clock::Trusted { sampled_at: now },
+            },
             wall_us: now,
             host: HostSample::UNAVAILABLE,
+            unread: None,
+            attempts: None,
         };
         let out = node.agent.turn(now, inputs);
+        let view = node.agent.watch().placement();
+        let seen = self.views.iter().rev().find(|(_, node, _)| *node == at);
+        if seen.is_none_or(|(_, _, seen)| seen != view) {
+            self.views.push((network, at, view.to_vec()));
+        }
+        let boot = node.boots;
         for (volume, message) in &out.messages {
             match message {
                 Inbound::Peer { read_at } => {
@@ -340,6 +465,7 @@ impl Hosts {
                 Inbound::Nominate(witness) => self.witnesses.push(Witness {
                     at: network,
                     observer: at,
+                    boot,
                     owner: witness.target.owner,
                     owner_heard_in_last_window: false,
                 }),
@@ -347,8 +473,14 @@ impl Hosts {
             }
         }
         for process in &mut node.processes {
-            if process.withheld_at.is_none() && process.withhold.withholds(now) {
-                process.withheld_at = Some(network);
+            if process.withhold.withholds(now) {
+                process.withheld_at.get_or_insert(network);
+                process.withheld_last = Some(network);
+                let read_at = process.withhold.peer_read_at();
+                let age = read_at.map_or(0, |at| now.saturating_sub(at));
+                process.oldest_peer_read_us = process.oldest_peer_read_us.max(age);
+            } else if process.withheld_at.is_some() {
+                process.served_again_at.get_or_insert(network);
             }
         }
         let minted = (self.witnesses.iter_mut().rev()).take_while(|witness| witness.at == network);
@@ -412,10 +544,34 @@ impl Hosts {
     }
 
     pub(crate) fn restart_agent(&mut self, at: usize) {
-        let peers: Vec<Host> = self.placement.iter().map(|(peer, _)| *peer).collect();
         let node = &mut self.nodes[at];
         node.boots += 1;
-        node.agent = agent_of(node.host, node.boots, &peers);
+        node.agent = agent_under(node.host, node.boots, self.bounds);
+    }
+
+    pub(crate) fn restart_agent_keyed(&mut self, at: usize, lower: bool, key: [u8; 32]) {
+        let node = &mut self.nodes[at];
+        node.boots += 1;
+        let stamp = match lower {
+            true => 500 - u64::from(node.boots),
+            false => u64::from(node.boots) * 1_000,
+        };
+        node.agent = agent_keyed(node.host, (node.boots, stamp), self.bounds, key);
+        node.stopped = false;
+    }
+
+    pub(crate) fn set_records(&mut self, records: Vec<ShardRecord>) {
+        for record in &records {
+            for node in &mut self.nodes {
+                let (owns, stands_by) =
+                    (record.owner == node.host, record.standby == Some(node.host));
+                let held = node.processes.iter().any(|p| p.shard == record.shard.get());
+                if (owns || stands_by) && !held {
+                    node.processes.push(Process::of(record, owns));
+                }
+            }
+        }
+        self.records = records;
     }
 
     fn name_standby(&mut self, shard: u32, at: usize) {
@@ -483,6 +639,80 @@ fn an_owner_of_three_shards_all_taken_over_withholds_each_tenure() {
     for shard in 1..=3 {
         assert_eq!(taken.withheld_at(1, shard), Some(DISPLACED_AT + W_US));
     }
+}
+
+const STORE_CUT_AT: u64 = 20 * H;
+const OUTAGE_END: u64 = STORE_CUT_AT + 120 * H;
+const HOST_1_LAST_ANSWERED_READ: u64 = 17_500_000;
+const HOST_2_LAST_ANSWERED_READ: u64 = 25_125_000;
+
+fn two_owners_at_the_shipped_view_period() -> Hosts {
+    let mut hosts = Hosts::new(2, vec![record(1, 1, Some(2)), record(2, 2, Some(1))]);
+    hosts.view_us = super::duties::VIEW_US;
+    hosts.delivery_delays = Box::new(|_| vec![H]);
+    hosts
+}
+
+fn serving_process(hosts: &Hosts, own: u64) -> &Process {
+    let node = &hosts.nodes[hosts.node(own)];
+    let serving = node.processes.iter().find(|p| p.tenure.is_some());
+    serving.expect("the host serves a shard")
+}
+
+#[test]
+fn an_owner_cut_off_six_seconds_ahead_of_its_peer_serves_again_ten_seconds_behind_its_read() {
+    let mut hosts = two_owners_at_the_shipped_view_period();
+    hosts.run_until(STORE_CUT_AT);
+    hosts.nodes[0].reads_store = false;
+    hosts.run_until(STORE_CUT_AT + 6 * H);
+    hosts.nodes[1].reads_store = false;
+    hosts.run_until(OUTAGE_END);
+    assert_eq!(hosts.reads_dated_late, []);
+    let early = serving_process(&hosts, 1);
+    let withheld_at = early.withheld_at.expect("the early owner withholds");
+    assert!(
+        HOST_1_LAST_ANSWERED_READ + 5 * H < withheld_at && withheld_at < STORE_CUT_AT + 6 * H,
+        "the early owner first withholds at {withheld_at}"
+    );
+    let served_again_at = early.served_again_at;
+    let served_again_at = served_again_at.expect("the early owner serves again in the outage");
+    assert!(
+        STORE_CUT_AT + 6 * H < served_again_at
+            && served_again_at <= HOST_2_LAST_ANSWERED_READ + 10 * H + Q,
+        "the early owner serves again at {served_again_at}"
+    );
+    assert!(
+        early.withheld_last < Some(served_again_at),
+        "the early owner withholds again at {:?}",
+        early.withheld_last
+    );
+    assert_eq!(serving_process(&hosts, 2).withheld_at, None);
+}
+
+#[test]
+fn an_owner_cut_off_alone_beside_one_peer_at_the_shipped_view_period_withholds_to_the_end() {
+    let mut hosts = two_owners_at_the_shipped_view_period();
+    hosts.run_until(STORE_CUT_AT);
+    hosts.nodes[0].reads_store = false;
+    hosts.run_until(OUTAGE_END);
+    assert_eq!(hosts.reads_dated_late, []);
+    let alone = serving_process(&hosts, 1);
+    let withheld_at = alone.withheld_at.expect("the owner withholds");
+    assert!(
+        HOST_1_LAST_ANSWERED_READ + 5 * H < withheld_at && withheld_at < STORE_CUT_AT + 6 * H,
+        "the owner first withholds at {withheld_at}"
+    );
+    assert_eq!(
+        (alone.served_again_at, alone.withheld_last),
+        (None, Some(OUTAGE_END - Q)),
+        "the owner withholds at each of its turns from the first to the last"
+    );
+    assert!(
+        alone.oldest_peer_read_us > W_US,
+        "premise: at one turn the youngest peer read the owner holds is older than W_US, {} us",
+        alone.oldest_peer_read_us
+    );
+    assert_eq!(serving_process(&hosts, 2).withheld_at, None);
 }
 
 pub(crate) const HISTORY_END: u64 = 40 * H;
@@ -562,14 +792,17 @@ const HISTORIES: u64 = 300;
 #[test]
 fn no_agent_dates_a_peer_read_later_than_the_last_read_of_a_host_whose_heartbeat_reached_it() {
     let late = |seed: u64| history(seed, Stop::Never).0.reads_dated_late.len();
-    let histories: Vec<u64> = (0..HISTORIES).filter(|&seed| late(seed) > 0).collect();
+    let read = on_threads(HISTORIES as usize, |at| {
+        let seed = at as u64;
+        let read = || late(seed) > 0;
+        (read(), planted("read-by-last-sent", read))
+    });
+    let histories: Vec<usize> = (0..read.len()).filter(|&seed| read[seed].0).collect();
     assert_eq!(
-        histories, [0u64; 0],
+        histories, [0usize; 0],
         "histories with a peer read dated late"
     );
-    let planted = planted("read-by-last-sent", || {
-        (0..HISTORIES).filter(|&seed| late(seed) > 0).count()
-    });
+    let planted = read.iter().filter(|(_, planted)| *planted).count();
     assert!(
         planted > 0,
         "a read dated by the last sent heartbeat is late in no history"
@@ -796,8 +1029,12 @@ fn no_witness_names_an_owner_the_standby_heard_in_the_last_window_inside_its_ret
         let heard = |witness: &&Witness| witness.owner_heard_in_last_window;
         hosts.witnesses.iter().filter(heard).count()
     };
-    let with: Vec<(u64, usize)> = (0..HISTORIES)
-        .map(|seed| (seed, heard(seed)))
+    let read = on_threads(HISTORIES as usize, |at| {
+        let read = || heard(at as u64);
+        (read(), planted("returning-reads-dead", read))
+    });
+    let with: Vec<(usize, usize)> = (read.iter().enumerate())
+        .map(|(seed, (heard, _))| (seed, *heard))
         .filter(|(_, heard)| *heard > 0)
         .collect();
     let total: usize = with.iter().map(|(_, heard)| heard).sum();
@@ -805,9 +1042,7 @@ fn no_witness_names_an_owner_the_standby_heard_in_the_last_window_inside_its_ret
         total <= WITNESSES_OF_OWNERS_HEARD_PAST_THEIR_RETURN_SPAN,
         "(history, witnesses): {with:?}"
     );
-    let without = planted("returning-reads-dead", || {
-        (0..HISTORIES).map(heard).sum::<usize>()
-    });
+    let without: usize = read.iter().map(|(_, planted)| planted).sum();
     assert!(without > 100, "{without}");
 }
 
@@ -817,12 +1052,13 @@ fn first_witness_behind_the_stop(seed: u64, stop: Stop) -> Option<u64> {
 }
 
 fn first_witnesses_with_the_rule_and_without_it(stop: Stop) -> Vec<(u64, Option<u64>, u64)> {
-    let rows = (0..HISTORIES).filter_map(|seed| {
+    let rows = on_threads(HISTORIES as usize, |at| {
+        let seed = at as u64;
         let first = || first_witness_behind_the_stop(seed, stop);
         let (with, without) = (first(), planted("returning-reads-dead", first));
         without.map(|without| (seed, with, without))
     });
-    let rows: Vec<_> = rows.collect();
+    let rows: Vec<_> = rows.into_iter().flatten().collect();
     assert!(
         rows.len() as u64 > HISTORIES / 2,
         "{} stopped owners took a witness without the rule",

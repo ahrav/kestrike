@@ -9,14 +9,12 @@
 //! again and polls the owner once, so one turn receives all three resends. It reads what that turn did from
 //! the budget's own count (`Owner::put_turn_copy_bytes`, the bytes the turn's copy budget debited), the
 //! owner's dropped-frame counter and the PUT ERRORs sent to the peer, then delivers fragment 0 and reads the
-//! key back. The expected count comes from the test's inputs: a comparison debits its fragment's payload
-//! bytes, so a budget of `copy_bytes` pays for `copy_bytes / FRAGMENT_LEN` of the three.
+//! key back.
 //!
-//! - `a_turn_compares_the_held_resends_its_copy_budget_pays_for_and_drops_the_rest`: `copy_bytes` is the
-//!   smallest the owner accepts, `2 * MAX_DATAGRAM`, which pays for two comparisons. The budget counts
-//!   exactly two fragments' bytes, the third resend is dropped, no PUT ERROR is sent, and the upload
-//!   publishes its exact bytes. An owner that compares a held resend without the debit counts nothing and
-//!   drops nothing.
+//! - `a_turn_compares_the_held_resends_its_copy_budget_pays_for_and_drops_the_rest`:
+//!   Each held-resend comparison charges `FRAGMENT` payload bytes to the uploading peer's share of the turn's copy budget.
+//!   The turn charges `2 * FRAGMENT` payload bytes to the uploading peer's share and silently drops the third resend.
+//!   The upload publishes its exact bytes.
 //! - `an_unpaid_held_resend_is_dropped_before_its_bytes_are_compared`: the same budget and steps, and the
 //!   third resend carries a changed payload byte under a valid tag. The turn drops it and sends no PUT
 //!   ERROR: its bytes were never compared, because the budget could not pay. The upload publishes the bytes
@@ -63,13 +61,17 @@ struct Seen {
 /// What a turn with a budget of `copy_bytes` must do with three held resends that all match: compare the
 /// ones the budget pays for and drop the rest, with no PUT ERROR, and the upload publishes its bytes.
 fn expected(copy_bytes: usize) -> Seen {
-    let paid = (copy_bytes / FRAGMENT).min(HELD.len());
+    let paid = (share(copy_bytes) / FRAGMENT).min(HELD.len());
     Seen {
         copied: paid * FRAGMENT,
         dropped: (HELD.len() - paid) as u64,
         errors: Vec::new(),
         published: Some(true),
     }
+}
+
+fn share(copy_bytes: usize) -> usize {
+    (copy_bytes / PRINCIPALS.len()).max(FRAGMENT)
 }
 
 /// Runs the steps of the file comment under a copy budget of `copy_bytes`. The resends arrive in `order`,
@@ -129,23 +131,23 @@ fn held_resends(copy_bytes: usize, order: [u32; 3], changed: Option<u32>) -> Res
 
 #[test]
 fn a_turn_compares_the_held_resends_its_copy_budget_pays_for_and_drops_the_rest() {
-    let copy_bytes = 2 * MAX_DATAGRAM;
+    let copy_bytes = 4 * MAX_DATAGRAM;
     let seen = held_resends(copy_bytes, HELD, None);
     assert!(
-        copy_bytes / FRAGMENT == 2,
-        "premise: the smallest copy budget pays for two comparisons"
+        share(copy_bytes) / FRAGMENT == 2,
+        "premise: one peer's share of the copy budget pays for two comparisons"
     );
     assert_eq!(
         seen,
         Ok(expected(copy_bytes)),
-        "a turn's copy budget of {copy_bytes} bytes pays for two of three held resends: it \
+        "a peer's share of a turn's copy budget of {copy_bytes} bytes pays for two of three held resends: it \
          counts their bytes and the third is dropped"
     );
 }
 
 #[test]
 fn an_unpaid_held_resend_is_dropped_before_its_bytes_are_compared() {
-    let copy_bytes = 2 * MAX_DATAGRAM;
+    let copy_bytes = 4 * MAX_DATAGRAM;
     let seen = held_resends(copy_bytes, HELD, Some(HELD[2]));
     assert_eq!(
         seen,
@@ -157,7 +159,7 @@ fn an_unpaid_held_resend_is_dropped_before_its_bytes_are_compared() {
 
 #[test]
 fn a_paid_held_resend_that_differs_ends_the_upload_conflicting_data() {
-    let seen = held_resends(2 * MAX_DATAGRAM, [HELD[2], HELD[0], HELD[1]], Some(HELD[2]));
+    let seen = held_resends(4 * MAX_DATAGRAM, [HELD[2], HELD[0], HELD[1]], Some(HELD[2]));
     let ended = seen
         .as_ref()
         .map(|seen| (seen.errors.as_slice(), seen.published));
@@ -178,8 +180,8 @@ fn a_turn_whose_copy_budget_pays_for_every_held_resend_compares_them_all() {
     let copy_bytes = OWNER.put.copy_bytes;
     let seen = held_resends(copy_bytes, HELD, None);
     assert!(
-        copy_bytes / FRAGMENT >= HELD.len(),
-        "premise: the fixture's copy budget pays for three comparisons"
+        share(copy_bytes) / FRAGMENT >= HELD.len(),
+        "premise: one peer's share of the fixture's copy budget pays for three comparisons"
     );
     assert_eq!(
         seen,

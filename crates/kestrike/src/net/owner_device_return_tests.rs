@@ -116,7 +116,7 @@ fn stalled_read() -> Stalled {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     net.borrow_mut().set_tx_release(TxRelease::Withheld);
     let (mut owner, control) = start(
         &storage,
@@ -260,7 +260,7 @@ fn ended_request(returned: bool) -> Ended {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     net.borrow_mut().set_tx_release(TxRelease::Withheld);
     let (mut owner, control) = start(
         &storage,

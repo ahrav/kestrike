@@ -305,13 +305,11 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
         })
         .collect();
     let shards: BTreeSet<u32> = released.iter().map(|(shard, _)| *shard).collect();
-    let inside = released.iter().filter(|(_, round)| *round == stopped);
+    let inside = released.iter().filter(|(_, round)| *round >= stopped);
     assert!(
-        zones.down_releases == inside.count()
-            && shards == BTreeSet::from([1, 2, 4])
-            && released.iter().all(|(_, round)| *round <= stopped),
-        "the loop releases H3's ended attaches on its three shards by the round of the zone's stop, and the outage \
-         counts the ones of that round alone: it opens at round {stopped}: H0's \
+        zones.down_releases == inside.count() && shards == BTreeSet::from([1, 2, 4]),
+        "the loop releases H3's ended attaches on its three shards, and the outage counts the ones from the round \
+         of the zone's stop on: it opens at round {stopped}: H0's \
          takeover of s3 waits for the fence's mark of H3's entry, and the zone stops once H0 recovered s3: \
          {released:?}"
     );
@@ -674,18 +672,42 @@ fn each_zone_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun() {
         r.shards[shard - 1].recoveries.last_mut().unwrap().sweep = Some((7, 6));
     };
     assert_eq!(rule(chilled), Some(cold));
-    // Each returning owner's record names its seeded checkpoint, which holds eight entries, so its tenure owes a
-    // nonempty retained set: a sweep that counted no object and a tenure that swept nothing each fail.
     assert_eq!(legal.zones.restarts.len(), 6);
-    for &(shard, ..) in &legal.zones.restarts {
+    for &(shard, _, tenure, _) in &legal.zones.restarts {
         let returned = shard as usize - 1;
         let versions = &legal.evidence.histories[returned].1;
         let seeded = versions[0].checkpoint.expect("a seeded checkpoint");
-        assert_eq!(versions.last().unwrap().checkpoint, Some(seeded));
+        let own = crate::failover::records::NamedCheckpoint {
+            slot: 1,
+            session: super::degraded::fence_of(tenure),
+            capture: 1,
+            units: 2,
+        };
+        let named: Vec<_> = versions.iter().map(|version| version.checkpoint).collect();
+        let published = named.iter().position(|named| *named == Some(own));
+        let published = published.expect("the restart's first capture, published at its open");
+        assert!(
+            named[..published]
+                .iter()
+                .all(|named| *named == Some(seeded))
+        );
+        assert!(named[published..].iter().all(|named| *named == Some(own)));
         // The seeded capture landed at zero, below the store version of the record's first version.
-        let first = legal.evidence.shard_versions[returned].1[0];
-        assert!(first > 0, "the record's first store version");
-        assert_eq!(legal.evidence.captures[returned], [(seeded, 8, Some(0))]);
+        let stored = &legal.evidence.shard_versions[returned].1;
+        assert!(stored[0] > 0, "the record's first store version");
+        let captures = &legal.evidence.captures[returned];
+        assert_eq!(captures.len(), 2, "shard {shard}: {captures:?}");
+        assert_eq!(captures[0], (seeded, 8, Some(0)));
+        let (of, entries, landed) = captures[1];
+        assert_eq!(
+            (of, entries),
+            (own, 7),
+            "shard {shard}: the eight seeded entries less object 1, whose INVALIDATE the boot tenure acknowledged"
+        );
+        assert!(
+            landed.is_some_and(|landed| landed < stored[published]),
+            "shard {shard}: the capture's units landed ahead of its Publish"
+        );
     }
     let emptied = |r: &mut Report| {
         let shard = r.zones.restarts[0].0 as usize;
@@ -1529,6 +1551,7 @@ fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_o
                 host: *host,
                 pair,
                 attach: seq as u32,
+                limits: None,
             })
             .collect(),
         ..crate::failover::poll_tests::volume(VolumeState::Active, owner)

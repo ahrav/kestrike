@@ -14,12 +14,13 @@ use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
 use crate::failover::serving::Cause;
 use crate::host::renewal::Renewal;
+use crate::storage::device::BlockWrite;
 use crate::storage::device::sim::{Media, media, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
 use crate::storage::owner_fixture::{read_tokens, write_tokens, writes_logged_from};
-use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, facts};
+use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, OneBlock, TICK, config_for, facts};
 use crate::storage::{
-    EngineBudget, FormatId, LookupError, MetadataOutcome, Operation, Readiness, Volume,
+    EngineBudget, FormatId, IO_UNIT, LookupError, MetadataOutcome, Operation, Readiness, Volume,
 };
 
 type Opened = super::store::Opened<Shared, Shared>;
@@ -173,6 +174,7 @@ fn attached_over<R>(
         session,
         mut client,
         read,
+        ..
     } = open(lock, &nvme())?;
     let taken = read.read().value().attempts;
     let (storage, arena) = fixture();
@@ -359,9 +361,37 @@ fn names_failure(line: &str, failure: Option<SoakFailure>) -> bool {
     line.contains(&format!("\"failure\": \"{failure:?}\", "))
 }
 
+fn root_version(area: BlockWrite) -> u16 {
+    match area {
+        BlockWrite::Atomic => crate::storage::RECOVERY_BLOCK_VERSION,
+        BlockWrite::Sealed => crate::storage::RECOVERY_SEALED_VERSION,
+    }
+}
+
+/// A root block holds its encoding version as a little-endian `u16` behind its eight-byte magic; slot A starts at
+/// byte 0 of `device` and slot B at byte [`IO_UNIT`].
+fn root_versions(device: &Media) -> [u16; 2] {
+    let bytes = device.borrow();
+    [0, IO_UNIT].map(|slot| u16::from_le_bytes([bytes[slot + 8], bytes[slot + 9]]))
+}
+
 #[test]
 fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_cold() {
-    let (state, mut lock) = scratch("reach-drains");
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (at, fill) in crate::storage::device::sim::Fill::ALL
+            .into_iter()
+            .enumerate()
+        {
+            let _fill = fill.hold();
+            let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+            let name = format!("reach-drains-{area:?}-{at}");
+            a_single_reach_soak_drains_fresh_and_then_cold(&name, area);
+        }
+    }
+}
+
+fn a_single_reach_soak_drains_fresh_and_then_cold(name: &str, area: BlockWrite) {
+    let (state, mut lock) = scratch(name);
     let device = media(MEDIA);
     let first = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
     assert_eq!(first.failure, None, "{first:?}");
@@ -386,6 +416,11 @@ fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_co
     assert_eq!(
         first.attempts.0, first.attempts.1,
         "both label writes left the tenure the run's own bump committed"
+    );
+    assert_eq!(
+        root_versions(&device),
+        [root_version(area); 2],
+        "{area:?}: the roots the run formatted record the area's encoding"
     );
     let second = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
     assert_eq!(second.failure, None, "{second:?}");
@@ -547,7 +582,7 @@ fn a_pending_label_of_another_format_id_ends_label_and_the_store_commits_nothing
 fn a_run_that_ends_unformatted_or_with_its_last_root_in_flight_closes_never_serving() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut unformatted = Vec::new();
-    for n in 0..10 {
+    for n in 0..56 {
         let (state, mut lock) = scratch(&format!("reach-ends-unformatted-{n}"));
         let device = media(MEDIA);
         let planted = std::cell::RefCell::new(None);
@@ -691,6 +726,7 @@ fn a_run_that_reached_live_keeps_its_acceptance_code_beside_a_later_metadata_fai
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let delta = (FIRST_SLOT_UNIT + 1) * IO_UNIT as u64..TEST_METADATA_UNITS * IO_UNIT as u64;
     let failed = SoakFailure::Metadata {
@@ -1014,6 +1050,7 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
             session,
             records,
             line,
+            label: _,
         } = super::bound::activated(prepared, &mut client, line).unwrap();
         let persisted = super::store::tests::shard_record(&state);
         assert_eq!(
@@ -1033,11 +1070,16 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
                 assert_eq!(kept, Some(limits), "{name}");
             }
             Reach::Instance | Reach::Attached => {
-                let records = records.expect("a single-reach run holds a handle");
+                let mut records = records.expect("a single-reach run holds a handle");
                 let enrolled = records.enrolled().map(|read| *read.value());
                 assert!(
                     enrolled == Some(persisted),
                     "{name}: the handle's enrolled read is the persisted bump"
+                );
+                assert_eq!(
+                    records.enrolled_own(&session),
+                    Ok(crate::host::renewal::Own::Matched),
+                    "{name}: the handle's enrolled read carries the version the store holds the bump at"
                 );
                 assert_eq!(kept, None, "{name}");
             }
@@ -1053,22 +1095,34 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
 fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_disk() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let looped = Some(std::time::Duration::from_millis(200));
-    let (state, mut lock) = scratch("reach-loop");
-    let run = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
-    assert_eq!(run.failure, None, "{run:?}");
-    assert!(run.witnesses.served, "{run:?}");
-    assert!(code(&run.line, "opened fresh"), "{run:?}");
-    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
-    let planted = NoRead::planted();
-    let unread = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
-    drop(planted);
-    assert_eq!(
-        unread.failure,
-        Some(SoakFailure::NeverServing),
-        "{unread:?}"
-    );
-    drop(lock);
-    remove(&state);
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+        let (state, mut lock) = scratch("reach-loop");
+        let device = media(MEDIA);
+        let run = run_with(&mut lock, &device, (WIDE, looped), |_, _| {}).unwrap();
+        assert_eq!(run.failure, None, "{area:?}: {run:?}");
+        assert!(run.witnesses.served, "{area:?}: {run:?}");
+        assert!(code(&run.line, "opened fresh"), "{area:?}: {run:?}");
+        assert!(
+            run.line.contains("\"lifecycle\": \"drained\""),
+            "{area:?}: {run:?}"
+        );
+        assert_eq!(
+            root_versions(&device),
+            [root_version(area); 2],
+            "{area:?}: the roots the loop formatted record the area's encoding"
+        );
+        let planted = NoRead::planted();
+        let unread = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
+        drop(planted);
+        assert_eq!(
+            unread.failure,
+            Some(SoakFailure::NeverServing),
+            "{area:?}: {unread:?}"
+        );
+        drop(lock);
+        remove(&state);
+    }
 }
 
 /// Tenancies drawn ahead of their opens each take their session at the open, so each names the shard record its
@@ -1090,10 +1144,15 @@ fn tenancies_drawn_ahead_take_their_sessions_in_the_order_they_open() {
     for (at, draw) in draws.into_iter().enumerate() {
         let tenancy = draw.take(&setup.lock).unwrap();
         let record = shard_now(&setup.lock);
-        let records = tenancy.records.expect("a single-reach store handle");
+        let mut records = tenancy.records.expect("a single-reach store handle");
         let read = records.enrolled().expect("the bump's read");
         assert_eq!(record.attempts as usize, at + 1);
         assert_eq!(read.value(), &record, "draw {at} holds the current record");
+        assert_eq!(
+            records.enrolled_own(tenancy.authority.session()),
+            Ok(crate::host::renewal::Own::Matched),
+            "draw {at} holds the current record at the version the store holds it at"
+        );
         assert_eq!(
             tenancy.authority.session().target().attempts,
             record.attempts,
@@ -2176,8 +2235,8 @@ fn a_read_whose_first_command_meets_the_window_s_end_pauses_the_soak() {
         remove(&state);
     }
     assert!(
-        refused_paused.contains(&2),
-        "reading 2 meets the window's end at the read's first command: {refused_paused:?}"
+        refused_paused.contains(&1),
+        "reading 1 meets the window's end at the read's first command: {refused_paused:?}"
     );
 }
 
@@ -4592,7 +4651,7 @@ fn a_record_window_that_closes_at_the_close_s_first_clock_reading_fails_the_run_
 #[test]
 fn a_record_window_that_closes_behind_the_write_s_terminal_counts_the_write_written_and_fails_the_run_only_ahead_of_the_read_back_s_end()
  {
-    for (reading, failure, closures) in [(6, UNRENEWED, true), (12, None, false)] {
+    for (reading, failure, closures) in [(7, UNRENEWED, true), (18, None, false)] {
         let name = format!("reach-close-behind-write-{reading}");
         let (run, key, (failed, done)) = closed_at_the_close_s_reading(&name, reading);
         assert_eq!(run.failure, failure, "reading {reading}: {run:?}");
@@ -4618,9 +4677,9 @@ fn a_record_window_that_closes_behind_the_write_s_terminal_counts_the_write_writ
     }
 }
 
-/// Stages a fill of one outstanding write on the record basis, arms `STEP_AT` to close the record window at the
-/// close's `reading`th serving-clock reading, and runs the close. It returns the run, the fill's key and the write
-/// ends read ahead of the close.
+/// The close needs a published key for read-back. The helper stages a fill of one outstanding write on the record
+/// basis, arms `STEP_AT` to close the record window at the close's `reading`th serving-clock reading, and runs the
+/// close. It returns the run, the fill's key and the write ends read ahead of the close.
 fn closed_at_the_close_s_reading(name: &str, reading: u32) -> (Run, u8, (u64, u64)) {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     super::ABORTED.set(None);
@@ -4628,6 +4687,11 @@ fn closed_at_the_close_s_reading(name: &str, reading: u32) -> (Run, u8, (u64, u6
     let device = media(MEDIA);
     let mut open = None;
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let published = scene.until(400, |soak| soak.published.iter().any(Option::is_some));
+        assert!(
+            published,
+            "premise: the close's read-back has a key to read"
+        );
         let key = open_write(&mut scene.soak, Some(&mut *scene.records));
         open = Some((key, write_ends(&scene.soak)));
         STEP_AT.set(Some((reading, WINDOW)));
@@ -5862,4 +5926,48 @@ fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_o
     let expected = "the mappings record kind hdd, which the driver does not attach";
     assert_eq!(taken, Err(expected.to_owned()));
     assert_eq!(store_files(&setup.state), None, "no soak store");
+}
+
+#[test]
+fn an_older_copy_of_a_single_reach_store_is_refused_until_its_attempt_passes_the_roots_and_then_opens_cold()
+ {
+    use super::shared_store_tests::{copied, restored};
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock, device) = formatted("single-older-copy");
+    let older = copied(&state);
+    for attempt in [2, 3] {
+        let run = run_over(&mut lock, &device, WIDE, soak_for(300)).unwrap();
+        assert_eq!((run.failure, run.attempts.0), (None, attempt), "{run:?}");
+    }
+    restored(&state, &older);
+    for attempt in [2, 3] {
+        let refused = refused_with_no_write(&mut lock, &device, MetadataOutcome::StaleSession);
+        assert_eq!(refused.attempts.0, attempt, "{refused:?}");
+    }
+    let opened = run_over(&mut lock, &device, WIDE, soak_for(300)).unwrap();
+    assert_eq!(
+        (opened.failure, opened.attempts.0),
+        (None, 4),
+        "the first attempt above the roots of attempt 3: {opened:?}"
+    );
+    assert!(code(&opened.line, "opened cold"), "{opened:?}");
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_second_store_over_a_single_reach_device_is_refused_at_every_run() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (other_state, mut other_lock, other) = formatted("single-second-source");
+    for _ in 0..2 {
+        let run = run_over(&mut other_lock, &other, WIDE, soak_for(300)).unwrap();
+        assert_eq!(run.failure, None, "{run:?}");
+    }
+    let (state, mut lock) = scratch("single-second");
+    for _ in 0..8 {
+        refused_with_no_write(&mut lock, &other, MetadataOutcome::OtherDevice);
+    }
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
 }

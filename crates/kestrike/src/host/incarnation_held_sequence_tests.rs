@@ -2,6 +2,7 @@ use super::*;
 use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate};
 use crate::failover::report::{HeldShape, HostState, Members, RecoveryCheck, VolumeEntry};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
+use crate::storage::warm_sim::on_case_threads;
 
 const STEP_US: u64 = 250_000;
 
@@ -30,12 +31,11 @@ struct Watcher {
 impl Watcher {
     fn over(world: &World, period_us: u64) -> Self {
         let own = shard_now(&world.store).owner;
-        let peers = [c_host(), host(21), host(22)];
         let agent = Agent::new(
             (&HostGate::qualified(), &Source::INITIAL),
             (own, boot_of(own), 1_000),
             watch_bounds(),
-            keys(own, &peers),
+            keys(own),
             reporting(own, period_us),
         )
         .unwrap();
@@ -54,7 +54,7 @@ impl Watcher {
         let records = self.records;
         let synced = Synced {
             records: &records,
-            placement: &self.placement,
+            directory: &directory(1, &self.placement),
         };
         let inputs = Turn {
             statuses,
@@ -317,11 +317,13 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
         shape: HeldShape::Lineage,
         page: "hold-recorded-holder",
     };
-    let rows = (faults()
+    let rows: Vec<_> = (faults()
         .into_iter()
         .map(|fault| (fault, warm as fn() -> World)))
-    .chain([(lineage, held_by_c as fn() -> World)]);
-    for (fault, world_of) in rows {
+    .chain([(lineage, held_by_c as fn() -> World)])
+    .collect();
+    on_case_threads(rows.len(), |at| {
+        let (fault, world_of) = &rows[at];
         for standby in [true, false] {
             for run_us in [0, SECOND_US, 5 * SECOND_US, 10 * SECOND_US] {
                 for period_us in [SECOND_US, 5 * SECOND_US, 10 * SECOND_US] {
@@ -333,7 +335,7 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
                     named(&world, standby);
                     let mut sequence = Sequence::over(&world, period_us);
                     for _ in 0..8 {
-                        let exit = sequence.run(&world, Some(&fault), run_us);
+                        let exit = sequence.run(&world, Some(fault), run_us);
                         assert!(matches!(exit, Exit::Held { .. }), "{tag}: {exit:?}");
                     }
                     let watcher = sequence.done();
@@ -379,14 +381,16 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
                 }
             }
         }
-    }
+    });
 }
 
 #[test]
 fn a_refused_run_longer_than_the_restart_grace_fires_its_page_once_more_at_its_end() {
     use crate::host::agent::RESTART_GRACE_US;
     let period_us = SECOND_US;
-    for fault in faults() {
+    let rows = faults();
+    on_case_threads(rows.len(), |at| {
+        let fault = &rows[at];
         for standby in [true, false] {
             for (run_us, pages) in [
                 (RESTART_GRACE_US - period_us, 1),
@@ -397,14 +401,14 @@ fn a_refused_run_longer_than_the_restart_grace_fires_its_page_once_more_at_its_e
                 named(&world, standby);
                 let mut sequence = Sequence::over(&world, period_us);
                 for _ in 0..4 {
-                    let exit = sequence.run(&world, Some(&fault), run_us);
+                    let exit = sequence.run(&world, Some(fault), run_us);
                     assert!(matches!(exit, Exit::Held { .. }), "{tag}: {exit:?}");
                 }
                 let fired = fired(&sequence.done().reports);
                 assert_eq!(count(&fired, fault.page), pages, "{tag}: {fired:?}");
             }
         }
-    }
+    });
 }
 
 #[test]
@@ -492,7 +496,20 @@ fn a_held_end_that_an_unwinding_drop_rewrites_hands_over_no_status() {
     }
     let watcher = sequence.done();
     assert!(watcher.reports.len() >= 9, "{}", watcher.reports.len());
-    assert!(watcher.reports.iter().all(|report| report.own().is_none()));
+    let short = |entry: &VolumeEntry| {
+        let bare = VolumeEntry::unobserved(entry.volume, entry.shard);
+        let labelled = VolumeEntry {
+            phase: entry.phase,
+            ended: Some(Label::Rerun),
+            ..bare
+        };
+        *entry == labelled
+    };
+    let owns = |report: &Sealed| report.own().is_none_or(short);
+    assert!(
+        watcher.reports.iter().all(owns),
+        "a report holds no entry or the short entry of a rerun start"
+    );
     assert_eq!(count(&fired(&watcher.reports), fault.page), 0);
 }
 

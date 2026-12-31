@@ -23,12 +23,12 @@
 //! case that must not start a function outside an IOMMU reads the name
 //! ahead of its start.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
-use super::host::{Host, Kernel, device_number};
+use super::host::{ATTRIBUTE_BYTES, Host, Kernel, device_number};
 
 /// The VFIO request number `n`: `_IO(VFIO_TYPE, VFIO_BASE + n)`, with
 /// `VFIO_TYPE` the character `;` and `VFIO_BASE` 100.
@@ -164,7 +164,7 @@ impl Host {
         let mut named = Vec::new();
         for name in [group.to_owned(), format!("noiommu-{group}")] {
             let number = self.sys.join("class/vfio").join(&name).join("dev");
-            match self.kernel(&number).and_then(fs::read_to_string) {
+            match self.shown_text(&number, ATTRIBUTE_BYTES) {
                 Ok(text) => named.push((name, device_number(&text)?)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => return None,
@@ -177,7 +177,7 @@ impl Host {
     /// mount [covers](Self::kernel) the link.
     fn iommu_group(&self, bdf: &str) -> Option<String> {
         let link = self.pci(bdf).join("iommu_group");
-        (self.kernel(&link).and_then(fs::read_link))
+        (self.kernel_target(&link))
             .ok()
             .and_then(|target| Some(target.file_name()?.to_str()?.to_owned()))
             .filter(|group| !group.is_empty() && group.bytes().all(|b| b.is_ascii_digit()))

@@ -1,10 +1,10 @@
-//! The volume's physical-clock provider on the publication path: one provider reading and then one monotonic sample, taken outside every gate and shared by the publications of the next [`PAIR_NS`] monotonic nanoseconds, whether the reading converts or not, converted into the portable pair `bind` stores, with the absent pairs counted by cause and the provider's trust state and last trusted sample kept as the report the volume copies out.
+//! The volume's physical-clock provider on the publication path: one provider reading and then one monotonic sample, taken outside every gate and shared by the publications of each turn whose own sample reads less than [`PAIR_NS`] past it, whether the reading converts or not, converted into the portable pair `bind` stores, with the absent pairs counted by cause and the provider's trust state and last trusted sample kept as the report the volume copies out.
 
 use super::super::device::Disk;
 use super::super::os::Platform;
 #[cfg(test)]
 use super::super::portable::plant::{Plant, planted};
-use super::super::portable::{ClockReport, PhysicalClock, PortableExpiry, Reading, Trust};
+use super::super::portable::{Absent, ClockReport, PhysicalClock, PortableExpiry, Reading, Trust};
 use super::super::slot::deadline_seconds;
 use super::attach::Volume;
 
@@ -17,6 +17,8 @@ pub(super) struct Clock {
     /// The latest provider reading and the monotonic sample after it; `None` until the first publication.
     /// EXPIRY-SHORTENS holds for every deadline converted from a pair whose reading precedes its sample, so a pair serves each publication made within [`PAIR_NS`] of its sample. A reading that converts to no pair, such as one its provider reports untrusted, yields the same absence for each of those publications, so they share it too: publications read the provider at most once in each [`PAIR_NS`] of the monotonic clock while its samples succeed.
     pair: Option<(Reading, Option<u64>)>,
+    /// The last conversion under `pair`: the live deadline in whole seconds and what it gave.
+    converted: Option<(u32, Result<PortableExpiry, Absent>)>,
     pub(super) report: ClockReport,
 }
 
@@ -25,6 +27,7 @@ impl Clock {
         Self {
             provider,
             pair: None,
+            converted: None,
             report: ClockReport::default(),
         }
     }
@@ -39,13 +42,19 @@ impl Clock {
 }
 
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
-    /// The portable pair of a publication whose live deadline is `expires_at_ticks`, converted under the storage's clock contract from the latest provider reading and the monotonic sample after it, or [`PortableExpiry::ABSENT`] with its cause counted once. The volume takes a new reading and sample here unless it holds a reading whose sample the monotonic clock reads less than [`PAIR_NS`] past; a reading whose conversion fails stays held on the same terms.
-    pub(crate) fn portable_expiry(&mut self, expires_at_ticks: u64) -> PortableExpiry {
-        let (reading, sample) = match self.clock.pair.filter(|pair| self.pair_serves(pair)) {
+    /// The portable pair of a publication whose live deadline is `expires_at_ticks`, converted under the storage's clock contract from the latest provider reading and the monotonic sample after it, or [`PortableExpiry::ABSENT`] with its cause counted once. The volume takes a new reading and sample here unless it holds a reading whose sample `turn`, or without one the monotonic clock, reads less than [`PAIR_NS`] past; a reading whose conversion fails stays held on the same terms.
+    pub(crate) fn portable_expiry(
+        &mut self,
+        expires_at_ticks: u64,
+        turn: Option<u64>,
+    ) -> PortableExpiry {
+        let (reading, sample) = match (self.clock.pair).filter(|pair| self.pair_serves(pair, turn))
+        {
             Some(pair) => pair,
             None => {
                 let pair = self.sample_clock();
                 self.clock.pair = Some(pair);
+                self.clock.converted = None;
                 pair
             }
         };
@@ -61,7 +70,15 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             contract
         };
         let live_s = deadline_seconds(expires_at_ticks);
-        match PortableExpiry::of(&reading, &contract, sample, live_s) {
+        let converted = match self.clock.converted {
+            Some((of, converted)) if of == live_s => converted,
+            _ => {
+                let converted = PortableExpiry::of(&reading, &contract, sample, live_s);
+                self.clock.converted = Some((live_s, converted));
+                converted
+            }
+        };
+        match converted {
             #[cfg(test)]
             Ok(expiry) if planted(Plant::ClampAsNever) && expiry.lifetime_ms == u32::MAX => {
                 PortableExpiry {
@@ -93,14 +110,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         (before, reading)
     }
 
-    /// Whether `pair` serves a publication made now: its sample is present and the monotonic clock reads less than [`PAIR_NS`] past it.
-    fn pair_serves(&self, pair: &(Reading, Option<u64>)) -> bool {
-        pair.1.is_some_and(|sample| {
-            self.storage
-                .platform
-                .now_ticks()
+    /// Whether `pair` serves a publication. With `turn` at `Some(t)` it does when its sample is present and `t.saturating_sub(sample)` is below [`PAIR_NS`], so a pair sampled after `t` serves. With `None` it does when a monotonic reading taken here lies at or above the sample and less than [`PAIR_NS`] past it.
+    fn pair_serves(&self, pair: &(Reading, Option<u64>), turn: Option<u64>) -> bool {
+        pair.1.is_some_and(|sample| match turn {
+            Some(turn) => turn.saturating_sub(sample) < PAIR_NS,
+            None => (self.storage.platform.now_ticks())
                 .and_then(|now| now.checked_sub(sample))
-                .is_some_and(|age| age < PAIR_NS)
+                .is_some_and(|age| age < PAIR_NS),
         })
     }
 

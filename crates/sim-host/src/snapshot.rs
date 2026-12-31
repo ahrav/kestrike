@@ -379,16 +379,16 @@ pub fn observe(state: &Path, root: &Root, halt: Halt) -> Result<Observation, Str
 
 /// `listing` returns the findings of the root directory `dir`, as the
 /// bytes of the listing and as the parsed listing. When
-/// `dir/confirm/state` is a directory, `program` runs `findings` with that
-/// directory as its `--state` argument. When `dir/confirm/state` is absent
-/// and `confirmed` is 0, `listing` returns the bytes of [`NO_FINDINGS`]
+/// `file::existing_private_dir` accepts `dir/confirm/state`, `program` runs
+/// `findings` with that directory as its `--state` argument. When
+/// `dir/confirm/state` is absent and `confirmed` is 0, `listing` returns the bytes of [`NO_FINDINGS`]
 /// and the corresponding parsed value directly.
 ///
 /// # Errors
 ///
 /// `listing` returns an error if `dir/confirm/state` is absent while
-/// `confirmed` is above 0, if `dir/confirm/state` is not a directory, or
-/// if [`report`] returns an error.
+/// `confirmed` is above 0, if `file::existing_private_dir` refuses it for
+/// another reason, or if [`report`] returns an error.
 pub fn listing(
     program: &Path,
     dir: &Path,

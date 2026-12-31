@@ -170,7 +170,7 @@ fn a_check_that_read_the_window_s_end_keeps_it_ended_when_the_clock_steps_back_a
         assert_eq!(
             volume.standing(),
             (None, (Some(start), Some(end), None), None, sample),
-            "{basis:?}: the refused checks record nothing"
+            "{basis:?}: the refused checks record no refusal, no close and no fault, and leave the deadline sample"
         );
         assert!(volume.pass(), "{basis:?}: the pass on that reading faults");
         assert_eq!(
@@ -243,6 +243,132 @@ fn a_dispatch_that_reads_below_a_check_s_reading_refuses_and_records_the_clock_f
             "{basis:?}: the pass closes the window at the check's reading"
         );
     });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Submit {
+    Register,
+    Acquire,
+    GateReport,
+    Periodic,
+}
+
+/// A clock reading from `authority_report` sets a lower bound for reservation submission. A submit reading strictly between the latest deadline sample and that bound defers the command and preserves the gate phase, Report presence, and deadline sample. At the bound, the submit sends the command.
+#[test]
+fn a_reservation_submit_that_reads_below_a_report_s_reading_and_above_the_last_sample_sends_nothing()
+ {
+    use super::fence::GateStep;
+    use super::metadata::Phase;
+    for submit in [
+        Submit::Register,
+        Submit::Acquire,
+        Submit::GateReport,
+        Submit::Periodic,
+    ] {
+        let time = Rc::new(Cell::new(0));
+        let (arena, storage) = (super::gate_fixture::arena(), super::gate_fixture::storage());
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority(&time));
+        let step = match submit {
+            Submit::Register => Some(GateStep::Register),
+            Submit::Acquire => Some(GateStep::Acquire),
+            Submit::GateReport => Some(GateStep::Report),
+            Submit::Periodic => None,
+        };
+        let at_the_step = |volume: &Volume<'_, '_, TestPlatform, _>| match step {
+            Some(step) => {
+                volume.metadata.phase
+                    == Phase::Gate {
+                        step,
+                        pending: None,
+                    }
+            }
+            None => {
+                volume.window_basis() == Some(Basis::Report) && volume.authority.report.is_none()
+            }
+        };
+        let mut out = Vec::with_capacity(16);
+        for _ in 0..64 {
+            if at_the_step(&volume) {
+                break;
+            }
+            control.tick(64);
+            volume.poll_terminals(0, &out);
+            if at_the_step(&volume) {
+                break;
+            }
+            let _ = volume.poll_storage(0, &mut out);
+            out.clear();
+        }
+        assert!(at_the_step(&volume), "{submit:?}: premise: the stage");
+        if submit == Submit::Periodic {
+            time.set(volume.authority.next_report);
+            assert!(!volume.pass(), "{submit:?}: premise: a healthy pass");
+            assert!(
+                volume.authority_report_due(),
+                "{submit:?}: premise: a Report is due"
+            );
+        }
+        let act = |volume: &mut Volume<'_, '_, TestPlatform, _>| match submit {
+            Submit::Periodic => volume.authority_reports(),
+            _ => volume.gate_step(),
+        };
+        let standing = |volume: &Volume<'_, '_, TestPlatform, _>| {
+            let a = &volume.authority;
+            (
+                (a.now, a.refusal, a.faulted_at, a.report.is_some()),
+                (volume.metadata.phase.clone(), volume.metadata.gate_since),
+                registry.borrow().log.len(),
+            )
+        };
+        let sample = volume.authority.now;
+        let before = standing(&volume);
+        let (stale, taken) = (sample + 30, sample + 40);
+
+        time.set(taken);
+        let _ = volume.authority_report();
+        assert_eq!(
+            standing(&volume),
+            before,
+            "{submit:?}: premise: the report at {taken} moves neither the sample nor a command"
+        );
+        time.set(stale);
+        assert_eq!(
+            (act(&mut volume), standing(&volume)),
+            (0, before.clone()),
+            "{submit:?}: a submit that reads {stale}, above the sample {sample} and below {taken}, sends nothing"
+        );
+
+        time.set(taken);
+        assert_eq!(
+            act(&mut volume),
+            1,
+            "{submit:?}: control: the submit sends on {taken}"
+        );
+        let sent = registry.borrow().log.last().copied();
+        let gate = super::gate_fixture::gate_log();
+        let named = match submit {
+            Submit::Register => sent == Some(gate[0]),
+            Submit::Acquire => sent == Some(gate[1]),
+            Submit::GateReport => sent == Some(gate[2]),
+            Submit::Periodic => sent.is_some_and(|command| command.is_report()),
+        };
+        assert!(
+            named && registry.borrow().log.len() == before.2 + 1,
+            "{submit:?}: control: the one command of this submit reached the driver: {sent:?}"
+        );
+        assert_eq!(
+            (volume.authority.now, volume.authority.report.is_some()),
+            (taken, step.is_none_or(|step| step == GateStep::Report)),
+            "{submit:?}: control: the submit's reading is the deadline sample"
+        );
+        if let Some(step) = step {
+            assert!(
+                matches!(volume.metadata.phase, Phase::Gate { step: at, pending: Some(_) } if at == step),
+                "{submit:?}: control: the gate holds the submitted command"
+            );
+            assert_eq!(volume.metadata.gate_since, taken, "{submit:?}: control");
+        }
+    }
 }
 
 #[test]

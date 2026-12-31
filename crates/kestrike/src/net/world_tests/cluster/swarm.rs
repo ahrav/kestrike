@@ -4,8 +4,8 @@
 //! [`ENVELOPE`]. A run's root selects one member, so the root fixes the
 //! owner and key counts, the object sizes, the hot key's weight, the GET
 //! concurrency, the phase count and length, the link and device fault
-//! rates, whether a fault phase sustains its faults until its operations'
-//! outcomes were collected, which of invalidation, cancellation and
+//! rates, whether a fault phase sustains its faults until the outcomes of
+//! its GETs and uploads were collected, which of invalidation, cancellation and
 //! delayed transmit returns run, whether the sessions are versioned, the
 //! idle gap, the window length and whether window cuts compact, and then
 //! drives the run's choices inside that shape.

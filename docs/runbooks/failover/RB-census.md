@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
-| Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
+| Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would remove a census entry by hand or edit the census record. |
-| Required access | `{state_dir}`, `{config}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3 the zone's directory lock `{directory_lock}`, write access to `{hold_file}`, the unit's lock and the record of its holds, and `{directory_file}`, its `zone` and its `version` for the target proof; `{store_read_role}` (the census read of step 1 and the shard and volume records of step 2); `{report_viewer}` (the owner entries of step 2); for step 3's read of the planner's other checks, what the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4) reads: the content of `{directory_file}`, `{store_read_role}` for the shard, volume and census records and the replacement receipts, `{report_viewer}` for the candidates' reports, and `{ec2_read_role}` for its instance and attachment reads; for step 3's check that no deploy work is in flight, the read of each command's decision and of the gate's unreleased actions, as [RB-wave](RB-wave.md)'s row names it, and of the installed release's color order and its colors done: `TBD - BLOCKS EXECUTION`; and where that check passes on a non-null `gate`, the controller's stop of the zone's deploy dispatch, `{controller_stop}`, and its resume, and the read of whether that dispatch is already stopped and of the procedure that stopped it: `TBD - BLOCKS EXECUTION`; and on a non-null `gate` the read of the controller's action log for each `Abandon` it sent for the zone, as [RB-emergency-stop](RB-emergency-stop.md) step 1 reads it: `TBD - BLOCKS EXECUTION`; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{state_dir}`, `{config}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3 the zone's directory lock `{directory_lock}`, write access to `{hold_file}`, the unit's lock and the record of its holds, and `{directory_file}`, its `zone` and its `version` for the target proof; `{store_read_role}` (the census read of step 1 and the shard and volume records of step 2); `{report_viewer}` (the owner entries of step 2); for step 3's read of the planner's other checks, what the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4) reads: the content of `{directory_file}`, `{store_read_role}` for the shard, volume and census records and the replacement receipts, `{report_viewer}` for the candidates' reports, and `{ec2_read_role}` for its instance and attachment reads; for step 3's check that no deploy work is in flight, the read of each command's decision and of the gate's unreleased actions, as [RB-wave](RB-wave.md)'s row names it, and of the installed release's color order and its colors done: `TBD - BLOCKS EXECUTION`; and where that check passes on a non-null `gate`, the controller's stop of the zone's deploy dispatch, `{controller_stop}`, and its resume, and the read of whether that dispatch is already stopped and of the procedure that stopped it: `TBD - BLOCKS EXECUTION`; and on a non-null `gate` the read of the controller's action log for each `Abandon` it sent for the zone, as [RB-emergency-stop](RB-emergency-stop.md) step 1 reads it: `TBD - BLOCKS EXECUTION`; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` reads; `{oncall}` and `{approver}` change the cap. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3) |
 | Execution ownership | `{oncall}` executes. |
@@ -31,6 +31,10 @@
   for such a shard (`Zone::releasing`), and `Reconciler::release` refuses it with `SingleReach`.
 - `population_cap` defaults to the directory's shard count when the service starts. A lower configured cap is
   accepted and reported as `cap_below`; a census that already lists more than a lowered cap keeps its entries.
+  A directory that the running loop admits later moves no cap. A shard that an edit adds leaves a default cap below
+  the shard count: `cap_below` reads non-null under a `{config}` that holds no `population_cap`, the run names the
+  cap on that tick, as `tick 8: the directory lists 5 shards and the census cap stays 4`, and the unit's next start
+  takes the directory's count.
 - The cap counts every entry of the census, the entries of shards the directory does not list among them. A
   later directory may leave a shard out: the loop admits a successor by its zone, its version and its hosts
   (`Directory::succeeds`) and compares no shard. The survey reads the records of listed shards alone, so the
@@ -48,7 +52,15 @@
   runs it (`TBD - BLOCKS EXECUTION`). So a shard the directory lists reads `CensusFull` under a cap at or above
   the directory's shard count only while such entries hold places, and `cap_below` then reads null. On a document
   with no `Unobserved` row they number `census` less the shard rows that print a `target`.
-- A shard with no slot reads `NoCandidate` with the blocker `CensusFull`; FRESH-FIRST may withhold a standby
+- A shard with no slot reads `NoCandidate` with the blocker `CensusFull`, past the in-flight limit as with a unit
+  free and ahead of a hold or the start window: the plan counts the places that the tick's earlier reservations
+  take. On a tick whose plan also releases an entry, the release can leave a place for that start, so the row can
+  print `CensusFull` on one document and not on the next, and `census-refused-full` can open its ticket on the one:
+  keep both documents and raise no cap for it. A shard whose named standby the loop reads silent keeps the row of
+  that standby where the census refuses its successor's start (`Zone::name_silent` in
+  `failover/zone_loop/plan.rs`), at each `enroll_inflight_max`: beside an owner that does not read lost it prints
+  the blocker `StandbySilent` and no `CensusFull`, in state `StandbySilent`, or `StandbyUnhealthy` where the
+  standby's live host stands at three unhealthy reports. FRESH-FIRST may withhold a standby
   re-reservation so a fresh need takes the freed place, and that shard reads `CensusFull` too
   (`failover/zone_loop/plan.rs`). So does a standby re-reservation that the tick leaves out because that fresh
   need took the in-flight unit or the start credit it needed, when the tick releases its entry. Both read
@@ -57,7 +69,9 @@
   stop anyway waits for that hold or window: under a hold it reads no `CensusFull`, and under the full window it
   reads `CensusFull` only when the fresh need took a start credit.
 - A row prints one blocker: the enrollment's own or, where the enrollment names none, the shard's host-side
-  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). The row of a shard whose
+  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). Where neither stands and the
+  zone host hold alone stops a standby need's new attach, the row prints `NoEligibleHost` (`Zone::admit`), and
+  `holds.zone_host` names the cause. The row of a shard whose
   named standby the loop reads silent prints `StandbySilent` in place of both (`ShardPlan::name_silent`). The host-side blocker is
   `RestartHeld` for a held restart, else `RecordedHolderHold` or `DeviceFailureHold` by the owner's entry, else
   the named standby's `SelfSuspect` (`Zone::host_side`). `CensusFull` is the enrollment's own, so a full census
@@ -72,9 +86,21 @@
   ([reading the reconciler status](README.md#reading-the-reconciler-status)). The line `times in force` that the
   service prints at its start states both values in force behind `limits:`. With the defaults the window serves
   16 shards inside `standby_target_us`: to hold the target for a wave of K shards, `attach_starts_per_window`
-  is at least K while `attach_window_us` stays as long as `standby_target_us`. An operator changes either field
-  in `{config}`, and the service takes the file at its next start. The limits are members of `status.json` and
-  of the status line alone: `status.sealed` holds neither, and the alarm rows read neither.
+  is at least K while `attach_window_us` stays as long as `standby_target_us`. The shards whose named standby
+  the loop reads silent share half of the window, rounded up (`Zone::admit` in `failover/zone_loop/plan.rs`):
+  a wave of K such shards needs `attach_starts_per_window` of at least 2K-1, and the row of a shard that waits
+  behind that half alone, with the window short of `attach_starts_per_window` starts, prints `limit` as
+  `null`. A start for a shard that no host serves waits behind a full window as every other start that opens a
+  new attach does: the plan's order, fresh first, ranks the new starts of one tick, and a window that earlier
+  ticks filled stops a fresh start too (`Bar::Window` in `Zone::admit`). The first enrollment of a zone is a
+  wave of all its shards, since each starts with no standby, and a host that is lost while that wave fills the window
+  meets a full one. In 1,692 runs of the owners' fleet, each with one lost host among twelve hosts in six partitions
+  of two and 24 shards, under a start window of 100 detector windows that admits 16 starts, the fresh host of
+  such a shard was named at most 105 detector windows behind the loss, against 43 where the window admits 64
+  starts. Until that enrollment has ended, hold `attach_starts_per_window` to the zone's count of shards with room for
+  the shards that one lost host starts again. The runs read 16 and 64 starts for 24 shards and no count between
+  the two. An operator changes either field in `{config}`, and the service takes the file at its next start. The limits are members
+  of `status.json` and of the status line alone: `status.sealed` holds neither, and the alarm rows read neither.
 
 ### Step 1: Read the census
 
@@ -88,7 +114,11 @@
   `zones.blockers.census-full` counts a shard, and fires no second time while each later status counts one, so
   one status is its whole window; the row fires again once a status has ended the firing, as one outside
   warm-up that counts none and reads `zones.flags.store` true does (`run` of the reference evaluator in
-  `failover/report/alarm_tests/mod.rs`).
+  `failover/report/alarm_tests/mod.rs`). A non-null `cap_below` beside no `CensusFull` row goes on to step 4 where
+  the owner chose the cap and to step 3 where nobody did. `{config}` tells the two apart, by holding
+  `population_cap` or not, and the run's line of the tick at which `cap_below` turned non-null says the same: it
+  reads `the census cap stays` where `{config}` holds no `population_cap`, and
+  ``above the configuration's `population_cap` `` where it holds one.
 - **Expected invariant:** `census` at most `cap`, unless the cap was lowered under it.
 - **Timeout:** none.
 - **Deviation:** `census` reads null: the census was unread; read the store guide `RB-route-store`.
@@ -208,10 +238,10 @@
   decoder's message; it
   shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. A row
   whose shard record cannot be read names no owner: where the commands print `read failed` and the AWS CLI's
-  message on standard error names the store or the read's deadline, follow
+  message on standard error names the store or the read's deadline and refuses no right, follow
   [RB-store-degraded](RB-store-degraded.md) and return here when reads succeed; where they print `read failed`
-  with any other message, the fault is of the operator's side, a profile that does not resolve or credentials
-  that have expired among them, and where they print `key refused`
+  with any other message, the fault is of the operator's side, a profile that does not resolve, credentials
+  that have expired or a role that may not read the table among them, and where they print `key refused`
   or `no decoder`, the record is unread: correct the fault, the key or the decoder's build, and read again; where they print `no item` or
   `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's, record the printed lines, the `ver:` and
   `val:` lines among them where the commands printed them, and the decoder's message, take no owner from it, and
@@ -246,6 +276,15 @@
   until the loop reads it lost, as the incumbent that list names (`Zone::incumbent`, same file): count no other
   host for it, and prove it as that list proves an incumbent that the shard record names standby. A shard with no
   such candidate stays without a standby after the raise, under its own blocker.
+  No fence is in flight: the restart of this step starts each one again, 620 s from the new run's first survey at
+  the default configuration, and the lost owner's shards stay down for that time. Read `part.owners_ended` in a
+  `status.json` whose `part.flags.store` reads `true`, and wait where it is above 0;
+  [what a restart costs](RB-control-plane.md#what-the-code-does) states what such a count asks on a tree whose
+  reconciler takes no step of a fence.
+  Read it again at each new document. A fence that does not end is the page of its own alarm, `fence-overdue`
+  ([RB-retirement](RB-retirement.md)), and this step waits for it. Read the count once more directly ahead of the restart: where it
+  stands above 0 there, make no restart, restore the previous file under the locks as the Rollback does beside a
+  standing hold, release what this step took, and return to this line.
   No deploy work is in flight in the zone. `status.json` prints `gate` as null while the loop holds no deploy
   phase, which this service never opens, and otherwise as `gate.state` and `gate.reason` under their variant names
   ([the reconciler guide](../../agents/reconciler.md#status-output)). The check passes on `gate` null; on
@@ -257,7 +296,7 @@
   `Gate::unreleased` leaves out an abandoned action, so the gate reads `Idle` or `Done` while a request of that
   action can still withdraw its owner, and that runbook keeps the zone's dispatch stopped until each abandoned
   action is accounted for. An `Abandon` needs no emergency stop: the controller can send one by itself, and it
-  frees the action's slot and cancels no request ([RB-emergency-stop](RB-emergency-stop.md) step 1). So the check
+  ends the action and cancels no request ([RB-emergency-stop](RB-emergency-stop.md) step 1). So the check
   also reads the controller's action log for every `Abandon` it sent for the zone: `TBD - BLOCKS EXECUTION`, as
   that step reads it. Each is accounted for where the evidence of a run of RB-emergency-stop step 4 holds a proof
   for its action, where the evidence of [RB-wave](RB-wave.md) step 7 holds the target proof it was sent under, or
@@ -279,8 +318,7 @@
   decides a command still shows the gate from before it, and a tick after the stop is not enough. An accepted
   `Start`, `Rollback` or `Handoff` among those decisions fails the second check, whatever the document reads.
   The decision reads the same where the command installed a wave or admitted a transfer and where it repeats one
-  the gate already holds: the gate accepts a `Start` or `Rollback` of the installed release under the installed
-  authorization, or of an earlier color of that release, and changes nothing, and it answers a repeated `Handoff`
+  the gate already holds: the gate answers a copy of the highest `Start` or `Rollback` that it decided by that command's first answer, accepts one of an earlier color of the installed release, and changes nothing, and it answers a repeated `Handoff`
   with the action its first copy admitted (`Gate::start`, `Gate::command`). `status.json` prints neither the
   release nor the color, so this step does not tell a repeat from an install and fails on both. An accepted
   `Abandon` among those decisions is one of that read, and the second check passes only where it is accounted
@@ -307,13 +345,21 @@
   admitted: under `{directory_lock}`, held until the first document after the restart, the target proof of
   [editing the directory file](README.md#editing-the-directory-file) holds, by that section's reading, baseline
   and deadline and by no file time. A restart starts the directory succession chain again from the file on disk
-  ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a file the running loop refuses. The
+  ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a file with no comparison, but for the bytes that the run ahead of it refused by succession. The
   document shows what the running process loaded and nothing of what the restart
   loads, which is `{config}` as it stands. So ahead of this step's edit, between the two replies that bracket
   the document, show that `{config}` is unchanged since the unit's start, by the comparison that
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-  makes, and that its `directory` reads `{directory_file}`, and keep a copy of the file as checked. A restart that
-  returns the previous value under this lock, and a start behind an exit 2, load that copy. Where one of these is
+  makes, and that its `directory` reads `{directory_file}`, and keep a copy of the file as checked: record
+  `sudo stat -c '%U %G %a' -- {config}` ahead of the edit and make the copy with `sudo cp -p -- {config} COPY`,
+  which keeps the owner, the group and the mode, where a plain `cp` by root makes a file of root's whose mode
+  root's umask cuts. A restart that
+  returns the previous value under this lock, and a start behind an exit 2, load that copy, put back with the
+  recorded owner, group and mode. Make the copy ahead of the comparison's last readings: behind that step's readings
+  ahead of a read, make the copy, read `directory` from the copy, show by `sudo cmp -- {config} COPY`, which exits 0,
+  that `{config}` equals it, and then take the two change times and the resolution of the path once more. A file
+  put at `{config}` ahead of the copy shows in those last readings, and one put there behind the copy in the
+  `cmp` or in them. Where one of these is
   not shown, or the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it
   stands: remove the proposed file, release `{directory_lock}` and resume the deploy dispatch from the stop that
   this step set.
@@ -321,6 +367,13 @@
   reads: the copy with `population_cap` set to the approved cap, or with the member removed so the service takes
   the directory's shard count at its start. Compare the proposed file with the copy and with the approved cap: the
   two files differ in `population_cap` alone, that change is the approved one, and `{config}` still equals the copy.
+  Where `{config}` holds no `population_cap` and `cap_below` reads non-null, a shard was added behind the unit's
+  start and the member is absent already. Where removing the field is enough by the rule below, write no proposed
+  file and change no name: the comparison is that `{config}` still equals the copy, `{approver}` agrees to the
+  directory's shard count as the new value, and the restart of this Action alone takes that count, under the
+  unit's lock, behind the read of its holds and behind the wait, which counts from the changes of `{config}` and
+  of its parent directories as they stand. Where removing the field is not enough, the proposed file sets the
+  explicit value.
   Only behind that comparison, and under the unit's lock taken ahead of the rename as stated below, give the
   proposed file the owner and the mode of `{config}` and rename it over `{config}`. The unit's next start, whoever
   makes it, loads what stands at that name. The Target proof's copy stands in a directory that is no parent
@@ -341,11 +394,14 @@
   Take the unit's lock and read its holds, by the rule of
   [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1,
   ahead of the rename over `{config}`, behind `{directory_lock}`, and keep the lock through
-  the rename, the restart and each restore of the previous file. Under the lock and ahead of the rename, read
+  the rename and the restart. Under the lock and ahead of the rename, read
   the unit's state and `InvocationID` once more and compare them with the target proof's reply: where they
-  differ, rename nothing, remove the proposed file and stop. Take the lock the same way ahead of each later
-  start of this step and keep it through that start. The lock excludes its holders alone: the service
-  manager's automatic restart takes none. Where the lock is not taken, rename nothing over `{config}`,
+  differ, rename nothing, remove the proposed file and stop. Release it, `exec 8<&-`, once the restart's
+  command has returned. Take the lock the same way ahead of each later
+  restore of the previous file and each later start of this step, and keep it through both. The lock excludes its holders alone: the service
+  manager's automatic restart takes none. The holder of a lock that is not taken is found by the listing of
+  [step R1's Action](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), which goes into
+  the record of the stop. Where the lock is not taken, rename nothing over `{config}`,
   restart nothing and start nothing, and ahead of the rename remove the proposed file. Where a hold stands
   by that rule, restore the previous file under the lock where one is owed, restart nothing and start
   nothing, and escalate a unit whose file cannot be read to `{escalation_owner}`.
@@ -354,6 +410,10 @@
   once where none is owed, `{oncall}` releases `{directory_lock}` and resumes the deploy dispatch from the stop
   that this step set, as each stop of this step ahead of the restart does (the Deviation), and records both
   with their times.
+  Where this step stops at the unit's lock or at the read of its holds, ahead of the rename over `{config}`,
+  `{oncall}` puts the record of that stop into `{evidence_store}` with both settings of `population_cap`: the
+  one that stands in `{config}` and the approved one that the proposed file held, each as a value or as the
+  member's absence.
   Behind each start, read the run's `status_schema=` line and take the running-file record where none names the
   file that runs: that entry states the record with its access, its evidence and its unread outcome.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
@@ -413,8 +473,15 @@
   entries leaves by the census's own rule.
 - **Expected invariant:** the new value is above 0 and at most 4096 (`ZoneConfig::validate`); `cap` in the next
   document reads it.
-- **Timeout:** two ticks after the restart.
-- **Deviation:** the unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
+- **Timeout:** ten tick periods (`tick_us`, default 10 s) after the restart. The first document comes within two
+  where the first tick does not run over
+  ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
+- **Deviation:** the unit reads `active` at the Timeout's end and no document of the new run stands: that is no
+  failure of the raise. Restart nothing, stop nothing and take no Rollback. Release `{directory_lock}`, leave
+  the deploy dispatch stopped, and go to
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service), which the ticket
+  `status-absent` opens as well. Behind the first document of the new run read `cap` and resume the dispatch
+  from the stop this step set. The unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
   The directory proof fails: stop. Every stop of this step ahead of the restart resumes the deploy dispatch
   from the stop that this step set. The proof's baseline is the first document read under `{directory_lock}` whose
@@ -480,7 +547,9 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. Behind the release of
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. Behind the form with
+  no proposed file the previous file holds no `population_cap`, so the earlier cap comes back only as an explicit
+  `population_cap`. Behind the release of
   `{directory_lock}` the return of the cap is an edit of its own, since `{config}` and the directory file can have
   changed: under a new lock take the Precondition's deploy checks, the Target proof with a new copy, and the Action
   from the proposed file to the restart, with the previous value as the approved one. While a hold of
@@ -489,11 +558,20 @@
   restart, so no first document follows one: where the undo holds `{directory_lock}` or a stop of the deploy
   dispatch that this step set, `{oncall}` releases the lock and resumes the dispatch behind the restore of the
   file, and records both with their times. The restored value takes effect at the unit's next start, which
-  waits for the end of step R1's hold. A restart resets
+  waits for the end of step R1's hold.
+  Where the read of the unit's holds shows none standing, you can read the unit's state ahead of the restart that
+  returns the previous value while this step still holds `{directory_lock}`, under the unit's lock that the
+  Action takes ahead of each later start: where it reads inactive or failed, do not restart the unit here,
+  and leave it to the Deviation's first case. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values; the readings of the target proof and of the baseline, each as read:
   the unit's replies, and for each document its `tick`, its `run` and `directory_read` members and its whole
   seconds with their time in UTC ([the recipe](README.md#reading-the-reconciler-status)).
+  For a stop at the unit's lock or at the read of its holds ahead of the rename over `{config}`: the time of
+  the read, or of the last try at the lock where it was not taken, if timed; any readable file condition that stood as a hold; the words that in this step no rename over `{config}`
+  and no restart followed and that the proposed file was removed; each `hold` line that stands, as read, or
+  the words that `{hold_file}` could not be read or that the lock was not taken; and the escalation where
+  this step makes one.
 
 ### Step 4: A cap below the shard count by choice
 
@@ -507,7 +585,10 @@
   `failover/report/alarm_tests/mod.rs`). `census-near-cap` fires once the census reaches 90 % of the cap.
 - **Expected invariant:** the shards past the cap run without a standby, in a named state.
 - **Timeout:** none.
-- **Deviation:** none.
+- **Deviation:** `{config}` holds no `population_cap`: nobody chose this cap. A shard was added behind the unit's
+  start, and step 3 applies. To keep that cap, write it as `population_cap` under step 3's approval, by the copy,
+  the proposed file, the locks and the rename of step 3, with no restart, ahead of the unit's next start, which
+  takes the directory's count otherwise.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 3.
 - **Evidence:** the decision.

@@ -18,20 +18,21 @@ use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCo
 pub struct Unreachable;
 
 pub trait ReportSource {
-    /// The latest sealed report bytes `host` published, `None` when it has published none. The bytes are
-    /// unauthenticated until `report::Reader::accept` verifies them.
+    /// `latest` returns one result per host in `hosts` order: the host's latest sealed report bytes, or `None` if
+    /// the host has published no report. The bytes are unauthenticated until `report::Reader::accept` verifies
+    /// them.
     ///
-    /// An implementation reads the host's last publication from a medium that answers while the host is dead:
+    /// An implementation reads each host's last publication from a medium that answers while the host is dead:
     /// for a non-retired host, `tick_evidence` maps `Lost` to `Unknown` when `answered_us <= rule.silent_us`.
-    /// An implementation returns at most `report::MAX_LEN + 1` bytes, so the caller tells an oversized publication
-    /// from one of exactly `report::MAX_LEN` bytes.
+    /// An implementation returns at most `report::MAX_LEN + 1` bytes per host, so the caller tells an oversized
+    /// publication from one of exactly `report::MAX_LEN` bytes.
     ///
     /// `ReportSource::latest` uses the host's publication order.
     ///
     /// # Errors
     ///
     /// [`Unreachable`] when the medium gave no answer.
-    fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable>;
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>>;
 }
 
 pub trait InstanceSource {
@@ -111,6 +112,10 @@ pub trait VolumeSource {
     /// `zone_loop::evidence`).
     fn late(&mut self) -> bool {
         false
+    }
+
+    fn spent_us(&mut self) -> Option<u64> {
+        None
     }
 }
 

@@ -414,20 +414,15 @@ fn a_stat_record_outside_utf8_ends_the_read() {
     assert_eq!(judged().expect("judged").len(), 1);
 }
 
-/// A custody directory whose listing is refused for permission gives no marker, as one with no marker
-/// does, while the same directory open to listing gives its marker held. A process with the
-/// capability to read any directory lists it anyway, so the case holds for other processes alone.
 #[test]
-fn a_refused_listing_gives_no_marker() {
+fn a_refused_listing_is_an_error_and_no_free_host() {
     let scratch = Scratch::new("custody-refused");
     fs::create_dir(scratch.0.join("proc")).expect("made");
     fs::write(scratch.0.join("boot"), BOOT).expect("written");
     let custody = scratch.0.join("custody");
     fs::create_dir(&custody).expect("made");
     fs::write(custody.join("m.json"), "nope").expect("written");
-    let judged = || {
-        held_custody(&custody, &scratch.0.join("proc"), &scratch.0.join("boot")).expect("judged")
-    };
+    let judged = || held_custody(&custody, &scratch.0.join("proc"), &scratch.0.join("boot"));
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o300)).expect("mode");
     if fs::read_dir(&custody).is_ok() {
         fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
@@ -436,8 +431,11 @@ fn a_refused_listing_gives_no_marker() {
     }
     let refused = judged();
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
-    assert!(refused.is_empty());
-    assert_eq!(judged().len(), 1);
+    assert!(
+        matches!(&refused, Err(CustodyError::Listing(error)) if error.raw_os_error() == Some(libc::EACCES)),
+        "{refused:?}"
+    );
+    assert_eq!(judged().expect("judged").len(), 1);
 }
 
 #[test]
@@ -471,10 +469,9 @@ fn the_strict_scan_returns_an_error_where_the_plain_scan_gives_no_marker() {
         eprintln!("skipped: this process lists a directory of mode 0300, so no listing is refused");
         return;
     }
-    let (refused, empty) = (strict(&custody), plain(&custody));
+    let refused = strict(&custody);
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).expect("mode");
     assert_eq!(number(refused), Some(libc::EACCES));
-    assert!(empty.is_empty());
 }
 
 /// A scratch tree of one current-boot marker `m.json` holding `marker` and a process table, judged

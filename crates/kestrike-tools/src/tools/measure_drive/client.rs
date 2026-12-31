@@ -1,4 +1,4 @@
-//! The client interface of the measuring driver: the seven operations through which the driver
+//! The client interface of the measuring driver: the eight operations through which the driver
 //! reaches a cache. The driver reads time through [`Client::now_us`] and [`Client::unix_us`] alone,
 //! and the interface names no type of a client runtime.
 
@@ -195,5 +195,44 @@ pub trait Client {
             handle: BTreeMap::new(),
             poll: Poll::Unstated,
         }
+    }
+
+    /// One reading of the volume's statistics page, asked at `bound` of the saturation's span:
+    /// its lines for the samples file, each without its line feed, or `None` from a client
+    /// that has no volume to ask, which returns at once. A reading is the three lines of a
+    /// page or the one line of a reading that gave none, in the forms the raw volume case
+    /// writes, with `open` as its word at [`Bound::Begin`] and `close` at [`Bound::End`]; the
+    /// driver writes the lines as given and reads none of them. It holds an answer to one, two
+    /// or three lines with no line feed inside one: another answer breaks the interface and
+    /// stops the run.
+    ///
+    /// The driver holds an answer to nothing more, so the form of the lines is the client's to
+    /// keep. A client that answers gives lines that the reader of a driver's file takes: a
+    /// whole group in the raw volume case's forms, each line, ahead of its line feed, inside
+    /// that reader's bound of 65,536 bytes
+    /// ([`NAMED_LINE_MAX_BYTES`](super::samples::NAMED_LINE_MAX_BYTES)). For an answer it
+    /// cannot give in that form it gives the one line of a reading that gave none. A file
+    /// whose group that reader refuses gives no line and no record for any phase.
+    ///
+    /// The driver asks the saturation's open ahead of the call of [`Client::bound`] that
+    /// stands ahead of the phase's begin, and its close behind the call that stands behind
+    /// the phase's end, so neither ask and none of the time it takes stands inside the span.
+    /// That is a sentence on the two calls. It says nothing of the work a call started: the
+    /// driver starts the span as the open returns, so a client that answers returns from the
+    /// open only once no work it started for the open can still be served inside the span,
+    /// and where it cannot establish that, it stops the run. The driver asks the close of no
+    /// phase that stopped and nothing of another phase. The call is no turn: the client
+    /// decides no request in it.
+    ///
+    /// The reader of the file states the two readings as a pair where they are consistent as
+    /// the file states them, and nothing in the file shows that both are of one volume, of
+    /// one owner's clock or of one run of the device's driver. So a client that answers asks
+    /// one volume for both readings, stamps both on one clock, and answers a reading that
+    /// gave none where it cannot.
+    ///
+    /// The provided body answers `None`, and the file of a client that keeps it holds no line
+    /// of a page.
+    fn page(&mut self, _bound: Bound) -> Option<Vec<String>> {
+        None
     }
 }

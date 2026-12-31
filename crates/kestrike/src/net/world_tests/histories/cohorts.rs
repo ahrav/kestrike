@@ -113,8 +113,8 @@ fn conjoin(world: &mut Mixed<'_, '_, '_>, names: [&'static str; 3]) -> u64 {
             world.first.record(Failure::Unsuccessful(name));
             0
         }
-        Err(Rejection::Mixed) => fail(world, Obligation::History, MIXED),
-        Err(Rejection::Disordered) => fail(world, Obligation::History, DISORDERED),
+        Err(Rejection::Mixed) => fail(world, Obligation::History, rule!(MIXED)),
+        Err(Rejection::Disordered) => fail(world, Obligation::History, rule!(DISORDERED)),
     }
 }
 
@@ -208,7 +208,7 @@ fn c1_check(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let get = world.gets[1].as_ref().expect("the old GET");
     let (outcome, bytes) = (get.outcome, get.bytes.clone());
     if !read_exact(outcome, &bytes, &version_a()) {
-        return fail(world, Obligation::Bytes, C1_ENDED_SHORT);
+        return fail(world, Obligation::Bytes, rule!(C1_ENDED_SHORT));
     }
     let identity = old_identity(world);
     record(world, Role::Check, C1[2], identity)
@@ -521,7 +521,7 @@ fn c6_setup(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 fn c6_effect(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    if !super::super::bundle::change_published(&world.scene, 1) {
+    if !super::super::bundle::change_published(&world.scene.media(), &world.scene.control, 1) {
         return STAY;
     }
     let identity = held_old_identity(world);
@@ -543,7 +543,7 @@ fn c6_check(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Bytes,
-            "a damaged read ended other than with a verified prefix and a typed failure",
+            rule!("a damaged read ended other than with a verified prefix and a typed failure"),
         );
     }
     record(world, Role::Check, C6[2], identity)
@@ -778,7 +778,7 @@ pub(super) fn judge_forged(world: &mut Mixed<'_, '_, '_>, after: Counters) -> bo
         .forged
         .is_some_and(|before| counter_only(before, after));
     if !only {
-        fail(world, Obligation::Contain, MOVED_MORE);
+        fail(world, Obligation::Contain, rule!(MOVED_MORE));
     }
     only
 }
@@ -845,7 +845,7 @@ pub(super) fn s19_read(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::Bytes,
-            "a GET a PUT frame named ended other than with its exact version",
+            rule!("a GET a PUT frame named ended other than with its exact version"),
         );
     }
     mark(world, S19_READ)
@@ -864,7 +864,7 @@ pub(super) fn s19_concurrent_read(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 
         return fail(
             world,
             Obligation::Bytes,
-            "the concurrent GET ended other than with its exact version",
+            rule!("the concurrent GET ended other than with its exact version"),
         );
     }
     mark(world, S19_CONCURRENT_READ)
@@ -983,7 +983,7 @@ fn judge_d19(world: &mut Mixed<'_, '_, '_>, now: u64, charged: u64) -> u64 {
         return fail(
             world,
             Obligation::Custody,
-            "a displacement dropped the old session's live charges",
+            rule!("a displacement dropped the old session's live charges"),
         );
     }
     if old_kept(world, now) == 0 {
@@ -1010,7 +1010,7 @@ fn d19_successor(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return fail(
             world,
             Obligation::Contain,
-            "a replacement client's GET ran under the displaced session",
+            rule!("a replacement client's GET ran under the displaced session"),
         );
     }
     mark(
@@ -1183,7 +1183,13 @@ pub(crate) const COHORTS: [History; 19] = [
         Expect::Unsuccessful(C1[1]),
     ),
     history("c2", &C2_STEPS, C2_WITNESSES, C2_JUDGED, Expect::Pass),
-    history("c3", &C3_STEPS, C3_WITNESSES, C3_JUDGED, Expect::Pass),
+    four_slots(history(
+        "c3",
+        &C3_STEPS,
+        C3_WITNESSES,
+        C3_JUDGED,
+        Expect::Pass,
+    )),
     history("c4", &C4_STEPS, C4_WITNESSES, C4_JUDGED, Expect::Pass),
     control(
         history(
@@ -1502,7 +1508,10 @@ mod tests {
                 (outcome, violation),
                 (
                     Outcome::Violation,
-                    Some(failure_code(&Failure::Violation(obligation, rule)))
+                    Some(failure_code(&Failure::Violation(
+                        obligation,
+                        cataloged(rule)
+                    )))
                 ),
                 "{name}"
             );

@@ -11,6 +11,9 @@
 //! let _ = kestrike::host::HostGate::lab;
 //! ```
 //!
+//! A lab gate's qualification takes a second evidence beside the assignment: the host that runs the program built it
+//! ([`BuiltHere`](super::built_here), which no default build compiles).
+//!
 //! LAB-GUARD: a build that compiles this module under the lab cfg fails at the guard below unless its environment
 //! names the cfg's setter in `KESTRIKE_LAB_SETTER`, the guard's marker. A setter gives the marker to its build's
 //! environment and to no flags: the tree holds it in no flags variable, no encoded flags and no `rustflags` key,
@@ -21,7 +24,11 @@
 
 #[cfg(kestrike_lab)]
 use crate::failover::assignment::AuthenticatedAssignment;
-use crate::storage::{AttachShape, BufferArena, Disk, Platform, ShapeRefusal, Storage};
+#[cfg(kestrike_lab)]
+use crate::host::built_here::BuiltHere;
+use crate::storage::{
+    AttachShape, BufferArena, Disk, HostGrant, Platform, ShapeRefusal, Shaped, Storage,
+};
 
 // `env!` refuses an unset marker when the macro expands, and the assertion refuses an empty one when the constant
 // is evaluated, each with the guard's one message. Both macros are named through `::core`, so a macro that a
@@ -39,7 +46,8 @@ const _: () = ::core::assert!(
 /// A lab build's qualification for the host gate and the standby gate: the instance and the volume named by an
 /// assignment whose tag `failover::assignment::verify` accepted under the key its caller passed. The type
 /// compiles under the lab cfg alone and [`LabQualification::new`] is its one construction site, so a lab build
-/// constructs a gate only from such an assignment. Neither the type nor a lab constructor shows that the key is
+/// constructs a gate only from such an assignment, and only behind an answer of the host (BUILT-HERE). Neither the
+/// type nor a lab constructor shows that the key is
 /// this host's own, or that the assignment names the running instance and the volume a sequence serves: the
 /// caller owes both. The value licenses no device command and no store write: each sequence behind a gate
 /// reads its own records.
@@ -53,7 +61,7 @@ pub struct LabQualification {
 #[cfg(kestrike_lab)]
 impl LabQualification {
     /// Takes the instance and the volume from `assignment`, whose tag `failover::assignment::verify` checked.
-    pub fn new(assignment: &AuthenticatedAssignment) -> Self {
+    pub fn new(assignment: &AuthenticatedAssignment, _here: BuiltHere) -> Self {
         let fields = assignment.fields();
         Self {
             instance: fields.instance.clone(),
@@ -121,20 +129,24 @@ impl HostGate {
         Self(Held::Serving)
     }
 
+    /// The shape [`AttachShape::admit_serving`] derived and held the start to, or `None` from a gate of
+    /// `HostGate::qualified`, which holds a start to no shape.
+    ///
     /// # Errors
     ///
-    /// A gate from `HostGate::qualified` always returns `Ok(())`. All other gates propagate any [`ShapeRefusal`]
-    /// from [`AttachShape::admit_serving`].
+    /// A gate from `HostGate::qualified` always returns `Ok(None)`. All other gates propagate any
+    /// [`ShapeRefusal`] from [`AttachShape::admit_serving`].
     pub(super) fn admit<P: Platform, D: Disk>(
         &self,
         storage: &Storage<P>,
         arena: &BufferArena<P>,
         disk: &D,
         depth: u16,
-    ) -> Result<(), ShapeRefusal> {
+        host: &HostGrant,
+    ) -> Result<Option<Shaped>, ShapeRefusal> {
         match self.shaped() {
-            true => AttachShape::admit_serving(storage, arena, disk, depth).map(|_| ()),
-            false => Ok(()),
+            true => AttachShape::admit_serving(storage, arena, disk, depth, host).map(Some),
+            false => Ok(None),
         }
     }
 
@@ -155,8 +167,8 @@ impl HostGate {
     /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has
     /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of
     /// `HostGate::serving`.
-    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::granted`] returns: the device-kind shape
-    /// when attach facts supply the kind and `granted >= shape.buffer_bytes`, else `AttachShape::select(granted, chunk)`.
+    /// `HostGate::admit` holds a lab gate to the shape [`AttachShape::derive`] returns for the driver's grant and
+    /// the caller's [`HostGrant`]: for a volume of which no rate is stated, the shape of [`AttachShape::granted`].
     #[cfg(kestrike_lab)]
     pub fn lab(_qualification: &LabQualification) -> Self {
         Self(

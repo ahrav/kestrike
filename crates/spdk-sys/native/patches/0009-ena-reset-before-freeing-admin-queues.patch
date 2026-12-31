@@ -1,0 +1,274 @@
+net/ena: reset the device ahead of the frees of a failed probe
+
+A probe that fails behind the setup of the admin queue frees memory whose
+address the device holds, and writes no reset ahead of the free. The pinned
+commit holds three such paths, two functions of the probe that free a page
+whose address a command may have handed over, and one label that frees the
+buffer of the register reads' responses on every failure of
+ena_device_init.
+
+ena_device_init resets the device and sets up the admin queue. Where the
+read of the device's attributes then fails, its label err_admin_init runs
+ena_com_admin_destroy (ena_ethdev.c lines 1937 and 1938), which frees the
+submission queue, the completion queue and the event queue and writes no
+register (base/ena_com.c lines 1713 to 1741).
+
+eth_ena_dev_init, behind a successful ena_device_init, frees on its error
+labels the debug area, the host information and the same three queues
+(ena_ethdev.c lines 2478 to 2483). The device holds the addresses of the
+two pages by the command of ena_com_set_host_attributes (base/ena_com.c
+lines 3301 to 3345).
+
+ena_com_admin_init writes the addresses and the depths of the submission
+queue and the completion queue to the device and then sets up the event
+queue. Where that setup fails, its label error runs ena_com_admin_destroy
+(base/ena_com.c lines 2131 to 2167).
+
+ena_config_host_info and ena_config_debug_area each allocate a page, hand
+its address over by the command of ena_com_set_host_attributes, and free
+the page where that command fails (ena_ethdev.c lines 833 to 846 and 877 to
+889). One such failure is the command's timeout, and a command that ran
+into its timeout is still with the device. Each function logs the failure
+and returns nothing, so the probe goes on behind it.
+
+The label err_mmio_read_less of ena_device_init clears the address register
+of the register reads' response and frees the response buffer (ena_ethdev.c
+lines 1940 and 1941, base/ena_com.c lines 2053 to 2066). Every failure of
+that function ends there: the first reset, the version's reads, the setup
+of the admin queue (ena_ethdev.c lines 1886 to 1907) and, through
+err_admin_init, the read of the attributes. A register read that ran into
+its timeout leaves its request with the device (base/ena_com.c lines 841 to
+895), and the clear of the address register takes no request back.
+
+So from the free until the bus closes the device behind the failed probe
+(drivers/bus/pci/pci_common.c lines 297 to 311) the device holds addresses
+of memory the heap counts as free. One way into err_admin_init is an admin
+command that ran into its timeout (base/ena_com.c lines 579 to 588): that
+command is still with the device, and its completion, where it comes, is
+written at the completion queue's address. No run shows such a write.
+
+The patch keeps one rule on these paths: the device holds no address of
+memory when that memory is freed. It resets the device ahead of the first
+such free, by ena_com_dev_reset with the reason ENA_REGS_RESET_INIT_ERR,
+which the vendor's Linux driver writes on the error labels of its probe. It
+changes five places.
+
+ena_config_host_info and ena_config_debug_area: each frees its page at once
+only where the device answered the command as unsupported, the one result
+that comes of a completion alone (base/ena_com.c lines 534 to 548) and
+states that the command did nothing. On every other failure the page stays
+allocated, as behind a success, and is freed where a success frees it: by
+the error labels below, each behind its reset, or by ena_close (lines 938
+and 939).
+
+ena_device_init: the labels err_admin_init and err_mmio_read_less stand
+together, with the reset at their head. Behind a reset that completed the
+function frees the host information, the queues and then the response
+buffer; each of the first two frees tests for what was never set up
+(base/ena_com.c lines 1702, 1724, 1730, 1736 and 3262), so one order serves
+every failure. Behind a reset that did not complete the function returns
+its error with nothing freed. So the response buffer is freed only behind a
+reset that completed on that path, on every failure of the function, and
+the reset stands ahead of that free because its register reads need the
+buffer (base/ena_com.c lines 841 to 895).
+
+eth_ena_dev_init: the label err_device_destroy moves up by one statement, to
+stand with err_delete_debug_area above ena_com_delete_debug_area, and the
+reset stands at the head of the two labels. The order of the releases is
+unchanged. The one jump that names err_device_destroy itself (line 2388)
+then calls ena_com_delete_debug_area too, which frees nothing there: the
+debug area is allocated behind that jump (line 2408), and the function tests
+its pointer (base/ena_com.c line 3276).
+
+ena_com_admin_init: where the setup of the event queue fails, the function
+returns with its two queues allocated, and no longer jumps to its label
+error, which frees them. Its caller frees them behind the reset of its
+label. ena_device_init is the function's one caller in the pinned driver
+(ena_ethdev.c line 1902); the declaration stands in the driver's own
+base/ena_com.h (line 520).
+
+Where the reset does not return 0 the device may still hold the addresses:
+the reset wrote nothing, for a device that answers no register read or
+reads as not ready, or it wrote and saw no answer inside the timeout the
+device states (base/ena_com.c lines 2524 to 2610). The path then frees none
+of the memory the device holds and writes one line to the driver's log. The
+two queues of 32 entries, the event queue of 16, the queue's 32 completion
+contexts and the page of the host information stay allocated, with the
+response buffer of the register reads in ena_device_init and the debug area
+in eth_ena_dev_init, once a failed probe. The pinned code holds no
+other way to make the device let go of a queue's address: it clears an
+address register only for the register-read response (base/ena_com.c lines
+2057 and 2058).
+
+Each path returns the error it returned before; the reset's result is
+returned nowhere. The labels above the reset, the release of the metrics
+buffer and every other reset are unchanged. A probe that succeeds changes
+in one case: behind a host attributes command that failed otherwise than as
+unsupported it keeps the command's page until ena_close, where the pinned
+code freed the page at once. A failed probe takes one reset longer: one
+handshake on a device that answers, and on one that does not at most two
+register reads of 200 ms each, by the default of the read, or two waits of
+the device's stated reset timeout. Where the failure is itself the first
+reset of ena_device_init, which did not complete, the label makes one more
+attempt, of the same bound.
+
+The patch changes the probe alone. ena_close, which frees the same memory
+at a port's close and resets only where ena_stop ran a triggered reset
+(ena_ethdev.c lines 899 to 950 and 1390 to 1394), is not changed. One leak
+of the probe stands as it is, since memory that stays allocated keeps the
+rule: no label of eth_ena_dev_init frees the register-read response. The
+pinned code's other leak, of the host information on a failure of
+ena_device_init behind line 1915, is closed by the free behind the reset of
+that function's label.
+
+The patch adds one symbol to the driver's object,
+ena_probe_reset_before_free, which no code reads. The functions the patch
+changes are static or keep their names, so their names tell a build nothing
+of the text an object was compiled from. A build that links the driver's
+archive reads its symbol table for this symbol, as it does for the symbol
+of 0008-ena-return-failed-statistics-command.patch. A later change of the
+probe's error paths renames the symbol: an install built from the earlier
+text then reads as one without it.
+
+Upstream DPDK holds the three paths, each with no reset, at the head of its
+main branch, at its tag v26.11 and at the heads of its stable branches
+22.11 to 25.11, so the change is ours and takes no upstream hunk. The lines
+are the pinned commit's.
+
+diff --git a/dpdk/drivers/net/ena/base/ena_com.c b/dpdk/drivers/net/ena/base/ena_com.c
+--- a/dpdk/drivers/net/ena/base/ena_com.c
++++ b/dpdk/drivers/net/ena/base/ena_com.c
+@@ -2156,8 +2156,14 @@ int ena_com_admin_init(struct ena_com_dev *ena_dev,
+ 	ENA_REG_WRITE32(ena_dev->bus, aq_caps, ena_dev->reg_bar + ENA_REGS_AQ_CAPS_OFF);
+ 	ENA_REG_WRITE32(ena_dev->bus, acq_caps, ena_dev->reg_bar + ENA_REGS_ACQ_CAPS_OFF);
+ 	ret = ena_com_admin_init_aenq(ena_dev, aenq_handlers);
+-	if (unlikely(ret))
+-		goto error;
++	if (unlikely(ret)) {
++		/* The device holds the addresses of the two queues written
++		 * above. On this failure the function leaves its two queues
++		 * allocated, and its caller frees them behind a reset that
++		 * completed.
++		 */
++		return ret;
++	}
+ 
+ 	admin_queue->running_state = true;
+ 	admin_queue->is_missing_admin_interrupt = false;
+diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev.c
+--- a/dpdk/drivers/net/ena/ena_ethdev.c
++++ b/dpdk/drivers/net/ena/ena_ethdev.c
+@@ -832,12 +832,14 @@ static void ena_config_host_info(struct ena_com_dev *ena_dev)
+ 
+ 	rc = ena_com_set_host_attributes(ena_dev);
+ 	if (rc) {
+-		if (rc == ENA_COM_UNSUPPORTED)
++		if (rc == ENA_COM_UNSUPPORTED) {
+ 			PMD_DRV_LOG_LINE(WARNING, "Cannot set host attributes");
+-		else
+-			PMD_DRV_LOG_LINE(ERR, "Cannot set host attributes");
+-
+-		goto err;
++			goto err;
++		}
++		/* The command may still be with the device, and the page's
++		 * address with it: the page is freed behind a reset.
++		 */
++		PMD_DRV_LOG_LINE(ERR, "Cannot set host attributes");
+ 	}
+ 
+ 	return;
+@@ -876,12 +878,14 @@ static void ena_config_debug_area(struct ena_adapter *adapter)
+ 
+ 	rc = ena_com_set_host_attributes(&adapter->ena_dev);
+ 	if (rc) {
+-		if (rc == ENA_COM_UNSUPPORTED)
++		if (rc == ENA_COM_UNSUPPORTED) {
+ 			PMD_DRV_LOG_LINE(WARNING, "Cannot set host attributes");
+-		else
+-			PMD_DRV_LOG_LINE(ERR, "Cannot set host attributes");
+-
+-		goto err;
++			goto err;
++		}
++		/* The command may still be with the device, and the debug
++		 * area's address with it: the area is freed behind a reset.
++		 */
++		PMD_DRV_LOG_LINE(ERR, "Cannot set host attributes");
+ 	}
+ 
+ 	return;
+@@ -1866,6 +1870,37 @@ static size_t ena_get_metrics_entries(struct ena_adapter *adapter)
+ 	return metrics_num;
+ }
+ 
++/*
++ * Marks in the symbol table of this file's object that a failed probe
++ * resets the device ahead of each free of memory whose address the device
++ * holds, by the function below, and frees none of that memory behind a
++ * reset that did not complete. A build that links the driver reads the
++ * symbol out of the driver's archive. A change of the probe's error paths
++ * renames it.
++ */
++const char ena_probe_reset_before_free[] = "1";
++
++/*
++ * Resets the device behind a failed probe, ahead of each free of memory
++ * whose address the device holds: the admin queues, the response buffer of
++ * the register reads, the host information and the debug area. The reason
++ * is the one the vendor's Linux driver writes on its probe's error labels.
++ * Behind a reset that did not complete the device may still hold the
++ * addresses, so the caller frees none of that memory.
++ */
++static int ena_probe_reset(struct ena_com_dev *ena_dev)
++{
++	int rc;
++
++	rc = ena_com_dev_reset(ena_dev, ENA_REGS_RESET_INIT_ERR);
++	if (rc != 0)
++		PMD_DRV_LOG_LINE(ERR,
++			"Cannot reset device behind a failed probe, rc: %d; the memory it holds is not freed",
++			rc);
++
++	return rc;
++}
++
+ static int ena_device_init(struct ena_adapter *adapter,
+ 			   struct rte_pci_device *pdev,
+ 			   struct ena_com_dev_get_features_ctx *get_feat_ctx)
+@@ -1941,9 +1976,16 @@ static int ena_device_init(struct ena_adapter *adapter,
+ 	return 0;
+ 
+ err_admin_init:
+-	ena_com_admin_destroy(ena_dev);
+-
+ err_mmio_read_less:
++	/* The device holds the response buffer's address as well, and a
++	 * register read that ran into its timeout is still with it: behind a
++	 * reset that did not complete nothing is freed.
++	 */
++	if (ena_probe_reset(ena_dev) != 0)
++		return rc;
++
++	ena_com_delete_host_info(ena_dev);
++	ena_com_admin_destroy(ena_dev);
+ 	ena_com_mmio_reg_read_request_destroy(ena_dev);
+ 
+ 	return rc;
+@@ -2482,11 +2524,12 @@ err_indirect_table_destroy:
+ err_rss_destroy:
+ 	ena_com_rss_destroy(ena_dev);
+ err_delete_debug_area:
+-	ena_com_delete_debug_area(ena_dev);
+-
+ err_device_destroy:
+-	ena_com_delete_host_info(ena_dev);
+-	ena_com_admin_destroy(ena_dev);
++	if (ena_probe_reset(ena_dev) == 0) {
++		ena_com_delete_debug_area(ena_dev);
++		ena_com_delete_host_info(ena_dev);
++		ena_com_admin_destroy(ena_dev);
++	}
+ err_metrics_delete:
+ 	ena_com_delete_customer_metrics_buffer(ena_dev);
+ err:

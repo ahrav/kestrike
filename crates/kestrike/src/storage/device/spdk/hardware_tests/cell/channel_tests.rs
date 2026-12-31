@@ -461,6 +461,49 @@ fn each_call_of_a_remote_carries_its_own_id_and_takes_the_reply_of_that_id_alone
     assert_eq!(heard[1..], sent, "{heard:?}");
 }
 
+/// A call that ends in an error states no refusal's status, through `call` and through `called` alike: the status
+/// that an earlier refused call left would be read as its own. The peer answers the second request under the
+/// first request's id, and that call ends in an error.
+#[test]
+fn a_call_that_ends_in_an_error_states_no_status_of_an_earlier_refusal_with_its_hook_or_without() {
+    let refused = told(0, 9, "refused").replace('}', r#","refused_as":"Contended"}"#);
+    let refused = format!("{refused}\n").into_bytes();
+    for hooked in [false, true] {
+        let scratch = state_scratch();
+        let peer = answering(
+            scratch.path(),
+            vec![refused.clone(), refused.clone()],
+            |_| {},
+        );
+        let mut remote = remote(scratch.path());
+        let mut filled = |key| {
+            let request = asked(Op::Fill, key, 1);
+            let reply = match hooked {
+                true => remote.called(request, &mut || {}),
+                false => remote.call(request),
+            };
+            let stated = remote.refused_as().map(str::to_owned);
+            (reply.map(|reply| reply.replied), stated)
+        };
+        assert_eq!(
+            filled(1),
+            (Ok(Replied::Refused), Some("Contended".to_owned())),
+            "hooked {hooked}: the refused call states its status"
+        );
+        let (second, stated) = filled(2);
+        assert!(
+            second.as_ref().is_err_and(|error| error.contains("id 0")),
+            "hooked {hooked}: {second:?}"
+        );
+        assert_eq!(
+            stated, None,
+            "hooked {hooked}: the status behind the call that ended in an error"
+        );
+        drop(remote);
+        peer.join().unwrap();
+    }
+}
+
 #[test]
 fn a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_feed() {
     let scratch = state_scratch();

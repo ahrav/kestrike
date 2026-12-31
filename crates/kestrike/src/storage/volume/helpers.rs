@@ -5,7 +5,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - BOUNDED: the live jobs, the bytes they hold and the decoded bytes they may return stay within the [`RecoveryLimits`] the attach charged to the engine budget; a job's charge is reserved before its dispatch, for a slot window before its read is submitted, and released once: when its terminal reaches the owner, when the owner releases a reservation it will not dispatch, or when a cancel releases every reservation still undispatched. A helper frees the bitmaps and key words a sealed destination job is done with after it sends that job's terminal; the reader's estimate counts those buffers. A named slot's window job holds the read buffer it took under a decode's charge, a destination job holds its guard under an input charge of the decode's `guard_bytes`, which counts the guard's bitmaps, and the replay job holds the suffix blocks, so an owner may give it a destination job's charge. The whole entries a destination job carries and the suffix blocks the replay job carries count in the reader's `SlotDecode::bytes` and replay estimate, which the reader only checks against the engine budget's headroom; the owner holds a charge of that size from the reader's construction until the reader, its jobs and their terminals are freed, a cancelled attempt's included, the pool's threads ended, and the load `finish` returns is installed or dropped. The replay job allocates its report, patch and routed chunks within that replay estimate without a fallible reservation; a slot load needs limits that hold one window's charge and `input_bytes` of at least one guard, and smaller limits admit no slot job; a caller that starts slot loads refuses limits whose `input_bytes` is below the decode's `guard_bytes`. The guard's bitmaps count in both this charge and the reader's `SlotDecode::bytes` estimate. The pool queues every job at its dispatch, and the next idle helper thread takes it. A warm conversion job holds one piece of a destination's chunks of a finished slot load, whose bytes the reader charged, and a warm free job holds a committed or refused piece's consumed chunks and places and a committed load's destination pairs, each under an empty charge; a warm-staged load's chunks stay under the reader's charge until the volume and its helper pool drop. A capture's encode job holds its slot reservation, the walk's copy of the cut, the tenure's kept unit buffers and the encoded units under an empty charge of these bounds; the encode checks the copy's bytes outside the side list's charge, the units and the kept buffers together against the capture's engine budget, and a pool a capture started runs that tenure's encodes, one at a time, and the frees of what its ended passes hold, each under an empty charge.
+//! - BOUNDED: the live jobs, the bytes they hold and the decoded bytes they may return stay within the [`RecoveryLimits`] the attach charged to the engine budget; a job's charge is reserved before its dispatch, and released once: when its terminal reaches the owner, when the owner releases a reservation it will not dispatch, or when a cancel releases every reservation still undispatched. A helper frees the bitmaps and key words a sealed destination job is done with after it sends that job's terminal; the reader's estimate counts those buffers. A named slot's window job holds the read buffer it took under a decode's charge, a destination job holds its guard under an input charge of the decode's `guard_bytes`, which counts the guard's bitmaps, and the replay job holds the suffix blocks, so an owner may give it a destination job's charge. The whole entries a destination job carries and the suffix blocks the replay job carries count in the reader's `SlotDecode::bytes` and replay estimate, which the reader only checks against the engine budget's headroom; the owner holds a charge of that size from the reader's construction until the reader, its jobs and their terminals are freed, a cancelled attempt's included, the pool's threads ended, and the load `finish` returns is installed or dropped. The replay job allocates its report, patch and routed chunks within that replay estimate without a fallible reservation; a slot load needs limits that hold one window's charge and `input_bytes` of at least one guard, and smaller limits admit no slot job; a caller that starts slot loads refuses limits whose `input_bytes` is below the decode's `guard_bytes`. The guard's bitmaps count in both this charge and the reader's `SlotDecode::bytes` estimate. The pool queues every job at its dispatch, and the next idle helper thread takes it. A warm conversion job holds one piece of a destination's chunks of a finished slot load, whose bytes the reader charged, and a warm free job holds a committed or refused piece's consumed chunks and places and a committed load's destination pairs, each under an empty charge; a warm-staged load's chunks stay under the reader's charge until the volume and its helper pool drop. A capture's encode job holds its slot reservation, the walk's copy of the cut, the tenure's kept unit buffers and the encoded units under an empty charge of these bounds; the encode checks the copy's bytes outside the side list's charge, the units and the kept buffers together against the capture's engine budget, and a pool a capture started runs that tenure's encodes, one at a time, and the frees of what its ended passes hold, each under an empty charge.
 //! - Dropping a cancelled pool waits while its threads finish the jobs queued before the cancel: a slot job, a suffix replay or a destination seal included, runs to its end, and so do a warm conversion, which walks its piece, and a warm free job that a commit or a refused conversion queued.
 //! - ADOPT-ONCE: the owner adopts a terminal only under the tag of the attempt that dispatched it; a terminal of an earlier attempt releases its charge and publishes nothing.
 //! - CONTAINED: a panicking job ends as a typed [`Panicked`] terminal, and dropping the pool waits for every thread it started. A slot job runs by value, so a panic drops the destination guard or suffix blocks it moved; an encode's panic drops the reservation and the cut it moved.
@@ -27,8 +27,6 @@ use super::super::recovery::checkpoint::{self as slot, Done, Work};
 
 /// Bounds on one recovery helper pool, a warm attempt's or a serving tenure's encode pool, and on the volume's recovery
 /// I/O, each validated positive at attach.
-///
-/// The job and byte bounds also cap the named-slot reader's read depth: a slot read is submitted only once its window's charge fits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryLimits {
     /// Helper threads use an explicit CPU set because they otherwise inherit a pinned owner's single-CPU affinity.
@@ -104,8 +102,7 @@ pub(super) enum Job {
             super::super::device::BlockWrite,
         ),
     ),
-    /// What a capture pass that ended holds to free: its cut's side list or the unit buffers its tenure kept.
-    Discard(Box<super::checkpoint::Leftovers>),
+    Discard(super::super::recovery::checkpoint::Units),
     /// A job that panics, for the containment tests.
     #[cfg(test)]
     Panic,
@@ -156,7 +153,7 @@ thread_local! {
     /// Encodes run on this thread panic.
     pub(crate) static ENCODE_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Pools this thread starts wait for a running job's terminal at each poll, so a test's tick count does not depend on thread timing.
-    pub(super) static WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub(crate) static WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// Terminals a parked pool ran, and those a test released in the order the owner receives them.
@@ -191,7 +188,7 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
             (output, spent)
         }
         Job::Restore(job) => (
-            contain(|| Output::Restored(super::warm::convert(*job))),
+            contain(|| Output::Restored(super::warm::convert::<false>(*job))),
             Spent::default(),
         ),
         Job::Free(converted, pairs) => (
@@ -212,9 +209,9 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
             }),
             Spent::default(),
         ),
-        Job::Discard(leftovers) => (
+        Job::Discard(units) => (
             contain(|| {
-                drop(leftovers);
+                drop(units);
                 Output::Freed
             }),
             Spent::default(),
@@ -289,6 +286,8 @@ impl Helpers {
         if pool.inline {
             return Ok(pool);
         }
+        #[cfg(not(all(test, loom)))]
+        let adopted = crate::host::panic_note::owner();
         for index in 0..limits.helpers {
             let (queue, sender) = (Arc::clone(&queue), sender.clone());
             let builder = thread::Builder::new().name(format!("recovery-{index}"));
@@ -300,6 +299,8 @@ impl Helpers {
                 )
             )]
             let handle = builder.spawn(move || {
+                #[cfg(not(all(test, loom)))]
+                crate::host::panic_note::adopt(adopted);
                 loop {
                     // The guard ends with the statement, so one job never blocks the queue.
                     let received = queue.lock().map(|queue| queue.recv());

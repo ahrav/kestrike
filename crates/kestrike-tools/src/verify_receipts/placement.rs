@@ -56,7 +56,7 @@ impl Place<'_> {
 }
 
 /// Where a record of one job resolves a test it cites.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Resolved<'a> {
     /// No holder, no committed list and no entry of the citing lane places the test in a
     /// crate's sources: no source answers for it, and the admission refuses the citation. No
@@ -142,7 +142,7 @@ const LISTED_LANES: [&str; 2] = ["loom", "asan"];
 
 /// The lane whose entry names one crate and target, and whose command runs the library of
 /// the crate [`LIBRARY_CRATE`].
-const QEMU: &str = "qemu";
+pub(super) const QEMU: &str = "qemu";
 
 /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run: the lane
 /// script gives each of them `-p kestrike --lib`, whatever crate an entry of the inventory
@@ -250,7 +250,7 @@ impl<'a> Required<'a> {
     /// fault for one without `ordinary`, an `AttributeError` fault for an `ordinary`, a crate, a
     /// `required` map or a target's witnesses that are no object, the faults of [`holder`], and
     /// a `ValueError` fault for a crate named `*` whose `required` map names a target: the
-    /// source reader takes that name for every crate, and a place names one. A `required` map
+    /// source reader refuses that name, and a place names one crate directory. A `required` map
     /// of that crate that names no target places nothing and is passed over.
     ///
     /// `command` is the crate whose library the commands of the lanes `miri`, `sweep` and

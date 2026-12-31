@@ -118,7 +118,7 @@ pub struct PeerMemory<'m> {
     pub sources: Box<[SourceSlot<'m>]>,
 }
 
-/// The memory of a driver's own table, reserved ahead of the driver's build: the room of the operation records with their free IDs, of the set of the occupied entries, of the waiting queue and of the index of sent pending invalidates. Each of its six blocks is allocated here, once, by a reservation of exactly the room its count of entries asks. The memory holds no value: the driver's build fills each block into its room, and no call of the driver grows one.
+/// The memory of a driver's own table, reserved ahead of the driver's build: the room of the operation records with their free IDs, of the set of the occupied entries, of the set of the entries a turn's step reads, of the waiting queue and of the index of sent pending invalidates. Each of its seven blocks is allocated here, once, by a reservation of exactly the room its count of entries asks. The memory holds no value: the driver's build fills each block into its room, and no call of the driver grows one.
 ///
 /// A caller that must not meet the allocator's refusal behind a step it cannot take back reserves this first: the hosted start reserves it on its calling thread, ahead of its polling thread and of every native stage, and the thread that builds the driver is the one that first writes the blocks. The driver's build charges their bytes to its budget as its text states.
 pub struct TableMemory {
@@ -126,6 +126,8 @@ pub struct TableMemory {
     entries: u32,
     operations: records::Room<Operation>,
     occupied: occupied::Room,
+    /// The set of the entries a turn's step reads, which is the size of `occupied`.
+    stepped: occupied::Room,
     /// The waiting queue itself, which holds no entry until a submit.
     waiting: VecDeque<u32>,
     invalidates: invalidates::Room,
@@ -140,12 +142,14 @@ impl TableMemory {
     pub fn reserve(entries: u32) -> Result<Self, TryReserveError> {
         let operations = Records::room(entries)?;
         let occupied = Occupied::room(entries)?;
+        let stepped = Occupied::room(entries)?;
         let mut waiting = VecDeque::new();
         waiting.try_reserve_exact(entries as usize)?;
         Ok(Self {
             entries,
             operations,
             occupied,
+            stepped,
             waiting,
             invalidates: Invalidates::room(entries)?,
         })
@@ -156,23 +160,40 @@ impl TableMemory {
         self.entries
     }
 
-    /// The table's four parts, each filled into its room: the records at generation 0 with every ID free, the empty set, the empty queue and the index with none filed. The fill allocates nothing.
-    pub(super) fn filled(self) -> (Records<Operation>, Occupied, VecDeque<u32>, Invalidates) {
+    /// The table's five parts, each filled into its room: the records at generation 0 with every ID free, the two empty sets, the empty queue and the index with none filed. The fill allocates nothing.
+    pub(super) fn filled(
+        self,
+    ) -> (
+        Records<Operation>,
+        Occupied,
+        Occupied,
+        VecDeque<u32>,
+        Invalidates,
+    ) {
         (
             Records::filling(self.operations, u64::MAX),
             Occupied::new(self.occupied),
+            Occupied::new(self.stepped),
             self.waiting,
             Invalidates::new(self.invalidates),
         )
     }
 
-    /// The room of each of the six blocks, in the order they are reserved: the operation records, the free IDs, the occupied words, the waiting queue, and the index's buckets and links.
+    /// The room of each of the seven blocks, in the order they are reserved: the operation records, the free IDs, the occupied words, the stepped words, the waiting queue, and the index's buckets and links.
     #[cfg(test)]
-    pub(crate) fn rooms(&self) -> [usize; 6] {
+    pub(crate) fn rooms(&self) -> [usize; 7] {
         let [records, free] = self.operations.capacities();
         let [heads, links] = self.invalidates.capacities();
-        let (words, waiting) = (self.occupied.capacity(), self.waiting.capacity());
-        [records, free, words, waiting, heads, links]
+        let (words, stepped) = (self.occupied.capacity(), self.stepped.capacity());
+        [
+            records,
+            free,
+            words,
+            stepped,
+            self.waiting.capacity(),
+            heads,
+            links,
+        ]
     }
 }
 

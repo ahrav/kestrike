@@ -3,6 +3,7 @@
 //! production binding, and a supervised child that stalls inside containment.
 
 use std::ffi::OsStr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -13,6 +14,7 @@ use super::watchdog::{
     self, Disarm, Rearmable, Reserved, Shared, State, Supervisor, Timer, Watchdog,
 };
 use crate::exact_child::{self, ExactChild, Outcome};
+use crate::storage::{Bomb, Dropped};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const SETTLE: Duration = Duration::from_millis(300);
@@ -493,11 +495,11 @@ fn a_disarm_call_ends_a_deadline_it_finds_running_and_reports_an_expiry_the_work
     assert_eq!(*observer.expired_at_entry.lock().unwrap(), [true]);
 }
 
-/// The clock reaches the deadline while the worker stays in its first wait,
-/// and the final checkpoint takes the lock ahead of the worker: the call
-/// reads the clock, latches the expiry and wakes the worker, which contains
-/// once with the expiry visible at entry. The worker's only wait is its
-/// first, so the expiry is the checkpoint's decision and not the worker's.
+/// The clock reaches the deadline, and the worker, woken at that reading, is
+/// held in its first wait until an expiry latches. The final checkpoint reads
+/// the clock, latches the expiry and wakes the worker, which contains once
+/// with the expiry visible at entry. The worker's only wait is its first, so
+/// the expiry is the checkpoint's decision.
 #[test]
 fn a_disarm_call_at_the_deadline_latches_the_expiry_and_the_worker_contains_once() {
     let (watchdog, script, observer) = armed(None);
@@ -816,33 +818,95 @@ fn the_monotonic_timer_idles_past_its_deadline_and_expires_a_rearmed_one() {
     assert!(observer.returned.load(Ordering::Acquire));
 }
 
+/// A supervisor whose containment unwinds. It counts each request. With a record, the panic's payload is a
+/// [`Bomb`] over that record, whose destructor writes there and panics.
 #[derive(Default)]
-struct Unwinding(Mutex<u32>);
+struct Unwinding(Mutex<u32>, Option<Dropped>);
 
 impl Supervisor for Unwinding {
     fn contain(&self) {
         *self.0.lock().unwrap() += 1;
+        if let Some(dropped) = &self.1 {
+            std::panic::panic_any(Bomb(Arc::clone(dropped)));
+        }
         panic!("containment unwinds");
     }
 }
 
+/// A disarm behind a containment that unwound reports the expiry, and it runs no destructor of that panic's
+/// payload: under a payload whose destructor panics, the disarm still returns and the payload's record stays
+/// empty.
+///
+/// The second row rejects a disarm that drops the payload at its join, which unwinds with the destructor's
+/// panic and leaves `bomb` in the record.
 #[test]
 fn a_containment_that_unwinds_still_lets_the_disarm_report_the_expiry() {
-    let script = Arc::new(Script::default());
-    let supervisor = Arc::new(Unwinding::default());
-    let mut watchdog = Rearmable::idle_with(DEADLINE, supervisor.clone(), script.clone()).unwrap();
-    script.until_waiting(1);
-    assert!(watchdog.rearm());
-    script.until_waiting(2);
-    script.advance_and_wake(&watchdog.shared(), DEADLINE);
-    let start = Instant::now();
-    while !watchdog.expired() && start.elapsed() < BOUND {
-        thread::sleep(Duration::from_millis(5));
+    for dropped in [None, Some(Dropped::default())] {
+        let script = Arc::new(Script::default());
+        let supervisor = Arc::new(Unwinding(Mutex::new(0), dropped.clone()));
+        let mut watchdog =
+            Rearmable::idle_with(DEADLINE, supervisor.clone(), script.clone()).unwrap();
+        script.until_waiting(1);
+        assert!(watchdog.rearm());
+        script.until_waiting(2);
+        script.advance_and_wake(&watchdog.shared(), DEADLINE);
+        let start = Instant::now();
+        while !watchdog.expired() && start.elapsed() < BOUND {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let disarmed = catch_unwind(AssertUnwindSafe(|| watchdog.disarm())).ok();
+        let ran = dropped.map_or_else(Vec::new, |dropped| dropped.lock().unwrap().clone());
+        assert_eq!(
+            (disarmed, ran),
+            (Some(true), Vec::new()),
+            "the disarm reports the expiry and runs no destructor of the payload"
+        );
+        assert_eq!(*supervisor.0.lock().unwrap(), 1);
+        assert!(!watchdog.rearm(), "an expired worker refuses a rearm");
+        drop(watchdog);
     }
-    assert!(watchdog.disarm(), "the disarm reports the expiry");
-    assert_eq!(*supervisor.0.lock().unwrap(), 1);
-    assert!(!watchdog.rearm(), "an expired worker refuses a rearm");
-    drop(watchdog);
+}
+
+/// A dropped watchdog forgets the payload of a panic that ended its worker: under a supervisor whose
+/// containment unwinds with a payload whose destructor panics, the drop returns in a body that returns, and
+/// in a body that unwinds the body's own panic reaches its catch with its own payload. Neither drop runs the
+/// payload's destructor, so each record stays empty. A deadline of zero is passed at every reading of the
+/// clock, so the final checkpoint reads the expiry and the worker contains whichever thread comes first.
+///
+/// The case runs in a child, since a drop that drops the payload on a thread that unwinds aborts the process:
+/// that drop fails the case at the child's end. The first row rejects a drop that forgets the payload only on
+/// a thread that unwinds, and both rows reject a drop that drops it inside a catch, which leaves `bomb` in
+/// the record.
+#[test]
+fn a_dropped_watchdog_forgets_the_payload_of_a_panic_that_ended_its_worker() {
+    const ID: &str = "native::watchdog_tests::a_dropped_watchdog_forgets_the_payload_of_a_panic_that_ended_its_worker";
+    const WORDS: &str = "the case's body unwinds with its watchdog";
+    crate::exact_child::run(ID, Duration::from_secs(60), || {
+        let row = |unwinds: bool| {
+            let ends = if unwinds { "panics" } else { "returns" };
+            eprintln!("row: the watchdog's drop in a body that {ends}");
+            let dropped = Dropped::default();
+            let supervisor = Arc::new(Unwinding(Mutex::new(0), Some(dropped.clone())));
+            let watchdog = Watchdog::arm(Duration::ZERO, supervisor.clone()).unwrap();
+            assert_eq!(watchdog.disarm(), Disarm::Expired);
+            let body = move || {
+                let _owned = watchdog;
+                if unwinds {
+                    std::panic::panic_any(WORDS);
+                }
+            };
+            let ended = catch_unwind(AssertUnwindSafe(body)).err();
+            let ended =
+                ended.map(|panic| *panic.downcast_ref::<&str>().unwrap_or(&"another payload"));
+            let asked = *supervisor.0.lock().unwrap();
+            (ended, asked, dropped.lock().unwrap().clone())
+        };
+        assert_eq!(
+            [row(false), row(true)],
+            [(None, 1, Vec::new()), (Some(WORDS), 1, Vec::new())],
+            "each row: the panic its body ended with, the supervisor's requests, the destructors that ran"
+        );
+    });
 }
 
 const STALL_CHILD: &str = "native::watchdog_tests::a_stall_child";

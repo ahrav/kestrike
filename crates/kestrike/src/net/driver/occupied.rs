@@ -89,6 +89,26 @@ impl Occupied {
         self.words[(entry / u64::BITS) as usize] &= !(1 << (entry % u64::BITS));
     }
 
+    /// Copies membership from `other`. Both sets must use the same entry numbering.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.words` and `other.words` have different lengths.
+    pub(super) fn copy(&mut self, other: &Self) {
+        self.words.copy_from_slice(&other.words);
+        self.high = other.high;
+    }
+
+    /// For sets with the same entry numbering, `words` alone determines equality.
+    pub(super) fn equals(&self, other: &Self) -> bool {
+        self.words == other.words
+    }
+
+    pub(super) fn holds(&self, entry: u32) -> bool {
+        (self.words.get((entry / u64::BITS) as usize))
+            .is_some_and(|word| word & (1 << (entry % u64::BITS)) != 0)
+    }
+
     /// The next member `walk` reads, or `None` once it has read the highest.
     #[inline]
     pub(super) fn next(&self, walk: &mut Walk) -> Option<u32> {

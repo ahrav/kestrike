@@ -35,6 +35,7 @@ mod acceptance_tests;
 mod bound;
 mod failure;
 mod inputs;
+mod marked;
 mod monitor;
 mod open;
 mod output;
@@ -47,6 +48,8 @@ use monitor::{Publication, Read};
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
+mod first_format_tests;
+#[cfg(test)]
 mod full_ledger_tests;
 #[cfg(test)]
 mod held_lease_tests;
@@ -55,13 +58,22 @@ mod monitor_tests;
 #[cfg(test)]
 mod reach_tests;
 mod receipt;
+mod release;
+#[cfg(test)]
+mod release_tests;
 mod run_lines;
 #[cfg(test)]
 mod scripted;
 #[cfg(test)]
 mod second_failure_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod second_host_tests;
 #[cfg(test)]
-mod stepped;
+mod second_store_tests;
+#[cfg(test)]
+mod shared_store_tests;
+#[cfg(test)]
+pub(crate) mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
 mod unserving_tests;
@@ -69,15 +81,16 @@ mod unserving_tests;
 mod writer_tests;
 
 pub use acceptance::{
-    Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,
+    CORE_AT_ZERO, Judged, Selected, Unjudged, core_bounded, device_acceptance, exit_status, helped,
+    limits_as_errors, selected,
 };
 #[cfg(test)]
 pub(crate) use bound::complain_within;
-pub(crate) use bound::current_cpu;
 pub use bound::{
-    BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
-    soak_status, startup_notice,
+    BoundConfig, CLOCK_BRACKET_NS, CLOCK_READ_ATTEMPTS, SMOKE_BOUND, complain, names_mappings,
+    owner_clock_reading, soak_bound, soak_status, startup_notice,
 };
+pub(crate) use bound::{core_below, cpu_below, current_cpu};
 pub use failure::{FillCause, ReceiptError};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]
@@ -85,6 +98,8 @@ pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 #[cfg(test)]
 pub(crate) use output::writers_joined;
 pub use receipt::Receipt;
+pub(crate) use receipt::digested;
+pub(crate) use release::OwnUnregister;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
@@ -93,8 +108,10 @@ pub(crate) use store::{
 };
 
 #[cfg(any(test, feature = "measure"))]
-pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
-pub use store::{Locked, STORE_DIR};
+pub(crate) use store::{
+    Draw, Records, RecordsRefused, Tenancy, bounded_limits, draw, draw_bounded,
+};
+pub use store::{Locked, STORE_DIR, recorded_layout};
 
 use std::io::Write;
 use std::num::NonZeroU8;
@@ -106,11 +123,11 @@ use crate::host::renewal::Renewal;
 use crate::sim::action::ActionKind as Action;
 use crate::sim::choice::{Candidate, Chooser, Domain, Site};
 use crate::storage::{
-    BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, InvalidateError,
-    LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason, Platform,
-    QuiesceProgress, Quiesced, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
-    RefusalReason, Registration, RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget,
-    WritableFill,
+    BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, FormatId,
+    InvalidateError, LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason,
+    Platform, QuiesceProgress, Quiesced, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError,
+    Refusal, RefusalReason, Registration, RemovedMember, Storage, StoreLabel, SubmitRefusal,
+    Volume, WorkBudget, WritableFill,
 };
 
 /// The actions the soak draws among, in code order, the order the chooser's candidates require.
@@ -523,6 +540,8 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     stalled: u64,
     missing: u64,
     formatted: bool,
+    label: Option<store::VolumeLabel>,
+    adopted: Option<FormatId>,
     live: bool,
     enrolled: bool,
     closed_reads: u32,
@@ -534,7 +553,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closing: bool,
     unheard: bool,
     #[cfg(test)]
-    clock: Option<stepped::Stepped>,
+    pub(crate) clock: Option<stepped::Stepped>,
     #[cfg(test)]
     observe_cancel: Option<fn(&Read)>,
     events: Vec<ReadEvent<'a>>,
@@ -577,11 +596,12 @@ fn end_residency(
 impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     pub fn new(
         storage: &'s Storage<P>,
-        volume: Volume<'s, 'a, P, D>,
+        mut volume: Volume<'s, 'a, P, D>,
         reader: Registration<'s, P>,
         config: SoakConfig,
         receipt: W,
     ) -> Self {
+        volume.guard_first_format();
         // A `poll_storage` call can emit up to one chunk and one outcome per read operation. It applies terminals while the output has at least two spare slots.
         let events = crate::net::tick_events(&volume.read_shape()).max(8);
         Self {
@@ -623,6 +643,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             stalled: 0,
             missing: 0,
             formatted: false,
+            label: None,
+            adopted: None,
             live: false,
             enrolled: false,
             closed_reads: 0,
@@ -692,9 +714,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// The first failure stands, with two exceptions. A recorded `Receipt` with no withdrawal cause takes the
-    /// cause of a later `Withdrawn`. During close, a non-rerun failure takes precedence over a recorded rerun
-    /// failure.
+    /// During close, `fail` gives an incoming non-rerun failure precedence over a recorded rerun failure.
     fn fail(&mut self, failure: SoakFailure) {
         let withdrawal = self
             .volume
@@ -719,6 +739,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             failure.reruns() || (!served && failure.follows_from_not_serving())
         };
         let reruns = rerun(&failure);
+        let withdraws = matches!(failure, SoakFailure::Withdrawn { .. });
         match (&mut self.failure, failure) {
             (
                 Some(SoakFailure::Receipt {
@@ -727,7 +748,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }),
                 SoakFailure::Withdrawn { cause },
             ) => *withdrawn = Some(cause),
-            (Some(recorded), failure) if closing && rerun(recorded) && !reruns => {
+            (Some(recorded), failure)
+                if closing
+                    && ((rerun(recorded) && !reruns)
+                        || (withdraws && recorded.yields_to_withdrawal())) =>
+            {
                 self.replaced = Some(std::mem::replace(recorded, failure));
             }
             (recorded, failure) => {
@@ -788,15 +813,18 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         let paused = self.observed_pause();
+        let looking = self.volume.looking();
         let outcome = if paused {
             self.paused_turns += 1;
             self.pause();
+            Ok(())
+        } else if looking {
             Ok(())
         } else {
             self.act()
         };
         self.poll_with(records.as_deref_mut());
-        self.stepped += u32::from(!paused);
+        self.stepped += u32::from(!paused && !looking);
         if outcome.is_err() {
             self.refused += 1;
             self.fail(SoakFailure::Inconclusive);
@@ -901,7 +929,21 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 | FillReserveError::LeaseLimit
                 | FillReserveError::Bootstrapping,
             ) => return Ok(()),
-            Err(_) => {
+            // A storage-level fill is not asked whether the suffix log can take its record, so neither history
+            // cause reaches the soak's fill; either one fails it, as every other cause below does.
+            Err(
+                FillReserveError::Withdrawn
+                | FillReserveError::TornDown
+                | FillReserveError::Layout(_)
+                | FillReserveError::Closed
+                | FillReserveError::BudgetExhausted
+                | FillReserveError::Contended
+                | FillReserveError::Superseded
+                | FillReserveError::Corrupt
+                | FillReserveError::WritesFailed
+                | FillReserveError::HistoryUnready
+                | FillReserveError::HistoryFull,
+            ) => {
                 self.fail(SoakFailure::Fill {
                     key: n,
                     cause: FillCause::Reservation,
@@ -1188,8 +1230,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.fail(SoakFailure::Withheld);
             return;
         }
+        self.adopt();
         let outcome = match self.volume.metadata_outcome() {
             MetadataOutcome::Unformatted if records.is_none() && self.enrolled => None,
+            MetadataOutcome::Unformatted if self.first_format_held() => {
+                Some(MetadataOutcome::Unformatted)
+            }
             MetadataOutcome::Unformatted => {
                 self.format(records);
                 None
@@ -1206,6 +1252,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         };
         if let Some(outcome) = outcome {
             self.fail(SoakFailure::Metadata { outcome });
+            self.disown(outcome);
             if !self.named
                 && let Some(lines) = registrant_lines(outcome, self.volume.foreign_registrants())
             {
@@ -1215,8 +1262,60 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    fn first_format_held(&mut self) -> bool {
+        let Some(held) = self.volume.first_format_held() else {
+            return false;
+        };
+        if !self.named {
+            self.named = true;
+            bound::complain(format_args!(
+                "kestrike-soak: the first format was held back: {held}"
+            ));
+        }
+        true
+    }
+
+    fn adopt(&mut self) {
+        let (Some(format), Some(label), None) =
+            (self.volume.adoption(), &mut self.label, self.failure)
+        else {
+            return;
+        };
+        match label.write(StoreLabel::Committed(format)) {
+            Ok(()) => {
+                self.volume.adopt();
+                self.adopted = Some(format);
+                bound::complain(format_args!(
+                    "kestrike-soak: soak store: this store held no label record, the form of an earlier build, and this run adopted the volume's roots of format {} as its own; its label record now holds that format committed",
+                    open::digits(format)
+                ));
+            }
+            Err(error) => self.fail(open::unwritten(&error)),
+        }
+    }
+
+    fn disown(&mut self, outcome: MetadataOutcome) {
+        let Some(label) = &mut self.label else {
+            return;
+        };
+        let disowned = match (outcome, label.kept()) {
+            (_, StoreLabel::Nothing) => false,
+            (MetadataOutcome::StaleSession, _) => true,
+            (MetadataOutcome::OtherDevice, kept) => kept == StoreLabel::Unrecorded,
+            _ => false,
+        };
+        if disowned && let Err(error) = label.write(StoreLabel::Nothing) {
+            open::unmarked(&error);
+        }
+    }
+
     fn format(&mut self, records: Option<&mut Renewal<'_>>) {
-        match open::format(&mut self.volume, records) {
+        let formatted = match &mut self.label {
+            Some(_) if self.failure.is_some() => return,
+            Some(label) => open::format_kept(&mut self.volume, label),
+            None => open::format(&mut self.volume, records),
+        };
+        match formatted {
             Ok(()) => {
                 self.formatted |= self.volume.metadata_outcome() != MetadataOutcome::Unformatted
             }
@@ -1228,7 +1327,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if records.is_none() && self.enrolled {
             return;
         }
-        if let Err(failure) = open::begin_replay(&mut self.volume, records) {
+        let committed = match &mut self.label {
+            Some(label) => open::commit_kept(&self.volume, label),
+            None => Ok(()),
+        };
+        let replayed = committed.and_then(|()| open::begin_replay(&mut self.volume, records));
+        if let Err(failure) = replayed {
             self.fail(failure);
         }
     }
@@ -1315,8 +1419,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// Close polls preserve `witnesses.served`, so a run that first reaches `Serving` inside its close ends
-    /// `NeverServing`.
     fn witness_serving(&mut self) {
         if !self.closing {
             self.witnesses.served |=
@@ -1325,6 +1427,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     fn collect(&mut self, records: Option<&mut Renewal<'_>>, maintains: bool) {
+        self.collect_ready(records, maintains, None, false);
+    }
+
+    /// One poll of the volume at one reading of the soak's clock, which it returns: the events the poll gives and
+    /// the checks behind them, with no sweep of the reads' deadlines.
+    fn gather(&mut self, records: Option<&mut Renewal<'_>>, maintains: bool) -> u64 {
         #[cfg(test)]
         if let Some(device) = &self.device {
             device.tick(64);
@@ -1362,8 +1470,114 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         // The replay inside `check_metadata` can take the authority to `Serving`.
         self.witness_serving();
         self.live |= self.volume.readiness() == crate::storage::Readiness::Live;
+        now
+    }
+
+    /// One poll and the judgment of the reads' deadlines behind it, at the later of `limit` and a reading of the
+    /// soak's clock.
+    ///
+    /// The poll ([`gather`](Self::gather)) is one whole poll and may dispatch: it gives a waiting read its command
+    /// and submits what the volume's turn submits, as any poll does. Where no live read's deadline has come at the
+    /// poll's reading and `whole` is false, the judgment has nothing to mark and the call ends behind the poll.
+    /// Otherwise the soak takes what the device hands over ([`take`](Self::take)) before it judges, and no take
+    /// releases a submission: a take's pick reaps the device's completions and leaves each command the driver
+    /// holds written and not yet released as it stands, one the poll wrote among them.
+    ///
+    /// The taking has three exits: an idle take, an empty ledger, where no verdict is left for a take to change,
+    /// and the bound. A take is idle where its pick took no entry from the device's queue, of a command or of
+    /// none, it applied no terminal, and it left no completion it took waiting. The takes number at most the
+    /// command slots the table holds occupied behind the poll, attached and abandoned alike, and one. That bound
+    /// counts terminals and no entries of the device's queue. The second read that a take can write is released by
+    /// no take, so no slot yields a second terminal within the takes: where each take ends a command, as many
+    /// takes as the table held commands end them all,
+    /// and the one further take leaves room for a single take that ends no command. A take spends one of the
+    /// bound however many entries its pick takes, and a take whose pick takes only entries that end no command
+    /// spends one and ends none: a completion that matches no command, a child of a command that the namespace
+    /// splits, a part of a read or a write that the driver itself split, whose end pushes nothing until the
+    /// command's last part, and a completion that the driver's layer answers by writing its command again,
+    /// which the shipped driver's connect rules out with a transport retry count of 0. Two such takes can end
+    /// the taking at its bound while a command's completion stands posted, and a namespace that splits commands
+    /// at its optimal I/O boundary is a sound device that can bring the taking there, as is a device of kind
+    /// `hdd` whose reads or writes the driver splits.
+    ///
+    /// The judgment reads the clock behind the last take. A read that stands with no verdict and is due at that
+    /// reading ends Stalled, one that crossed its deadline while the soak took among them, one whose next command
+    /// waits for a grant or for a command slot, one whose command the poll wrote, which no take released, and
+    /// one whose completion stood posted where the taking ended at its bound; at the close a read that is not
+    /// due is cancelled there with its bytes unchecked, which records no failure. The
+    /// soak holds no time of a completion's arrival: a completion the device hands over while the soak takes is
+    /// credited whenever it arrived, and one that first stands ready behind the last take is not asked for. A
+    /// driver whose reaping pick takes no entry from its device while a completion waits, as the default of
+    /// [`Disk::pick_arrived`] does, leaves each take idle and ends the taking as an idle device does.
+    ///
+    /// The grants the takes held back follow the judgment, each to a read the ledger still holds and the judgment
+    /// did not end Stalled, except where `whole` is set: the close cancels its reads next, and a grant there would
+    /// submit a command for the close to abandon.
+    fn collect_ready(
+        &mut self,
+        records: Option<&mut Renewal<'_>>,
+        maintains: bool,
+        limit: Option<u64>,
+        whole: bool,
+    ) {
+        let mut now = self.gather(records, maintains);
+        let at = |now: u64| limit.map_or(now, |limit| limit.max(now));
+        let first = at(now);
+        let due = |read: &Read| first >= read.deadline && !read.stalled;
+        if !whole && !self.reads.iter().any(due) {
+            return;
+        }
+        let table = self.volume.table_report();
+        let mut ungranted = Vec::new();
+        for _ in 0..=table.pending + table.abandoned {
+            if self.reads.is_empty() {
+                break;
+            }
+            let busy = self.take(now, &mut ungranted);
+            now = self.now();
+            if !busy {
+                break;
+            }
+        }
         // Terminals retire obligations before the same boundary sweeps deadlines.
-        self.overdue(now);
+        self.overdue(at(now));
+        if !whole {
+            for op in ungranted {
+                // A grant goes to a read the ledger still holds and the judgment did not end Stalled: a command
+                // for any other would be device work for a read with a verdict.
+                if (self.reads.iter()).any(|read| read.op == op && !read.stalled) {
+                    let _ = self.volume.grant_read(op);
+                }
+            }
+        }
+    }
+
+    /// One take of what the device hands over, with no submission released: the volume applies the terminals one
+    /// reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's bytes join their read,
+    /// and an outcome settles its read as at a poll. The take gives no read its next command, advances no fill and
+    /// runs no maintenance, and the grant a chunk's read is due joins `ungranted` in place of being given. It can
+    /// write one kind of command: the second read of a read that failed its check or, on the kinds `nvme` and
+    /// `hdd`, that the device failed or cut short. No take releases it: it waits, written, for the next whole poll.
+    /// `now` is the soak's last reading of its clock. Returns whether the take was busy, the reverse of
+    /// idle: its pick took a completion from the device, it applied a terminal, or it left a completion it took
+    /// waiting for its verification or its outcome.
+    fn take(&mut self, now: u64, ungranted: &mut Vec<ReadOp>) -> bool {
+        let mut events = std::mem::take(&mut self.events);
+        let taken = self.volume.take_arrived(now, &mut events);
+        for event in events.drain(..) {
+            match event {
+                ReadEvent::Chunk { op, chunk, .. } => {
+                    if let Some(read) = self.reads.iter_mut().find(|read| read.op == op) {
+                        read.bytes.extend_from_slice(chunk.bytes());
+                    }
+                    drop(chunk);
+                    ungranted.push(op);
+                }
+                ReadEvent::Done { op, status, .. } => self.done(op, status),
+            }
+        }
+        self.events = events;
+        taken.terminals > 0 || taken.waiting || taken.reaped > 0
     }
 
     fn now(&self) -> u64 {
@@ -1640,16 +1854,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 #[cfg(test)]
                 true,
             );
-            // After patience expires, the loop polls before calling `overdue` so it can credit read completions
-            // already waiting at the device: on every pass while `owed` holds a read, and on one pass for a
-            // workload read still in `reads`.
+            // After patience expires, the loop polls and takes what the device hands over before the judgment,
+            // so it credits read completions that stood ready at the device: on every pass while `owed` holds a
+            // read, and on one pass for a workload read still in `reads`.
             if let Some((_, limit)) = begun
                 && expired
                 && (!owed.is_empty() || !(swept || self.reads.is_empty()))
             {
                 swept = true;
-                self.collect(None, false);
-                self.overdue(limit);
+                self.collect_ready(None, false, Some(limit), false);
                 continue;
             }
             let mut blocked = false;
@@ -1715,8 +1928,25 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    fn await_commands(&mut self) {
+        let Some(deadline) = self.volume.report_timeout() else {
+            return;
+        };
+        let (begun, bound) = (self.now(), deadline.min(self.patience_us()));
+        while self.witnesses.served
+            && self.failure.is_none()
+            && self.now().saturating_sub(begun) < bound
+        {
+            let table = self.volume.table_report();
+            if table.pending + table.abandoned == 0 {
+                break;
+            }
+            self.poll();
+        }
+    }
+
     /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
-    /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
+    /// Before it requests read cancellation, `close` polls, takes what the device hands over until a take is idle, the ledger holds no read or the takes reach their bound, and judges the reads at the clock it reads behind the last take ([`collect_ready`](Self::collect_ready)): a read whose bytes the poll or a take took is compared and not cancelled, a read past its deadline at that reading ends Stalled, and the cancels then go to every read the ledger still holds, one whose completion stood posted where the taking ended at its bound among them, whose bytes stay unchecked. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.
@@ -1747,7 +1977,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if self.stepped > 0 || self.settled > 0 {
             self.checkpoint();
         }
-        self.poll();
+        self.collect_ready(None, true, None, true);
         for at in 0..self.reads.len() {
             self.cancel(at);
         }
@@ -1766,7 +1996,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 AbortSite::FinalTake,
             );
         }
-        let begun = self.now();
+        self.await_commands();
+        let mut begun = self.now();
+        let mut waited_behind = false;
         let quiesced = loop {
             #[cfg(test)]
             AT_QUIESCE.with_borrow_mut(|hook| {
@@ -1775,22 +2007,32 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             });
             let progress = self.volume.close();
+            // The stop's `patience` counts from the `close` that ends the volume's wait for following reads.
+            let waits = self.volume.close_waits();
+            if waited_behind && !waits {
+                begun = self.now();
+            }
+            waited_behind = waits;
             let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
             // `AllReturned` can leave a final Report pending in the volume, which a poll applies.
             let collected = progress == QuiesceProgress::Quiesced(Quiesced::AllReturned)
                 && self.volume.holds_terminals();
             let waited = u128::from(self.now().saturating_sub(begun));
-            if (quiesced && !collected) || self.past(waited) {
+            if quiesced && !collected {
                 break quiesced;
+            }
+            if self.past(waited) {
+                if !waits {
+                    break quiesced;
+                }
+                self.volume.close_reaches_quiesce();
             }
             self.poll();
         };
         if self.volume.holds_terminals() || (quiesced && !self.reads.is_empty()) {
             self.poll();
         }
-        if self.witnesses.served
-            && let Some(cause) = self.volume.authority_withdrawal()
-        {
+        if let Some(cause) = self.volume.authority_withdrawal() {
             self.fail(SoakFailure::Withdrawn { cause });
         }
         if !self.witnesses.served
@@ -1806,6 +2048,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let table = self.volume.table_report();
         let report = self.volume.report();
         let clock = report.clock;
+        let adopted = self.adopted.map_or_else(String::new, |format| {
+            format!(
+                ", \"adopted_from_earlier_form\": \"{}\"",
+                open::digits(format)
+            )
+        });
         let record = match self.volume.window_basis() {
             Some(crate::storage::Basis::Record) => format!(
                 ", \"paused_turns\": {}, \"closed_reads\": {}, \"closures\": {}",
@@ -1818,7 +2066,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             None => String::new(),
         };
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}, \"metadata_failed\": {}{record}{replaced}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}, \"metadata_failed\": {}{record}{replaced}{adopted}}}}}",
             self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),

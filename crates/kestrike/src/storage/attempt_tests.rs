@@ -388,11 +388,10 @@ fn wrapping_begin<'s>(
 }
 
 /// Planted defect: `wrapping_begin` issues in place of `begin`. Past the last serial it restarts the counter at the
-/// first serial; the live attempt's record then carries a serial at or past the counter, so the wrapped begin reads the
-/// table as `Corrupt`, where the exhaustion check of `the_last_serial_issues_once` expects the exact refusal
-/// `AttemptExhausted`.
+/// first serial, so the wrapped begin grants, where the exhaustion check of `the_last_serial_issues_once` expects the
+/// exact refusal `AttemptExhausted`.
 #[test]
-#[should_panic(expected = "left: Some(Corrupt)\n right: Some(AttemptExhausted)")]
+#[should_panic(expected = "left: None\n right: Some(AttemptExhausted)")]
 fn negative_control_a_serial_counter_that_wraps_after_its_maximum_loses_the_exact_refusal() {
     let storage = ready(2);
     let (k1, k2) = (key(1), key(2));
@@ -809,9 +808,7 @@ fn late_closed_commits_a_fresh_even_and_terminal_shards_keep_their_argument() {
 /// `size_of`. The descriptor's alignment comes from `align_of`; every other
 /// control's alignment is its `repr(align)` value, 128 bytes for the lease
 /// controls, parked words and gate and 64 for the other control lines. Each
-/// flag is one byte, and each fill-table record holds an 8-byte state, a
-/// 32-byte key at alignment 1, an 8-byte fingerprint, an 8-byte place word
-/// and a 32-byte row at alignment 8. One parked word
+/// flag is one byte. One parked word
 /// covers 64 readers. `omit` drops the named field to model a layout that
 /// lacks it. Returns each field's name, offset and count, and the unrounded
 /// end.
@@ -863,6 +860,7 @@ fn root_fields(
         place("fill keys", 32, 1, records);
         place("fill fingerprints", 8, 8, records);
         place("fill places", 8, 8, records);
+        place("fill versions", 8, 8, records);
         place("fill rows", 32, 8, records);
     }
     (fields, end)
@@ -927,6 +925,7 @@ fn laid_out(image: &super::image::RootImage) -> (Vec<(&'static str, usize, usize
         keys,
         fingerprints,
         places,
+        versions,
         rows,
     } in fills.iter().flatten()
     {
@@ -937,6 +936,7 @@ fn laid_out(image: &super::image::RootImage) -> (Vec<(&'static str, usize, usize
             at("fill keys", keys),
             at("fill fingerprints", fingerprints),
             at("fill places", places),
+            at("fill versions", versions),
             at("fill rows", rows),
         ]);
         end = rows.offset() + rows.len() * size_of::<super::row::FillRow>();
@@ -973,7 +973,7 @@ fn the_root_layout_places_every_field_where_the_hand_placement_does() {
 #[test]
 fn fill_tables_are_charged_once_in_the_root_extent_and_every_cut_rolls_back() {
     let slot_count = 8;
-    let limits = [3usize, 0, 5];
+    let limits = [8usize, 0, 8];
     let readers = super::publish_tests::READERS;
     let plain = storage_from(
         &storage_config(slot_count),
@@ -1078,7 +1078,7 @@ fn fill_tables_are_charged_once_in_the_root_extent_and_every_cut_rolls_back() {
 
 #[test]
 fn the_charge_query_names_what_a_multi_shard_initialization_charges() {
-    let (limits, fills) = ([3usize, 0, 5], [40usize, 0, 100]);
+    let (limits, fills) = ([8usize, 0, 8], [40usize, 0, 100]);
     let validated = storage_config(8).validate().unwrap();
     let index = config(&limits, &fills).validate(&validated).unwrap();
     let charges = super::StorageCharges::of(&validated, Some(&index)).unwrap();
@@ -1234,8 +1234,8 @@ fn budgets_bound_every_fill_path_and_the_observer_stays_within_the_charge() {
         (0, 0, 1)
     );
 
-    // The grant: the hash, one attempt, three visits, no comparison on an
-    // empty table, one update.
+    // The grant: the hash, one attempt, the visit of the first Free record,
+    // no comparison on an empty table, one update.
     probe::arm();
     let mut charged = WorkBudget::new(64);
     let attempt = storage
@@ -1246,7 +1246,7 @@ fn budgets_bound_every_fill_path_and_the_observer_stays_within_the_charge() {
     assert_eq!(counters.coordination_attempts, 1);
     assert_eq!(
         (counters.visits, counters.comparisons, counters.updates),
-        (3, 0, 1)
+        (1, 0, 1)
     );
     let counts = probe::counts();
     assert!(counts.loads <= counters.visits);
@@ -1356,38 +1356,44 @@ fn every_budget_cut_charges_the_scan_as_one_debit_per_step() {
             Record::Free
         ]
     );
-    // The reference: the same steps, one debit each, stopping at the first
-    // refusal; `granting` adds the update a grant pays.
-    let reference = |cuts: usize, granting: bool| {
+    // The reference: one comparison a record up to the highest occupied one
+    // and the visit of the first Free record where the rest of the allowance
+    // covers two steps for each of those records and two more, else the walk's
+    // steps, one debit each, stopping at the first refusal; then the update a
+    // grant pays.
+    let reference = |cuts: usize, table: &[Record]| {
         let mut budget = WorkBudget::new(cuts);
         let mut steps = || {
             budget.debit_n(WorkKind::Hash, crate::index::HASH_CHARGE)?;
             budget.debit(WorkKind::CoordinationAttempt)?;
-            for record in &table {
+            if budget.remaining() >= 12 {
+                budget.debit_n(WorkKind::Comparison, 5)?;
+                budget.debit(WorkKind::Visit)?;
+                return budget.debit(WorkKind::Update);
+            }
+            for record in table {
                 budget.debit(WorkKind::Visit)?;
                 if record.is_associated() {
                     budget.debit(WorkKind::Comparison)?;
                 }
             }
-            if granting {
-                budget.debit(WorkKind::Update)?;
-            }
-            Ok::<(), super::budget::BudgetExhausted>(())
+            budget.debit(WorkKind::Update)
         };
         let exhausted = steps().is_err();
         (budget, exhausted)
     };
-    let full = crate::index::HASH_CHARGE + 1 + 6 + 3 + 1;
+    let full = crate::index::HASH_CHARGE + 1 + 12 + 1;
     for cuts in 0..=full {
+        let before = records(&storage);
         // A fresh key: a grant on the first Free record, or a refusal.
         let mut charged = WorkBudget::new(cuts);
         let outcome = storage.begin_fill(
-            &key(9),
+            &key(100 + cuts as u8),
             crate::storage::CacheVersion(0),
             TRIES,
             &mut charged,
         );
-        let (expected, exhausted) = reference(cuts, true);
+        let (expected, exhausted) = reference(cuts, &before);
         assert_eq!(charged, expected, "grant at {cuts}");
         assert_eq!(outcome.is_err(), exhausted, "grant at {cuts}");
         if let Ok(attempt) = outcome {
@@ -1436,6 +1442,34 @@ fn every_budget_cut_charges_the_scan_as_one_debit_per_step() {
         );
     }
     drop(first);
+}
+
+#[test]
+fn begin_most_pays_a_begin_over_a_table_with_one_free_record_and_over_a_full_one_and_one_step_fewer_neither()
+ {
+    const RECORDS: u8 = 6;
+    let most = super::attempt::begin_most(usize::from(RECORDS), 1);
+    for live in [RECORDS - 1, RECORDS] {
+        for (steps, funded) in [(most, true), (most - 1, false)] {
+            let storage = ready(usize::from(RECORDS));
+            let _held: Vec<_> = (0..live)
+                .map(|at| begin(&storage, &key(1 + at)).expect("a free record"))
+                .collect();
+            let mut work = WorkBudget::new(steps);
+            let version = crate::storage::CacheVersion(0);
+            let begun = storage.begin_fill(&key(100), version, 1, &mut work);
+            let expected = match (funded, live < RECORDS) {
+                (true, true) => None,
+                (true, false) => Some(BeginError::FillSlotsFull),
+                (false, _) => Some(BeginError::BudgetExhausted),
+            };
+            assert_eq!(
+                begun.err(),
+                expected,
+                "{live} live of {RECORDS} at {steps} steps"
+            );
+        }
+    }
 }
 
 /// The failed-try counter saturates at its maximum and decides nothing.
@@ -1937,7 +1971,7 @@ fn invalidation_stays_within_its_charge_and_the_hit_path_ignores_the_table() {
 #[test]
 fn every_initialization_cut_with_fill_tables_reports_its_step_and_rolls_back() {
     let slot_count = 8;
-    let limits = [3usize, 0, 5];
+    let limits = [8usize, 0, 8];
     let fills = [40usize, 0, 100];
     let expected_root = root_oracle(super::publish_tests::READERS, &fills);
     let code = OsCode(12);
@@ -2052,7 +2086,7 @@ fn every_initialization_cut_with_fill_tables_reports_its_step_and_rolls_back() {
 #[test]
 fn blockers_found_before_a_cut_survive_the_resumed_inspection() {
     let slot_count = 24;
-    let limits = [8usize, 8, 8];
+    let limits = [24usize, 24, 24];
     let fills = [2usize, 0, 3];
     let platform = TestPlatform::heap(PAGE);
     let log = platform.log();
@@ -2204,27 +2238,24 @@ fn mixed() -> Storage<TestPlatform> {
     storage
 }
 
-/// An absent-key invalidation charges the same steps with an allowance that
-/// covers every record's visit and comparison and with one that covers only
-/// the steps it takes, so its scan runs in both the funded and the bounded
-/// form.
 #[test]
 fn an_invalidation_scan_charges_the_same_funded_or_bounded() {
     let storage = mixed();
     let mut funded = budget();
-    let absent = storage.invalidate(&key(9), TRIES, &mut funded).unwrap();
+    let absent = storage.invalidate(&key(2), TRIES, &mut funded).unwrap();
     assert_eq!((absent.removed, absent.revoked), (None, None));
     assert_eq!(funded.counters().comparisons, 3);
     let mut bounded = WorkBudget::new(1024 - funded.remaining());
-    let absent = storage.invalidate(&key(9), TRIES, &mut bounded).unwrap();
+    let absent = storage.invalidate(&key(2), TRIES, &mut bounded).unwrap();
     assert_eq!((absent.removed, absent.revoked), (None, None));
     assert_eq!(bounded.counters(), funded.counters());
     assert_eq!(bounded.remaining(), 0);
 }
 
-/// At a malformed word the grant's scan charges the records it reached, the
-/// visits up to and including it and the comparisons before it, with a
-/// funded allowance and with one that covers exactly those steps.
+/// At a malformed word the walk of a grant whose key left its fingerprint on a
+/// revoked record charges the records it reached, the visits up to and
+/// including it and the comparisons before it, with a funded allowance and
+/// with one that covers exactly those steps.
 #[test]
 fn a_scan_charges_the_records_reached_at_a_malformed_word() {
     for tight in [false, true] {
@@ -2249,7 +2280,7 @@ fn a_scan_charges_the_records_reached_at_a_malformed_word() {
         assert_eq!(
             storage
                 .begin_fill(
-                    &key(5),
+                    &key(2),
                     crate::storage::CacheVersion(0),
                     TRIES,
                     &mut charged
@@ -2599,6 +2630,55 @@ fn a_key_with_no_attempt_takes_the_first_free_record() {
         let fresh = begin(&storage, &key(100)).unwrap();
         assert_eq!(records(&storage)[free], live(fresh.serial()));
     }
+}
+
+#[test]
+fn a_grant_takes_the_lowest_free_record_whatever_was_freed_and_reads_no_occupied_one_below_it() {
+    for freed in 0..1u32 << 5 {
+        let storage = ready(5);
+        let mut held: Vec<_> = (0..5).map(|n| begin(&storage, &key(1 + n)).ok()).collect();
+        for (n, attempt) in held.iter_mut().enumerate() {
+            if freed >> n & 1 == 1 {
+                attempt.take().expect("premise: a granted record").abort();
+            }
+        }
+        service(&storage);
+        let mut later = Vec::new();
+        for (at, name) in (0..5).filter(|at| freed >> at & 1 == 1).zip(10..) {
+            let granted = begin(&storage, &key(name)).unwrap();
+            assert_eq!(
+                records(&storage)[at],
+                live(granted.serial()),
+                "{freed:05b} {at}"
+            );
+            later.push((name, granted));
+        }
+        assert_eq!(
+            begin(&storage, &key(20)).err(),
+            Some(BeginError::FillSlotsFull)
+        );
+        let kept =
+            (held.iter().zip(1..)).filter_map(|(attempt, name)| Some((name, attempt.as_ref()?)));
+        for (name, _) in kept.chain(later.iter().map(|(name, granted)| (*name, granted))) {
+            assert_eq!(
+                begin(&storage, &key(name)).err(),
+                Some(BeginError::InProgress),
+                "{freed:05b} {name}"
+            );
+        }
+    }
+    let loads = |fills: usize| {
+        let storage = ready(fills);
+        let _held: Vec<_> = (1..fills)
+            .map(|n| begin(&storage, &key(n as u8)).expect("premise: a Free record"))
+            .collect();
+        probe::arm();
+        let _granted = begin(&storage, &key(200)).unwrap();
+        let loads = probe::counts().loads;
+        probe::disarm();
+        loads
+    };
+    assert_eq!(loads(64), loads(2));
 }
 
 const SLOTS: usize = 8;

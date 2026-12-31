@@ -25,29 +25,48 @@ use super::super::recovery::Session;
 pub struct LoadedEnds {
     tenure: (Shard, u64),
     volume: VolumeId,
+    /// Whether a committed warm load made the value. A cold attach reads no suffix and establishes no end.
+    warm: bool,
     ends: Vec<(u64, u64)>,
 }
 
 impl LoadedEnds {
-    pub(super) fn of(session: &Session, ends: Vec<(u64, u64)>) -> Self {
+    /// `raised` holds the ends of a warm load, which can be none, and is `None` behind a cold attach.
+    pub(super) fn of(session: &Session, raised: Option<Vec<(u64, u64)>>) -> Self {
         Self {
             tenure: (session.shard(), session.get()),
             volume: session.active(),
-            ends,
+            warm: raised.is_some(),
+            ends: raised.unwrap_or_default(),
         }
     }
 
+    /// The value of a warm load that raised `ends`.
     #[cfg(test)]
     pub(crate) fn assumed(tenure: (Shard, u64), volume: VolumeId, ends: &[(u64, u64)]) -> Self {
         Self {
             tenure,
             volume,
+            warm: true,
             ends: ends.to_vec(),
+        }
+    }
+
+    /// The value of a cold attach.
+    #[cfg(test)]
+    pub(crate) fn cold(tenure: (Shard, u64), volume: VolumeId) -> Self {
+        Self {
+            warm: false,
+            ..Self::assumed(tenure, volume, &[])
         }
     }
 
     pub(crate) fn loaded_by(&self, tenure: (Shard, u64), record: &ShardRecord) -> bool {
         (self.tenure, self.volume) == (tenure, record.active)
+    }
+
+    pub(crate) fn of_warm_load(&self) -> bool {
+        self.warm
     }
 
     /// Each `(session, certified end)` the load raised, in the order of the ancestry it read.

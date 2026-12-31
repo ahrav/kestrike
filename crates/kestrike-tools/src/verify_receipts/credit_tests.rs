@@ -77,16 +77,16 @@ fn put(receipt: &mut Value, path: &str, value: &str) {
     }
 }
 
-type Edits<'a> = &'a [(&'a str, &'a str)];
+pub(super) type Edits<'a> = &'a [(&'a str, &'a str)];
 
 /// A checkout's top level with the committed catalog, the Quint declaration and one lane's
 /// evidence directory.
-struct World {
+pub(super) struct World {
     top: Scratch,
 }
 
 impl World {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let top = Scratch::new(name);
         for (file, bytes) in [
             (COMMITTED, CATALOG),
@@ -101,6 +101,7 @@ impl World {
             ("evidence/peak-rss.txt", PEAK),
             ("evidence/extra.txt", "kept"),
             ("evidence/exit.txt", "0\n"),
+            ("evidence/commit.txt", &format!("{REVISION}\n")),
         ] {
             let path = top.0.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -110,7 +111,7 @@ impl World {
         Self { top }
     }
 
-    fn evidence(&self) -> std::path::PathBuf {
+    pub(super) fn evidence(&self) -> std::path::PathBuf {
         self.top.0.join("evidence")
     }
 }
@@ -118,7 +119,7 @@ impl World {
 /// `honest` is a completed receipt of `job` that binds each committed and evidence file by its
 /// digest, holds a credited selection under the JSON `cfg`, and executed every test and control
 /// of the catalog. `module` is JSON: a quoted name or `null`.
-fn honest(job: &str, module: &str, cfg: &str) -> Value {
+pub(super) fn honest(job: &str, module: &str, cfg: &str) -> Value {
     let digest = |bytes: &str| python::hexdigest(bytes.as_bytes());
     parsed(&format!(
         r#"{{
@@ -142,7 +143,7 @@ fn honest(job: &str, module: &str, cfg: &str) -> Value {
     ))
 }
 
-fn planted(mut receipt: Value, edits: Edits<'_>) -> Value {
+pub(super) fn planted(mut receipt: Value, edits: Edits<'_>) -> Value {
     for (path, value) in edits {
         put(&mut receipt, path, value);
     }
@@ -204,32 +205,65 @@ type Refusals = Vec<(String, String, String)>;
 
 /// `judge` credits `receipt` as the lane `job` and `module` of `world`, and returns the ids of
 /// the records judged and each refusal's code, record as JSON and reason as text. `unheld` is
-/// the gap the lane's unheld rule returns, and `asked` counts that rule's calls.
+/// the gap the lane's unheld rule returns, its lab rule returns none, and `asked` counts the calls
+/// of the two rules.
 fn judge(
     world: &World,
-    (job, module): (&str, Option<&str>),
+    lane: (&str, Option<&str>),
     receipt: &Value,
     unheld: Option<&str>,
     asked: &Cell<usize>,
 ) -> Result<(Vec<String>, Refusals), Fault> {
-    judge_under(world, (job, module), receipt, unheld, asked, true)
+    judge_under(world, lane, receipt, (unheld, None), asked, true)
 }
 
+/// `judge_under` is [`judge`] for a lane that holds the workspace lane's bounds under
+/// `bounded` and none without it, and whose unheld rule and lab rule return the two of `gaps`.
 fn judge_under(
     world: &World,
-    (job, module): (&str, Option<&str>),
+    lane: (&str, Option<&str>),
     receipt: &Value,
-    unheld: Option<&str>,
+    gaps: (Option<&str>, Option<&str>),
     asked: &Cell<usize>,
     bounded: bool,
 ) -> Result<(Vec<String>, Refusals), Fault> {
+    let (records, refusals) = credited(world, lane, receipt, gaps, asked, bounded)?;
+    let id = |record: &Value| match record {
+        Value::Object(record) => python::str_of(record.get("id").unwrap()).to_string(),
+        _ => panic!("a record is an object"),
+    };
+    let row = |refusal: &super::credit::Refused| {
+        let reason = python::str_of(&refusal.reason).to_string();
+        (refusal.code.to_owned(), json::line(&refusal.record), reason)
+    };
+    Ok((
+        records.iter().map(id).collect(),
+        refusals.iter().map(row).collect(),
+    ))
+}
+
+/// `credited` is what `credit` returns for `receipt` as the lane `job` and `module` of
+/// `world`: the records judged and the refusals, as the command's judgment reads them. The
+/// lane holds the workspace lane's bounds under `bounded` and none without it. Its unheld rule
+/// returns the first gap of `gaps` and its lab rule the second, and `asked` counts the calls of
+/// the two.
+pub(super) fn credited(
+    world: &World,
+    (job, module): (&str, Option<&str>),
+    receipt: &Value,
+    (unheld, lab): (Option<&str>, Option<&str>),
+    asked: &Cell<usize>,
+    bounded: bool,
+) -> Result<(Vec<Value>, Vec<super::credit::Refused>), Fault> {
     let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
     let (job_text, revision) = (Text::from(job), Text::from(REVISION));
     let module = module.map(Text::from);
-    let unheld_gap = |_: &Path, _: &Value| {
+    let answer = |gap: Option<&str>| -> Result<Option<Text>, Fault> {
         asked.set(asked.get() + 1);
-        Ok(unheld.map(Text::from))
+        Ok(gap.map(Text::from))
     };
+    let unheld_gap = |_: &Path, _: &Value| answer(unheld);
+    let lab_gap = |_: &Path, _: &Value| answer(lab);
     let mut lane = Lane {
         job: &job_text,
         module: module.as_ref(),
@@ -255,6 +289,7 @@ fn judge_under(
             peak_mib: &Integer::from(4096u64),
             tree_mib: Some(&Integer::from(11264u64)),
             unheld_gap: &unheld_gap,
+            lab_gap: &lab_gap,
         }),
     };
     if !bounded {
@@ -263,18 +298,7 @@ fn judge_under(
     let catalog = parsed(CATALOG);
     let mut answers = Declared::new(PROFILES, &[]);
     let (records, refusals) = credit(&catalog, receipt, &lane, &parsed(INVENTORY), &mut answers)?;
-    let id = |record: &&Value| match record {
-        Value::Object(record) => python::str_of(record.get("id").unwrap()).to_string(),
-        _ => panic!("a record is an object"),
-    };
-    let row = |refusal: &super::credit::Refused| {
-        let reason = python::str_of(&refusal.reason).to_string();
-        (refusal.code.to_owned(), json::line(&refusal.record), reason)
-    };
-    Ok((
-        records.iter().map(id).collect(),
-        refusals.iter().map(row).collect(),
-    ))
+    Ok((records.into_iter().cloned().collect(), refusals))
 }
 
 fn one(code: &str, reason: &str) -> Refusals {
@@ -291,6 +315,59 @@ fn campaigns(world: &World, edits: Edits<'_>) -> Refusals {
         .expect("credit judges the receipt");
     assert_eq!(records, ["alpha", "negative"]);
     refusals
+}
+
+#[test]
+fn a_run_is_credited_only_at_the_commit_that_its_lane_recorded() {
+    let unheld = "the lane run is held to no commit it ran on: its";
+    let absent = format!(
+        "{unheld} evidence holds no commit.txt, which the lane writes ahead of its first build in a checkout at one commit"
+    );
+    let ran = "89abcdef0123456789abcdef0123456789abcdef";
+    let moved =
+        format!("{unheld} commit.txt holds \"{ran}\\n\", and the judged commit is {REVISION}");
+    for (job, module, cfg) in [
+        ("campaigns", None, r#""qualified""#),
+        ("asan", None, r#""asan""#),
+        ("miri", None, r#""miri""#),
+        ("verus", None, "null"),
+        ("genmc", Some("pr"), "null"),
+        ("tag-compare-aarch64", None, "null"),
+        ("quint", None, "null"),
+    ] {
+        let world = World::new("credit-recorded-commit");
+        let record = world.evidence().join("commit.txt");
+        let quoted = module.map_or("null".to_owned(), |module: &str| format!("\"{module}\""));
+        let results = format!("\"{}\"", python::hexdigest(b"kept"));
+        fs::write(world.evidence().join("results.json"), "kept").unwrap();
+        let bound = [("inputs:results.json", results.as_str())];
+        let receipt = planted(honest(job, &quoted, cfg), &bound);
+        let refused = || {
+            let read = judge(&world, (job, module), &receipt, None, &Cell::new(0));
+            let (_, refusals) = read.expect("credit judges the receipt");
+            refusals
+        };
+        let standing = refused();
+        let behind = |why: &str| match job {
+            "quint" => standing.clone(),
+            _ => [one("unbound-revision", why), standing.clone()].concat(),
+        };
+        let unbound = |refusals: &Refusals| {
+            refusals
+                .iter()
+                .filter(|(code, ..)| code == "unbound-revision")
+                .count()
+        };
+        assert_eq!(unbound(&standing), 0, "{job}: {standing:?}");
+        let sorted = |mut refusals: Refusals| {
+            refusals.sort();
+            refusals
+        };
+        fs::write(&record, format!("{ran}\n")).unwrap();
+        assert_eq!(sorted(refused()), sorted(behind(&moved)), "{job}");
+        fs::remove_file(&record).unwrap();
+        assert_eq!(sorted(refused()), sorted(behind(&absent)), "{job}");
+    }
 }
 
 #[test]
@@ -908,6 +985,13 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
         }
     }
     for job in TAG_COMPARE {
+        set("exit.txt", Some("0\n"));
+        let killed = "the evidence holds no end.txt, which the lane writes behind its judge";
+        assert_eq!(ends(job, None, &[]), gap(killed), "{job}");
+        set("end.txt", Some(""));
+        let cut = "end.txt holds \"\", where a lane that ends behind its judge's credit records 0";
+        assert_eq!(ends(job, None, &[]), gap(cut), "{job}");
+        set("end.txt", Some("0\n"));
         for callers in ["0\n", "1\n"] {
             set("exit.txt", Some(callers));
             assert_eq!(ends(job, None, &[]), [], "{job}: the callers' exit");
@@ -915,6 +999,7 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
             assert_eq!(ends(job, None, &[]), failed, "{job}");
             set("failure.txt", None);
         }
+        set("end.txt", None);
     }
     set("elsewhere", Some("0\n"));
     for name in ["exit.txt", "failure.txt"] {
@@ -977,32 +1062,46 @@ fn a_quint_lane_is_a_fault_where_the_blocked_mapping_names_an_undeclared_case() 
 }
 
 #[test]
-fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld_run() {
+fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_its_unheld_run_and_its_lab_run() {
     let world = World::new("credit-workspace");
     let asked = Cell::new(0);
     let ran = "     Running unittests src/lib.rs (target/debug/deps/lib-0a)\n";
     fs::write(world.evidence().join("run.txt"), ran).unwrap();
     let log = format!(r#""{}""#, python::hexdigest(ran.as_bytes()));
-    let workspace = |edits: Edits<'_>, unheld: Option<&str>| {
+    let listed = |edits: Edits<'_>, gaps: (Option<&str>, Option<&str>)| {
         let edits = [&[("inputs:run.txt", log.as_str())], edits].concat();
         let receipt = planted(honest("workspace", "null", r#""ordinary""#), &edits);
-        judge(&world, ("workspace", None), &receipt, unheld, &asked)
+        judge_under(&world, ("workspace", None), &receipt, gaps, &asked, true)
             .unwrap()
             .1
     };
+    let workspace = |edits: Edits<'_>, unheld: Option<&str>| listed(edits, (unheld, None));
     assert_eq!(workspace(&[], None), []);
     assert_eq!(
         workspace(&[], Some("unheld.txt holds no passing run")),
         one("missing-result", "unheld.txt holds no passing run")
     );
-    assert_eq!(asked.get(), 2);
+    assert_eq!(asked.get(), 4, "a completed receipt asks both rules");
+    let lab = "lab-test.txt holds no passing run";
+    assert_eq!(listed(&[], (None, Some(lab))), one("missing-result", lab));
+    let mut both = one("missing-result", "unheld.txt holds no passing run");
+    both.extend(one("missing-result", lab));
     assert_eq!(
-        workspace(&[("completion", r#""timeout""#)], Some("unasked")),
+        listed(&[], (Some("unheld.txt holds no passing run"), Some(lab))),
+        both,
+        "the gap of the unheld run stands ahead of the lab run's"
+    );
+    assert_eq!(asked.get(), 8);
+    assert_eq!(
+        listed(
+            &[("completion", r#""timeout""#)],
+            (Some("unasked"), Some("unasked"))
+        ),
         one("timeout", "completion 'timeout'")
     );
     assert_eq!(
         asked.get(),
-        2,
+        8,
         "a receipt short of completion asks no workspace rule"
     );
 
@@ -1069,7 +1168,7 @@ fn a_completed_workspace_receipt_judged_with_no_bounds_is_a_fault() {
     let world = World::new("credit-no-bounds");
     let receipt = honest("workspace", "null", r#""ordinary""#);
     let lane = ("workspace", None);
-    let judged = judge_under(&world, lane, &receipt, None, &Cell::new(0), false);
+    let judged = judge_under(&world, lane, &receipt, (None, None), &Cell::new(0), false);
     assert_eq!(
         judged.expect_err("credit has no bounds").to_string(),
         "AttributeError: the workspace lane is credited with no bounds of scripts/rust-lane.sh"
@@ -1236,5 +1335,52 @@ fn a_reply_holds_one_row_for_each_code_with_its_first_refusal_and_the_count_of_t
     assert_eq!(
         quoted(&zeros(2732)),
         format!(r#""{first} (cut behind 8192 characters, 4 more)""#)
+    );
+}
+
+/// An evidence file whose read buffer finds no room is a fault of the judgment and no input
+/// that changed or is missing: the file stands with spaces behind it up to twice the thread's
+/// limit and the receipt binds its digest, so with room the credit takes it as bound. Under
+/// the limit the buffer is refused the one reservation that would take it past the limit,
+/// and the credit ends with the fault of a bounded read that found no room. The workspace's
+/// read of a bound evidence file goes through the same reader and ends with the same fault.
+/// A reader that takes every fault of the read as a file it does not hold refuses the input
+/// as `unbound-input` in the credit and returns no bytes to the workspace's rules.
+#[test]
+fn a_bound_input_whose_read_buffer_finds_no_room_is_a_fault_and_no_changed_input() {
+    use super::test_support::{BUFFER_NO_ROOM, ROOM, padded};
+    use super::workspace::bound_bytes;
+    use crate::heap::limited;
+
+    let world = World::new("credit-input-no-room");
+    let wide = padded("kept");
+    let file = world.evidence().join("extra.txt");
+    fs::write(&file, &wide).unwrap();
+    let digest = format!(r#""{}""#, python::hexdigest(wide.as_bytes()));
+    let edits: Edits<'_> = &[("inputs:extra.txt", &digest)];
+    assert_eq!(campaigns(&world, edits), []);
+    let inputs = parsed(&format!(r#"{{"extra.txt": {digest}}}"#));
+    let held = |read: Result<Option<Vec<u8>>, Fault>| {
+        let bytes = read.map(|bytes| bytes.map(|bytes| bytes.len()));
+        bytes.map_err(|fault| fault.to_string())
+    };
+    assert_eq!(
+        held(bound_bytes(&world.evidence(), &inputs, "extra.txt")),
+        Ok(Some(wide.len()))
+    );
+
+    let receipt = planted(honest("campaigns", "null", r#""qualified""#), edits);
+    let credited = limited(ROOM, || {
+        let judged = judge(&world, ("campaigns", None), &receipt, None, &Cell::new(0));
+        judged.map_err(|fault| fault.to_string())
+    });
+    let read = limited(ROOM, || {
+        held(bound_bytes(&world.evidence(), &inputs, "extra.txt"))
+    });
+    let room = format!("OSError: {}: {BUFFER_NO_ROOM}", file.display());
+    assert_eq!(
+        (credited, read),
+        (Err(room.clone()), Err(room)),
+        "the credit, then the workspace's read"
     );
 }

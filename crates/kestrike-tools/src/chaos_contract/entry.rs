@@ -754,12 +754,21 @@ fn checked(
     }
     let (doc, _) = load(&args.ledger.clone().unwrap_or_default())?;
     let (mut checker, _) = validate(args, doc, environ)?;
-    if let (true, Some(path)) = (checker.findings().is_empty(), given(&check_claim)) {
-        let found = read_text(path)?;
-        if found != rendered(&checker)? {
-            let detail = text!(path, " differs from the claim this contract renders");
-            checker.add(Some(&Text::from("claim")), "stale-claim", detail);
+    match (checker.findings().is_empty(), given(&check_claim)) {
+        (true, Some(path)) => {
+            let found = read_text(path)?;
+            if found != rendered(&checker)? {
+                let detail = text!(path, " differs from the claim this contract renders");
+                checker.add(Some(&Text::from("claim")), "stale-claim", detail);
+            }
         }
+        (false, Some(_)) => {
+            let detail = "another finding stands, so the claim was not compared with what this \
+                          contract renders";
+            let claim = Text::from("claim");
+            checker.add(Some(&claim), "claim-not-compared", Text::from(detail));
+        }
+        (_, None) => {}
     }
     if !checker.findings().is_empty() {
         let lines: String = checker

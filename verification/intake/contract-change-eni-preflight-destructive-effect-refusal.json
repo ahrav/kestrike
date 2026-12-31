@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eni-preflight-destructive-effect-refusal",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record eni-preflight-destructive-effect-refusal changes in its last clause, and every other clause stands word for word. Old: 'reordered addresses and routes, lifetime countdowns, linkdown and the carrier flag stay accepted'. New: 'addresses listed in another order between the captures, with every address kept, refuse with Changed; reordered routes, lifetime countdowns, linkdown and the carrier flag stay accepted'. NetState::same_configuration in crates/kestrike/src/bind/eni.rs compares the addresses of the two captures in listed order and the routes as a multiset.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eni-preflight-destructive-effect-refusal",
+    "reason": "A release assigns the recorded addresses in recorded order, and the kernel takes each prefix's primary, the source of a route that lists no src, and the order of one address's broadcast entry and another's local entry from that order. The comparison held each prefix to its first address and the addresses to a multiset, so a swap between the captures bound and a release restored the first capture's order. bind::binder_tests::the_eni_s_second_check_refuses_a_changed_network_state, which the record lists, now holds a swap of two prefixes' primaries, of two secondaries of one prefix and of two secondaries of different prefixes to Changed with no ENI driver write and no record, and holds reordered routes with a moved lease countdown to a bind."
+  }
+}

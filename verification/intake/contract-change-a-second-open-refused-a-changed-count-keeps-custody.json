@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-second-open-refused-a-changed-count-keeps-custody",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-second-open-refused changes, on the connect that returns no controller inside the attach's deadline, and one clause of its transition names the arms that run it; no product code changes with them, and the record's case gains its arm of a fallen count on the same branch. The old words: \"while the native library's count of kept controllers rises across it, which leaves the address attached and a lease counted\". The new words: \"while the native library's count of kept controllers changes across it, in either direction, which leaves the address attached and a lease counted\". The attach reads the count ahead of the connect and behind it and releases the address and its guard of the device lock only where the two readings are equal (SpdkDisk::connect_entry in storage/device/spdk/disk.rs), so a count that reads lower behind the connect keeps the address attached, the lock held and a lease counted, as a count that reads higher does. The transition's old words: \"and from a count that stands above zero ahead of the connect, on ebs\". Its new words: \"and from a count that stands above zero ahead of the connect, unchanged, risen and fallen across it, on ebs\". The clause on the release at an unchanged count and every other clause stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-second-open-refused",
+    "reason": "The record's case storage::device::spdk::rollback_tests::a_null_connect_keeps_the_address_the_lock_and_a_lease_only_where_the_library_kept_its_controller holds the wider clause by its arm of a count that falls from 1 to 0 inside the connect, on ebs over the scripted native: the refused attach leaves one lease counted, the address attached and the device lock at WouldBlock. In one run of a null branch that releases at or below its first reading, a form that stands in no commit, that case failed at this arm, and the case of the park behind a null connect passed. The pinned library's count only rises, by one for each controller it keeps, so the fall is the scripted native's, and no case shows the library lowering its count."
+  }
+}

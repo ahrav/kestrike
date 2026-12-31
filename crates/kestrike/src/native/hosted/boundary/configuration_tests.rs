@@ -1,12 +1,16 @@
 //! The build of the handle's configuration from a C record: each member reaches its own field, and the record of a valid configuration, with the storage its pointers name, for the cases that start through the boundary.
 
+use std::fs::File;
 use std::net::Ipv4Addr;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::config_tests::config;
-use super::super::{Config, Dataplane, KeyFunction, PrincipalKey, Slot};
+use super::super::{Config, Controller, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision};
 use super::abi::{self, Client, Peer, Pool};
 use super::configuration::build;
 use crate::native::dma::DmaPolicy;
@@ -24,9 +28,10 @@ pub(super) struct Stated {
     _peers: Vec<Peer>,
     _paths: [Vec<u8>; 2],
     _key: Vec<u8>,
+    _controller: Vec<u8>,
 }
 
-/// The record a C caller writes for `config`: the header's two head words, and each leaf value in its member.
+/// The record a C caller writes for `config`: the header's two head words, and each leaf value in its member. A controller's two descriptors are the numbers of the configuration's own files, which stand open while `config` does.
 pub(super) fn stated(config: &Config) -> Stated {
     let Dataplane {
         pools,
@@ -83,6 +88,18 @@ pub(super) fn stated(config: &Config) -> Stated {
     let peers: Vec<Peer> = peers.iter().map(peer).collect();
     let paths = [hugepage_dir, &config.mappings].map(|path| path.as_os_str().as_bytes().to_vec());
     let key = config.key.bytes().to_vec();
+    let (controller, requests, acknowledgements) = match &config.supervisor {
+        Supervision::Parking => (Vec::new(), 0, 0),
+        Supervision::Controller(Controller {
+            endpoint,
+            requests,
+            acknowledgements,
+        }) => (
+            endpoint.as_bytes().to_vec(),
+            requests.as_raw_fd(),
+            acknowledgements.as_raw_fd(),
+        ),
+    };
     let record = abi::Config {
         size: size_of::<abi::Config>() as u32,
         version: abi::VERSION,
@@ -94,6 +111,7 @@ pub(super) fn stated(config: &Config) -> Stated {
         key: key.as_ptr(),
         clients: clients.as_ptr(),
         slots: slots.as_ptr(),
+        controller_endpoint: controller.as_ptr(),
         batch: *batch as u64,
         recovery_us: recovery.as_micros() as u64,
         teardown_us: teardown.as_micros() as u64,
@@ -118,6 +136,10 @@ pub(super) fn stated(config: &Config) -> Stated {
         metadata_cap: config.metadata_cap,
         body_cap: config.body_cap,
         key_function: abi::key_function(config.key_function),
+        supervisor: abi::supervisor(&config.supervisor),
+        controller_endpoint_len: controller.len() as u32,
+        controller_requests: requests,
+        controller_acknowledgements: acknowledgements,
         port: *port,
     };
     Stated {
@@ -130,6 +152,7 @@ pub(super) fn stated(config: &Config) -> Stated {
         _peers: peers,
         _paths: paths,
         _key: key,
+        _controller: controller,
     }
 }
 
@@ -179,7 +202,7 @@ fn client_at(at: u32) -> (Client, ClientConfig) {
     (stated, built)
 }
 
-/// Every scalar member of a record holds a number no other scalar member holds, each above the numbers a narrower integer holds, the two enumerators are different members of their sets and the five lists have five lengths, each slot with a shard and a count of endpoints of its own, and the built configuration holds each in the field of that member's name: a build that crossed two scalar members of one width, two retry times or the two deadlines among them, the two enumerators, or two lists' counts, that narrowed a member, or that kept a part of a list, gives another value.
+/// Every scalar member of a record holds a number no other scalar member holds, each above the numbers a narrower integer holds, the two enumerators are different members of their sets and the five lists have five lengths, each slot with a shard and a count of endpoints of its own, and the built configuration holds each in the field of that member's name: a build that crossed two scalar members of one width, two retry times or the two deadlines among them, the two enumerators, or two lists' counts, that narrowed a member, or that kept a part of a list, gives another value. The record names the parking supervisor; the controller's channel has a case of its own.
 #[test]
 fn each_member_of_a_record_reaches_the_field_of_its_name() {
     let pools = [
@@ -219,6 +242,7 @@ fn each_member_of_a_record_reaches_the_field_of_its_name() {
         key: key.as_ptr(),
         clients: clients.as_ptr(),
         slots: slots.as_ptr(),
+        controller_endpoint: std::ptr::null(),
         batch: WIDE + 51,
         recovery_us: WIDE + 52,
         teardown_us: WIDE + 53,
@@ -243,6 +267,10 @@ fn each_member_of_a_record_reaches_the_field_of_its_name() {
         metadata_cap: BROAD + 66,
         body_cap: BROAD + 67,
         key_function: abi::key_function(KeyFunction::KeyNumber),
+        supervisor: abi::supervisor(&Supervision::Parking),
+        controller_endpoint_len: 0,
+        controller_requests: 0,
+        controller_acknowledgements: 0,
         port: 6_868,
     };
     let pool = |kind, count, buffer_len| PoolSpec {
@@ -291,12 +319,69 @@ fn each_member_of_a_record_reaches_the_field_of_its_name() {
         idle_sleep_us: WIDE + 55,
         backoff_ceiling_us: WIDE + 56,
         silence_floor_us: WIDE + 57,
+        supervisor: Supervision::Parking,
     };
     // SAFETY: each pointer of the record names an array or a string of this frame, of the count or the length beside it.
     let built = unsafe { build(&record) }.expect("the record states a configuration");
     // A configuration compares by its printed form, which holds every field but the credential.
     assert_eq!(format!("{built:?}"), format!("{stated:?}"));
     assert_eq!(built.key.bytes(), &key);
+}
+
+/// The controller supervisor's channel reaches the built configuration from a record that names it: the endpoint's id, and under descriptors of the build's own the device of each of the two members, the requests' and the acknowledgements'. The controller's number reads back as the controller, is another than the parking one's, and the word behind it numbers no supervisor. A channel whose descriptor is not open builds nothing, for each of the two in its turn. The caller's two descriptors stay open behind each refusal, behind the build and behind the drop of the configuration it built, which closes the build's own duplicates alone.
+///
+/// The case rejects a build that crosses the two descriptors, one that takes the caller's descriptors as its own, which the drop then closes, and one that forms a channel over a descriptor it could not duplicate.
+#[cfg_attr(miri, ignore = "opens two devices, which Miri's isolation refuses")]
+#[test]
+fn a_controller_s_channel_is_built_over_duplicates_of_its_two_descriptors_which_stay_the_caller_s()
+{
+    let device = |path: &str| Arc::new(File::open(path).expect("the device opens"));
+    let channel = Controller {
+        endpoint: "endpoint-7".to_owned(),
+        requests: device("/dev/null"),
+        acknowledgements: device("/dev/zero"),
+    };
+    let controlled = Supervision::Controller(channel.clone());
+    let (parking, number) = (
+        abi::supervisor(&Supervision::Parking),
+        abi::supervisor(&controlled),
+    );
+    assert_eq!(abi::supervisor_of(number), Some(true));
+    assert!(number != parking && number != 0);
+    assert_eq!(abi::supervisor_of(parking.max(number) + 1), None);
+    let valid = stated(&Config {
+        supervisor: controlled,
+        ..config()
+    });
+    let closed: [fn(&mut abi::Config); 2] = [
+        |record| record.controller_requests = -1,
+        |record| record.controller_acknowledgements = -1,
+    ];
+    for close in closed {
+        let mut record = valid.record;
+        close(&mut record);
+        // SAFETY: each pointer of the record names storage `valid` holds.
+        assert!(unsafe { build(&record) }.is_none());
+    }
+    // SAFETY: as above.
+    let built = unsafe { build(&valid.record) }.expect("both descriptors are open");
+    let Supervision::Controller(own) = &built.supervisor else {
+        panic!("the record names the controller supervisor");
+    };
+    assert_eq!(own.endpoint, channel.endpoint);
+    let same = |built: &File, stated: &File| {
+        let device = |file: &File| file.metadata().expect("the device's metadata").rdev();
+        device(built) == device(stated) && built.as_raw_fd() != stated.as_raw_fd()
+    };
+    assert!(same(&own.requests, &channel.requests), "the requests' end");
+    assert!(
+        same(&own.acknowledgements, &channel.acknowledgements),
+        "the acknowledgements' end"
+    );
+    drop(built);
+    for end in [&channel.requests, &channel.acknowledgements] {
+        assert!(end.metadata().is_ok(), "the caller's descriptor is open");
+    }
 }
 
 /// A null pointer beside a count or a length of zero is the empty list or path, for each of the five lists, a slot's endpoints and the two paths: the build forms the configuration, with that member empty, and reads through no null pointer.

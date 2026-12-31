@@ -8,12 +8,41 @@ use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::readiness::{Event, ReadinessError, State};
 use super::attach::Volume;
-use super::report::RecoveryPhase;
+use super::report::{FillHold, HeldCause, RecoveryPhase};
+use crate::failover::records::{Label, LabelState, ShardRecord};
+use crate::storage::store::Read;
+use std::sync::atomic::Ordering;
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `readiness` reads the volume's recovery readiness.
     pub fn readiness(&self) -> State {
         self.storage.readiness.state()
+    }
+
+    pub(crate) fn awaits_publish(&self) -> bool {
+        self.storage.readiness.awaits_publish()
+    }
+
+    pub(crate) fn holds_every_fill(&self) -> bool {
+        self.storage.readiness.holds_past_open()
+    }
+
+    pub(crate) fn holds_fills(&self) -> bool {
+        let readiness = &self.storage.readiness;
+        readiness.fill_hold().is_some() || readiness.awaits_publish()
+    }
+
+    pub fn fills_held(&self) -> Option<FillHold> {
+        let left = self.left_units();
+        let restored = self.recovery.report().held_units;
+        let outside = (self.descriptor.geometry.payload_units()).saturating_sub(restored);
+        let (cause, units) = match self.storage.readiness.fill_hold() {
+            Some(true) => (HeldCause::Unit, outside),
+            Some(false) => (HeldCause::Tail, outside),
+            None if left > 0 => (HeldCause::LeftOut, left),
+            None => return None,
+        };
+        Some(FillHold { cause, units })
     }
 
     pub(crate) fn replacing(&self) -> bool {
@@ -22,6 +51,44 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(crate) fn replaced(&mut self) {
         self.storage.readiness.replace(false);
+        self.storage.readiness.hold_fills(false);
+        self.return_left();
+    }
+
+    pub(crate) fn returning(&self) -> bool {
+        self.returning
+    }
+
+    pub(crate) fn lend_ahead(&mut self, ahead: bool) {
+        self.ahead = ahead;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lends_ahead(&self) -> bool {
+        self.ahead
+    }
+
+    pub(crate) fn certify_to(&mut self, end: u64) {
+        let words = &self.storage.returns;
+        words.certain.fetch_max(end, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn certified_to(&self) -> u64 {
+        let words = &self.storage.returns;
+        words.certain.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn certain(&self) -> bool {
+        let words = &self.storage.returns;
+        words.freed.load(Ordering::Acquire) <= words.certain.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn sends_ahead(&mut self) -> bool {
+        let ahead = self.ahead && self.certain();
+        self.report.lends += 1;
+        self.report.lends_checked += u64::from(!ahead);
+        ahead
     }
 
     /// `begin_replay` begins replay under a subscription to `feed` resuming after feed position `from`, zero before the first event. The volume recovers no feed position, so a subscription of another feed contract, or one resuming past zero, withholds the attempt; a matching one over zero admitted bindings reaches `Live`, and one over the warm bootstrap's restored bindings enters `Replaying`, which [`complete_replay`](Self::complete_replay) ends.
@@ -29,7 +96,35 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// `begin_replay` checks for latched device loss before applying `BeginReplay`. A latched loss yields `Ended(Withheld)` unless readiness is closed, in which case it yields `Ended(Closed)`. Otherwise, `begin_replay` returns `NotReady` while the load is incomplete, `AlreadyLive` after replay begins, or `Ended` when readiness is withheld or closed.
-    pub fn begin_replay(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError> {
+    /// Labeled volumes begin replay through [`begin_replay_under`](Self::begin_replay_under). For these volumes, `begin_replay` preserves the volume state and returns `Err(ReadinessError::NotReady)`.
+    pub(crate) fn begin_replay(
+        &mut self,
+        feed: FeedContract,
+        from: u64,
+    ) -> Result<State, ReadinessError> {
+        if !self.shared() {
+            return Err(ReadinessError::NotReady);
+        }
+        self.replay_from(feed, from)
+    }
+
+    /// A committed label from `stated(read)` with `self.format_id() == Some(label.id)` admits the volume to the replay transitions described by [`begin_replay`](Self::begin_replay).
+    pub(crate) fn begin_replay_under(
+        &mut self,
+        read: &Read<ShardRecord>,
+        feed: FeedContract,
+        from: u64,
+    ) -> Result<State, ReadinessError> {
+        let committed = self
+            .stated(read)
+            .filter(|label| label.state == LabelState::Committed);
+        match committed {
+            Some(Label { id, .. }) if self.format_id() == Some(id) => self.replay_from(feed, from),
+            _ => self.begin_replay(feed, from),
+        }
+    }
+
+    fn replay_from(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError> {
         self.observe_loss_between_ticks();
         let rows = self.restored_rows();
         let matches = feed == self.storage.feed && from == 0;

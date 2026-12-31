@@ -1,4 +1,6 @@
-use crate::sha256::hex;
+use std::io::Read as _;
+
+use crate::sha256::{Digested, Sha256, hex};
 
 #[test]
 fn the_digest_equals_the_standard_s_vectors() {
@@ -55,4 +57,19 @@ fn a_length_on_each_side_of_a_block_s_padding_bound_gives_the_reference_digest()
     for (length, digest) in reference {
         assert_eq!(hex(&vec![b'a'; length]), digest, "{length}");
     }
+}
+
+#[test]
+fn a_digest_taken_in_pieces_or_through_a_reader_is_the_digest_of_the_whole() {
+    let bytes: Vec<u8> = (0..1000u32).map(|at| (at % 251) as u8).collect();
+    let whole = hex(&bytes);
+    for piece in [1, 7, 55, 63, 64, 65, 128, 999] {
+        let mut digest = Sha256::new();
+        bytes.chunks(piece).for_each(|bytes| digest.update(bytes));
+        assert_eq!(digest.hex(), whole, "{piece}");
+    }
+    let mut reader = Digested::new(&bytes[..]);
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("reads");
+    assert_eq!((reader.hex(), read), (whole, bytes));
 }

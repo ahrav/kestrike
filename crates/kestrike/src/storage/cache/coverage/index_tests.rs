@@ -55,9 +55,29 @@ fn mark(key: &[u8; 32]) -> u32 {
     KeyHash::of(&SEEDS, key).mark()
 }
 
+/// Three keys of page 1: a counted key, its twin in the last bit, and a second counted key. The twin shares the
+/// first key's first 8 bytes, the word a page pass compares ahead of whole keys, so a pass that told keys apart by
+/// that word alone would take the one's chunks for the other's. The three marks differ, as the cases of the index
+/// ask.
+fn twinned_keys() -> [[u8; 32]; 3] {
+    let pages = record().pages;
+    let twin = |mut key: [u8; 32]| {
+        key[31] ^= 1;
+        key
+    };
+    let key = super::keys_on(1, pages)
+        .find(|key| page_of(&twin(*key), pages) == 1 && mark(key) != mark(&twin(*key)))
+        .expect("a counted key of page 1 whose twin lies on the page");
+    let other = twin(key);
+    let beside = super::keys_on(1, pages)
+        .find(|beside| ![mark(&key), mark(&other)].contains(&mark(beside)))
+        .expect("a second counted key of page 1");
+    [key, other, beside]
+}
+
 fn fenced(client: &mut Client<Shared, MemLog>, record: &ShardRecord, intervals: usize) -> Fencing {
     let mut fencing = Fencing::new(record, &session_at(3, 0), intervals).unwrap();
-    fencing.coverage.seeds = SEEDS;
+    std::sync::Arc::make_mut(&mut fencing.coverage).seeds = SEEDS;
     for _ in 0..4 {
         if fencing.fence_all(client) == Ok(Progress::Done) {
             return fencing;
@@ -98,14 +118,27 @@ type Trace = Vec<String>;
 fn history(case: u64) -> History {
     let mut rng = SplitMix64::new(0x1821_1000 ^ case);
     let pages = record().pages;
+    let twin_of = |mut key: [u8; 32]| {
+        key[31] ^= 0x80;
+        key
+    };
     let pool: Vec<Vec<[u8; 32]>> = (0..pages.get())
         .map(|page| {
-            let mut keys: Vec<[u8; 32]> =
-                (0..7).map(|_| key_among(&mut rng, pages, page)).collect();
+            // The first three keys each have a twin on the page: a key that shares their first 8 bytes, the word a
+            // merge compares ahead of whole keys.
+            let mut keys: Vec<[u8; 32]> = (0..4096)
+                .map(|_| key_among(&mut rng, pages, page))
+                .filter(|&key| page_of(&twin_of(key), pages) == page)
+                .take(3)
+                .collect();
+            assert_eq!(
+                keys.len(),
+                3,
+                "three drawn keys of page {page} with a twin on it"
+            );
+            keys.extend((0..4).map(|_| key_among(&mut rng, pages, page)));
             for at in 0..3 {
-                let mut twin = keys[at];
-                twin[31] ^= 0x80;
-                keys.push(twin);
+                keys.push(twin_of(keys[at]));
             }
             assert!(keys.iter().all(|key| page_of(key, pages) == page));
             keys
@@ -169,6 +202,7 @@ fn outcome(result: &Result<Cover, Withdraw>) -> String {
     match result {
         Ok(Cover::Done) => "done".to_owned(),
         Ok(Cover::Unresolved) => "unresolved".to_owned(),
+        Ok(Cover::Throttled) => "throttled".to_owned(),
         Ok(Cover::Rebased) => "rebased".to_owned(),
         Ok(Cover::Next(_)) => "next".to_owned(),
         Err(withdraw) => format!("{withdraw:?}"),
@@ -844,14 +878,7 @@ fn a_write_whose_index_answers_nothing_takes_its_chunks_from_the_page() {
     let store = seeded();
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
     let mut fencing = fenced(&mut client, &record(), 4);
-    let mut key = [0x33; 32];
-    key[..8].copy_from_slice(&1_u64.to_le_bytes());
-    let mut other = key;
-    other[31] ^= 1;
-    let mut beside = [0x44; 32];
-    beside[..8].copy_from_slice(&3_u64.to_le_bytes());
-    assert_eq!(page_of(&key, record().pages), 1);
-    assert_eq!(page_of(&beside, record().pages), 1);
+    let [key, other, beside] = twinned_keys();
     assert_ne!(mark(&key), mark(&other));
 
     let planted = Planted::new(IndexPlant::Used);
@@ -934,15 +961,7 @@ fn an_index_miss_ends_the_acknowledged_answer_for_its_key() {
     let store = seeded();
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
     let mut fencing = fenced(&mut client, &record(), 4);
-    let mut key = [0x33; 32];
-    key[..8].copy_from_slice(&1_u64.to_le_bytes());
-    let mut other = key;
-    other[31] ^= 1;
-    let mut beside = [0x44; 32];
-    beside[..8].copy_from_slice(&3_u64.to_le_bytes());
-    assert_eq!(page_of(&key, record().pages), 1);
-    assert_eq!(page_of(&beside, record().pages), 1);
-    assert_eq!(page_of(&other, record().pages), 1);
+    let [key, other, beside] = twinned_keys();
     assert_ne!(mark(&key), mark(&beside));
 
     let planted = Planted::new(IndexPlant::Restamped);

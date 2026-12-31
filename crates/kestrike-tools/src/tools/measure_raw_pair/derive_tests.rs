@@ -2,9 +2,10 @@
 //! from the fixture's own layout, with `low <= value <= high`.
 
 use super::{
-    ROWS, large, latencies, lost_slots, occupancy, occupied_slots, over_bound, quantile, ranked,
-    rate, sized, slower, stands, started,
+    ROWS, Roomless, kept, large, latencies, lost_slots, occupancy, occupied_slots, over_bound,
+    quantile, ranked, rate, sized, slower, stands, started,
 };
+use crate::heap::limited;
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Verdict};
 use crate::measure::sha256;
@@ -21,7 +22,8 @@ use crate::tools::measure_raw_pair::raw::{LOST_US, Part, Raw, Which};
 /// The lines under the four values the cases pass: no part of a fixture file holds a figure near the caps
 /// those values give, so each fixture line prints the figure its rows give.
 pub(crate) fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
-    super::derive(workload, volume, wire, &given())
+    let verdict = super::derive(workload, volume, wire, &given());
+    verdict.expect("the lists of the rows' figures find memory")
 }
 
 fn fixture() -> (Raw, Raw) {
@@ -30,7 +32,7 @@ fn fixture() -> (Raw, Raw) {
 }
 
 /// The lines of a fixture file, counted from 0, that hold the open part's 3,000 rows.
-const OPEN_ROWS: std::ops::Range<usize> = 2..3002;
+pub(crate) const OPEN_ROWS: std::ops::Range<usize> = 2..3002;
 
 /// One line of a fixture file with `us` added to each of its stamps: the three of a row, or the begin or the
 /// end of a part's opening or closing line.
@@ -382,7 +384,7 @@ fn each_throughput_line_is_the_smaller_rate_with_the_least_and_greatest_tenth() 
     assert_eq!(rates(&wire, true), bytes(&taped.load, 0, 800));
     assert!(rates(&wire, false) < rates(&volume, false), "the hits");
     assert!(rates(&volume, true) < rates(&wire, true), "the fills");
-    let selected = |part: &Part, above: bool| latencies(part, above, |_| true).len();
+    let selected = |part: &Part, above: bool| latencies(part, above, |_| true).unwrap().len();
     assert_eq!(
         [true, false].map(|above| selected(volume.rate(true), above)),
         [400, 0],
@@ -691,7 +693,7 @@ fn a_row_that_waited_more_than_an_hour_for_its_start_counts_with_its_wait() {
     for (raw, which) in [(&volume, Which::Volume), (&wire, Which::Wire)] {
         let text = samples(which, 3);
         let fixture = lasting(text.lines().nth(3001).expect("the last open row"));
-        let longest = latencies(raw.open(), above, |_| true).pop();
+        let longest = latencies(raw.open(), above, |_| true).unwrap().pop();
         assert_eq!(longest, Some(fixture + wait), "{which:?}");
         assert!(fixture + wait > u64::from(u32::MAX));
     }
@@ -1218,7 +1220,7 @@ fn the_derivation_ends_where_the_files_stand_out_of_their_places() {
 /// The fixture file of `which` and seed 3 with every open row started `wait_us` later than the fixture's and
 /// lasting as long from its start, and with the open part's close and every part behind it that much later.
 /// Each open row keeps its intended send, so each latency of the open part is `wait_us` longer.
-fn held_back(which: Which, wait_us: u64) -> String {
+pub(crate) fn held_back(which: Which, wait_us: u64) -> String {
     let rewritten = |(at, line): (usize, &str)| match at {
         row if OPEN_ROWS.contains(&row) => {
             let fields: Vec<&str> = line.trim_start_matches('[').splitn(4, ',').collect();
@@ -1312,8 +1314,8 @@ fn the_classes_of_one_body_size_are_one_record_size() {
     let volume = taken(&samples(Which::Volume, 3), Which::Volume);
     let wire = taken(&samples(Which::Wire, 3), Which::Wire);
     let verdict = derive(&doubled, &volume, &wire);
-    let reads = latencies(volume.open(), false, large(&doubled));
-    let hits = latencies(wire.open(), false, large(&doubled));
+    let reads = latencies(volume.open(), false, large(&doubled)).unwrap();
+    let hits = latencies(wire.open(), false, large(&doubled)).unwrap();
     assert_eq!((reads.len(), hits.len()), (1267, 1267));
     let median = ranked(&hits, P50).expect("the hits of the large object");
     let ranks = ranks_of(1267, P99);
@@ -1381,6 +1383,42 @@ fn the_classes_of_one_body_size_are_one_record_size() {
     let short = std::panic::catch_unwind(|| stands(&[[0, 1]], &[1, 1], &[8192, 8076]));
     let long = std::panic::catch_unwind(|| stands(&[[0, 1], [1, 1]], &[1], &[8192]));
     assert!(short.is_err() && long.is_err(), "counts of other classes");
+}
+
+/// The derivation holds the bound on a throughput line by record size, and a line stands where a class of
+/// one record size alone would break it. In the workload whose second class holds the large object's body,
+/// the volume's part `read` is given 600 rows of the second class, the first of them failed, 600 of the
+/// third and one of each other class, each started and ended inside the part's second: one failed row in a
+/// class's 600 is more than one in a thousand, and one in the record size's 1,200 is not. `derive` prints
+/// `hit-throughput` with no note of the row, and the line's value is the wire's part's, which counts fewer
+/// bytes: its 500 hits over the saturation section's classes at that workload's body sizes.
+#[test]
+fn a_rate_part_with_one_failed_row_in_a_record_size_s_1200_gives_its_throughput_line() {
+    let doubled = doubled();
+    let taken = |which| read_for(which, &doubled_of(&samples(which, 3)), &doubled).expect("reads");
+    let (volume, wire) = (taken(Which::Volume), taken(Which::Wire));
+    let begin_us = volume.rate(false).begin_us();
+    let classes = [0u8, 3].into_iter().chain([1; 600]).chain([2; 600]);
+    let rows = classes
+        .zip(begin_us + 1..)
+        .enumerate()
+        .map(|(at, (class, end_us))| sample(end_us, 1, class, false, at != 2));
+    let read = part("read", 4, (begin_us, begin_us + 1_000_000), rows.collect());
+    let volume = with_part(volume, 2, read);
+    assert_eq!(
+        started(volume.rate(false), 4, 1_000_000),
+        [[0, 1], [1, 600], [0, 600], [0, 1]]
+    );
+    let verdict = derive(&doubled, &volume, &wire);
+    let saturation = taped(3).saturation;
+    let bodies = [8192u128, 241_011, 241_011, 8076];
+    let hits: u128 = (0..500)
+        .map(|k| bodies[saturation[k % saturation.len()]])
+        .sum();
+    let line = &verdict.lines()[5];
+    assert_eq!((line.name(), line.value()), ("hit-throughput", hits));
+    let named = |note: &&String| note.starts_with("hit-throughput");
+    assert_eq!(verdict.notes().iter().find(named), None);
 }
 
 /// The derivation reaches the record for a volume's file of either arm of the raw volume case. A run that held
@@ -1534,7 +1572,42 @@ fn a_throughput_line_prints_no_figure_above_its_row_s_cap() {
         volume = with_part(volume, at, tenthed(names[0], 4, above, [300; 10]));
         wire = with_part(wire, at, tenthed(names[1], 4, above, [100; 10]));
     }
-    let verdict = super::derive(&workload(), &volume, &wire, &slower);
+    let verdict = super::derive(&workload(), &volume, &wire, &slower).unwrap();
     assert_eq!(figures(&verdict)[5], ("hit-throughput", [121_297_395; 3]));
     assert_eq!(figures(&verdict)[6], ("fill-throughput", [120_895_207; 3]));
+}
+
+/// A list of the rows' figures takes its room as it grows, by a reservation that can fail, and one that finds
+/// no memory ends the derivation with the members it holds, where a growth that cannot fail would end the
+/// process. A list of four numbers of 8 bytes asks at its fifth for the room of eight: under an allocator
+/// that refuses a request of those 64 bytes the fifth is refused and the list holds its four, and under one
+/// that takes them it holds the fifth. The fixture's 2,211 hits, 577 and 690 of them in two of the four
+/// classes, ask at a list's 513th latency for the room of 1,024: under an allocator that refuses those
+/// 8,192 bytes the hits' list and the classes' lists end at 512 members. The sums of the first latency
+/// line, 2,211 of 16 bytes, ask at the 2,049th for the room of 4,096: under an allocator that refuses those
+/// 65,536 bytes the derivation ends at 2,048 members, and under one that takes them it gives the fixture's
+/// lines.
+#[test]
+fn a_list_of_the_rows_figures_that_finds_no_memory_ends_the_derivation() {
+    let mut list = vec![0u64, 1, 2, 3];
+    assert_eq!(limited(63, || kept(&mut list, 4)), Err(Roomless(4)));
+    assert_eq!(list, [0, 1, 2, 3]);
+    assert_eq!(limited(64, || kept(&mut list, 4)), Ok(()));
+    assert_eq!(list, [0, 1, 2, 3, 4]);
+    let (volume, wire) = fixture();
+    let hits = limited(8191, || latencies(wire.open(), false, |_| true));
+    assert_eq!(hits, Err(Roomless(512)));
+    let classes = limited(8191, || super::by_class(wire.open(), false, 4));
+    assert_eq!(classes, Err(Roomless(512)));
+    let (workload, given) = (workload(), given());
+    let derived = |limit: usize| {
+        let verdict = limited(limit, || super::derive(&workload, &volume, &wire, &given));
+        verdict.map(|verdict| verdict.text())
+    };
+    assert_eq!(derived(65_535), Err(Roomless(2048)));
+    assert_eq!(derived(65_536), Ok(printed()));
+    assert_eq!(
+        Roomless(2048).to_string(),
+        "a list of the rows' figures finds no memory for more rows than its 2048"
+    );
 }

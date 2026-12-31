@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-warm-load-s-reads-charge-a-divided-recovery-io-share-alone",
+  "kind": "contract-change",
+  "changed": "A warm load's slot and suffix reads charge the recovery I/O share only where the host divides that share over more than one owner. Volume::submit of crates/kestrike/src/storage/volume/metadata.rs charged every Target::Slot command its byte length; it now charges one where IoShare::charges_load of crates/kestrike/src/storage/recovery/io_share.rs holds, which is HostShare::owners above 1. Under a share of one owner those reads run outside the share, as the gate's two root probes, the RESET roots and a first format's clear do: that owner serves its first request behind its load, and the reads outstanding stay bounded by WARM-DEPTH, the maintenance buffers and the funded windows. Checkpoint-unit writes and read-backs, suffix blocks and the root reads a sealed or labeled attach charges are charged under every owner count as they were, and so are a load's reads under a divided share. The owner's plan builds a share of one owner, so a warm start of the plan reads at the device's pace: 53 commands that the device holds 1 ms each end inside 53 ms, where the share of 64 MiB a second held them 178.75 ms. The cases that state a load's pacing build a share of two owners with the part they had. Two records change their invariant. The record recovery-history-saturation-witnesses states the charge of a slot command by the owner count. The record fleet-host-loss-keeps-each-hosts-recovery-reads-within-its-share states that the boot load of a host's one owner reads its 16 KiB outside its share and meets no refused window under a share of 32 KiB, where it met one; its clauses on a host that divides its share over its roles stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recovery-history-saturation-witnesses"
+  }
+}

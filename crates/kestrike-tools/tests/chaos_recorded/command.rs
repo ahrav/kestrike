@@ -63,7 +63,7 @@ use super::named;
 use super::roots::{Capture, broken, read};
 use super::support::{
     Document, Outcome, PLACE, Part, Tree, document, items_of, object, probe_words, rules, snapshot,
-    string, text_of, top, with_exit, with_text,
+    string, text_of, top, uncompared, with_exit, with_text,
 };
 use super::terminal::{drained, terminal};
 use crate::restart::executable;
@@ -593,9 +593,10 @@ fn adapter<'a>(
     since: &'a str,
 ) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<String, String> + 'a {
     move |row, part, recorded, gave| {
-        assert_eq!(rules(row, &[]), [""; 0]);
+        let ruled = !rules(row, &["claim-not-compared"]).is_empty();
         let program = shape(row).and_then(|start| start.get("program").and_then(string));
         assert!(program.is_none_or(|program| program == tool_of(row)));
+        assert!(!ruled || (program.is_none() && !named::named(row)));
         let cut = match part {
             Part::Stdout => limited(document, row, "stdout"),
             Part::Stderr => limited(document, row, "stderr"),
@@ -607,7 +608,7 @@ fn adapter<'a>(
                 Ok(named::built(&self::named(row, &recorded)))
             }
             (Part::Stdout | Part::Stderr, None) => {
-                Ok(cut.unwrap_or_else(|| self::named(row, &recorded)))
+                Ok(cut.unwrap_or_else(|| uncompared(row, part, self::named(row, &recorded))))
             }
             (Part::File(_), _) if text_of(row, "tool").starts_with("chaos/judges/") => {
                 receipt(row, tool_of(row), &recorded, gave, since)

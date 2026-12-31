@@ -1,6 +1,6 @@
-//! The judge runs `parse` and the fixed-field reference decoder on one datagram and names how their outcomes relate as one [`Verdict`].
+//! The judge runs `parse` and the reference decoder on one datagram and names how their outcomes relate as one [`Verdict`].
 //!
-//! `OverStrict`, `OverLenient` and `FieldsDiffer` are the failing verdicts. Reference acceptance establishes fixed-field validity only. A `FrameError::Field` refusal reports a field or body rule outside the fixed fields, so [`classify`] returns `Unjudged` when the reference accepts and `parse` returns that error. Any pair of refusals counts as agreement, whatever their reasons.
+//! `OverStrict`, `OverLenient` and `FieldsDiffer` are the failing verdicts. Reference acceptance establishes fixed-field validity and, for DATA and ACK, the shape of a hit's frame. `parse` checks further field and body rules of each kind, so [`classify`] returns `Unjudged` when the reference accepts and `parse` returns `FrameError::Field`. Any pair of refusals counts as agreement, whatever their reasons.
 
 use crate::storage::Crc32c;
 
@@ -19,7 +19,7 @@ pub enum Verdict {
     OverLenient,
     /// `parse` and the reference decoder accept the input but disagree on a [`Fields`] member or a body byte.
     FieldsDiffer,
-    /// `parse` refuses with [`FrameError::Field`] a datagram the reference accepts: the refusal names a field or body rule outside the fixed fields, such as a kind's header constraint, the client boot nonce's nonzero rule or a READY or ownership body.
+    /// `parse` refuses with [`FrameError::Field`] a datagram the reference accepts: the refusal names a field or body rule outside the reference's checks, such as a kind's header constraint, the client boot nonce's nonzero rule or a READY or ownership body.
     Unjudged,
 }
 
@@ -50,7 +50,9 @@ pub fn judge_with(
     bytes: &[u8],
     truncated: bool,
 ) -> Verdict {
-    let body = bytes.get(BODY_START..).unwrap_or_default();
+    let body = bytes
+        .get(frame_reference::body_start(bytes)..)
+        .unwrap_or_default();
     classify(
         parse(crc, bytes, truncated),
         reference(bytes, truncated).map(|fields| (fields, body)),
@@ -86,6 +88,9 @@ fn read(frame: &Frame<'_>) -> Fields {
         key,
         epoch,
         tag,
+        flags,
+        put_ahead,
+        cut_ahead,
     } = frame.header();
     Fields {
         kind: kind as u8,
@@ -109,6 +114,9 @@ fn read(frame: &Frame<'_>) -> Fields {
         key,
         epoch,
         tag,
+        flags,
+        put_ahead,
+        cut_ahead,
         body_crc: frame.body_crc(),
     }
 }

@@ -3,7 +3,7 @@
 //! `Status::from_wire`, so it is an independent oracle for both, and the
 //! frame target's committed seeds, one per status in the narrowest carrier
 //! that admits it: GET's ERROR for 1 through 23 and PUT ERROR for 24
-//! through 28. The version 2 seeds of those statuses are rejection vectors.
+//! through 30. The version 2 seeds of those statuses are rejection vectors.
 
 use std::path::PathBuf;
 
@@ -14,7 +14,7 @@ use super::frame_tests::{Raw, crc};
 /// The wire numbers GET's ERROR carries.
 const GET_CODES: std::ops::RangeInclusive<u16> = 1..=23;
 
-const LITERAL: [(u16, Status); 28] = [
+const LITERAL: [(u16, Status); 30] = [
     (1, Status::Missing),
     (2, Status::Expired),
     (3, Status::Contended),
@@ -43,6 +43,8 @@ const LITERAL: [(u16, Status); 28] = [
     (26, Status::PermissionDenied),
     (27, Status::AttemptExhausted),
     (28, Status::ConflictingData),
+    (29, Status::Held),
+    (30, Status::Covered),
 ];
 
 /// A GET ERROR carrying `status` on the golden GET's session and request.
@@ -75,7 +77,7 @@ fn seed(prefix: &str, code: u16) -> (PathBuf, Raw) {
     }
 }
 
-/// Maps each number 1 through 28 to its literal status and 0, 29 and
+/// Maps each number 1 through 30 to its literal status and 0, 31 and
 /// `u16::MAX` to none; `is_get` holds for exactly 1 through 23.
 #[test]
 fn ib_wire_status_literals_name_their_specified_statuses() {
@@ -83,14 +85,14 @@ fn ib_wire_status_literals_name_their_specified_statuses() {
         assert_eq!(Status::from_wire(code), Some(status), "{code}");
         assert_eq!(status.is_get(), GET_CODES.contains(&code), "{status:?}");
     }
-    for code in [0, 29, u16::MAX] {
+    for code in [0, 31, u16::MAX] {
         assert_eq!(Status::from_wire(code), None, "{code}");
     }
 }
 
 /// GET's ERROR parses each GET status to its literal meaning and refuses
 /// the PUT statuses and the unlisted numbers at the status field; PUT
-/// ERROR parses every status 1 through 28 and refuses the unlisted ones.
+/// ERROR parses every status 1 through 30 and refuses the unlisted ones.
 #[test]
 fn ib_wire_status_literals_parse_in_their_carriers() {
     fn refused<T>(kind: Kind) -> Result<T, FrameError> {
@@ -110,7 +112,7 @@ fn ib_wire_status_literals_parse_in_their_carriers() {
             .map(|frame| frame.header().status);
         assert_eq!(put.map(Status::from_wire), Ok(Some(status)), "{code}");
     }
-    for code in [0, 29, u16::MAX] {
+    for code in [0, 31, u16::MAX] {
         let get = parse(crc(), &get_error(code).bytes(), false).map(|_| ());
         assert_eq!(get, refused(Kind::Error), "{code}");
         let put = parse(crc(), &Raw::put_status(19, code, 5).bytes(), false).map(|_| ());
@@ -121,7 +123,7 @@ fn ib_wire_status_literals_parse_in_their_carriers() {
 #[test]
 fn ib_wire_status_literals_every_status_has_an_admissible_seed() {
     for (code, status) in LITERAL {
-        let (path, frame) = seed("v4-", code);
+        let (path, frame) = seed("v5-", code);
         let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
         // The seed carries its tag, which lies outside both crcs.
         let tag = bytes[176..192].try_into().unwrap();

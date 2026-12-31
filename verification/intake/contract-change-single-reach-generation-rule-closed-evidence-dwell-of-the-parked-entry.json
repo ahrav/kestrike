@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-generation-rule-closed-evidence-dwell-of-the-parked-entry",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-generation-rule-closed-evidence in verification/obligations.json, with Exposure::park of crates/kestrike/src/failover/zone_loop/status.rs and refused of crates/kestrike/src/failover/loss.rs. Under a committed label the parked entry counted once the loop had known the record's (g, owner, E) for the stopped dwell, so the dwell could be over when the entry first showed. The dwell now counts from the loop's first survey that read that entry at the tenure, and a report of the owner without it, a raised attempt and a new loop count from zero. The second form of the evidence, the reads that give none and the rule over the evidence stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-generation-rule-closed-evidence",
+    "reason": "The record states the new start of the dwell and lists its case, the_dwell_counts_from_the_first_survey_that_read_the_parked_entry_and_starts_again_behind_another; the Kani harness of the record checks the dwell's comparison over any elapsed time and states nothing of where the time starts."
+  }
+}

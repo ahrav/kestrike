@@ -17,21 +17,21 @@ fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
 }
 
-/// A `python3` that marks its start stands first in the part of `PATH` behind the fixture's two
+/// A `check-runner` that marks its start stands first in the part of `PATH` behind the fixture's two
 /// directories. With the stand-in gone the search ends at the guard, which records each check's
-/// arguments and fails the check. With the guard gone too the search reaches the later `python3`. The
+/// arguments and fails the check. With the guard gone too the search reaches the later `check-runner`. The
 /// fixture's drop then panics over the guard's record. The judges' Cargo row, one of the checks, runs
 /// on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     use super::push::{executable, fresh, probed_root};
-    let later = fresh(probed_root(), "later-python3-");
+    let later = fresh(probed_root(), "later-check-runner-");
     executable(
-        &later.join("python3"),
+        &later.join("check-runner"),
         "#!/bin/sh\n: > \"$0.ran\"\nexit 0\n",
     );
-    let ran = later.join("python3.ran");
+    let ran = later.join("check-runner.ran");
     let host = std::env::var_os("PATH").unwrap_or_default();
     let path = format!("{}:{}", later.display(), host.to_string_lossy());
     let fx = Fixture::with(&[("PATH", &path)]);
@@ -44,25 +44,28 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     );
     assert!(!fx.logged(".unguarded").exists() && !ran.exists());
     fx.clear();
-    fs::remove_file(fx.bin.join("python3")).expect("the stand-in is removed");
+    fs::remove_file(fx.bin.join("check-runner")).expect("the stand-in is removed");
     let run = fx.push(&[(&head, &held)]);
     let guarded = fs::read_to_string(fx.logged(".unguarded")).expect("the guard's record reads");
     let record = format!("chaos/tools/{CONTRACT_CHECK}\n");
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(guarded, record);
     assert_eq!(fx.ran(), [JUDGES_RUN; 2]);
-    assert!(!ran.exists(), "the guard stands ahead of the later python3");
-    fs::remove_file(fx.temp.join("guard/python3")).expect("the guard is removed");
+    assert!(
+        !ran.exists(),
+        "the guard stands ahead of the later check-runner"
+    );
+    fs::remove_file(fx.temp.join("guard/check-runner")).expect("the guard is removed");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert!(ran.exists(), "the search reaches the later python3");
+    assert!(ran.exists(), "the search reaches the later check-runner");
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(fx)));
     fs::remove_dir_all(&later).expect("the later directory is removed");
     let message = dropped.expect_err("the drop refuses the guard's record");
     assert_eq!(
         message.downcast_ref::<String>(),
         Some(&format!(
-            "python3 started with no stand-in first on PATH: {record}"
+            "check-runner started with no stand-in first on PATH: {record}"
         ))
     );
 }

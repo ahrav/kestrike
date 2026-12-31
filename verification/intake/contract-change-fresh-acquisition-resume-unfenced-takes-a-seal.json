@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fresh-acquisition-resume-unfenced-takes-a-seal",
+  "kind": "contract-change",
+  "changed": "fresh-acquisition-resume-unfenced: the resume's page term admits a fence of page 0 that is a generation at or below the shard record's at epoch 0. Such a value is zero or the seal that the replacement of an unfenced generation writes for its successor, the next generation at epoch 0, which no session writes and which stands below every session of that generation. The earlier term held the resume as fenced for the record's own generation at epoch 0 and as malformed for an earlier generation at epoch 0, so the first owner of a generation that such a replacement made could not resume a first acquisition that ended between its bump and its acquire. A fence at an epoch above 0 is judged as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fresh-acquisition-resume-unfenced",
+    "reason": "The record's invariant states the admitted values. The reconciler reads the same values as no fence of the generation (reconcile::seals, which PageZero::of and the resume share), and the first acquisition of the successor fences over the seal, as the replay of loss-unfenced-trace-correspondence runs it."
+  }
+}

@@ -57,7 +57,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     2 ahead of the admission. A run from a clean tree whose lane left no report.json says\n\
     beside its refusal how the lane's first step ended its error stream.\n\
     HEAD holds the root manifest, the lock file,\n\
-    the census's declaration and the lane's declared inputs as regular files. The admission\n\
+    the census's declaration and the lane's declared inputs as regular files, and for a row\n\
+    of every lane each file of the declaration that the admission reads for a checker job that\n\
+    a record of its catalog names or that its workflow credits by profiles. The admission\n\
     reads a package's sources in the checkout, so an entry that Git does not track, an\n\
     ignored one among them, under crates/NAME/src, or at that path's own name or a name above\n\
     it, is exit 2. So is a link of HEAD whose target is absolute, passes above the top or\n\
@@ -95,7 +97,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     no longer stands where the run checked it. --mutant applies the row's one-line mutant in\n\
     a scratch copy, where an item of frozen_paths of the project file covers its target, and\n\
     reruns the selection's tests through reproduce-test, under the stable toolchain that\n\
-    HEAD's workflow states and the lane's dev profile. The toolchain is set as\n\
+    HEAD's workflow states and, for a rerun of the workspace lane, the lane's dev profile.\n\
+    The toolchain is set as\n\
     RUSTUP_TOOLCHAIN, which binds a cargo that rustup starts: for a caller whose cargo on the\n\
     search path is no rustup proxy, the rerun builds with that Cargo, whatever the workflow\n\
     pins, and a run of exact tests reads HEAD's targets with it. The lane's steps, the\n\
@@ -107,10 +110,17 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     copy, and read the caller's rustup and Cargo homes: RUSTUP_HOME and CARGO_HOME as the\n\
     caller names them, and for one that the caller does not name .rustup or .cargo below the\n\
     caller's HOME. A test that writes below its HOME so leaves the caller's home as it stood;\n\
-    a test's other writes are not bounded. A rerun builds its target over the workspace's\n\
+    a test's other writes are not bounded. A rerun of the workspace lane builds its target\n\
+    over the workspace's\n\
     packages, as the lane's cargo test --locked --workspace does, so with the features that the\n\
     workspace's members ask of each package, and runs the test executable of the test's own\n\
-    package and target; a build that names no one such executable is exit 2. A rerun holds\n\
+    package and target; a build that names no one such executable is exit 2. Ahead of the\n\
+    reruns of the workspace lane of a selection that holds a library's test, row builds the\n\
+    workspace's library tests\n\
+    by the lane's two selections, the arrays library and tools_library of HEAD's\n\
+    scripts/rust-lane.sh, so that the kernel library's test compiler and the tools library's\n\
+    never run in one build; a script that states no such array, and a build that fails, are\n\
+    exit 2. A rerun holds\n\
     KESTRIKE_REQUIRE_BODY=1, under which a case whose body cannot run on the host fails, so such a\n\
     case gives no verdict. Exit 0 is credited, or a surviving mutant, 1 a mismatch, or a mutant\n\
     the row's own check rejected, 3 an incomplete run and 2 a tool failure. A rejected mutant's\n\
@@ -127,9 +137,10 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     refuses itself, ahead of its reading of the place, touch no file, so a receipt of an earlier\n\
     run stays. A run\n\
     removes its scratch copies; one that the system kills leaves verify-receipts-row-* under\n\
-    TMPDIR. Every run records a signal that reaches the command behind the admission and its\n\
-    reading of the project file: a run that a signal interrupts there is exit 3, but for a signal\n\
-    that ends a Git child of a scratch copy, which is exit 2; where its closing comparison of the\n\
+    TMPDIR. Every run records a signal that reaches the command from its read of HEAD's commit\n\
+    on, ahead of every read of the checkout's files: a run that a signal interrupts there is\n\
+    exit 3, but for a signal that ends a Git child of an opening read or of a scratch copy, or\n\
+    that the admission's census takes, which is exit 2; where its closing comparison of the\n\
     checkout then fails, as under a signal that also ends that comparison's Git, it is exit 3\n\
     still and leaves no receipt. Ahead of that point a signal ends the command as it ends any\n\
     process. Every run stages files of its own under TMPDIR,\n\
@@ -148,7 +159,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     the receipt binds the two files.\n\
     For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
     exit 2, and exact tests are exit 2. A run of one job is judged in the evidence directory\n\
-    its runner wrote, and a join of shards as the run its shards name: the caller's\n\
+    its runner wrote, and a join of shards in the join's evidence directory, which holds each\n\
+    shard's own artifact in a directory under shards, as the lane's evidence artifact does,\n\
+    as the run its shards name: the caller's\n\
     environment holds GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or QUINT_HOST_RUN with neither of\n\
     them, as the lane's join held them, and with another run or none it is exit 2. row takes\n\
     no run from the saved receipt: with another run or none, a live and a mutant judgment\n\
@@ -157,6 +170,7 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     states in its ci, or in its host for a host run, and unset the others. A stored run with\n\
     no results.json, or with a shard that holds none, states no revision and is exit 2, and\n\
     one whose results state another revision than HEAD is exit 2 whatever the run's exit.\n\
+    So is a join with a shard whose results state another run or attempt than the join's.\n\
     There --mutant reruns nothing. Of the record's controls it takes the one whose case\n\
     declares the mutant's old and new text as its one replacement in the file at the mutant's\n\
     path; no such control, or two, is exit 2. Exit 1 names that control with its declared\n\

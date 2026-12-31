@@ -21,9 +21,10 @@ use super::input::read_walked;
 use super::inventory::{Documents, declared_with_registry};
 use super::{
     CREDITED, Day, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Identities, Inputs, Listing,
-    Registry, Reported, Summary, TOOL_FAILURE, ZERO_SELECTION, check_scoped_filter, judge_asan,
-    judge_loom, judge_miri, judge_ordinary, judge_qualified, judge_registry, judge_rows, judge_run,
-    judge_scoped, judge_sweep, loom_summaries, parse_listing, parse_summaries, read,
+    Registry, Reported, Summary, TOOL_FAILURE, ZERO_SELECTION, check_scoped_filter, count,
+    custom_harnesses, judge_asan, judge_loom, judge_miri, judge_ordinary, judge_qualified,
+    judge_registry, judge_rows, judge_run, judge_scoped, judge_sweep, loom_summaries,
+    parse_listing, parse_summaries, read, recorded, runs_custom_harness,
 };
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, integer_check};
 use crate::json::{self, Integer, Object, Value};
@@ -57,7 +58,8 @@ const USAGE: &str = concat!(
     "                    {ordinary,loom,miri,miri-sweep,qualified,asan,qemu}\n",
     "                    [--module MODULE] [--crate CRATE] [--target TARGET]\n",
     "                    [--arch {x86_64,aarch64}] --list LIST --ignored IGNORED\n",
-    "                    [--output OUTPUT] [--exit EXIT] [--today TODAY]\n",
+    "                    [--output OUTPUT] [--outcomes OUTCOMES] [--exit EXIT]\n",
+    "                    [--today TODAY]\n",
     "                    {listing,run}",
 );
 
@@ -66,7 +68,8 @@ const HELP: &str = concat!(
     "                    {ordinary,loom,miri,miri-sweep,qualified,asan,qemu}\n",
     "                    [--module MODULE] [--crate CRATE] [--target TARGET]\n",
     "                    [--arch {x86_64,aarch64}] --list LIST --ignored IGNORED\n",
-    "                    [--output OUTPUT] [--exit EXIT] [--today TODAY]\n",
+    "                    [--output OUTPUT] [--outcomes OUTCOMES] [--exit EXIT]\n",
+    "                    [--today TODAY]\n",
     "                    {listing,run}\n\n",
     "Credit a Rust test run only when it ran the declared inventory.\n\n",
     "positional arguments:\n",
@@ -81,13 +84,17 @@ const HELP: &str = concat!(
     "  --list LIST\n",
     "  --ignored IGNORED\n",
     "  --output OUTPUT\n",
+    "  --outcomes OUTCOMES   with run and --cfg ordinary: the directory of the run's\n",
+    "                        outcome records, PROGRAM.DIGITS.outcomes, which give\n",
+    "                        each libtest program's outcomes in place of the\n",
+    "                        lines of OUTPUT\n",
     "  --exit EXIT\n",
     "  --today TODAY\n\n",
     "The commands check, samples, sections, inventory, registry, summaries, harness\n",
     "and judged each take their own options; -h after the word names them.\n",
 );
 
-const OPTIONS: [Opt; 12] = [
+const OPTIONS: [Opt; 13] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -110,6 +117,7 @@ const OPTIONS: [Opt; 12] = [
     value(&["--list"], true, any),
     value(&["--ignored"], true, any),
     value(&["--output"], false, any),
+    value(&["--outcomes"], false, any),
     value(&["--exit"], false, integer_check),
     value(&["--today"], false, any),
 ];
@@ -175,6 +183,7 @@ pub(super) struct Args {
     pub list: PathBuf,
     pub ignored: PathBuf,
     pub output: Option<PathBuf>,
+    pub outcomes: Option<PathBuf>,
     pub exit: Option<Integer>,
     pub today: Text,
 }
@@ -199,6 +208,12 @@ pub(super) fn parse_args(args: &[OsString]) -> Parsed<Args> {
     if command == "run" && (output.is_none() || exit.is_none()) {
         return reader.refuse("run needs --output and --exit".to_owned());
     }
+    let outcomes = path_of("--outcomes");
+    if outcomes.is_some()
+        && (command != "run" || text_of("--cfg").unwrap_or_default() != "ordinary")
+    {
+        return reader.refuse("--outcomes needs run and --cfg ordinary".to_owned());
+    }
     let all = |name: &str| {
         values
             .all(name)
@@ -216,6 +231,7 @@ pub(super) fn parse_args(args: &[OsString]) -> Parsed<Args> {
         list: path_of("--list").unwrap_or_default(),
         ignored: path_of("--ignored").unwrap_or_default(),
         output,
+        outcomes,
         exit,
         today: text_of("--today").unwrap_or_else(local_day),
     })
@@ -427,7 +443,15 @@ pub(super) fn judge(
         return judge_sweep(&output, &seeds, report, &identities, exit);
     }
     let output = output?;
-    judge_output(top, args, state, inventory, &output, report, &identities)
+    judge_output(
+        top,
+        args,
+        state,
+        inventory,
+        &output,
+        (report, &identities),
+        inputs,
+    )
 }
 
 fn judge_listings(
@@ -475,14 +499,30 @@ fn judge_listings(
     }
 }
 
+/// `own_harnesses` returns the targets of the inventory's `ordinary` crates that the crate's manifest
+/// below `top` declares with `harness = false`.
+fn own_harnesses(top: &Path, inventory: &Value) -> Result<Vec<Text>, Reported> {
+    let Some(Value::Object(ordinary)) = member(inventory, "ordinary") else {
+        return Err(fault("the declared inventory holds no ordinary crates"));
+    };
+    let mut own = Vec::new();
+    for (krate, declared) in ordinary.iter() {
+        let custom = custom_harnesses(top, krate)?;
+        let targets = strings(member(declared, "targets"), "a crate's targets")?;
+        let custom = |target: &&Text| runs_custom_harness(&custom, target);
+        own.extend(targets.into_iter().filter(custom).cloned());
+    }
+    Ok(own)
+}
+
 fn judge_output(
     top: &Path,
     args: &Args,
     state: &mut Judgment,
     inventory: &Value,
     text: &Text,
-    report: Object,
-    identities: &Identities,
+    (mut report, identities): (Object, &Identities),
+    inputs: &Inputs<'_>,
 ) -> Result<Object, Reported> {
     let cfg = args.cfg.to_str().unwrap_or_default();
     let module = args.module.clone().unwrap_or_default();
@@ -494,7 +534,7 @@ fn judge_output(
             })
             .ok_or_else(|| fault("the declared inventory holds no such qualified lane"))
     };
-    let parsed = match parse_summaries(text) {
+    let mut parsed = match parse_summaries(text) {
         Ok(parsed) => parsed,
         Err(error) => {
             if let ("qualified", Error::Refused(refusal)) = (cfg, &error) {
@@ -503,6 +543,15 @@ fn judge_output(
             return Err(error.into());
         }
     };
+    if let Some(directory) = &args.outcomes {
+        let own = own_harnesses(top, inventory)?;
+        let own = |target: &str| own.iter().any(|name| *name == target);
+        for (target, unread) in recorded(text, &mut parsed, &own, directory, inputs)? {
+            if let Some(Value::Object(counts)) = report.get_mut(&target) {
+                counts.insert("unread_lines", count(unread));
+            }
+        }
+    }
     state.summaries = Some(parsed.clone());
     let summaries = if cfg == "loom" {
         loom_summaries(&parsed, &module, &report)?

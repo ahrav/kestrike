@@ -13,9 +13,10 @@
 //! registered (`hold`), since a command the controller still owns may write its buffer.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::disk::drive::{Leased, Lent};
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::native::Native;
 use crate::bind::{DeviceLock, Host, Metadata, OwnerLock};
@@ -63,7 +64,10 @@ pub enum ConnectError<D> {
 ///
 /// On [`ConnectError::Attach`] the connect keeps what its partial attach acquired: it ends those resources, and a
 /// controller that stays attached, as [`SpdkAttachError`] describes, remains with the connect's caller; the SPDK
-/// connectors park the thread in that case. On [`ConnectError::Unready`] the attached driver comes back for its stop.
+/// connectors park the thread in that case. A fencer whose connect returned that error holds no driver and says
+/// so in its release, and the incarnation hands its caller's stop a custody that says the connect ran and refused
+/// (`host::incarnation::Held::Refused`), on every exit: that stop settles or proves the controller the connect
+/// kept, and a park follows only its `Ok`. On [`ConnectError::Unready`] the attached driver comes back for its stop.
 pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
 
 pub struct Compared(());
@@ -85,8 +89,7 @@ pub enum Unready {
     Reservations(SubmitRefusal),
     /// The install of an authority on a withheld attachment refused, with the refusal its checks share with the
     /// standing attach. The driver that comes back holds no authority and withholds the medium.
-    /// A fencer takes that driver and drops this reason, so the caller's connect closure records the refusal
-    /// before returning it.
+    /// A fencer takes that driver and keeps this refusal as the cause of the ready step that fails behind it.
     Install(SpdkAttachError),
 }
 
@@ -158,7 +161,11 @@ pub fn connect_single_restart<'l, N: Native>(
         SpdkDisk::attach_single_restart(host, lock, registration, config, held, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+    compared(readied(disk, registration))
+}
+
+pub(super) fn compared<D>(connected: Connected<D>) -> SingleConnected<D> {
+    connected.map(|(disk, pair)| (disk, pair, Compared(())))
 }
 
 pub struct FreshAdmission {
@@ -175,9 +182,18 @@ impl FreshAdmission {
         self.authority.pair()
     }
 
+    pub(super) fn opened(self) -> (crate::bind::AttachAuthority, SpdkConfig) {
+        (self.authority, self.config)
+    }
+
     #[cfg(test)]
     pub(crate) fn of(authority: crate::bind::AttachAuthority, config: SpdkConfig) -> Self {
         Self { authority, config }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_pairs(&self) -> u32 {
+        self.config.queue_pairs
     }
 }
 
@@ -201,6 +217,34 @@ pub fn admit_fresh(
     config: SpdkConfig,
     reach: crate::failover::records::Reach,
 ) -> Result<FreshAdmission, SpdkAttachError> {
+    admitted_over(host, lock, metadata, (config, reach), None)
+}
+
+pub(super) fn admitted_over(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    (config, reach): (SpdkConfig, crate::failover::records::Reach),
+    withheld: Option<&crate::bind::NvmeBinding>,
+) -> Result<FreshAdmission, SpdkAttachError> {
+    let admitted = admit_lent(host, lock, metadata, config, reach)?;
+    let mapped = admitted.entry();
+    super::disk::unattached(mapped, withheld)?;
+    if host.driver(&mapped.bdf).as_deref() != Some(crate::bind::VFIO) {
+        return Err(SpdkAttachError::KernelBinding);
+    }
+    Ok(admitted)
+}
+
+/// A caller whose holder already attached the range's controller uses [`admit_lent`] for the admission checks
+/// shared with [`admit_fresh`].
+pub fn admit_lent(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    config: SpdkConfig,
+    reach: crate::failover::records::Reach,
+) -> Result<FreshAdmission, SpdkAttachError> {
     use crate::failover::admission::AdmissionError;
     if !config.is_valid() {
         return Err(SpdkAttachError::Config);
@@ -217,13 +261,59 @@ pub fn admit_fresh(
     if !super::checks::recorded_geometry(mapped) {
         return Err(SpdkAttachError::Authority(AdmissionError::Unattached));
     }
-    if super::disk::address_attached(&mapped.bdf) {
-        return Err(SpdkAttachError::AlreadyAttached);
-    }
-    if host.driver(&mapped.bdf).as_deref() != Some(crate::bind::VFIO) {
-        return Err(SpdkAttachError::KernelBinding);
-    }
     Ok(FreshAdmission { authority, config })
+}
+
+pub enum LentStart<'b> {
+    Fresh(FreshAdmission),
+    Restart(LocalRecord, &'b crate::bind::NvmeBinding),
+}
+
+/// The caller passes a mapped and verified `registration`.
+///
+/// # Errors
+///
+/// Each error carries the driver, which the caller stops.
+pub fn connect_lent<'l, N: Native>(
+    leased: Leased<'l, N>,
+    (host, lock, metadata): (&Host, &OwnerLock, &dyn Metadata),
+    registration: &ArenaRegistration<'_>,
+    start: LentStart<'_>,
+    reach: crate::failover::records::Reach,
+) -> SingleConnected<SpdkDisk<'l, N, Lent>> {
+    use crate::failover::admission::AdmissionError;
+    let other = || SpdkAttachError::Authority(AdmissionError::Binding);
+    let admitted = match start {
+        LentStart::Fresh(FreshAdmission { authority, .. }) => {
+            let reread = lock.prepare_authority(host, metadata);
+            let reread = reread.map_err(SpdkAttachError::Authority);
+            reread.and_then(|reread| match reread.matches(&authority) {
+                true => super::disk::single_entry(authority.mapped(), reach).map(|()| authority),
+                false => Err(other()),
+            })
+        }
+        LentStart::Restart(record, built) => {
+            super::disk::restart_authority(host, lock, record, Some((reach, built)))
+        }
+    };
+    let unready = |disk, refused| Err(ConnectError::Unready(disk, refused));
+    let mut disk = match admitted {
+        Ok(authority) => match leased.installed(authority) {
+            Ok(disk) => disk,
+            Err(disk) => return unready(disk, Unready::Install(other())),
+        },
+        Err(refused) => return unready(Box::new(leased.into_disk()), Unready::Install(refused)),
+    };
+    if !disk.reach_ready() {
+        return Err(ConnectError::Controller(Box::new(disk)));
+    }
+    match disk.enable_reservations(registration) {
+        Ok(()) => {
+            let pair = disk.own();
+            Ok((disk, pair, Compared(())))
+        }
+        Err(refused) => unready(Box::new(disk), Unready::Reservations(refused)),
+    }
 }
 
 pub fn connect_single_fresh<'l, N: Native>(
@@ -235,13 +325,86 @@ pub fn connect_single_fresh<'l, N: Native>(
     reach: crate::failover::records::Reach,
     limits: ReservationLimits,
 ) -> SingleConnected<SpdkDisk<'l, N>> {
-    let FreshAdmission { authority, config } = admitted;
+    let (authority, config) = admitted.opened();
     let disk = attach_or_hold(registration, |registration| {
         let admitted = (authority, reach);
         SpdkDisk::attach_single_fresh(host, lock, metadata, registration, config, admitted, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+    compared(readied(disk, registration))
+}
+
+/// [`admit_fresh`] for a range that this process's holder lends as `entry`. The holder's attach checked the device's
+/// identity, geometry and kernel driver, so the admission holds the owner's record to that entry in every field.
+///
+/// # Errors
+///
+/// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::Authority` with the admission's refusal, and
+/// with `AdmissionError::Binding` for a record of another entry than `entry`.
+#[cfg(any(test, kestrike_lab))]
+#[cfg_attr(
+    not(any(test, feature = "measure")),
+    expect(dead_code, reason = "the measuring program alone lends a range")
+)]
+pub(crate) fn admit_range(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    config: SpdkConfig,
+    entry: &crate::bind::NvmeBinding,
+) -> Result<FreshAdmission, SpdkAttachError> {
+    use crate::failover::admission::AdmissionError;
+    if !config.is_valid() {
+        return Err(SpdkAttachError::Config);
+    }
+    let authority = lock.prepare_authority(host, metadata);
+    let authority = authority.map_err(SpdkAttachError::Authority)?;
+    match authority.mapped() == entry {
+        true => Ok(FreshAdmission { authority, config }),
+        false => Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+    }
+}
+
+/// The driver of a lent range as `lock`'s stored record names it, over a `registration` whose every page is verified.
+/// `admitted` is the entry that the fencer admitted, and `seat` has to lend that entry.
+///
+/// # Errors
+///
+/// As [`connect_single_fresh`]. On [`ConnectError::Attach`] the seat is dropped, and its holder frees the range.
+#[cfg(any(test, kestrike_lab))]
+#[cfg_attr(
+    not(any(test, feature = "measure")),
+    expect(dead_code, reason = "the measuring program alone lends a range")
+)]
+pub(crate) fn connect_range<'l, N: Native>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    registration: &mut ArenaRegistration<'_>,
+    admitted: &crate::bind::NvmeBinding,
+    seat: super::Seat<N>,
+) -> SingleConnected<SpdkDisk<'l, N, super::Lent>> {
+    use crate::failover::admission::AdmissionError;
+    let refused = |why| ConnectError::Attach(SpdkAttachError::Authority(why));
+    if seat.entry() != admitted {
+        return Err(refused(AdmissionError::Binding));
+    }
+    let record = crate::failover::restart::LocalSource::local(lock);
+    let record = record.map_err(|_| refused(AdmissionError::Record))?;
+    let disk = SpdkDisk::lent(seat, (host, lock), registration, record);
+    let mut disk = disk.map_err(ConnectError::Attach)?;
+    if !disk.reach_ready() {
+        return Err(ConnectError::Controller(Box::new(disk)));
+    }
+    match disk.enable_reservations(registration) {
+        Ok(()) => {
+            let pair = disk.own();
+            Ok((disk, pair, Compared(())))
+        }
+        Err(refused) => {
+            let unready = Unready::Reservations(refused);
+            Err(ConnectError::Unready(Box::new(disk), unready))
+        }
+    }
 }
 
 /// The fresh first acquisition's connect: [`SpdkDisk::attach`], which authenticates the assignment, reads the local
@@ -276,15 +439,34 @@ pub fn connect_fresh<'l, N: Native>(
     readied(disk, registration)
 }
 
+/// Runs `calls`, which attach a controller, hold one or stop one. An unwind out of them drops the driver with its
+/// controller as it stands, and no register read of this process shows that controller disabled behind it. An
+/// unwind that went on would end the process, which gives its pages back while the controller may still write
+/// them. So [`hold`] parks the thread, with the panic payload still in scope, behind a notice that gives the
+/// panic's text and says that the `name` unwound.
+pub(crate) fn or_hold<T>(name: &str, calls: impl FnOnce() -> T) -> T {
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(calls));
+    ran.unwrap_or_else(|panic| {
+        let cause = (panic.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("a panic that carries no text");
+        hold(&format!(
+            "{name}: {cause}\nkestrike: the {name} unwound with its controller's stop unproven"
+        ))
+    })
+}
+
 /// If `attach` fails with the device count of `registration` above its value before the call, [`hold`] parks the
 /// thread and keeps `registration` alive for the attached controller. `attach` leases its device before it
 /// configures the controller, and a failure must leave that lease counted only for a controller it left attached.
+/// If `attach` unwinds, [`or_hold`] parks the thread.
 pub(crate) fn attach_or_hold<D>(
     registration: &mut ArenaRegistration<'_>,
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<D, SpdkAttachError>,
 ) -> Result<D, SpdkAttachError> {
     let leased = registration.devices();
-    attach(registration).inspect_err(|error| {
+    let attached = or_hold("attach", || attach(registration));
+    attached.inspect_err(|error| {
         if registration.devices() > leased {
             let kept = match registration.kept() {
                 Some(Kept::Unproven) => " with its stop unproven",
@@ -574,12 +756,46 @@ pub(super) fn admit_within(deadline: Option<&Watchdog>, late: &str) {
     }
 }
 
+/// The signal set that holds `signal` alone.
+pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
+    // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` empties and `sigaddset`
+    // extends by `signal`; an invalid `signal` leaves the set empty.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        set
+    }
+}
+
+/// Whether a park set the terminal's signals ignored for good. Who installs or restores the action of SIGINT or SIGHUP
+/// holds the lock over it, and leaves the action as it is while the value is `true`.
+static PARKED: Mutex<bool> = Mutex::new(false);
+
+/// Locks [`PARKED`]. A caller that installs or restores the action of SIGINT or SIGHUP holds the returned lock across
+/// the change, and makes none while the value is `true`.
+pub(crate) fn signals_ignored() -> MutexGuard<'static, bool> {
+    PARKED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. SIGINT and SIGHUP stay so, since each caller
+/// of [`signals_ignored`] leaves their actions alone behind it.
+pub(crate) fn ignore_terminal_signals() {
+    let mut parked = signals_ignored();
+    *parked = true;
+    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition
+        // of `signal` alone.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
+}
+
 /// `file_size_signal_blocked` returns `true` if the call to block `SIGXFSZ` on the calling thread succeeds. While
 /// the calling thread blocks `SIGXFSZ`, `write` fails with `EFBIG` if the soft file size limit prevents it from
 /// writing even one byte. The block stays on the thread behind the call: the kernel leaves the signal of a refused
 /// write pending on the thread, and an unblock would deliver it.
 pub(crate) fn file_size_signal_blocked() -> bool {
-    let signal = crate::net::serving::only(libc::SIGXFSZ);
+    let signal = only(libc::SIGXFSZ);
     // SAFETY: `signal` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of
     // the calling thread alone.
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signal, std::ptr::null_mut()) == 0 }
@@ -604,36 +820,153 @@ thread_local! {
 
 const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
 
-/// When the mask call and `AHEAD_OF_A_PARK.try_lock()` both succeed, the thread takes any pending lines and
-/// attempts to write them before the notice.
+/// A case's stand-ins for a park of its own thread: the lines written ahead of the first notice, in the place
+/// of the lines a caller left for the park, the stream that each attempt at the notice is given, in the place of
+/// standard error, and the wait of the park's loop, in the place of the thread's own. A park over them makes no
+/// mask call, sets no signal ignored, takes no line a caller left and leaves `HELD` as it stands.
+#[cfg(test)]
+pub(super) type ScriptedPark = (
+    Option<String>,
+    Box<dyn FnMut() -> Option<Box<dyn Write>>>,
+    Box<dyn FnMut(Option<Duration>)>,
+);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SCRIPTED_PARK: std::cell::RefCell<Option<ScriptedPark>> = const { std::cell::RefCell::new(None) };
+}
+
+/// How long a park of the storage side waits between two attempts at its notice: a working value.
+const NOTICE_PERIOD: Duration = Duration::from_secs(60);
+
+/// The park of the storage side: the connects, the stops, their watchdogs and the soak, and in a test build the
+/// network hardware runner (`stopped_or_held` in `crates/kestrike/src/net/ena_hardware_tests.rs`), the hardware
+/// cases and the cases that read a park. It parks the calling
+/// thread for good and attempts its notice on standard error at once and again behind each [`NOTICE_PERIOD`], for
+/// as long as the process lives, so an attempt that standard error refused is followed by another. Where the host
+/// refuses the thread's timed wait, the thread keeps its custody and makes no later attempt until its park
+/// returns. [`parked`]
+/// states what every park does.
+pub(crate) fn hold(why: &str) -> ! {
+    parked(why, Some(NOTICE_PERIOD))
+}
+
+/// The park of the hosted client, whose contract with the program that embeds it states one attempt at its
+/// notice:
+/// it parks the calling thread for good behind one attempt at its notice and makes none later, and its every
+/// wait is [`waited`], which asks for no thread handle. [`parked`] states
+/// what every park does.
+pub(crate) fn hold_once(why: &str) -> ! {
+    parked(why, None)
+}
+
+/// The lock, the word and the condition of [`waited`]. The word is false but where a case of the connect module
+/// sets it to return one wait; no other code sets it or signals the condition.
+pub(super) static WAIT: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Waits on the condition of [`WAIT`], under its lock, until the word is set, and sets the word false again as
+/// it returns, so one setting returns one wait. [`parked`] states why a park waits here and what the wait asks
+/// of its thread.
+fn waited() {
+    let (lock, condition) = &WAIT;
+    let mut word = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    while !*word {
+        word = condition.wait(word).unwrap_or_else(PoisonError::into_inner);
+    }
+    *word = false;
+}
+
+/// When `blocked` is true and `AHEAD_OF_A_PARK.try_lock()` succeeds, the thread takes any pending lines and
+/// attempts to write them before its first notice. The lines get that one attempt: where standard error refuses
+/// it they are dropped, and a later attempt writes the notice alone.
 ///
-/// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
+/// Parks the calling thread for good. It attempts a notice on standard error at once and, under a `period`, again
+/// behind each wait of that period; with no period it makes that one attempt alone. A notice is two lines, the
+/// line of `why` and [`ENDS`]. The thread first
 /// blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself, by one mask call: a notice written past the file size
 /// limit, or into a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`,
 /// would end the process and the custody with it, and a notice written from a background group to a terminal
-/// that stops such writers would stop the process. The block stays on the thread, which parks for good, so a
-/// signal that a refused write leaves pending is never delivered. A thread whose mask call fails skips the
-/// notice. A notice standard error refuses is dropped: an unwind out of here would end the process with the
-/// custody the park exists to keep.
-pub(crate) fn hold(why: &str) -> ! {
-    let blocked = write_signals_blocked();
-    crate::net::serving::ignore_terminal_signals();
-    if blocked {
-        let ahead = (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take());
-        let mut error = std::io::stderr().lock();
-        if let Some(lines) = ahead {
-            let _ = writeln!(error, "{lines}");
-        }
-        let _ = writeln!(
-            error,
-            "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
-        );
-    }
+/// that stops such writers would stop the process. It then sets the terminal's signals ignored for the process.
+/// The block stays on the thread, which parks for good, so a signal that a
+/// refused write leaves pending is never delivered. A thread whose mask call fails skips every notice. A notice
+/// standard error
+/// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
+///
+/// Under a period the thread waits in [`crate::bind::idle`], on no path through the standard library's sleep,
+/// which panics on an error answer of its system call, as a host's system call policy can give one. Where that
+/// wait answers an error the thread waits in [`waited`], as a park with no period does, so a refused
+/// wait is followed by no attempt until that wait returns. [`waited`] waits on the condition of [`WAIT`] under
+/// its lock until the word of [`WAIT`] is set, which no code outside the cases does. A wait on the condition
+/// that returns with the word unset is followed by another, so a host that refuses that wait's system call as
+/// well keeps the thread inside [`waited`], where a return to the park's loop would write notices with no wait
+/// between them. The thread waits there and not in `std::thread::park`, which asks for the
+/// calling thread's handle: a thread that the standard library did not spawn, and that asked for no handle
+/// before, has none, and the library then makes one out of the system allocator, where a refused allocation
+/// ends the process with the custody the park exists to keep. The lock and the condition belong to no thread
+/// and take, on Linux, no memory but the static's own, where the library waits on them, so the wait asks for no
+/// handle and allocates nothing, whichever runtime started the thread. It does not unwind either: a poisoned
+/// lock is taken as it stands, at the lock and behind each wait, and the library's wait states a panic only for
+/// a condition waited on under more than one lock, which this one never is.
+fn parked(why: &str, period: Option<Duration>) -> ! {
     #[cfg(test)]
-    if let Some(held) = HELD.take() {
-        held(why);
+    if let Some((ahead, open, wait)) = SCRIPTED_PARK.take() {
+        noticed(why, period, ahead, open, wait)
     }
+    let blocked = write_signals_blocked();
+    ignore_terminal_signals();
+    let ahead = if blocked {
+        (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take())
+    } else {
+        None
+    };
+    noticed(
+        why,
+        period,
+        ahead,
+        || blocked.then(|| std::io::stderr().lock()),
+        |period| {
+            #[cfg(test)]
+            if let Some(held) = HELD.take() {
+                held(why);
+            }
+            if period.is_none_or(|period| crate::bind::idle(period).is_err()) {
+                waited();
+            }
+        },
+    )
+}
+
+/// The park's loop over its stream and its wait: an attempt at the notice of `why` at once and, under a `period`,
+/// again behind each `wait` of that period; with no period, `wait` for good behind the one attempt. Each attempt
+/// writes to the stream `open` gives for it, and `open` gives no stream where the thread must not write. The
+/// first attempt that has a stream writes `ahead`, the lines left for the park, ahead of its notice, and no
+/// later attempt writes them. A write the stream refuses is dropped, and the loop itself neither returns nor
+/// unwinds. The loop makes its next attempt behind each return of `wait`, so a `wait` whose timed wait fails
+/// holds the thread otherwise and neither unwinds nor returns at once: an unwind would end the park, and a
+/// return at once would write notices with no wait between them.
+fn noticed<W: Write>(
+    why: &str,
+    period: Option<Duration>,
+    mut ahead: Option<String>,
+    mut open: impl FnMut() -> Option<W>,
+    mut wait: impl FnMut(Option<Duration>),
+) -> ! {
+    let mut attempt = || {
+        if let Some(mut stream) = open() {
+            if let Some(lines) = ahead.take() {
+                let _ = writeln!(stream, "{lines}");
+            }
+            let _ = writeln!(
+                stream,
+                "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
+            );
+        }
+    };
+    attempt();
     loop {
-        std::thread::park();
+        wait(period);
+        if period.is_some() {
+            attempt();
+        }
     }
 }

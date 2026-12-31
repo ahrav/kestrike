@@ -1,19 +1,32 @@
 //! Tests verify arena bring-up, rollback, and release through the recording
 //! platform's call log. Heap-backed tests run the production sequence over
 //! zeroed, hugepage-aligned heap memory; the ignored native tests need a host
-//! with reserved hugepages and run only with `--ignored hugepage`.
+//! with reserved hugepages and run only with `--ignored hugepage`. The two
+//! cases of the fork advice compare readings of the host's 2 MiB pool, which
+//! the lock below does not keep from another process or from a hugepage case
+//! of another module: they need a pool with no other user while they run, so
+//! run each by its exact name with `--test-threads=1`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+use std::os::fd::AsRawFd;
+use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+
+use super::super::area_listing::assert_on_every_area;
+use super::super::finalize::Finalization;
 use super::super::init::{InitError, InitPhase};
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::mapping::{Region, RetainedMapping};
 use super::super::os::{HugepageSize, LinuxPlatform, OsCode, Platform};
-use super::super::placement::{NodeMask, PlacementError};
-use super::super::test_platform::{Call, Fail, Log, Op, TestPlatform};
+use super::super::owner::Storage;
+use super::super::placement::{NodeMask, PlacementConfig, PlacementError};
+use super::super::publish_tests::{index_config, storage_config};
+use super::super::test_platform::{Call, Fail, Log, Op, TestPlatform, finalize};
 use super::{ArenaFailure, BufferArena, BufferConfig, PoolKind, PoolSpec, Pools, Released};
+use crate::exact_child::{self, ExactChild, Outcome};
 
 const MIB: usize = 1 << 20;
 const TWO_MIB: usize = 2 * MIB;
@@ -83,6 +96,7 @@ fn bring_up_log(base: usize, backing: usize, base_page: usize) -> Vec<Call> {
         call(Op::PageSize, 0, 0),
         call(Op::Topology, 0, 0),
         call(Op::MapHuge(HugepageSize::TwoMiB), base, backing),
+        call(Op::AdviseDontFork, base, backing),
         call(Op::Bind, base, backing),
         call(Op::Protect, base, backing),
     ];
@@ -279,6 +293,7 @@ fn refusals_before_mapping_touch_neither_the_kernel_nor_the_budget() {
 fn a_failure_at_every_phase_releases_the_mapping_once() {
     let cases = [
         (Op::MapHuge(HugepageSize::TwoMiB), 1, InitPhase::Map),
+        (Op::AdviseDontFork, 1, InitPhase::ForkExclusion),
         (Op::Bind, 1, InitPhase::Placement),
         (Op::Protect, 1, InitPhase::Protect),
         (Op::Populate, 1, InitPhase::Populate),
@@ -387,9 +402,12 @@ fn verification_defects_name_the_backing_page_and_roll_back() {
             let base = mapped_base(&log);
             let start = base + page * TWO_MIB;
             let mut calls = bring_up_log(base, BACKING, BASE_PAGE);
-            // The page's populate and residency calls, then its bound check
-            // and one node query in its own unit when placement is at fault.
-            calls.truncate(5 + 3 * page + 2);
+            // The log through the page's residency call, then the page's bound
+            // check and one node query in its own unit when placement is at
+            // fault.
+            let residency = call(Op::Residency, start, BASE_PAGE);
+            let reached = calls.iter().position(|logged| *logged == residency);
+            calls.truncate(reached.unwrap() + 1);
             if !matches!(defect, Defect::Unpopulated) {
                 calls.push(call(Op::CheckBound, start, TWO_MIB));
                 calls.push(call(Op::PageNode, start, TWO_MIB));
@@ -557,7 +575,8 @@ fn release_refuses_while_a_device_mempool_serves_a_kind() {
             (PoolKind::Maintenance, true),
             (PoolKind::PacketReceive, false),
             (PoolKind::PacketHeader, false),
-            (PoolKind::Reservation, false)
+            (PoolKind::Reservation, false),
+            (PoolKind::ReceiveSmall, false)
         ]
     );
     assert!(blocked.held.iter().all(|(_, count)| *count == 0));
@@ -640,6 +659,24 @@ fn a_refused_map_names_its_pages_their_size_the_nodes_and_the_act_and_another_ph
             libc::EPERM,
             &[0][..],
             format!("the Protect of Buffers failed: {}", words(libc::EPERM)),
+        ),
+        (
+            Op::AdviseDontFork,
+            libc::EINVAL,
+            &[0][..],
+            format!(
+                "the ForkExclusion of Buffers failed: {}",
+                words(libc::EINVAL)
+            ),
+        ),
+        (
+            Op::AdviseDontFork,
+            libc::ENOMEM,
+            &[0][..],
+            format!(
+                "the ForkExclusion of Buffers failed: {}",
+                words(libc::ENOMEM)
+            ),
         ),
         (
             Op::MapHuge(HugepageSize::TwoMiB),
@@ -774,7 +811,8 @@ struct HugepageHost {
     kernel: String,
     total: usize,
     free: usize,
-    overcommit: usize,
+    /// The pool's overcommit limit as sysfs gave it, or `None` where the attribute did not read as a count.
+    overcommit: Option<usize>,
     free_by_node: Vec<(usize, usize)>,
     /// Whether the kernel supports 1 GiB hugepages at all, and if so the
     /// size of its persistent pool.
@@ -782,6 +820,7 @@ struct HugepageHost {
 }
 
 const ONE_GIB_POOL: &str = "/sys/kernel/mm/hugepages/hugepages-1048576kB";
+const TWO_MIB_POOL: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB";
 
 /// Native tests share the host's hugepage pools, so one test's reservation
 /// would change another's preconditions; each holds this for its whole run.
@@ -796,7 +835,7 @@ fn hugepage_host() -> (std::sync::MutexGuard<'static, ()>, HugepageHost) {
     let guard = NATIVE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let pool = "/sys/kernel/mm/hugepages/hugepages-2048kB";
+    let pool = TWO_MIB_POOL;
     let allowed = LinuxPlatform.topology().unwrap().allowed;
     let free_by_node = allowed
         .nodes()
@@ -819,14 +858,14 @@ fn hugepage_host() -> (std::sync::MutexGuard<'static, ()>, HugepageHost) {
         kernel,
         total: read_count(&format!("{pool}/nr_hugepages")).unwrap_or(0),
         free: read_count(&format!("{pool}/free_hugepages")).unwrap_or(0),
-        overcommit: read_count(&format!("{pool}/nr_overcommit_hugepages")).unwrap_or(0),
+        overcommit: read_count(&format!("{pool}/nr_overcommit_hugepages")),
         free_by_node,
         one_gib_pool: std::fs::exists(ONE_GIB_POOL)
             .unwrap()
             .then(|| read_count(&format!("{ONE_GIB_POOL}/nr_hugepages")).unwrap()),
     };
     eprintln!(
-        "hugepage host: kernel {}, nr_hugepages {}, free {}, nr_overcommit_hugepages {}, free by node {:?}, 1 GiB pool {:?}",
+        "hugepage host: kernel {}, nr_hugepages {}, free {}, nr_overcommit_hugepages {:?}, free by node {:?}, 1 GiB pool {:?}",
         host.kernel, host.total, host.free, host.overcommit, host.free_by_node, host.one_gib_pool
     );
     (guard, host)
@@ -875,7 +914,11 @@ fn native_config(nodes: NodeMask, pools: &[PoolSpec]) -> BufferConfig<'_> {
 #[ignore = "needs reserved 2 MiB hugepages"]
 fn native_hugepage_arena_initializes_reports_placement_and_releases() {
     let (_native, host) = hugepage_host();
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", &host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        &host,
+    );
     let node = host.free_by_node.iter().find(|(_, free)| *free >= 2);
     require(
         node.is_some(),
@@ -883,11 +926,30 @@ fn native_hugepage_arena_initializes_reports_placement_and_releases() {
         &host,
     );
     let node = node.unwrap().0;
+    let base_page = LinuxPlatform.page_size().unwrap();
+    // An owner's indexed storage ahead of its arena, as the product initializes the two, at the runtime's
+    // page size and on the node the arena takes. It records on a platform of its own, since the arena
+    // platform's whole log is compared with the bring-up sequence below.
+    let mut owner_config = storage_config(8);
+    owner_config.page_size = base_page;
+    owner_config.volume.nodes = node_mask(&[node]);
+    let owner_config = owner_config.validate().unwrap();
+    let index = index_config(&[8], (1, 1), 1)
+        .validate(&owner_config)
+        .unwrap();
+    let storage_platform = TestPlatform::linux();
+    let storage_log = storage_platform.log();
+    let mut storage = Storage::initialize_indexed(
+        &owner_config,
+        index,
+        &PlacementConfig { control_home: node },
+        storage_platform,
+    )
+    .unwrap();
     let pools = native_pools(2);
     let validated = native_config(node_mask(&[node]), &pools)
         .validate()
         .unwrap();
-    let base_page = LinuxPlatform.page_size().unwrap();
     let platform = TestPlatform::linux();
     let log = platform.log();
     let mut budget = EngineBudget::new(usize::MAX);
@@ -913,15 +975,30 @@ fn native_hugepage_arena_initializes_reports_placement_and_releases() {
     };
     assert_eq!(result, 0);
     assert!(status.iter().all(|byte| byte & 1 == 1));
+    // The kernel's listing while the owner's four mappings are live. Each area over the storage's root,
+    // control and index, three ordinary anonymous mappings, and each area over the arena's backing carries
+    // `VM_DONTDUMP` (`dd`), which the mapping call's advice set. The areas over the backing are hugetlb
+    // areas (`ht`) as well.
+    let ordinary = storage_log.ranges(Op::Map);
+    assert_eq!(ordinary.len(), 3, "the root, the control and the index");
+    for (name, range) in ["root", "control", "index"].into_iter().zip(ordinary) {
+        assert_on_every_area(name, range, &["dd"]);
+    }
+    assert_on_every_area("arena", (base, 2 * TWO_MIB), &["dd", "ht"]);
     assert_eq!(arena.release().unwrap(), Released::Complete);
     assert_eq!(log.ranges(Op::Unmap), [(base, 2 * TWO_MIB)]);
+    assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));
 }
 
 #[test]
 #[ignore = "reads the host's 2 MiB hugepage pool"]
 fn native_hugepage_request_beyond_the_free_pool_fails_at_map() {
     let (_native, host) = hugepage_host();
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", &host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        &host,
+    );
     let node = host.free_by_node[0].0;
     let pools = native_pools(host.free + 1);
     let validated = native_config(node_mask(&[node]), &pools)
@@ -984,7 +1061,11 @@ fn native_hugepage_unconfigured_size_fails_at_map() {
 #[ignore = "needs free 2 MiB hugepages on one allowed node and none on another"]
 fn native_hugepage_node_shortage_fails_at_populate() {
     let (_native, host) = hugepage_host();
-    require(host.overcommit == 0, "nr_overcommit_hugepages = 0", &host);
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        &host,
+    );
     let empty = host.free_by_node.iter().find(|(_, free)| *free == 0);
     let stocked = host.free_by_node.iter().any(|(_, free)| *free >= 1);
     require(
@@ -1020,4 +1101,321 @@ fn native_hugepage_node_shortage_fails_at_populate() {
     );
     assert_eq!(failure.retained, None);
     assert_eq!(log.ranges(Op::Unmap).len(), 1);
+}
+
+#[test]
+fn an_arena_over_a_held_start_maps_the_file_named_arena_and_refuses_another_page_size() {
+    let scratch = crate::bind::ScratchStart::new("arena-held");
+    let start = || scratch.lock.held_start(scratch.pool()).unwrap();
+    let validated = config(node_mask(&[0])).validate().unwrap();
+    let entries = |held: &crate::bind::HeldMemory| {
+        let stands = held.stands().unwrap();
+        (stands.files, stands.bytes)
+    };
+
+    let early = start().paged(TWO_MIB as u64);
+    let (platform, log) = heap();
+    let envelope = BufferArena::initialize_held(&validated, &early, platform, &mut budget(0));
+    assert!(envelope.is_err() && log.calls(Op::MapHuge(HugepageSize::TwoMiB)).is_empty());
+    assert!(
+        early.made().is_none(),
+        "a refusal ahead of the mapping makes no directory"
+    );
+
+    let unpaged = start();
+    let (platform, log) = heap();
+    let failure = BufferArena::initialize_held(&validated, &unpaged, platform, &mut budget(CHARGE))
+        .unwrap_err();
+    let unsized_page = ArenaFailure {
+        error: InitError::Os {
+            phase: InitPhase::Map,
+            region: Region::Buffers,
+            code: OsCode(libc::EINVAL),
+        },
+        retained: None,
+    };
+    assert_eq!(
+        failure, unsized_page,
+        "a directory that states no hugepage size"
+    );
+    assert!(log.calls(Op::MapHuge(HugepageSize::TwoMiB)).is_empty());
+    assert_eq!(entries(unpaged.made().unwrap()), (0, 0));
+
+    let paged = start().paged(TWO_MIB as u64);
+    let (platform, log) = heap();
+    let mut charged = budget(CHARGE);
+    let arena = BufferArena::initialize_held(&validated, &paged, platform, &mut charged).unwrap();
+    let held = paged.made().unwrap();
+    assert_ne!(held.path(), unpaged.made().unwrap().path());
+    assert_eq!(
+        log.all(),
+        bring_up_log(mapped_base(&log), BACKING, BASE_PAGE),
+        "the held road's calls in the bring-up's order: one fork advice over the range the held \
+         mapping returned, ahead of the bind"
+    );
+    assert_eq!(entries(held), (1, BACKING as u64));
+    assert!(held.path().join(super::arena::ARENA).is_file());
+    assert_eq!(arena.release().unwrap(), Released::Complete);
+    assert_eq!(
+        entries(held),
+        (1, BACKING as u64),
+        "the file stands behind the unmap"
+    );
+
+    let (platform, _) = heap();
+    let taken = BufferArena::initialize_held(&validated, &paged, platform, &mut budget(CHARGE));
+    let code = OsCode(libc::EEXIST);
+    assert!(
+        matches!(taken, Err(ArenaFailure { error: InitError::Os { code: found, .. }, .. }) if found == code)
+    );
+    assert!(!super::arena::ARENA.contains(crate::bind::SWEPT));
+}
+
+/// The 2 MiB pool's free and reserved page counts, as sysfs shows them now.
+/// They are the host's counts and no arena's: two readings compare only
+/// where no other user takes, returns or reserves a 2 MiB page between them.
+fn pool_counts() -> (usize, usize) {
+    let count = |name: &str| read_count(&format!("{TWO_MIB_POOL}/{name}")).unwrap();
+    (count("free_hugepages"), count("resv_hugepages"))
+}
+
+/// An allowed node with `pages` free 2 MiB hugepages on a host with no
+/// overcommit; a host without one fails the case.
+fn node_with_free(host: &HugepageHost, pages: usize) -> usize {
+    require(
+        host.overcommit == Some(0),
+        "nr_overcommit_hugepages = 0",
+        host,
+    );
+    let node = host.free_by_node.iter().find(|(_, free)| *free >= pages);
+    let what = format!("an allowed node with {pages} free hugepages");
+    require(node.is_some(), &what, host);
+    node.unwrap().0
+}
+
+/// The fork advice refused over the kernel's own hugepage mapping: the start
+/// returns the code with nothing retained and the budget untouched, the
+/// release at the mapping's base and full extent is the one call behind the
+/// refusal, and the 2 MiB pool's free and reserved counts read as they stood
+/// ahead of the map, so every page the start reserved is free again. The
+/// double makes the refusal ahead of the binding, so the kernel is given no
+/// fork advice here and refuses none: what the case observes of the kernel
+/// is the reservation that the rollback's one release returns. The counts
+/// are the host's, so the comparison holds on a pool with no other user
+/// during the run.
+#[test]
+#[ignore = "needs 2 free 2 MiB hugepages on one allowed node"]
+fn native_hugepage_refused_fork_advice_returns_every_page_to_the_pool() {
+    let (_native, host) = hugepage_host();
+    let node = node_with_free(&host, 2);
+    let pools = native_pools(2);
+    let validated = native_config(node_mask(&[node]), &pools)
+        .validate()
+        .unwrap();
+    let platform = TestPlatform::linux();
+    let log = platform.log();
+    let refused = OsCode(libc::EAGAIN);
+    platform.fail_at(Fail {
+        op: Op::AdviseDontFork,
+        ordinal: 1,
+        code: refused,
+        region: None,
+    });
+    let before = pool_counts();
+    let mut budget = EngineBudget::new(usize::MAX);
+    let failure = BufferArena::initialize(&validated, platform, &mut budget).unwrap_err();
+    assert_eq!(
+        failure,
+        ArenaFailure {
+            error: InitError::Os {
+                phase: InitPhase::ForkExclusion,
+                region: Region::Buffers,
+                code: refused,
+            },
+            retained: None,
+        }
+    );
+    assert_eq!(budget.used(), 0);
+    let base = mapped_base(&log);
+    let all = log.all();
+    assert_eq!(
+        all[all.len() - 2..],
+        [
+            call(Op::AdviseDontFork, base, 2 * TWO_MIB),
+            call(Op::Unmap, base, 2 * TWO_MIB)
+        ]
+    );
+    assert_eq!(
+        pool_counts(),
+        before,
+        "(free, reserved) pages of the 2 MiB pool"
+    );
+}
+
+/// The frame of each of `pages` 2 MiB backing pages from `base`, read from
+/// the process's page map, which holds one 8-byte entry per base page: bit
+/// 63 marks a present page and bits 0 to 54 hold its frame number. `None`
+/// where an entry is unread, a page is absent, or the kernel shows a zero
+/// frame, as it does to a process without `CAP_SYS_ADMIN`.
+fn page_frames(base: usize, pages: usize) -> Option<Vec<u64>> {
+    use std::os::unix::fs::FileExt;
+    const PRESENT: u64 = 1 << 63;
+    const FRAME: u64 = (1 << 55) - 1;
+    let page_map = std::fs::File::open("/proc/self/pagemap").ok()?;
+    let base_page = LinuxPlatform.page_size().ok()?;
+    (0..pages)
+        .map(|page| {
+            let entry_at = (base + page * TWO_MIB) / base_page * size_of::<u64>();
+            let mut entry = [0; size_of::<u64>()];
+            page_map.read_exact_at(&mut entry, entry_at as u64).ok()?;
+            let entry = u64::from_ne_bytes(entry);
+            (entry & PRESENT != 0 && entry & FRAME != 0).then_some(entry & FRAME)
+        })
+        .collect()
+}
+
+/// The forked copy's exit code where no backing page's range holds a mapping.
+const COPY_HOLDS_NONE: i32 = 10;
+/// Its exit code where the kernel answers for a page of the arena's range.
+const COPY_HOLDS_THE_ARENA: i32 = 11;
+/// Its exit code where a query failed for another reason than an unmapped range.
+const COPY_QUERY_FAILED: i32 = 12;
+/// Its exit code where it holds a mapping of the range whose page is gone:
+/// the kernel found no page for the parent's copy and took the copy's.
+const COPY_LOST_ITS_PAGE: i32 = 13;
+
+/// The whole life of the forked copy, which a copy of a threaded process
+/// may lead: system calls, a read of `errno` that allocates nothing, and no
+/// call that can panic, ended by `_exit`. It stays until the parent closes
+/// the pipe, then asks the kernel for the residency of the first base page
+/// of each backing page; `ENOMEM` is the kernel's answer for a range that
+/// holds no mapping.
+fn forked_copy(wake: [libc::c_int; 2], base: NonNull<u8>, pages: usize) -> ! {
+    let errno = || std::io::Error::last_os_error().raw_os_error();
+    let mut code = COPY_HOLDS_NONE;
+    // SAFETY: the copy closes and reads its own copies of the pipe's descriptors, `byte` and `status` are live one-byte buffers for the one byte each call writes, the residency query dereferences no address of the range, and `_exit` ends the copy without an exit handler or a destructor of the parent's image.
+    unsafe {
+        libc::close(wake[1]);
+        let mut byte = 0u8;
+        while libc::read(wake[0], (&raw mut byte).cast(), 1) < 0 && errno() == Some(libc::EINTR) {}
+        for page in 0..pages {
+            let mut status = 0u8;
+            let start = base.as_ptr().wrapping_add(page.wrapping_mul(TWO_MIB));
+            if libc::mincore(start.cast(), 1, &raw mut status) != 0 {
+                if errno() != Some(libc::ENOMEM) {
+                    code = COPY_QUERY_FAILED;
+                }
+            } else if status & 1 == 0 {
+                code = COPY_LOST_ITS_PAGE;
+            } else {
+                code = COPY_HOLDS_THE_ARENA;
+            }
+        }
+        libc::_exit(code)
+    }
+}
+
+/// The body of the fork case, in the case's own process. It maps an arena as
+/// the product does, reads each backing page's frame and the pool's free
+/// count, forks a copy that stays alive, writes one byte to each backing
+/// page, and reads the frames and the free count again before it lets the
+/// copy end. A kernel that shares the arena with the copy serves the
+/// parent's write from another frame, which the frames show and which takes
+/// one free page a backing page from the pool. The free count is the
+/// host's: on a pool with no other user it shows whether the writes drew a
+/// page from the pool, and it reads no frame.
+fn a_copy_forked_beside_an_arena() {
+    crate::exact_child::child_only();
+    let (_native, host) = hugepage_host();
+    // One page backs the arena, and a kernel that shares it with the copy
+    // takes one more at the parent's write, from the pages that are free and
+    // that no mapping has reserved; the third is a margin. A kernel that
+    // finds no such page takes the copy's page and leaves the parent's frame.
+    let node = node_with_free(&host, 3);
+    let (free, reserved) = pool_counts();
+    require(
+        free.saturating_sub(reserved) >= 3,
+        "3 free 2 MiB hugepages beyond the reserved ones",
+        &host,
+    );
+    let pools = native_pools(1);
+    let validated = native_config(node_mask(&[node]), &pools)
+        .validate()
+        .unwrap();
+    let mut budget = EngineBudget::new(usize::MAX);
+    let arena = BufferArena::initialize(&validated, LinuxPlatform, &mut budget).unwrap();
+    let base = arena.backing().base();
+    let pages = arena.backing().extent() / TWO_MIB;
+    let frames = || page_frames(base.as_ptr().addr(), pages);
+    let (first, free_first) = (frames(), pool_counts().0);
+    let (wake, hold) = std::io::pipe().unwrap();
+    // SAFETY: the copy runs `forked_copy` alone, which never returns.
+    let copy = unsafe { libc::fork() };
+    if copy == 0 {
+        forked_copy([wake.as_raw_fd(), hold.as_raw_fd()], base, pages);
+    }
+    assert!(copy > 0, "fork: {}", std::io::Error::last_os_error());
+    for page in 0..pages {
+        // SAFETY: the arena owns the populated, writable backing, the offset lies inside it, and no buffer handle refers to its bytes.
+        unsafe { base.add(page * TWO_MIB).write_volatile(0xA5) };
+    }
+    let (second, free_second) = (frames(), pool_counts().0);
+    drop((wake, hold));
+    let mut status = 0;
+    // SAFETY: `status` is a live integer that `waitpid` fills for the one child this thread forked.
+    let waited = unsafe { libc::waitpid(copy, &raw mut status, 0) };
+    assert_eq!(waited, copy, "waitpid: {}", std::io::Error::last_os_error());
+    let witness = if first.is_some() { "frames" } else { "pool" };
+    exact_child::report(&format!(
+        "observe: arena fork witness {witness}: frames {first:x?} then {second:x?}, free pages {free_first} then {free_second}, copy status {status:#x}"
+    ));
+    assert_eq!(
+        second, first,
+        "the parent's frames moved while the copy lived"
+    );
+    if first.is_none() {
+        assert_eq!(
+            free_second, free_first,
+            "free 2 MiB pages across the parent's writes while the copy lived"
+        );
+    }
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == COPY_HOLDS_NONE,
+        "the copy ended with status {status:#x}: its exit code is {COPY_HOLDS_THE_ARENA} where it holds a mapping of the arena's range, {COPY_LOST_ITS_PAGE} where it holds one whose page the kernel took, and {COPY_QUERY_FAILED} where a query failed"
+    );
+    assert_eq!(arena.release().unwrap(), Released::Complete);
+}
+
+/// A copy forked while an arena is mapped holds no mapping of the arena's
+/// range, and the parent's writes beside the living copy stay on the frames
+/// the parent read first. Where the process may not read frame numbers, the
+/// pool's free count across those writes stands in their place: it shows
+/// that the writes drew no page from the pool, on a host whose pool has no
+/// other user during the run, and it observes no frame. The line the case
+/// prints says which witness ran. The body runs in a process of its own,
+/// so the copy inherits no descriptor and no lock of another case.
+#[test]
+#[ignore = "needs 3 free 2 MiB hugepages on one allowed node"]
+fn native_hugepage_arena_is_absent_from_a_forked_copy_and_keeps_its_frames() {
+    const ID: &str = "storage::device::arena_tests::native_hugepage_arena_is_absent_from_a_forked_copy_and_keeps_its_frames";
+    if exact_child::is_child(ID) {
+        exact_child::report(&exact_child::entered(ID));
+        a_copy_forked_beside_an_arena();
+        return;
+    }
+    // The pool's free count is a witness of the body, so no other native
+    // case of this process maps a hugepage while the body's process runs.
+    // The lock reaches no other process and no hugepage case of another
+    // module.
+    let (_native, _host) = hugepage_host();
+    let outcome = ExactChild::spawn_under("env", &[], ID, &[])
+        .unwrap()
+        .finish(Instant::now() + Duration::from_secs(120));
+    let Outcome::Completed { reports } = &outcome else {
+        panic!("{ID} in a process of its own: {outcome:?}");
+    };
+    assert!(exact_child::credited(ID, &outcome), "{outcome:?}");
+    for report in reports {
+        eprintln!("{report}");
+    }
 }

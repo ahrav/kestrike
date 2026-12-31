@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The operator knows which hosts suspect themselves and has opened the procedure its row names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `network`. |
@@ -71,3 +71,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 On the reconciler service of this tree no host report is fresh (its report source answers `Unreachable`), so
 `zones.hosts.self_suspect` reads 0 there and `self-suspect-zone` stays quiet.
+
+Behind a release that steps the frame's version, `OwnerUnavailable` at a client's host can be the version's
+step and no fault of a path: the owner's host tells it by its row `frames-other-version`
+([RB-route-deploy](RB-route-deploy.md)), and
+[RB-wave step 9](RB-wave.md#step-9-cross-a-host-over-a-mappings-format-step) states what each side loses until
+both stand on one version.

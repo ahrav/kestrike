@@ -172,8 +172,8 @@ fn across_a_rekey(put: &[u32]) -> [Readings; 2] {
             .expect("four source slots")
     };
     let clean = [Faults::default(); 2];
-    let (end0, owner0, net0) = network(64, 8384, 41, clean);
-    let (end1, owner1, net1) = network(64, 8384, 42, clean);
+    let (end0, owner0, net0) = network(64, 8400, 41, clean);
+    let (end1, owner1, net1) = network(64, 8400, 42, clean);
     // A second end on each client's side of its link, for the client that bootstraps under the new keys.
     let later = [end0.rejoin(), end1.rejoin()];
     let (mut owner, control) = start_owner(

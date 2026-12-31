@@ -1,6 +1,7 @@
 //! The files a role's run leaves beside its receipt, to which [`defect`] holds the receipt ahead of a
 //! credit: the two transcripts of each recorded case, the case's exit event in the observer's log
-//! of the receipt's episode and, for a case that is a release by its declaration, its start event
+//! of the receipt's episode, the role's `end` event in that log and, for a case that is a release
+//! by its declaration, its start event
 //! and its two observations of the released record in that log and the two lines of those
 //! observations in its own transcripts.
 //!
@@ -15,7 +16,9 @@
 //! relative to the role's working directory, which a judge started elsewhere does not share, and is
 //! not read.
 //!
-//! The reads hold a receipt to what stands at those places and to nothing more. A receipt of a
+//! The reads hold a receipt to what stands at those places and, beyond its own record, to the exit
+//! events that the other receipts of its judgment whose own files leave no defect record, which
+//! the log at its place must hold as well. A receipt of a
 //! role that ran with no observer directory, or with one named elsewhere, or whose run directory
 //! stands deeper than directly under the artifacts directory, as a run id, a profile or a role whose
 //! name holds a separator puts it, has no exit event at that place; a receipt whose file stands in
@@ -29,19 +32,134 @@
 //! `exit`: a role started twice under one episode, which a sweep refuses and the lane's `run` does
 //! not, leaves both runs' events in the log, and each run's receipt has a defect where the other
 //! run ended the case with another status, while a second event of the same status keeps the
-//! credit. The log must also hold the event the receipt's case records under `end`, so an exit
+//! credit of a receipt judged alone; among two receipts or more whose own files leave no defect
+//! such an event is another attempt of the case, which the last paragraph refuses, only where it
+//! does not equal the event the receipt records: an equal repeat, by Python's `==`, keeps the
+//! credit there too. The log must also hold the event the
+//! receipt's case records under `end`, so an exit
 //! event of another run of the role does not stand for the receipt's own: a receipt whose `end` is
 //! null, as a role with no observer directory writes it, has a defect beside any log. The reads
 //! hold a receipt's exit events to the log and its transcripts to the receipt.
+//!
+//! The exit event also holds what the lane said of its read of the mappings file behind the case.
+//! Where that read gave no digest behind a reading ahead of the case, the lane writes one word,
+//! `mappings_unread`, into the case's entry and into the exit event it appends behind the read,
+//! and the pass takes a release's null end digest only under the word `absent`. The entry's word
+//! is the receipt's own, so the reads hold it to the event's: a case whose entry holds another
+//! `mappings_unread` than its exit event, or one where the event holds none, or none where the
+//! event holds one, has a defect. A receipt whose word alone was changed is refused so, and so is
+//! one whose end digest was set with the word taken out, and one whose `end` was changed to
+//! match, which the log does not hold. An entry and an event of a lane that wrote no such member
+//! hold none and pass this read. A writer who changes the log as well as the receipt is not
+//! refused, and the callers of the pass that read no file of a run take the entry's word.
+//!
+//! The exit event holds the other half of that read as well. The entry's two digests,
+//! `mappings.sha256` ahead of the case and `mappings_after` behind it, are both the receipt's
+//! own, and the pass takes them where they are equal. So where the lane's read behind the case
+//! gives another digest than its read ahead of it, the lane writes that second digest into the
+//! exit event as `mappings_changed`, and a case whose exit event holds the member has a defect,
+//! whatever its entry records: a receipt whose `mappings_after` alone was set back to the first
+//! digest is refused so, and so is one whose `mappings.sha256` was set to the second. Where the
+//! two reads give one digest, the lane writes it into the exit event as `mappings_unchanged`,
+//! and a case whose entry records another digest ahead of the case or behind it than that
+//! member has a defect: a receipt whose two digests of a case were both set to another digest,
+//! as the digest of an earlier case of the role, is refused so. An event
+//! of a lane that wrote no such member holds none, so its absence there does not show that the
+//! two reads gave one digest; a writer who changes the log as well as the receipt is not
+//! refused; and the callers of the pass that read no file of a run take the entry's digests.
+//!
+//! The reads hold the role to its end as well. Where the lane's `finish` appends a role's `end`
+//! event, the event stands behind every case the role ran and behind the attempt of `finish`
+//! to write the receipt, and holds the code `finish` decided as `status`: 0 for a role it
+//! credits, and another status otherwise, as for a signal that its one check at the role's end
+//! sees and that left nothing in a case's entry. `finish` writes into that event, as
+//! `last_exit`, the `ordinal` of the exit event that the receipt's last case records, where it
+//! records one, which its observer gave that event under the log's
+//! lock: the event names the run it ends. So the first event of kind `end` of the receipt's
+//! episode, profile and role
+//! that stands behind the exit event its last recorded case records must name that exit event,
+//! its `last_exit` and the exit event's `ordinal` in the log both integers of one value, and
+//! must hold the integer 0 as
+//! its `status`, and no start event of the role may stand between the two: a run that left no
+//! `end` event is not credited by the event of a later run of the role under the same episode.
+//! The exit events the receipt records must stand in the log in the receipt's order, with no
+//! `end` event of the role between two of them: one run's `end` event does not credit a receipt
+//! that names exit events of two runs of the role. Nor may a start event of the role stand
+//! between two of them that names another case than the second's and equals no start event the
+//! receipt records and the log holds: a run of the role starts with its first case, so where
+//! the earlier of two runs left no `end` event, the later run's first start event tells the two
+//! apart. Nor may a start event of the second's case stand there that does not equal the start
+//! event that case records, where the log holds the recorded one: one run appends one start
+//! event of a case, so a later run that began with the second case is told by its own start
+//! event where the earlier run left one of that case. No event names a manifest, so where the
+//! earlier run ended ahead of that case's start the two runs are not told apart. Where the
+//! log holds the start event a case
+//! records, that event must stand ahead of the exit event the case records, and no `end` event
+//! of the role and no other start event of the case may stand between the two: a receipt that
+//! keeps its own start event and names the exit event of another run of the role, a later one
+//! or an earlier one, is not credited by that run's `end` event. The place in the log decides,
+//! and no clock reading: a start event whose reading is spelled as an equal float still equals
+//! the log's event. A
+//! start event that equals the recorded one is no other. Where the log holds start events of a
+//! case and none of them equals the start event the case records, a null or an absent `start`
+//! included, the case has a defect: the lane records each start event it appends, so those are
+//! another run's, and a receipt whose start event was changed or taken out is not credited by
+//! the exit event of another run of the role. A case of which the log holds no start event
+//! has no such bound. An `end` event counts
+//! only on a line that a
+//! line feed ends, so an append that failed within its line leaves none; a lone carriage return
+//! ends a line of the log, as it does for every other event, and completes no `end` event. Each
+//! receipt's role is
+//! held to the `end` event in its own log, and a peer's copy of that event is not compared; the
+//! `end` events that one log holds of a judged role are compared with each other where two
+//! receipts or more are judged, as the last paragraph states. The
+//! receipt's `credited` and `first_failure` are its writer's word, and this event is the lane's:
+//! the reads credit no role whose `end` event the lane appended with another status than 0, or
+//! not at all, where the role's run alone appends to the log from its first recorded exit event
+//! to its `end` event.
+//! The lane's `finish` appends no `end` event of the status 0 for a role whose code it decided
+//! otherwise: it decides the
+//! role's code ahead of its write of the receipt and appends the event behind that write, with
+//! the code the write left. An append that fails with no line under the code 0 sets that code
+//! to 2 and leaves no event. On each path
+//! the custody status 4 and the status 1 of a failed write of the
+//! role's output still decide how the role's process exits, so the two can
+//! follow an `end` event of 0. An `end` event that holds no `last_exit`, as a lane that wrote
+//! no such member leaves it and as the event of a role that the lane refused ahead of its first
+//! start, names no exit event: the reads credit no `end` event by its place alone, so the
+//! receipt of such a lane's whole run earns no credit. A log cut ahead of the role's `end` event
+//! takes the credit of
+//! a whole run. Where another run of the role under the same episode appends at the same time,
+//! its start event between a whole run's last exit
+//! event and its `end` event, or its `end` event that stands first there, where its
+//! `last_exit` is absent or another
+//! integer than that exit event's ordinal or its status is not 0, or its `end` event between
+//! two of the whole run's exit events, or
+//! its start event there, or
+//! its `end` event or its start event of a case between that case's start event and its exit
+//! event in the whole run,
+//! takes the whole run's credit; its `end` event behind the last exit event
+//! of a run that ended otherwise, or left no `end` event, credits that run only where its
+//! `last_exit` is the integer ordinal of that exit event and its status is 0. The observer
+//! numbers an
+//! event one past the log's nonblank lines under the log's lock unless the caller's fields
+//! name an `ordinal`, the lane's appends name none, and the reads do not check that a
+//! log's ordinals are unique. A receipt that is
+//! given every event of another run as its own is not told from that run's.
 //!
 //! They hold three more events to the log for one kind of case: a case that is a release by its
 //! declaration, by [`releases`], one that names `KESTRIKE_RELEASE_STATE_DIR` and no
 //! `KESTRIKE_MAPPINGS`. A release is the one place where events of a
 //! receipt turn a file the lane did not find into credit, and the pass reads those events from the
 //! receipt's own copy. The reads hold such a case whatever `mappings_after` its entry records: the
-//! pass takes an end digest equal to the recorded one as well as the null of a release, and both
-//! are the receipt's own word, so a receipt whose end digest alone was changed reaches the same
-//! reads. So the log must hold, among its events of kind `observed` for the receipt's
+//! pass takes an end digest equal to the recorded one, where no `mappings_unread` stands beside it,
+//! as well as the null of a release, and each is the receipt's own word. A receipt whose null
+//! was changed to the recorded digest, with the word beside the null taken out, passes the pass
+//! and is refused ahead of these reads, by the comparison with the word of its exit event, where
+//! the log holds that word. A release reaches these reads with an end digest where neither its
+//! entry nor its exit event holds a word: one whose read behind the case found the recorded
+//! digest, as a record put back behind the release leaves it, and one of a lane that wrote no
+//! such member. So the log must hold, among its events of kind `observed` for the receipt's
 //! episode, profile and role and for the case, exactly one of each name of [`RELEASED_RECORDS`],
 //! with the recorded `mappings.sha256` as its `detail`, and the two must stand within the case's
 //! own execution: behind the start event the case records under `start`, which the log must hold
@@ -72,14 +190,26 @@
 //!
 //! The other events a receipt copies from the log, the start of a case that is no release, its
 //! readiness, an acknowledgement, a kill and every other observation, are judged from the
-//! receipt's own values by the pass and are not held to the log.
+//! receipt's own values by the pass and are not held to the log. Of these the reads take one, the
+//! start event a case records: it must be one of the log's start events of the case where the
+//! log holds any, it then bounds the case's run, as the paragraph
+//! on the role's end states, and among two receipts or more whose own files leave no defect
+//! every start event the log holds for the case must equal it, by the last paragraph.
 //!
-//! Each transcript is read whole and decoded as the lane's writer decodes it. The `test result:`
+//! Each transcript is read within the judge's budget of a transcript and decoded as the lane's
+//! writer decodes it. The `test result:`
 //! lines the two streams print must be the case's recorded `summary`, and each witness the
 //! manifest declares for the case must stand in them as often as the case's `witness_counts`
 //! records, so a transcript that is cut short or says otherwise than its receipt has a defect. The
-//! writer's count of a witness is repeated here, since the writer's module is built on Linux alone;
-//! the reads set no bound on a transcript's size.
+//! writer's count of a witness is repeated here, since the writer's module is built on Linux alone.
+//!
+//! The judge reads no file of a run past a budget of bytes: [`RECEIPT_BYTES`] of a receipt,
+//! [`LOG_BYTES`] of the observer's log and [`TRANSCRIPT_BYTES`] of a transcript. A longer file
+//! is a defect in words of its own, and no part of it is judged. The three are the numbers of
+//! the lane's and the fault controller's reads of the same files, which stand in
+//! `hardware_host/facts.rs` with their ground; that module is built on Linux alone and this one
+//! on every target, so this one holds the numbers again, and a case on Linux holds each to the
+//! host module's.
 //!
 //! Each recorded case claims its pair of transcripts once for a whole judgment, by the identity of
 //! the receipt's directory and the case's stem, and a second case or receipt that names the same
@@ -88,6 +218,62 @@
 //! still credited where it prints what the receipt records. Each open follows links. The log is
 //! read with no lock, behind the run: a judge started while a role still appends can read a part of
 //! a line, which is a log that cannot be read.
+//!
+//! The receipts of one judgment are held to one run by the same exit events. The roles of one run
+//! append to one log, and their receipts can stand under one artifacts directory, as one sweep
+//! lays them, or under more, each beside a log that holds the run's events, as roles that ran on
+//! two hosts can be handed over. The reads therefore compare no directory and no log's identity.
+//! Where the own files of two receipts or more of a judgment leave no defect,
+//! [`Judgment::apart`] gives a reason for each of those receipts that fails one of six checks,
+//! and one such receipt alone is held to the second of them, the order of a case's own two
+//! events, and to no other. Each exit event it records
+//! must hold a host and a reading of the monotonic clock, which the lane's observer writes into
+//! every event: the events of two runs of the same course can differ in their clock readings
+//! alone, `monotonic_ns` and the diagnostic wall reading `wall_diagnostic`, and the check rests
+//! on no wall reading, which can step back. No exit event it records may read its host's clock
+//! ahead of the start event its case records, where that event holds a host and a reading too
+//! and names the same host: the lane appends a case's start event ahead of its exit event, and
+//! the check compares the two readings of one case and no two roles' clocks. It reads the
+//! receipt's copy of the exit event and each event of the log that equals that copy, since a
+//! copy whose reading is spelled as an equal float equals the log's event by Python's `==`. The
+//! log it is held to must hold the exit event of every recorded case of every such receipt, equal
+//! in every member, and not of its own receipt alone. And that log must hold no other exit event
+//! of the episode, profile, role and case of a recorded one that does not equal it, as another
+//! attempt of the case leaves one, and no start event of such a case that does not equal the
+//! start event the case records, or, where it records none, no two start events of the case
+//! that do not equal each other, as an attempt that was cut ahead of its exit event leaves its
+//! start event alone. Nor may it hold two `end` events of the episode, profile and role of such
+//! a receipt that do not equal each other: one attempt of a role appends at most one `end`
+//! event, so an
+//! attempt that the lane refused ahead of its first start, which leaves no start and no exit
+//! event, is told by its `end` event where it left one. A receipt whose own files leave a defect
+//! takes no part.
+//! Receipts under one directory read one log, which holds each one's own exit events by the reads
+//! above, so a set under one directory is judged by those reads alone where each recorded exit
+//! event holds its host and its clock reading and reads no clock ahead of its case's start
+//! event, and that log holds one attempt and does not change
+//! between the reads; a receipt alone is judged by them and by the order of each case's two
+//! recorded events on one host's clock. An owner's
+//! receipt of one run and a client's of another, each whole beside its own run's log under one
+//! episode name, are not credited together: each log holds the other role's exit event of its own
+//! run, at another reading of the clock, and not the event the other receipt records. A rerun
+//! under the first run's episode whose roles append to the first run's log is not told apart
+//! where the other attempt left no start and no exit event of a judged role and case and no
+//! `end` event of a judged role, as an attempt that was killed ahead of its first start leaves
+//! none; a whole
+//! pair whose log holds an exit or a start event of such a case that does not equal the
+//! recorded one, or two `end` events of such a role that do not equal each other, is refused, so
+//! a role whose refusal ahead of its first start left an `end` event and that started
+//! again under the same episode earns no credit beside a peer's receipt, though the run that
+//! followed was whole; nor is a
+//! log written or joined by hand told apart; and a receipt handed over beside a copy of the log
+//! that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
+//! role's lines, is refused, though its run was whole. The rule holds the exit events the
+//! receipts record to each log and does not show that a role's transcripts came from the run of
+//! those events, so a receipt of another run that is given this run's start and exit events as
+//! its own is not told apart. Two runs whose recorded exit events equal each other in every
+//! member, as the same readings behind two boots of one host would give them, are told apart
+//! only by start events that differ or, within one log, by `end` events that differ.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -96,7 +282,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::hardware_lane::defects::{ENDED, RELEASED_RECORDS, releases};
+use crate::hardware_lane::defects::{ENDED, MAPPINGS_UNREAD, RELEASED_RECORDS, releases};
 use crate::hardware_lane::record::keyed;
 use crate::hardware_lane::{artifact_name, is_episode_name, shape};
 use crate::json::{self, Integer, Object, Value};
@@ -112,45 +298,111 @@ const TRANSCRIPTS: [(&str, &str); 2] =
 /// The observer directory's name under a sweep's artifacts directory where the sweep is given none.
 const OBSERVER: &str = "observer";
 
+/// The most bytes the judge reads of a receipt, as the lane's and the fault controller's budget
+/// of one in `hardware_host/facts.rs`.
+pub(super) const RECEIPT_BYTES: usize = 16 << 20;
+
+/// The most bytes the judge reads of an episode's observer log, as the observer's budget of its
+/// log in `hardware_host/facts.rs`.
+pub(super) const LOG_BYTES: usize = 64 << 20;
+
+/// The most bytes the judge reads of one transcript, as the lane's budget of one in
+/// `hardware_host/facts.rs`.
+pub(super) const TRANSCRIPT_BYTES: usize = 64 << 20;
+
 /// The words a reason opens with for a release case whose entry records an end digest: the case is
 /// a release by what the manifest declares, and the pass's words for a null do not hold of it.
 const DECLARED: &str = "is a release by its declared inputs";
+
+/// The member of a case's exit event in which the lane writes the digest of its read of the
+/// mappings file behind the case, where it is another digest than the one it read ahead of it.
+const MAPPINGS_CHANGED: &str = "mappings_changed";
+
+/// The member of a case's exit event in which the lane writes the one digest that its reads of
+/// the mappings file ahead of the case and behind it both gave.
+const MAPPINGS_UNCHANGED: &str = "mappings_unchanged";
+
+/// The member of a role's `end` event in which the lane writes the `ordinal` of the exit event
+/// that the last case of the role's receipt records: the event's link to the run it ends.
+const LAST_EXIT: &str = "last_exit";
 
 /// The pairs of transcripts the cases of one judgment have claimed, each by the identity of the
 /// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
 /// own, so another spelling of its path and a link to it name the same claim; a transcript's own
 /// inode is no part of it.
-pub(super) type Claims = BTreeSet<((u64, u64), String)>;
+type Claims = BTreeSet<((u64, u64), String)>;
 
-/// The events of one role in the observer's log of its episode that a receipt is held to, those of
-/// kind `exit`, of kind `start` and of kind `observed`: each is the object its line holds, beside
-/// the place of that line among the log's nonblank lines. `log` is the log's path as a reason
-/// writes it.
+/// What one judgment keeps across its receipts: the pairs of transcripts its cases have claimed,
+/// and each receipt whose own files left no defect, in the order the receipts were read.
+#[derive(Default)]
+pub(super) struct Judgment {
+    claims: Claims,
+    whole: Vec<Whole>,
+}
+
+/// A receipt whose own files left no defect: its role as a reason writes it, each case it records,
+/// and the log it was held to, by its path as a reason writes it and by every event of kind `exit`,
+/// every event of kind `start` and every event of kind `end` it holds under the receipt's episode
+/// and profile, of any role.
+struct Whole {
+    role: Text,
+    cases: Vec<Recorded>,
+    log: String,
+    exits: Vec<Value>,
+    starts: Vec<Value>,
+    ends: Vec<Value>,
+}
+
+/// A case as a receipt records it: its `id` as a reason writes it, the start event it holds under
+/// `start`, where that member is an object, and what it holds under `end`, the exit event of a
+/// receipt whose own files left no defect.
+struct Recorded {
+    id: Text,
+    start: Option<Value>,
+    end: Value,
+}
+
+/// The events of the observer's log of a receipt's episode that the receipt is held to. Those of
+/// its own role are the events of kind `exit`, of kind `start`, of kind `observed` and of kind
+/// `end`: each is the
+/// object its line holds, beside the place of that line among the log's nonblank lines. `others`
+/// holds every event of kind `exit`, `begun` every event of kind `start` and `ended` every event
+/// of kind `end`, that another role
+/// wrote under the receipt's episode and profile; an event of another episode or profile is of no
+/// case that a receipt of the judgment records, and is not kept. `log` is the log's path as a
+/// reason writes it.
 struct Events {
     log: String,
     exits: Vec<(usize, Value)>,
     starts: Vec<(usize, Value)>,
     observed: Vec<(usize, Value)>,
+    ends: Vec<(usize, Value)>,
+    others: Vec<Value>,
+    begun: Vec<Value>,
+    ended: Vec<Value>,
 }
 
 /// `defect` returns the first reason the files beside `receipt` leave a role uncredited, and none
-/// where each recorded case of `section`, the receipt's `hardware` section, has its files. `receipt`
+/// where each recorded case of `section`, the receipt's `hardware` section, has its files and the
+/// log holds the role's end. `receipt`
 /// is the path of the receipt's file as the judge resolved it ahead of the read of its bytes: behind
 /// every link, or the spelling the judge was given where the path resolves to no file. The
 /// receipt's own directory is that path's parent. `roles` is the `roles` of the manifest's profile,
 /// which declares each role's cases with their witnesses.
 ///
 /// The log is read once for a receipt, ahead of its cases. The recorded cases are then judged in the
-/// receipt's order, and the list below orders the defects of one case:
+/// receipt's order. Items 1 to 7 of the list below order the defects of one case, and item 8 is
+/// judged once for the receipt, where no recorded case has a defect:
 ///
 /// 1. The standard output transcript `<stem>.stdout` and the standard error transcript
 ///    `<stem>.stderr` in the receipt's own directory, with the stem [`artifact_name`] gives the
 ///    case's `id`. Each must open, through any links, as a regular file.
-/// 2. The claim of that pair in `claims`, which the caller keeps for one whole judgment: the
+/// 2. The claim of that pair in `judgment`, which the caller keeps for one whole judgment: the
 ///    identity of the receipt's directory with the stem. A case that names a pair another case of
 ///    the judgment has claimed, of this receipt or of one read ahead of it, has a defect. Two
 ///    stems in one directory are two claims, and so is one stem in two directories.
-/// 3. What the two transcripts print. Each is read to its end, and a read that fails is a defect.
+/// 3. What the two transcripts print. Each is read to its end or to one byte past
+///    [`TRANSCRIPT_BYTES`], and a read that fails is a defect.
 ///    Each is decoded as the lane's writer decodes it, as UTF-8 with each invalid sequence
 ///    replaced, `\r\n` and `\r` read as `\n` and white space stripped at both ends, and the two are
 ///    joined by one line feed, standard output first. The lines of that text that start with
@@ -160,11 +412,13 @@ struct Events {
 ///    case's `witness_counts` records for it, and a recorded case the manifest does not declare
 ///    has a defect. That a summary is a passing one, and that a killed case needs none, is the
 ///    judgment of the pass over the receipt's own values; these reads hold the transcripts to what
-///    the receipt records. They set no bound on a transcript's size.
+///    the receipt records. A transcript longer than [`TRANSCRIPT_BYTES`] has a defect.
 /// 4. The log `../observer/<episode>.jsonl` from that directory, for an `episode` that is one file
-///    name by [`is_episode_name`]. It must open as a regular file of UTF-8 text whose nonblank lines
-///    are each one JSON document that repeats no member of an object, with `\r\n` and `\r` read as
-///    `\n`. A line of another role's event that repeats a member leaves this receipt with the defect
+///    name by [`is_episode_name`]. It must open as a regular file of at most [`LOG_BYTES`] bytes of
+///    UTF-8 text whose nonblank lines
+///    are each one JSON document that repeats no member of an object, where `\n`, `\r\n` and a
+///    lone `\r` each end a line. A line of another role's event that repeats a member leaves this
+///    receipt with the defect
 ///    too.
 /// 5. The log's events of kind `exit` that carry the section's `episode`, `profile` and `role` and
 ///    the case's `id`. One must stand, and the `status` of each must equal the case's `exit`, an
@@ -173,7 +427,16 @@ struct Events {
 ///    wrote whole into the receipt, and null where the role ran with no observer directory. It must
 ///    be an object, and one of those events of the log must equal it in every member. The log then
 ///    holds the exit event of the receipt's own run, where an event of another run of the role
-///    under the same episode, of the same status, does not stand for it.
+///    under the same episode, of the same status, does not stand for it. The lane writes its word
+///    of a read behind the case that gave no digest, `mappings_unread`, into that event as into
+///    the case's entry, so the entry's member must be the event's: the same value, or no member
+///    in both. The defect names the entry's word and the event's. The lane also writes the
+///    digest of that read into the event, as `mappings_changed`, where it is another than the
+///    digest it read ahead of the case: an event that holds the member is a defect of the case,
+///    whatever `mappings_after` the entry records, and the defect names the event's digest.
+///    Where both reads gave one digest, the lane writes it into the event as
+///    `mappings_unchanged`: the entry's `mappings.sha256` and its `mappings_after` must each
+///    equal an event's member of that name, and the defect names the event's digest.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
 ///    its entry records: the case's `start`, the start event the
 ///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
@@ -193,6 +456,31 @@ struct Events {
 ///    entry's `mappings_after` is null, and with the words that the case is a release by its
 ///    declared inputs where it is not. A fault of [`releases`], which the pass returns ahead of
 ///    these reads, is a defect here.
+/// 8. Behind every recorded case, the role's own end: the log's events of kind `end` that carry
+///    the section's `episode`, `profile` and `role`, each on a line that `\n` or `\r\n` ends: a
+///    line that a lone `\r` ends, or that nothing ends, holds no such event. One must stand
+///    behind the first line that
+///    holds the last recorded case's `end`; the first lines that hold the recorded cases' `end`
+///    events must stand in the receipt's order, with no such `end` event between two of them,
+///    and with no event of kind `start` of that episode, profile and role between two of them
+///    that names another case than the second of the two, unless it equals a recorded `start`
+///    that the log holds among its start events of that `start`'s case, and with none there
+///    that names the second of the two and does not equal that case's `start`, where the log
+///    holds that `start`, a check that stands behind the defects of the single cases;
+///    each recorded case's `start` must equal one of the log's start events of the case where
+///    the log holds any, a null or an absent `start` equal to none, and the defect names the
+///    case;
+///    for each recorded case whose `start` equals one of the log's start events of the case, the
+///    first line that holds it must stand ahead of the first line that holds the case's `end`,
+///    and no such `end` event, and no start event of the case that does not equal that `start`,
+///    may stand between the two, and the defect names the case; no
+///    event of kind `start` of that episode, profile and role may stand between the last of
+///    those lines and the first such `end` event behind it; that `end` event must name the exit
+///    event of the last of those lines, its `last_exit` and that event's `ordinal` in the log
+///    both integers of one value, where a null, a float, a boolean and a text name nothing;
+///    and the `status` of that event, the
+///    role's code when the lane appends the event, must be the integer 0. Python's `==` does not
+///    decide here: `false` and `0.0` are other statuses.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
@@ -200,13 +488,18 @@ struct Events {
 /// their order. `defect` rests on none of that: an absent section, `cases` other than an array that
 /// holds a case, and a case whose `id` is no text or whose stem is no single file name are defects
 /// too.
+///
+/// A receipt with no defect is kept in `judgment`, with the start event and the exit event each of
+/// its cases records and the exit, the start and the `end` events its log holds under its episode
+/// and profile, for [`Judgment::apart`].
 pub(super) fn defect(
     receipt: &Path,
     section: Option<&Object>,
     roles: Option<&Object>,
-    claims: &mut Claims,
+    judgment: &mut Judgment,
 ) -> Option<Text> {
     let run = receipt.parent().unwrap_or(Path::new(""));
+    let named = str_of(keyed(section, "role"));
     let found = match keyed(section, "cases") {
         Value::Array(cases) if !cases.is_empty() => {
             let role = declared_role(roles, section);
@@ -215,15 +508,312 @@ pub(super) fn defect(
                 directory: identity(run),
                 role,
                 declared: declared_cases(role),
-                events: events(run, section),
+                events: events(run, section, LOG_BYTES),
             };
-            let mut cases = cases.iter();
-            cases.find_map(|case| case_defect(&held, case, claims))
+            let claims = &mut judgment.claims;
+            let mut places = Vec::new();
+            let found = cases
+                .iter()
+                .find_map(|case| case_defect(&held, case, claims, &mut places));
+            match (found, held.events) {
+                (Some(defect), _) => Some(defect),
+                (None, Err(unread)) => Some(unread),
+                (None, Ok(events)) => {
+                    let found = end_defect(&events, &places);
+                    if found.is_none() {
+                        judgment.whole.push(Whole::of(named.clone(), cases, events));
+                    }
+                    found
+                }
+            }
         }
         _ => Some(Text::from("the receipt records no case")),
     };
-    let role = str_of(keyed(section, "role"));
-    found.map(|defect| text!("role ", role, " uncredited by its run's files: ", defect))
+    found.map(|defect| text!("role ", named, " uncredited by its run's files: ", defect))
+}
+
+impl Whole {
+    /// The receipt of the role `role` whose recorded cases `cases` left no defect beside the log
+    /// that gave `events`.
+    fn of(role: Text, cases: &[Value], events: Events) -> Self {
+        let cases = cases.iter().map(|case| {
+            let start = Some(member(case, "start")).filter(|start| shape::object(start).is_ok());
+            Recorded {
+                id: str_of(member(case, "id")),
+                start: start.cloned(),
+                end: member(case, "end").clone(),
+            }
+        });
+        let own = events.exits.into_iter().map(|(_, event)| event);
+        let began = events.starts.into_iter().map(|(_, event)| event);
+        let ended = events.ends.into_iter().map(|(_, event)| event);
+        Self {
+            role,
+            cases: cases.collect(),
+            log: events.log,
+            exits: own.chain(events.others).collect(),
+            starts: began.chain(events.begun).collect(),
+            ends: ended.chain(events.ended).collect(),
+        }
+    }
+}
+
+impl Judgment {
+    /// `apart` returns the reasons the receipts of this judgment whose own files left no defect are
+    /// not receipts of one run, and none where they are, but for a whole run handed over as the
+    /// limits below state it. One such receipt alone has at most the second of the six reasons
+    /// below, by the two events its own case records, so that a receipt that keeps its start
+    /// event and is given the exit event of an earlier run is refused; a receipt that is given
+    /// both events of another run is not told. Each of two or more
+    /// has at most one reason, the first of six:
+    ///
+    /// 1. A case of its own whose recorded exit event holds no text `host` or no `monotonic_ns`
+    ///    that is an integer of the observer's 64 unsigned bits. The lane's observer writes both
+    ///    into every event. The events of two runs of the same course can differ in their clock
+    ///    readings alone, `monotonic_ns` and the diagnostic wall reading `wall_diagnostic`, which
+    ///    the comparison of whole events includes; the check rests on no wall reading, which can
+    ///    step back, so an event without the two members ties its receipt to no run. The check
+    ///    asks that the two members stand and does not show that the lane wrote them.
+    /// 2. A case of its own whose recorded exit event reads its host's clock ahead of the start
+    ///    event the case records, by the receipt's copy of the exit event or by an event of the
+    ///    log that equals that copy: the start event holds a text `host` and such a
+    ///    `monotonic_ns`
+    ///    as well, the two events name the same host, and the exit event's reading is below the
+    ///    start event's. The lane appends a case's start event ahead of the case and its exit
+    ///    event behind it, so such a pair is of no one execution of the case. The check compares
+    ///    the two readings of one case and no two roles' clocks. Equal readings give no reason,
+    ///    and neither does a case that records no start event, one whose start event lacks one
+    ///    of the two members, or one whose two events name two hosts. The log's event is read
+    ///    beside the copy because a copy equals it by Python's `==` with its reading spelled as
+    ///    an equal float, which is no integer to compare.
+    /// 3. A recorded exit event of any such receipt that the log this receipt was held to does not
+    ///    hold, equal in every member by Python's `==`: the log must hold the exit event of every
+    ///    recorded case of every such receipt, and not of its own receipt alone.
+    /// 4. A recorded exit event of any such receipt beside which that log holds another exit event
+    ///    of the same `episode`, `profile`, `role` and `case` that does not equal it: the log holds
+    ///    more than one attempt of that case, and the receipts may be of two. Events that equal the
+    ///    recorded one, as a repeated line does, are no second attempt.
+    /// 5. A recorded exit event of any such receipt for whose `episode`, `profile`, `role` and
+    ///    `case` that log holds a start event that does not equal the start event the case
+    ///    records: an attempt that was cut ahead of its exit event leaves its start event alone.
+    ///    Where the case records no start event, its `start` being no object, the reason is two
+    ///    start events of the case in that log that do not equal each other. A log that holds no
+    ///    start event of a case gives no reason, since the reads hold a case's start event to a
+    ///    log only for a release, or where its receipt's own log holds a start event of the case,
+    ///    and start events that equal the recorded one, or each other
+    ///    where the case records none, are no second attempt.
+    /// 6. Two events of kind `end` in that log, each on a line that a line feed ends, that carry
+    ///    the `episode`, the `profile` and the `role` of the exit event that the first case of
+    ///    any such receipt records, and that do not equal each other: one attempt of a role
+    ///    appends at most one `end` event, so the log holds more than one attempt of that role,
+    ///    also
+    ///    where the other attempt was refused ahead of its first start and left no start and
+    ///    no exit event. Events that equal each other, as a repeated line does, are one
+    ///    attempt, and two that differ in a clock reading alone are two.
+    ///
+    /// A reason names its receipt's role and, by its kind, the case, or the log with the role and
+    /// the case of the first event the log lacks or holds from two attempts, or the log with the
+    /// first role of which it holds two such `end` events. The receipts are
+    /// taken in the
+    /// order of their roles' names, for the reasons and for the first event alike, and a receipt's
+    /// cases in the receipt's order. So for one set of receipts whose files left no defect, and
+    /// where no log changes between the reads, the reasons do not depend on the order in which
+    /// the receipts were read. Which receipts are in
+    /// that set can depend on it: a pair of transcripts that two receipts of one directory claim
+    /// is decided by the reading order, as [`defect`] states, and the receipt read second has the
+    /// defect. Two receipts of one role, of which the pass ahead of these reads leaves none, keep
+    /// the order they were read in.
+    ///
+    /// No directory and no log's identity is compared. Receipts under one directory read one log,
+    /// which holds each one's own exit events by [`defect`], and receipts under two directories
+    /// are of one run where each log holds the run's events. Each receipt reads its log on its
+    /// own and under no lock, so a log that changes between two reads can give a reason. A rerun
+    /// under the first run's episode whose roles append to the first run's log is not told apart
+    /// where the other attempt left no start and no exit event of a judged role and case and no
+    /// `end` event of a judged role; a whole
+    /// pair whose log holds an exit or a start event of such a case that does not equal the
+    /// recorded one, or two `end` events of such a role that do not equal each other, is refused,
+    /// so a role whose refusal ahead of its first start left an `end` event and that
+    /// started again under the same episode earns no credit beside a peer's receipt; nor
+    /// is a log written or joined by hand told apart; and a receipt handed over beside a copy of
+    /// the log that does not hold another role's exit event, as a copy cut ahead of it or kept to
+    /// its own role's lines, is refused, though its run was whole. The rule holds the exit
+    /// events the receipts record to each log and does not show that a role's transcripts came
+    /// from the run of those events, so a receipt of another run that is given this run's start
+    /// and exit events as its own is not told apart. Two runs whose recorded exit events equal
+    /// each other in every member, as the same readings behind two boots of one host would give
+    /// them, are told apart only by start events that differ or, within one log, by `end` events
+    /// that differ.
+    pub(super) fn apart(&self) -> Vec<Text> {
+        let mut whole: Vec<&Whole> = self.whole.iter().collect();
+        let lone = whole.len() < 2;
+        whole.sort_by(|one, other| one.role.cmp(&other.role));
+        let recorded = || {
+            whole.iter().flat_map(|other| {
+                let cases = other.cases.iter();
+                cases.map(move |case| (&other.role, case))
+            })
+        };
+        let reason = |held: &Whole| {
+            if let Some(case) = held.cases.iter().find(|case| !lone && !stamped(&case.end)) {
+                return Some(text!(
+                    case.id,
+                    " records an exit event with no host or no clock reading of its run"
+                ));
+            }
+            let reversed = |case: &&Recorded| {
+                let mut logged = held.exits.iter().filter(|event| equal(event, &case.end));
+                case.reversed(&case.end) || logged.any(|event| case.reversed(event))
+            };
+            if let Some(case) = held.cases.iter().find(reversed) {
+                return Some(text!(
+                    case.id,
+                    " records an exit event that reads its host's clock ahead of its start event"
+                ));
+            }
+            if lone {
+                return None;
+            }
+            let log = &held.log;
+            let holds = |end: &Value| held.exits.iter().any(|event| equal(event, end));
+            if let Some((role, case)) = recorded().find(|(_, case)| !holds(&case.end)) {
+                return Some(text!(
+                    "the observer's log ",
+                    log,
+                    " does not hold the exit event the receipt of role ",
+                    role,
+                    " records for ",
+                    case.id
+                ));
+            }
+            let twice = |end: &Value| {
+                let exits = held.exits.iter();
+                exits
+                    .filter(|event| attempt(event, end))
+                    .any(|event| !equal(event, end))
+            };
+            if let Some((role, case)) = recorded().find(|(_, case)| twice(&case.end)) {
+                return Some(text!(
+                    "the observer's log ",
+                    log,
+                    " holds more than one attempt: an exit event of role ",
+                    role,
+                    " for ",
+                    case.id,
+                    " other than the one its receipt records"
+                ));
+            }
+            let restarted = |case: &Recorded| {
+                let starts = held.starts.iter();
+                let mut starts = starts.filter(|event| attempt(event, &case.end));
+                match &case.start {
+                    Some(start) => starts.any(|event| !equal(event, start)),
+                    None => {
+                        let first = starts.next();
+                        first.is_some_and(|first| starts.any(|event| !equal(event, first)))
+                    }
+                }
+            };
+            let Some((role, case)) = recorded().find(|(_, case)| restarted(case)) else {
+                // One attempt of a role appends at most one `end` event, so two of a judged role
+                // that do not equal each other are of two attempts.
+                let again = |other: &&&Whole| {
+                    let own = |event: &&Value| {
+                        let named = ["episode", "profile", "role"];
+                        let same = |end, key: &&str| equal(member(event, key), member(end, key));
+                        let end = other.cases.first().map(|case| &case.end);
+                        end.is_some_and(|end| named.iter().all(|key| same(end, key)))
+                    };
+                    let mut ends = held.ends.iter().filter(own);
+                    let first = ends.next();
+                    first.is_some_and(|first| ends.any(|event| !equal(event, first)))
+                };
+                let role = &whole.iter().find(again)?.role;
+                return Some(text!(
+                    "the observer's log ",
+                    log,
+                    " holds more than one attempt: end events of role ",
+                    role,
+                    " that do not equal each other"
+                ));
+            };
+            let id = &case.id;
+            let said = match case.start {
+                Some(_) => text!(
+                    "a start event of role ",
+                    role,
+                    " for ",
+                    id,
+                    " other than the one its receipt records"
+                ),
+                None => text!(
+                    "start events of role ",
+                    role,
+                    " for ",
+                    id,
+                    " that do not equal each other"
+                ),
+            };
+            Some(text!(
+                "the observer's log ",
+                log,
+                " holds more than one attempt: ",
+                said
+            ))
+        };
+        let reasons = whole.iter().filter_map(|held| {
+            let reason = reason(held)?;
+            let role = &held.role;
+            Some(text!(
+                "role ",
+                role,
+                " uncredited by its run's files: ",
+                reason
+            ))
+        });
+        reasons.collect()
+    }
+}
+
+/// Whether the event `event`, an exit event or a start event, holds the two members by which the
+/// lane's observer stamps an event with its run's host and clock: a text `host`, and a
+/// `monotonic_ns` that is an integer of 64 unsigned bits.
+fn stamped(event: &Value) -> bool {
+    let reading = match member(event, "monotonic_ns") {
+        Value::Integer(reading) => {
+            Integer::from(0_u64) <= *reading && *reading <= Integer::from(u64::MAX)
+        }
+        _ => false,
+    };
+    reading && matches!(member(event, "host"), Value::String(_))
+}
+
+impl Recorded {
+    /// Whether the exit event `end` reads its host's clock ahead of the start event the case
+    /// records: both stamped, by [`stamped`], with one `host`, and the `monotonic_ns` of `end`
+    /// below that of the start event. `end` is the receipt's copy of the case's exit event or an
+    /// event of the log that equals it: Python's `==` takes a reading spelled `2.0` for the
+    /// log's `2`, and such a copy is not stamped.
+    fn reversed(&self, end: &Value) -> bool {
+        let Some(start) = &self.start else {
+            return false;
+        };
+        let reading = |event| member(event, "monotonic_ns");
+        let below = matches!(
+            (reading(end), reading(start)),
+            (Value::Integer(end), Value::Integer(start)) if end < start
+        );
+        let hosted = equal(member(start, "host"), member(end, "host"));
+        below && hosted && stamped(start) && stamped(end)
+    }
+}
+
+/// Whether `event` carries the `episode`, `profile`, `role` and `case` of the exit event `end`, the
+/// four members by which an event names the case it starts or ends.
+fn attempt(event: &Value, end: &Value) -> bool {
+    let named = ["episode", "profile", "role", "case"];
+    let same = |key: &&str| equal(member(event, key), member(end, key));
+    named.iter().all(same)
 }
 
 /// What the cases of one receipt are held to: the run directory with its identity, the role the
@@ -234,6 +824,17 @@ struct Held<'a> {
     role: Option<&'a Object>,
     declared: &'a [Value],
     events: Result<Events, Text>,
+}
+
+/// Where the log holds the two events a recorded case names: the case's `id`; the place of the
+/// first of the log's start events of the case that equals the case's `start`, with that
+/// `start`, and none where the log holds no such event; whether the log holds a start event of
+/// the case at all; and the place of the first of its exit events that equals the case's `end`.
+struct Placed<'a> {
+    case: &'a Value,
+    start: Option<(usize, &'a Value)>,
+    begun: bool,
+    exit: usize,
 }
 
 /// The role `section` names among `roles`, the `roles` of the manifest's profile, where they hold
@@ -269,9 +870,17 @@ fn identity(run: &Path) -> Result<(u64, u64), String> {
 }
 
 /// The first defect of the recorded case `case` among what `held` holds its receipt to and the
-/// claims `claims` of the judgment's earlier cases, as [`defect`] orders them. A case whose two
-/// transcripts open claims them.
-fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
+/// claims `claims` of the judgment's earlier cases, as items 1 to 7 of [`defect`] order them. A
+/// case whose two
+/// transcripts open claims them, and one whose recorded exit event stands in the log adds the
+/// places of its two events to `at`; a case with a defect ahead of that match adds
+/// nothing.
+fn case_defect<'a>(
+    held: &Held,
+    case: &'a Value,
+    claims: &mut Claims,
+    at: &mut Vec<Placed<'a>>,
+) -> Option<Text> {
     let run = held.run;
     let entry = shape::object(case).ok();
     let id = keyed(entry, "id");
@@ -324,7 +933,7 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
         ));
     }
     claims.insert(own);
-    let printed = match told(name, entry, held.declared, opened) {
+    let printed = match told(name, entry, held.declared, opened, TRANSCRIPT_BYTES) {
         Ok(printed) => printed,
         Err(defect) => return Some(defect),
     };
@@ -373,6 +982,62 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
             log
         ));
     };
+    let start = keyed(entry, "start");
+    let starts = events.starts.iter();
+    let starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
+    let mut starts = starts.peekable();
+    let begun = starts.peek().is_some();
+    let started = starts.find(|(_, event)| equal(event, start));
+    let started = started.map(|(at, _)| *at);
+    at.push(Placed {
+        case: id,
+        start: started.map(|at| (at, start)),
+        begun,
+        exit: *ended,
+    });
+    // The log holds `end` in every member, so the word of `end` is the word the lane appended.
+    let (recorded, logged) = (unread_word(case), unread_word(end));
+    let same = match (recorded, logged) {
+        (Some(recorded), Some(logged)) => equal(recorded, logged),
+        (recorded, logged) => recorded.is_none() && logged.is_none(),
+    };
+    if !same {
+        let recorded = recorded.map_or_else(
+            || Text::from("no word"),
+            |word| text!("the word ", repr(word)),
+        );
+        let logged = logged.map_or_else(|| "none".to_owned(), repr);
+        return Some(text!(
+            name,
+            " records ",
+            recorded,
+            " of its read behind the case, and its exit event holds ",
+            logged
+        ));
+    }
+    // The lane writes this member only where its read behind the case gave another digest than
+    // the one ahead of it, so the exit event of no credited case holds it, whatever the entry
+    // records as its two digests.
+    let event = shape::object(end).ok();
+    if let Some(changed) = event.and_then(|event| event.get(MAPPINGS_CHANGED)) {
+        return Some(text!(
+            name,
+            " ended on another mappings digest than it started on: its exit event holds ",
+            repr(changed)
+        ));
+    }
+    // The lane writes this member where both of its reads gave one digest, so the entry's two
+    // digests, which are the receipt's own, must each be that digest.
+    if let Some(read) = event.and_then(|event| event.get(MAPPINGS_UNCHANGED)) {
+        let before = keyed(shape::object(keyed(entry, "mappings")).ok(), "sha256");
+        if !(equal(before, read) && equal(keyed(entry, "mappings_after"), read)) {
+            return Some(text!(
+                name,
+                " records another mappings digest than the lane read: its exit event holds ",
+                repr(read)
+            ));
+        }
+    }
     let mut declared = held.declared.iter();
     let declared = declared.find(|case| equal(member(case, "id"), id));
     let declared = declared.and_then(|case| shape::object(case).ok());
@@ -387,12 +1052,9 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
             return Some(text!(name, " has a release that cannot be judged: ", fault));
         }
     };
-    let start = keyed(Some(entry), "start");
     let null = matches!(entry.get("mappings_after"), Some(Value::Null));
     let said = if null { ENDED } else { DECLARED };
-    let starts = events.starts.iter();
-    let mut starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
-    let Some((started, _)) = starts.find(|(_, event)| equal(event, start)) else {
+    let Some(started) = started else {
         return Some(text!(
             name,
             " ",
@@ -406,7 +1068,7 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
     let observed: Vec<&(usize, Value)> = observed
         .filter(|(_, event)| equal(member(event, "case"), id))
         .collect();
-    let mut behind = *started;
+    let mut behind = started;
     for record in RELEASED_RECORDS {
         let at = placed(&observed, record, digest);
         let Some(at) = at.filter(|at| behind < *at && at < ended) else {
@@ -448,6 +1110,148 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
     None
 }
 
+/// The lane's word of its read behind a case, `mappings_unread`, as `holder` holds it, a case's
+/// entry or its exit event, and none where `holder` is no object or holds no such member.
+fn unread_word(holder: &Value) -> Option<&Value> {
+    shape::object(holder).ok()?.get(MAPPINGS_UNREAD)
+}
+
+/// The defect of the role's own end among `events`, behind the recorded cases whose events stand
+/// at `places`, in the receipt's order, as item 8 of [`defect`] states it, and none where the
+/// role's `end` event names its last exit event and holds the status 0.
+fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
+    let log = &events.log;
+    let exit = places.last().map(|place| place.exit);
+    let end = exit.and_then(|exit| events.ends.iter().find(|(at, _)| exit < *at));
+    let Some((exit, (at, end))) = exit.zip(end) else {
+        return Some(text!(
+            "the observer's log ",
+            log,
+            " holds no end event of the role behind its last case's exit event"
+        ));
+    };
+    let ended = |from, to| events.ends.iter().any(|(at, _)| from < *at && *at < to);
+    // A run of the role starts with its first case, so a start event between two recorded exit
+    // events that names another case than the second, and repeats no recorded start, is a rerun.
+    let rerun = |pair: &[Placed]| {
+        let recorded = |event| {
+            let mut starts = places.iter().filter_map(|place| place.start);
+            starts.any(|(_, start)| equal(event, start))
+        };
+        events.starts.iter().any(|(at, event)| {
+            let between = pair[0].exit < *at && *at < pair[1].exit;
+            between && !equal(member(event, "case"), pair[1].case) && !recorded(event)
+        })
+    };
+    let mut pairs = places.windows(2);
+    let split = |pair: &[Placed]| ended(pair[0].exit, pair[1].exit) || rerun(pair);
+    let disordered = || {
+        text!(
+            "the observer's log ",
+            log,
+            " does not hold the exit events of the receipt's cases in their order within one run \
+             of the role"
+        )
+    };
+    if pairs.any(|pair| pair[0].exit >= pair[1].exit || split(pair)) {
+        return Some(disordered());
+    }
+    for place in places {
+        let Some((started, start)) = place.start else {
+            if !place.begun {
+                continue;
+            }
+            // The lane appends a case's start event ahead of the case and records it, so start
+            // events of the case of which none is the recorded one are another run's.
+            return Some(text!(
+                str_of(place.case),
+                " records as its start none of the start events the observer's log ",
+                log,
+                " holds for the case"
+            ));
+        };
+        // The lane appends a case's start event ahead of its exit event, so a start event that
+        // the log holds behind the exit event is another run's, whatever its clock reads.
+        if started >= place.exit {
+            return Some(text!(
+                str_of(place.case),
+                " records a start event that the observer's log ",
+                log,
+                " holds behind the exit event the case records"
+            ));
+        }
+        let again = |(at, event): &(usize, Value)| {
+            let within = started < *at && *at < place.exit;
+            within && equal(member(event, "case"), place.case) && !equal(event, start)
+        };
+        let between = if ended(started, place.exit) {
+            "an end event of the role"
+        } else if events.starts.iter().any(again) {
+            "another start event of the case"
+        } else {
+            continue;
+        };
+        return Some(text!(
+            str_of(place.case),
+            " records a start event and an exit event that are not of one run of the role: the \
+             observer's log ",
+            log,
+            " holds ",
+            between,
+            " between the two"
+        ));
+    }
+    // One run of the role appends one start event of a case, so between two recorded exit
+    // events a start event of the second case that is not the one it records is another run's.
+    let restarted = |pair: &[Placed]| {
+        let Some((_, start)) = pair[1].start else {
+            return false;
+        };
+        events.starts.iter().any(|(at, event)| {
+            let between = pair[0].exit < *at && *at < pair[1].exit;
+            between && equal(member(event, "case"), pair[1].case) && !equal(event, start)
+        })
+    };
+    if places.windows(2).any(restarted) {
+        return Some(disordered());
+    }
+    let mut starts = events.starts.iter();
+    if starts.any(|(started, _)| exit < *started && started < at) {
+        return Some(text!(
+            "the observer's log ",
+            log,
+            " holds a start event of the role between its last case's exit event and its end event"
+        ));
+    }
+    // The lane writes the ordinal of the role's last exit event into its `end` event, so an
+    // `end` event whose `last_exit` is another ordinal than that exit event's, or none, is not
+    // credited as this run's.
+    let last = events.exits.iter().find(|(place, _)| *place == exit);
+    let ordinal = last.map(|(_, event)| member(event, "ordinal"));
+    let named = matches!(
+        (member(end, LAST_EXIT), ordinal),
+        (Value::Integer(link), Some(Value::Integer(ordinal))) if link == ordinal
+    );
+    if !named {
+        return Some(text!(
+            "the observer's log ",
+            log,
+            " holds an end event of the role behind its last case's exit event that does not name \
+             that exit event"
+        ));
+    }
+    let status = member(end, "status");
+    if matches!(status, Value::Integer(held) if *held == Integer::from(0_u64)) {
+        return None;
+    }
+    Some(text!(
+        "the role ended with the status ",
+        repr(status),
+        ", not 0, by its end event in the observer's log ",
+        log
+    ))
+}
+
 /// The place of the one event of `observed` that carries the name `record`, where exactly one does
 /// and its `detail` equals `digest`, and none otherwise.
 fn placed(observed: &[&(usize, Value)], record: &str, digest: &Value) -> Option<usize> {
@@ -481,18 +1285,20 @@ pub(super) fn observation(line: &str) -> Option<(&str, &str)> {
 ///
 /// # Errors
 ///
-/// `told` returns the first defect of the transcripts.
+/// `told` returns the first defect of the transcripts, a transcript of more than `most` bytes
+/// among them.
 fn told(
     name: &Text,
     entry: Option<&Object>,
     declared: &[Value],
     opened: Vec<(&str, PathBuf, File)>,
+    most: usize,
 ) -> Result<Vec<(String, String)>, Text> {
     let mut output = Text::new();
     let mut printed = Vec::new();
-    for (at, (stream, path, mut file)) in opened.into_iter().enumerate() {
+    for (at, (stream, path, file)) in opened.into_iter().enumerate() {
         let mut bytes = Vec::new();
-        if let Err(error) = file.read_to_end(&mut bytes) {
+        if let Err(error) = file.take(past(most)).read_to_end(&mut bytes) {
             let (at, cause) = (shown(&path), error.to_string());
             return Err(text!(
                 name,
@@ -503,6 +1309,10 @@ fn told(
                 " that cannot be read: ",
                 cause
             ));
+        }
+        if bytes.len() > most {
+            let (at, long) = (shown(&path), format!(" that is longer than {most} bytes"));
+            return Err(text!(name, " has a ", stream, " transcript at ", at, long));
         }
         if at > 0 {
             output.push_str("\n");
@@ -584,22 +1394,30 @@ pub(super) fn count(text: &Text, needle: &Text) -> usize {
     seen
 }
 
-/// The member `key` of the event or of the declared case `event`, null where it holds none.
+/// The member `key` of the event or of the case `event`, null where it holds none.
 fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
     keyed(shape::object(event).ok(), key)
 }
 
 /// `events` reads the observer's log of the episode `section` names, from the run directory `run`,
-/// and keeps its events of kind `exit`, of kind `start` and of kind `observed` for the section's
-/// `episode`, `profile` and `role`, each with the place of its line among the log's nonblank lines.
-/// A line that is a JSON document other than an object is no event.
+/// and keeps its events of kind `exit`, of kind `start`, of kind `observed` and of kind `end` for
+/// the section's `episode`, `profile` and `role`, each with the place of its line among the log's
+/// nonblank lines,
+/// and every event of kind `exit`, of kind `start` and of kind `end` of another role under that
+/// episode and
+/// profile. Every nonblank line is parsed, whatever it holds. A line that is a JSON document other
+/// than an object is no event. A line ends at a line feed, at a carriage return with a line feed
+/// behind it or at a lone carriage return, and a line that no line feed ends, one that a lone
+/// carriage return ends among them, holds no event of kind `end`: the lane's observer ends each
+/// line with a line feed, so an append that failed within its line leaves a line with none.
 ///
 /// # Errors
 ///
 /// `events` returns the sentence of an `episode` that names no log, and of a log that does not open
-/// as a regular file, cannot be read, is not UTF-8 or holds a nonblank line that is no JSON document
+/// as a regular file, cannot be read, holds more than `most` bytes, is not UTF-8 or holds a nonblank
+/// line that is no JSON document
 /// or that repeats a member of an object, whatever its kind.
-fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
+fn events(run: &Path, section: Option<&Object>, most: usize) -> Result<Events, Text> {
     let named = |key: &str| keyed(section, key);
     let episode = named("episode");
     let name = match episode {
@@ -617,47 +1435,68 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
     let log = shown(&path);
     let unread = |cause: String| text!("the observer's log ", log, " cannot be read: ", cause);
     let mut bytes = Vec::new();
-    let mut file = regular(&path).map_err(unread)?;
-    let read = file.read_to_end(&mut bytes);
+    let file = regular(&path).map_err(unread)?;
+    let read = file.take(past(most)).read_to_end(&mut bytes);
     read.map_err(|error| unread(error.to_string()))?;
+    if bytes.len() > most {
+        let long = format!(" is longer than {most} bytes");
+        return Err(text!("the observer's log ", log, long));
+    }
     let lines = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
-    let [exit, start, observation] =
-        ["exit", "start", "observed"].map(|kind| Value::String(Text::from(kind)));
-    let wanted = [
-        ("episode", episode),
-        ("profile", named("profile")),
-        ("role", named("role")),
-    ];
+    let [exit, start, observation, end] =
+        ["exit", "start", "observed", "end"].map(|kind| Value::String(Text::from(kind)));
+    let scope = [("episode", episode), ("profile", named("profile"))];
+    let role = named("role");
     let (mut exits, mut starts, mut observed) = (Vec::new(), Vec::new(), Vec::new());
-    let lines = newlines(lines);
-    let lines = lines.split('\n');
+    let (mut others, mut begun, mut ends, mut ended) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // A line ends at a line feed, alone or behind a carriage return, or at a lone carriage
+    // return. `fed` is the line that a line feed ends, which alone can hold an `end` event.
+    let lines = lines.replace("\r\n", "\n");
+    let lines = lines.split_inclusive(['\n', '\r']);
     let lines = lines.filter(|line| !strip_str(line).is_empty());
     for (at, line) in lines.enumerate() {
-        let event = json::parse_unique(line).map_err(|error| unread(error.to_string()))?;
+        let fed = line.strip_suffix('\n');
+        let whole = fed.or(line.strip_suffix('\r'));
+        let parsed = json::parse_unique(whole.unwrap_or(line));
+        let event = parsed.map_err(|error| unread(error.to_string()))?;
         let Ok(members) = shape::object(&event) else {
             continue;
         };
-        let ours = |(key, value): &(&str, &Value)| equal(keyed(Some(members), key), value);
-        if !wanted.iter().all(ours) {
+        let held = |key: &str| keyed(Some(members), key);
+        if !scope.iter().all(|(key, value)| equal(held(key), value)) {
             continue;
         }
-        let kind = keyed(Some(members), "kind");
-        let kept = if equal(kind, &exit) {
-            &mut exits
+        let kind = held("kind");
+        let own = equal(held("role"), role);
+        if equal(kind, &exit) {
+            match own {
+                true => exits.push((at, event)),
+                false => others.push(event),
+            }
         } else if equal(kind, &start) {
-            &mut starts
-        } else if equal(kind, &observation) {
-            &mut observed
-        } else {
-            continue;
-        };
-        kept.push((at, event));
+            match own {
+                true => starts.push((at, event)),
+                false => begun.push(event),
+            }
+        } else if own && equal(kind, &observation) {
+            observed.push((at, event));
+        } else if fed.is_some() && equal(kind, &end) {
+            match own {
+                true => ends.push((at, event)),
+                false => ended.push(event),
+            }
+        }
     }
     Ok(Events {
         log,
         exits,
         starts,
         observed,
+        ends,
+        others,
+        begun,
+        ended,
     })
 }
 
@@ -668,7 +1507,7 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
 ///
 /// `regular` returns the text of the open's or the status read's error, and a sentence for an entry
 /// that is no regular file.
-fn regular(path: &Path) -> Result<File, String> {
+pub(super) fn regular(path: &Path) -> Result<File, String> {
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
@@ -678,6 +1517,12 @@ fn regular(path: &Path) -> Result<File, String> {
         Ok((false, _)) => Err("the entry is no regular file".to_owned()),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// The count at which a read of a file of at most `most` bytes stops: one byte past `most`, so a
+/// longer file shows by the count of bytes read.
+fn past(most: usize) -> u64 {
+    u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1)
 }
 
 /// The path as a reason writes it, between apostrophes by [`Text::repr`].

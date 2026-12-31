@@ -270,6 +270,8 @@ fn the_listed_cases_run_once_with_the_body_required_and_the_lines_behind_the_run
         "--locked",
         "--workspace",
         "--lib",
+        "--test",
+        "tools",
         "--exclude",
         "kestrike-c",
         "--",
@@ -348,19 +350,12 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
 }
 
 #[test]
-fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
+fn each_listed_case_is_a_test_that_mounts_and_prints_that_its_body_ran() {
     for case in cases() {
         let (module, name) = case.rsplit_once("::").expect("a case is a path");
         let file = source_path(module);
         let source =
             fs::read_to_string(top().join(&file)).unwrap_or_else(|error| panic!("{file}: {error}"));
-        let reconciler = RECONCILER.contains(&module);
-        let head = if reconciler {
-            format!("\"{case}\";\n    if !in_a_mount_namespace(ID) {{\n        return;\n    }}\n")
-        } else {
-            format!("\n#[test]\nfn {name}() {{\n    run_body(\n        \"{case}\",\n")
-        };
-        assert_eq!(source.matches(&head).count(), 1, "{case}");
         let opening = format!("\n#[test]\nfn {name}()");
         let own: Vec<&str> = source
             .split(&opening)
@@ -368,25 +363,68 @@ fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
             .map(|behind| behind.split_once("\n}\n").map_or(behind, |(body, _)| body))
             .collect();
         assert_eq!(own.len(), 1, "{case}");
+        assert!(
+            source.contains("libc::mount(")
+                || source.contains("mounted(")
+                || source.contains("mount_code(")
+                || source.contains("mount_fuse(")
+                || source.contains("covered(")
+                || source.contains("over_mount(")
+                || source.contains("Command::new(\"mount\")"),
+            "{case}"
+        );
+        let flat = on_one_line(own[0]);
+        if module == KEPT_THREADS {
+            let inline = flat.contains("if !mount_namespace() { return; }")
+                && flat.contains("println!(\"body ran {id}\");");
+            assert!(
+                flat.contains(&format!("let id = \"{case}\";"))
+                    && (inline || flat.contains("under_mounts(id, ")),
+                "{case}"
+            );
+            continue;
+        }
+        if SUPERVISOR.iter().any(|(own, _)| *own == module) {
+            assert!(
+                flat.contains(&format!("const ID: &str = \"{case}\";"))
+                    && flat.contains("in_a_mount_namespace(ID) { return; }")
+                    && flat.ends_with("println!(\"body ran {ID}\");"),
+                "{case}"
+            );
+            continue;
+        }
+        if TOOLS.contains(&module) {
+            assert!(
+                flat.contains(&format!("const ID: &str = \"{case}\";"))
+                    && flat.contains(".mount_kept(")
+                    && flat.contains("println!(\"body ran {ID}\");"),
+                "{case}"
+            );
+            continue;
+        }
+        let reconciler = RECONCILER.contains(&module);
+        let head = if reconciler {
+            format!("\"{case}\";\n    if !in_a_mount_namespace(ID) {{\n        return;\n    }}\n")
+        } else {
+            format!("\n#[test]\nfn {name}() {{\n    run_body(\n        \"{case}\",\n")
+        };
+        assert_eq!(source.matches(&head).count(), 1, "{case}");
         assert_eq!(
             own[0].contains("const ID: &str =") && own[0].contains(&head),
             reconciler,
             "{case}"
         );
-        assert!(
-            source.contains("libc::mount(")
-                || source.contains("mounted(")
-                || source.contains("mount_code(")
-                || source.contains("covered("),
-            "{case}"
-        );
     }
 }
 
-#[test]
-fn each_case_of_the_reconciler_s_library_that_runs_in_a_mount_namespace_is_listed() {
+fn on_one_line(text: &str) -> String {
+    let joined: String = text.split("\\\n").map(str::trim_start).collect();
+    joined.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn mounting(modules: &[&str], guards: &[&str]) -> Vec<String> {
     let mut mounting = Vec::new();
-    for module in RECONCILER {
+    for module in modules {
         let file = source_path(module);
         let source =
             fs::read_to_string(top().join(&file)).unwrap_or_else(|error| panic!("{file}: {error}"));
@@ -395,29 +433,81 @@ fn each_case_of_the_reconciler_s_library_that_runs_in_a_mount_namespace_is_liste
             .skip(1)
             .filter(|test| {
                 let body = test.split_once("\n}\n").map_or(*test, |(body, _)| body);
-                body.contains("in_a_mount_namespace(")
+                guards.iter().any(|guard| body.contains(guard))
             })
             .filter_map(|test| test.split_once("()"))
             .map(|(name, _)| format!("{module}::{name}"));
         mounting.extend(found);
     }
+    mounting.sort();
+    mounting
+}
+
+fn listed_of(modules: &[&str]) -> Vec<String> {
     let mut listed: Vec<String> = cases()
         .into_iter()
         .filter(|case| {
-            RECONCILER
+            modules
                 .iter()
-                .any(|module| case.starts_with(&format!("{module}::")))
+                .any(|module| case.rsplit_once("::").map(|(own, _)| own) == Some(*module))
         })
         .collect();
-    mounting.sort();
     listed.sort();
+    listed
+}
+
+#[test]
+fn each_case_of_the_reconciler_s_library_that_runs_in_a_mount_namespace_is_listed() {
+    let mounting = mounting(&RECONCILER, &["in_a_mount_namespace("]);
     assert_eq!(mounting.len(), 10, "{mounting:?}");
-    assert_eq!(listed, mounting);
+    assert_eq!(listed_of(&RECONCILER), mounting);
+}
+
+#[test]
+fn each_case_of_the_supervisor_s_and_the_thread_keeper_s_library_that_mounts_in_a_namespace_is_listed()
+ {
+    let supervisor = SUPERVISOR.map(|(module, _)| module);
+    let mounting_supervisor = mounting(&supervisor, &["in_a_mount_namespace("]);
+    assert_eq!(mounting_supervisor.len(), 4, "{mounting_supervisor:?}");
+    assert_eq!(listed_of(&supervisor), mounting_supervisor);
+    let kept = mounting(&[KEPT_THREADS], &["mount_namespace()", "under_mounts("]);
+    assert_eq!(kept.len(), 7, "{kept:?}");
+    assert_eq!(listed_of(&[KEPT_THREADS]), kept);
 }
 
 const RECONCILER: [&str; 2] = ["state::tests", "status::tests"];
 
+const KEPT_THREADS: &str = "child::tests::descriptor";
+
+const SUPERVISOR: [(&str, &str); 2] = [
+    ("store::publish_tests", "store/publish_tests"),
+    ("campaign::seeds::fuzz::tests", "campaign/seeds/fuzz_tests"),
+];
+
+const TOOLS: [&str; 3] = [
+    "rust_lane_fuzz",
+    "rust_lane_tsan",
+    "rust_lane_checkers::kani::batches",
+];
+
+#[test]
+fn each_case_of_the_lane_scripts_that_runs_a_lane_over_a_mount_is_listed() {
+    let mounting = mounting(&TOOLS, &[".mount_kept("]);
+    assert_eq!(mounting.len(), 3, "{mounting:?}");
+    assert_eq!(listed_of(&TOOLS), mounting);
+}
+
 pub(crate) fn source_path(module: &str) -> String {
+    if TOOLS.contains(&module) {
+        let file = module.replace("::", "/");
+        return format!("crates/kestrike-tools/tests/{file}.rs");
+    }
+    if module == KEPT_THREADS {
+        return "crates/kept-threads/src/descriptor_tests.rs".to_owned();
+    }
+    if let Some((_, file)) = SUPERVISOR.iter().find(|(own, _)| *own == module) {
+        return format!("crates/campaign-supervisor/src/{file}.rs");
+    }
     if let Some(name) = RECONCILER
         .iter()
         .find(|own| **own == module)
@@ -593,19 +683,19 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 #[test]
-fn a_list_that_is_not_thirty_one_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_fifty_four_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..30], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[30]);
+    let with = |last: &str| [&cases[..53], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[53]);
     let rows = [
         (
-            cases[..30].to_vec(),
-            "MOUNT_CASE lists 30 cases that mount, not thirty-one".to_owned(),
+            cases[..53].to_vec(),
+            "MOUNT_CASE lists 53 cases that mount, not fifty-four".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 32 cases that mount, not thirty-one".to_owned(),
+            "MOUNT_CASE lists 55 cases that mount, not fifty-four".to_owned(),
         ),
         (
             with(&cases[1]),

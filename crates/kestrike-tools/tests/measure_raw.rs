@@ -15,9 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use kestrike_tools::measure::fio::device_word;
 use kestrike_tools::measure::reader::{Value, parse};
-use kestrike_tools::measure::tape::quoted;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::temp_dir::make_temp_dir;
 
@@ -65,8 +63,11 @@ const RECEIPT_MEMBERS: [&str; 5] = [
     "status",
 ];
 
+/// The stand-in writes the device word it was handed into the fixture `report` as the global file name,
+/// as fio states it, and then the fixture's bytes through the word of the output.
 const STAND_IN: &str = r#"#!/bin/bash
-dir=${0%/*}
+dir=$(readlink -f "$0")
+dir=${dir%/*}
 if [ "$1" = --version ]; then
   echo asked >> "$dir/asked"
   readlink /proc/self/cwd > "$dir/asked.cwd"
@@ -91,10 +92,11 @@ if [ "$1" = --version ]; then
   [ -f "$dir/release-status" ] && exit "$(cat "$dir/release-status")"
   exit 0
 fi
-out=
+out= device=
 for arg in "$@"; do
   case $arg in
     --output=*) out=${arg#--output=} ;;
+    --filename=*) device=${arg#--filename=} ;;
   esac
 done
 echo start >> "$dir/starts"
@@ -146,6 +148,7 @@ if [ -x "$dir/swap-behind" ]; then
     setsid "$dir/swap-behind" "$dir" "$state" < /dev/null > /dev/null 2>&1 &
   )
 fi
+sed -i "s|^\( *\"filename\" : \)\".*\"|\1\"$device\"|" "$dir/report" || exit 1
 cat "$dir/report" > "$out" || exit 1
 [ -f "$dir/status" ] && exit "$(cat "$dir/status")"
 exit 0
@@ -163,7 +166,7 @@ while [ ! -f "$state/cell-receipt" ]; do
 done
 sleep 4
 old=$(sha256sum < "$state/cell-samples" | cut -d' ' -f1)
-cat "$dir/swap-report" > "$state/cell-samples" || exit 1
+echo >> "$state/cell-samples" || exit 1
 new=$(sha256sum < "$state/cell-samples" | cut -d' ' -f1)
 sed "s/$old/$new/" "$state/cell-receipt" > "$dir/swap-receipt" || exit 1
 cat "$dir/swap-receipt" > "$state/cell-receipt" || exit 1
@@ -340,12 +343,7 @@ impl Cell {
         device.set_len(SPAN).expect("the device is sized");
         crate::stand_in::executable(&root.join("fio"), STAND_IN);
         fs::write(root.join("release"), "fio-3.32\n").expect("the release is written");
-        let output = String::from_utf8(golden("fio.json")).expect("UTF-8");
-        let named = "\"filename\" : \"/dev/made\"";
-        assert_eq!(output.matches(named).count(), 1);
-        let word = device_word(&at("device.img")).expect("the device path gives fio a word");
-        let report = output.replacen(named, &format!("\"filename\" : {}", quoted(&word)), 1);
-        fs::write(root.join("report"), report).expect("the report is written");
+        fs::write(root.join("report"), golden("fio.json")).expect("the report is written");
         let limit = (RESERVE_S + 235).to_string();
         let variables = vec![
             ("KESTRIKE_CELL_RUN", "noise-01".to_owned()),
@@ -1144,7 +1142,7 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
             "an unset variable",
             |cell| cell.unset("KESTRIKE_CELL_LIMIT_S"),
             2,
-            "measure-raw: KESTRIKE_CELL_LIMIT_S is unset\nusage: measure-raw\n",
+            "measure-raw: KESTRIKE_CELL_LIMIT_S is unset\nusage: measure-raw\n       measure-raw --help\n",
         ),
         (
             "a limit of the reserve alone",
@@ -1196,10 +1194,20 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
         }
     }
     let cell = Cell::new();
-    let run = cell.run(&["--help"]);
+    let run = cell.run(&["--help", "--help"]);
     assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
-    assert!(stderr(&run).starts_with("measure-raw: the command takes no argument\nusage: "));
+    let fault = "measure-raw: the command takes no argument\nusage: measure-raw --help\n";
+    assert_eq!(stderr(&run), fault);
     assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    let run = cell.run(&["--help"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stderr(&run), "");
+    let text = String::from_utf8(run.stdout).expect("UTF-8");
+    let opening = "usage: measure-raw\n       measure-raw --help\nOne raw-mode measure of a cell";
+    assert!(text.starts_with(opening), "{text}");
+    let closing = "The command makes no cell-unstopped and no bind.lock.\n";
+    assert!(text.ends_with(closing), "{text}");
+    assert!(cell.state().is_empty() && !cell.started_fio());
 }
 
 #[test]
@@ -1617,9 +1625,10 @@ fn a_run_whose_fio_or_judge_fails_records_exit_1_with_what_it_collected() {
         "{}",
         stderr(&run)
     );
-    assert_eq!(*member(&record, "samples_sha256"), digest(newer.as_bytes()));
+    let newer = fs::read(cell.at("report")).expect("the report reads");
+    assert_eq!(*member(&record, "samples_sha256"), digest(&newer));
     assert_eq!(*member(&record, "fio_version"), text("fio-3.33"));
-    assert_eq!(*member(&record, "output_sha256"), digest(newer.as_bytes()));
+    assert_eq!(*member(&record, "output_sha256"), digest(&newer));
     assert_eq!(*member(&record, "status"), Value::Integer(0));
     assert_eq!(cell.state(), FILES);
 }
@@ -1778,9 +1787,6 @@ fn a_process_that_outlives_the_wait_behind_a_signal_refuses_the_run_and_gets_no_
 #[test]
 fn a_pair_swapped_behind_the_judge_s_read_refuses_the_run_and_its_record_names_no_samples() {
     let cell = Cell::new();
-    let mut other = fs::read(cell.at("report")).expect("the report reads");
-    other.push(b'\n');
-    fs::write(cell.at("swap-report"), &other).expect("the other samples are written");
     crate::stand_in::executable(&cell.at("swap-behind"), SWAP);
     let run = cell.run(&[]);
     assert!(
@@ -1788,6 +1794,8 @@ fn a_pair_swapped_behind_the_judge_s_read_refuses_the_run_and_its_record_names_n
         "the stand-in's process swapped the pair: {}",
         stderr(&run)
     );
+    let mut other = fs::read(cell.at("report")).expect("the report reads");
+    other.push(b'\n');
     let reason = "measure-raw: cell-samples holds other bytes at the run's end than the judge \
                   was given\n";
     let record = refused(&cell, &run, reason);
@@ -2017,4 +2025,67 @@ fn a_record_that_is_not_published_prints_no_line_and_lines_not_written_leave_exi
     let record = cell.record();
     assert_eq!(*member(&record, "exit"), Value::Integer(0));
     assert_eq!(*member(&record, "measures"), Value::Integer(7));
+}
+
+#[test]
+fn each_word_prints_a_usage_text_of_its_own_and_a_fault_the_word_s_usage_lines() {
+    let mut cell = Cell::new();
+    cell.variables.clear();
+    for word in ["sweep", "point", "condition"] {
+        let opening = format!("usage: measure-raw {word} --drive PATH=SERIAL ");
+        let run = cell.run(&[word, "--help"]);
+        assert_eq!(run.status.code(), Some(0), "{word}: {}", stderr(&run));
+        let text = String::from_utf8(run.stdout).expect("UTF-8");
+        assert!(text.starts_with(&opening), "{text}");
+        assert!(
+            text.contains(&format!("\n       measure-raw {word} --help\n")),
+            "{text}"
+        );
+        assert!(run.stderr.is_empty(), "{word}");
+        let run = cell.run(&[word, "--bogus", "1"]);
+        assert_eq!(run.status.code(), Some(2), "{word}: {}", stderr(&run));
+        let more = if word == "sweep" { "" } else { " or more" };
+        let fault = format!("measure-raw: {word} takes one --drive{more}\n{opening}");
+        assert!(stderr(&run).starts_with(&fault), "{}", stderr(&run));
+        assert!(
+            stderr(&run).ends_with(&format!("measure-raw {word} --help\n")),
+            "{}",
+            stderr(&run)
+        );
+    }
+}
+
+#[test]
+fn a_word_refuses_a_regular_file_as_its_drive_and_starts_no_fio() {
+    let cell = Cell::new();
+    let drive = format!("{}=SERIAL", cell.path("device.img"));
+    let (fio, record) = (cell.path("fio"), cell.path("record"));
+    let before = cell.device_length_blocks_and_last_write();
+    let status = fs::read_to_string("/proc/self/status").expect("the case's own status");
+    let allowed = status.split("Cpus_allowed_list:\t").nth(1);
+    let allowed = allowed.and_then(|list| list.split([',', '-', '\n']).next());
+    let run = cell.run(&[
+        "condition",
+        "--drive",
+        &drive,
+        "--condition",
+        "fresh",
+        "--cpus",
+        allowed.expect("the case's own processors"),
+        "--limit-s",
+        "60",
+        "--fio",
+        &fio,
+        "--record",
+        &record,
+    ]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let reason = format!(
+        "measure-raw condition: {:?} is no block device\n",
+        cell.path("device.img")
+    );
+    assert_eq!(stderr(&run), reason);
+    assert!(run.stdout.is_empty() && !cell.at("record").exists());
+    assert!(!cell.started_fio() && cell.version_starts() == 0);
+    assert_eq!(cell.device_length_blocks_and_last_write(), before);
 }

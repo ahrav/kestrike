@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-volume-loss-provisions-only-on-isolated-permanent-loss-recorded-volume-of-an-attempt",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of volume-loss-provisions-only-on-isolated-permanent-loss states for how long the receipt's successor rule keeps a recorded volume. It read that within a generation a successor never replaces a recorded volume. Receipt::succeeds of crates/kestrike/src/failover/loss.rs keeps the volume within one attempt, and a higher attempt of the same generation opens without it and may record another. The clause now says so. No code, test, rule text, model or linked item changes with it.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause follows the code and a property that stands: the record loss-decision-and-receipt-successor-rule-verified states that a receipt keeps a recorded volume within an attempt, and its proof covers reach a higher attempt that records another volume."
+  }
+}

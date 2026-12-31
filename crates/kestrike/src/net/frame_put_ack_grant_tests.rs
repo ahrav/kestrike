@@ -37,6 +37,9 @@ const GRANT_AT: usize = 116;
 fn ack(base: u32, grant: u32, mask: u64) -> Header {
     let total = COUNT * FRAGMENT_LEN;
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::PutAck,
         principal: 0x0102_0304,
         key_epoch: 9,

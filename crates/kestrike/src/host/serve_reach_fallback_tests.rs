@@ -252,7 +252,7 @@ fn risen<R>(
 fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record_carried() {
     use crate::failover::fresh::tests as fresh_tests;
     use crate::failover::records::VolumeRecord;
-    use crate::failover::single_reach::tests::{created, instance, single};
+    use crate::failover::single_reach::tests::{created, first_generation, instance, single};
     use crate::storage::store::Key;
     let layout_of = |world: &World| {
         let record = shard_now(&world.store).1;
@@ -283,7 +283,7 @@ fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record
             layout: spanning,
             ..fresh_tests::volume_record()
         };
-        let record = single(fresh_tests::shard_record(0), instance());
+        let record = first_generation(single(fresh_tests::shard_record(0), instance()));
         let store = created(record, |shared| fresh_tests::store(shared, volume));
         let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
         (World::over(store), media, "a fresh activation")
@@ -672,12 +672,10 @@ fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replaceme
 
 #[test]
 fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_cold() {
-    let rows = [
-        (false, "LoadRefusal::StaleWrite cause=Limit"),
-        (true, "LoadRefusal::Unrestorable cause=Limit"),
-    ];
-    for (several_extents, reason) in rows {
-        let (store, media) = crate::host::fallback::tests::limit_volume(several_extents);
+    let rows = crate::host::fallback::tests::LIMIT_ROWS;
+    for (at, (volume, reason)) in rows.into_iter().enumerate() {
+        let reason = &format!("row {at}: {reason}")[..];
+        let (store, media) = volume();
         let world = World::over(store);
         assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
         let gate = HostGate::qualified();
@@ -685,7 +683,8 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
         labeled(&world, committed(id));
         let before = shard_now(&world.store).1;
         let fallen = incarnation((&world, &media), |owner, exit, _, _, given| {
-            assert_eq!(owner.open_reason().to_string(), reason);
+            let opened = owner.open_reason().to_string();
+            assert_eq!(format!("row {at}: {opened}"), reason);
             let at = commits(&world.store);
             let fallen = decided_fall_back(&gate, owner, exit, &mut client(&world.store), given);
             assert_eq!(commits(&world.store), at + 1, "{reason}");
@@ -1154,15 +1153,31 @@ impl crate::storage::store::Store for Moving {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 #[test]
 fn a_lineage_restart_hands_the_host_the_read_of_its_last_tenure_check() {
     use crate::failover::restart::tests as restart_tests;
     use crate::failover::takeover::tests as takeover_tests;
-    use crate::host::recover_tests::{Identity, driver, reached_over, restarted_over};
-    let run = |at: usize| {
-        let store = restart_tests::store(restart_tests::shard_record(4), takeover_tests::with_c());
+    use crate::host::recover_tests::{Identity, driver, ended, reached_over, restarted_over};
+    let unserved = restart_tests::shard_record(4);
+    let named = NamedCheckpoint {
+        slot: 1,
+        session: crate::net::ownership::session_of(unserved.generation.get() as u32, 4),
+        capture: 3,
+        units: 2,
+    };
+    let served = ShardRecord {
+        checkpoint: Some(named),
+        cut: 5,
+        ..unserved
+    };
+    let run = |record: ShardRecord, at: usize| {
+        let store = restart_tests::store(record, takeover_tests::with_c());
         let registry = crate::host::fencer_tests::shared_table(vec![
             crate::failover::fresh::tests::registrant(restart_tests::own(), 1, false),
             crate::failover::fresh::tests::registrant(takeover_tests::c_pair(), 2, true),
@@ -1182,26 +1197,51 @@ fn a_lineage_restart_hands_the_host_the_read_of_its_last_tenure_check() {
             Box::new(crate::storage::gate_fixture::ZeroClock),
             &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
         );
-        let tenure = crate::host::recover_tests::tenure(recovery);
-        assert!(tenure.lineage(), "at {at}");
-        let named = tenure.named().cloned().expect("the restart's read");
-        let carried = (named.version(), *named.value());
+        let carried = match recovery {
+            crate::host::recover::Recovery::Tenure(tenure) => {
+                assert!(tenure.lineage(), "at {at}");
+                let named = tenure.named().cloned().expect("the restart's read");
+                Ok((named.version(), *named.value()))
+            }
+            held => Err(ended(held).0),
+        };
         (reads.get(), carried, shard_now(&store), commits(&store))
     };
-    let (reads, carried, stored, plain) = run(0);
-    assert_eq!(carried, stored);
-    let (again, carried, stored, moved) = run(reads);
+    let (reads, carried, stored, plain) = run(served, 0);
+    assert_eq!(carried, Ok(stored));
+    let (again, carried, stored, moved) = run(served, reads);
     assert_eq!((again, moved), (reads, plain + 1));
     assert_eq!(
-        carried, stored,
+        carried,
+        Ok(stored),
         "the tenure carries the read behind the move, one version past the bump's commit"
     );
-    let planted = restart_tests::with_plant(restart_tests::Plant::NoFinalReread, || run(reads - 1));
+    let planted = restart_tests::with_plant(restart_tests::Plant::NoFinalReread, || {
+        run(served, reads - 1)
+    });
     let (_, carried, stored, _) = planted;
+    let carried = carried.unwrap();
     assert_eq!(
         (carried.1, carried.0.next()),
         (stored.1, Some(stored.0)),
         "negative control: a lineage arm with no final read carries the bump's read, one version behind"
+    );
+
+    let (reads, carried, stored, closed) = run(unserved, 0);
+    assert_eq!(
+        (carried, closed),
+        (Ok(stored), plain + 1),
+        "over a record with no checkpoint the tenure carries the read of its close"
+    );
+    let bumped = Target {
+        attempts: unserved.attempts + 1,
+        ..Target::of(&unserved)
+    };
+    let (_, carried, _, moved) = run(unserved, reads);
+    assert_eq!(
+        (carried, moved),
+        (Err(Exit::Held { recovery: bumped }), closed),
+        "a move behind the bump refuses the close, and the arm holds with no tenure"
     );
 }
 
@@ -1372,6 +1412,75 @@ fn on_a_sealed_area_a_single_reach_restart_drops_under_the_roots_label_and_holds
     }
 }
 
+#[test]
+fn limit_on_a_sealed_area_a_single_reach_restart_drops_beside_a_nominal_root_of_a_unit_above_the_wider_read_s_bound_and_the_cold_successor_writes_over_it()
+ {
+    use crate::storage::IO_UNIT;
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    const ABOVE: u32 = 266_240;
+    let gate = HostGate::qualified();
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, media, _) = warm_volume_with(true);
+    let world = World::over(store);
+    assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
+    let id = format_id(&world, &media);
+    labeled(&world, committed(id));
+    let root = crate::storage::older_root(ABOVE, false, Slot::A);
+    assert_eq!(root.len(), ABOVE as usize, "premise: the root's own length");
+    let first = root[..IO_UNIT].to_vec();
+    assert_eq!(
+        first[12..16],
+        ABOVE.to_le_bytes(),
+        "premise: the root's first block records its unit"
+    );
+    media.borrow_mut()[..IO_UNIT].copy_from_slice(&first);
+    let before = shard_now(&world.store).1;
+    let fallen = incarnation((&world, &media), |owner, exit, read, writes, given| {
+        let target = Target::of(read.value());
+        assert_eq!(*exit, Exit::Held { recovery: target });
+        assert_eq!(
+            owner.open_reason().to_string(),
+            "LoadRefusal::StaleWrite cause=Saved"
+        );
+        let warm = owner.recovery_report().warm;
+        assert!(
+            warm.cold_root,
+            "the cold answer judges slot A on the one block read"
+        );
+        assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0));
+        assert_eq!(writes, 0, "the refused load wrote nothing");
+        decided_fall_back(&gate, owner, exit, &mut client(&world.store), given)
+    });
+    assert!(matches!(fallen, Err(Fallback::Dropped(_))), "{fallen:?}");
+    let cleared = ShardRecord {
+        attempts: before.attempts + 1,
+        binding: shard_now(&world.store).1.binding,
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..before
+    };
+    assert_eq!(shard_now(&world.store).1, cleared);
+    assert!(
+        media.borrow()[..IO_UNIT] == first[..],
+        "the refused load and the drop left the root's first block"
+    );
+    let cold = incarnation((&world, &media), |owner, exit, _, _, _| {
+        panic!(
+            "the cold incarnation ended {exit:?} at {:?}",
+            owner.volume_metadata_outcome()
+        )
+    });
+    let Ok((readiness, residents, writes, _)) = cold;
+    assert_eq!((readiness, residents), (Readiness::Live, 0));
+    assert!(writes > 0, "a cold open writes its roots");
+    assert!(
+        media.borrow()[..IO_UNIT] != first[..],
+        "the cold successor's root write replaced the root's first block"
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoverageLost {
     Never,
@@ -1470,7 +1579,7 @@ fn on_a_sealed_area_coverage_withdrawn_across_the_confirming_reads_completion_ke
         let mut in_flight = false;
         let rising = inline(|| {
             loop {
-                if !in_flight && root_reads(&control) == 8 {
+                if !in_flight && root_reads(&control) == 11 {
                     in_flight = true;
                     let warm = owner.recovery_report().warm;
                     assert_eq!(
@@ -1491,7 +1600,7 @@ fn on_a_sealed_area_coverage_withdrawn_across_the_confirming_reads_completion_ke
         let exit = Exit::Held { recovery: target };
         assert_eq!(rising, Rising::Short(exit.clone()), "{lost:?}");
         assert!(in_flight, "premise: {lost:?}: a confirming read");
-        assert_eq!(root_reads(&control), 8, "{lost:?}: the root reads");
+        assert_eq!(root_reads(&control), 11, "{lost:?}: the root reads");
         assert!(
             owner.recovery_report().warm.cold_root,
             "{lost:?}: the volume stores its answer at the whole confirming read and reads no coverage"
@@ -1645,3 +1754,6 @@ fn a_single_reach_restart_whose_warm_plan_passes_the_budget_drops_under_a_commit
         assert_eq!(shard_now(&world.store).1, kept, "{finding:?}");
     }
 }
+
+#[path = "serve_reach_other_position_tests.rs"]
+mod other_position;

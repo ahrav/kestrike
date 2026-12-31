@@ -2,7 +2,10 @@
 //! returns one [`Exit`]; a waiting standby may run one takeover per accepted nomination, and each that stops before
 //! any device command returns it to its wait. [`Exit::parks`] splits the kinds: a parked process keeps running with no device and
 //! rereads its role, and every other kind ends the process, whose next incarnation derives its role again from the
-//! records. HOST-LOSS-KEEPS-VOLUME: no exit authorizes a replacement. [`Exit::Retire`] alone carries a flip request,
+//! records. A process parks only behind a stop whose `Ok` covers every device of the custody it was handed, and
+//! behind a connect that returned an attach error that custody names any controller the connect closure retained
+//! (`incarnation::Held::Refused`), so the stop's proof is what holds a parked process to no device.
+//! HOST-LOSS-KEEPS-VOLUME: no exit authorizes a replacement. [`Exit::Retire`] alone carries a flip request,
 //! which no automatic step serves, and each parked kind keeps the volume, its generation and its records. The exit of
 //! the recovery attempt is the incarnation's recorded outcome; a process leaving a park records no second one.
 
@@ -43,11 +46,13 @@ pub enum Exit {
     /// suffix-only record, a named checkpoint the volume's layout cannot hold, nobody holding the reservation
     /// beside recorded registrants, or a coverage page that fails
     /// the fencing checks (a malformed page, a record that does not decode, no record, or a newer fence that is no
-    /// activated session), and a `C_page` below the encoded empty page. The process parks until its role changes.
+    /// activated session), and a `C_page` below the encoded empty page. The process parks until its role changes,
+    /// or, behind a shared-reach restart's refusal of a named checkpoint the layout cannot hold or of such a
+    /// `C_page`, until a read of the restart role returns a record that passes the checks of
+    /// `restart::completable`.
     /// A takeover that stopped ends no incarnation: its standby stays in the wait. A restart's refusal of its
     /// host-local record parks the same way, except an unreadable record, which reruns as [`Rerun::Records`], and a
     /// retained refusal, which requests the flip and parks as [`Exit::Retire`].
-    /// `recover::single_exit` parks a single-reach sequence as `Refused(Refusal::SingleReach(check))`.
     Refused(Refusal),
     /// The role read found the volume retired ([`Role::Retired`](super::Role::Retired)). The process parks.
     Retired,
@@ -61,8 +66,13 @@ impl Exit {
     /// read unwinds, and with [`Exit::Stopped`] on its stop request.
     /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] ask for one; every other kind ends the process.
     /// An incarnation parks behind such an exit only behind a stop that is proven and with its store client, and
-    /// its result says whether a park ran (`incarnation::Ending::left`).
+    /// its result says whether a park ran (`incarnation::Ending::left`). The proof is the `Ok` of the caller's
+    /// stop, which covers every device of the custody the stop was handed: behind a connect that returned an
+    /// attach error that includes any controller the connect closure retained.
     /// After a park takes a parked status for another shard's name, `Err(VolumeMismatch::ForeignShard)` keeps it parked, and any other `volume_state(record, volume)` result on a successful role read ends it with [`Rerun::RoleChanged`].
+    /// The park behind a shared-reach restart's refusal of a shard record that no host can complete on leaves the
+    /// same way at its first read of the restart role over a record that passes the checks of
+    /// `restart::completable` (ONE-EXIT in `incarnation`).
     pub fn parks(&self) -> bool {
         match self {
             Self::Retire(_) | Self::Refused(_) | Self::Retired => true,
@@ -122,9 +132,15 @@ pub enum Rerun {
     /// conditions its write on the exact record version, so at most one takeover write can commit against that
     /// version.
     Takeover,
+    Cleared,
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
     /// Once a park holds its parked status for another shard's name, a successful role read keeps it waiting while `volume_state(record, volume)` returns `Err(VolumeMismatch::ForeignShard)`, and every other `volume_state` result ends it with `RoleChanged`.
+    /// A park behind a shared-reach restart's refusal of a shard record that no host can complete on ends with
+    /// `RoleChanged` as well, at a read of the same restart role over a record that passes the checks of
+    /// `restart::completable`: the role stands and the record changed, and the next incarnation runs the restart.
     RoleChanged,
+    /// A process whose run began unsettled read a role that ends its wait or park.
+    RoleUnsettled,
     /// An incarnation whose role read fails ends with `Records`: `role` returns the store error before any sequence
     /// starts, and that read issued no store write and touched no device. A restart or a fresh first acquisition
     /// ends with `Records` when a record read fails or its step-1 record names the other sequence. A restart also ends

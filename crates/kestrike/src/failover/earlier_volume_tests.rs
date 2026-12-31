@@ -40,6 +40,10 @@ impl Store for Aged {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 type Table = Rc<RefCell<crate::failover::takeover::tests::Reservation>>;
@@ -68,6 +72,7 @@ fn world(own_last: bool, registered: bool, fenced: bool) -> (Shared, Item, Table
         host: later.0,
         pair: later.1,
         attach,
+        limits: None,
     });
     let store = restart_tests::store(shard_record(), first);
     let key = Key::Volume(volume_id());

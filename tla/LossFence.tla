@@ -18,7 +18,10 @@
 (* refuses, or over a witness read for that barrier alone where the loop   *)
 (* holds no fence. A bound instance listed writes the shard record and the *)
 (* receipt back unchanged at the witness's reads (the barrier) in a step   *)
-(* behind the listing's, and one detach request for each of them follows   *)
+(* behind the listing's, and that step ends the entries its batch names by *)
+(* one write of the displaced record, which turns every other read of that *)
+(* record stale and which a bound entry behind the witness refuses. One    *)
+(* detach request for each bound instance follows                          *)
 (* in a step of its own, each later one behind a reread of both records,   *)
 (* in the barrier's tick or the next; the first survey after them stamps   *)
 (* their return and writes the barrier again. A step that returns with no  *)
@@ -549,21 +552,31 @@ Listed(l) ==
 \* the committed shard write-back, which ends the listing's window. A shard
 \* write-back refused at a moved version goes on to `Rebar`; one that fails or
 \* stays unknown leaves the window open. The requests' ticks count from the
-\* barrier (`late`).
+\* barrier (`late`). Behind the acknowledged write-backs and ahead of the
+\* first request, the batch ends the entries it names by one exact-version
+\* write of the displaced record at the witness's read
+\* (`Reconciler::end_named`): the write keeps the entries bound and turns
+\* every other read of that record stale, as `End` does. Where the record
+\* holds a bound entry that the witness lacks, a binder's since the witness,
+\* the write is refused and the step ends with its barrier written and no
+\* request.
 Detach(l) ==
     /\ pc[l] = "bar" /\ cur[l]
     /\ \/ /\ Barred(l)
           /\ IF BarReceipt(l) /\ lst[l] \subseteq went[l]
-             THEN /\ pc' = [pc EXCEPT ![l] = "send"]
-                  /\ heldSend' = (heldSend \/ rheld)
-                  /\ late' = [late EXCEPT ![l] = 0]
-                  /\ UNCHANGED << done, lst, alarmed >>
+             THEN IF went[l] = dent
+                  THEN /\ pc' = [pc EXCEPT ![l] = "send"]
+                       /\ heldSend' = (heldSend \/ rheld)
+                       /\ late' = [late EXCEPT ![l] = 0] /\ bdcur' = FALSE
+                       /\ UNCHANGED << done, lst, alarmed >>
+                  ELSE /\ Ended(l, TRUE)
+                       /\ UNCHANGED << heldSend, late, bdcur >>
              ELSE /\ Ended(l, lst[l] \subseteq went[l])
-                  /\ UNCHANGED << heldSend, late >>
-       \/ /\ Unbarred /\ Missed(l) /\ UNCHANGED << heldSend, late >>
+                  /\ UNCHANGED << heldSend, late, bdcur >>
+       \/ /\ Unbarred /\ Missed(l) /\ UNCHANGED << heldSend, late, bdcur >>
           /\ Ended(l, lst[l] \subseteq went[l])
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
-    /\ UNCHANGED << bph, bdcur, bby, fwith, early >>
+    /\ UNCHANGED << bph, bby, fwith, early >>
     /\ UNCHANGED << held, went, origin, kept, sent, due, past, dmax, own, pkOn, pkEarly >>
     /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast, behind >>
 
@@ -788,7 +801,7 @@ Hold ==
     /\ UNCHANGED << flipped, dent, ends, world, binder, ghosts >>
     /\ UNCHANGED << pc, done, lst, commits, next >>
 
-\* The hold's second write (HOLD-BARRIER, `Reconciler::hold_barrier`): the
+\* The hold's second write (HOLD-BARRIER, `Reconciler::bar_hold`): the
 \* shard record written back unchanged at a read taken behind the held
 \* receipt. The hold latches here: every commit parked at an earlier shard
 \* read refuses from this write on, and one that lands ahead of it commits.
@@ -962,9 +975,14 @@ FlipBehindDetaches == flipped => ~early
 
 \* No detach goes out behind a barrier whose receipt write-back read the
 \* receipt held, and no later request of a batch behind a reread that read it
-\* held. A hold that latches behind that write-back or that reread and ahead
-\* of the request is the stated limit.
+\* held. A receipt written held behind that write-back or that reread and
+\* ahead of the request is the stated limit.
 DetachUnheld == ~heldSend
+
+\* A batch's requests follow its write of the displaced record: the step that
+\* lets the batch's first request out leaves no read of that record current,
+\* so a standby's entry at a read ahead of the batch's end is refused.
+BatchEndsEntries == [][\A l \in Loops : (pc[l] = "bar" /\ pc'[l] = "send") => ~bdcur']_vars
 
 \* The receipt's attempt fences the abandoned spare: the committed flip is
 \* one of the attempt the receipt stands at.

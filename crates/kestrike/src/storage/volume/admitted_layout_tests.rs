@@ -356,7 +356,11 @@ fn a_set_under_another_layout_than_the_attach_bound_stages_no_read_back() {
             unit_command(attach, loaded, true),
             Staged {
                 staged: Ok(()),
-                ended: Some(UnitDone::Read { slot: 1, unit: 0 }),
+                ended: Some(UnitDone::Read {
+                    slot: 1,
+                    unit: 0,
+                    count: 1
+                }),
                 accepted: (Vec::new(), vec![13]),
                 named_kept: true,
                 marked_written: false,
@@ -986,8 +990,8 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
             );
             assert_eq!(
                 (due.is_some(), sent),
-                (true, 2),
-                "{arm}: the signals and the two requests"
+                (true, 1),
+                "{arm}: the signals and the one request for both ends"
             );
             assert_eq!(stored(&mut host).1.ancestry.as_slice(), [extended], "{arm}");
         }

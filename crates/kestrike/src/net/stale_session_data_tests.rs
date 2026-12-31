@@ -60,7 +60,7 @@ fn run(redeliver: bool) -> Run {
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let object = payload(40_000, 0x1418);
-    let (client_end, owner_end, net) = network(64, 8384, 1, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 1, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,

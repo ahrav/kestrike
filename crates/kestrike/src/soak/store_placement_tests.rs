@@ -81,13 +81,20 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
     let dir = HeldDir::open(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(dir.clone(), owner).unwrap();
-    let file = |name: &str| {
+    let file = |name: &std::ffi::OsStr| {
         let entry = fs::symlink_metadata(dir.at(name)).ok()?;
         Some((entry.dev(), entry.ino()))
     };
     let names = dir.names().unwrap();
     let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
-    let look = || unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+    let look = || {
+        unguarded(
+            &store,
+            file("watermark".as_ref()),
+            (&names[..], &listed[..]),
+            &[],
+        )
+    };
     crate::bind::UNREPORTED.set(libc::STATX_MNT_ID);
     let unread = look();
     crate::bind::UNREPORTED.set(0);
@@ -126,7 +133,7 @@ fn the_reset_s_look_refuses_a_plan_where_the_staged_watermark_s_mount_comparison
     let dir = HeldDir::open(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(dir.clone(), owner).unwrap();
-    let file = |name: &str| {
+    let file = |name: &std::ffi::OsStr| {
         let entry = fs::symlink_metadata(dir.at(name)).ok()?;
         Some((entry.dev(), entry.ino()))
     };
@@ -263,7 +270,9 @@ fn a_marked_log_whose_read_returns_not_found_keeps_its_marks_at_a_first_run() {
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
     crate::storage::store::READ_ERRNO.set(Some(libc::ENOENT));
-    let first = seeded(&store).map(|_| "seeded").map_err(class);
+    let first = seeded(&store, &[shard_of(0)])
+        .map(|_| "seeded")
+        .map_err(class);
     let consumed = crate::storage::store::READ_ERRNO.take().is_none();
     crate::storage::store::READ_ERRNO.set(Some(libc::ENOENT));
     let reloaded = FileLog::new(path.clone()).unwrap().reload();
@@ -310,9 +319,13 @@ fn a_shard_record_s_placement_refusal_returns_ahead_of_a_watermark_of_an_unread_
     let shown = directory.canonicalize().unwrap().join("watermark");
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
-    let located = seeded(&store).map(|_| "seeded").map_err(class);
+    let located = seeded(&store, &[shard_of(0)])
+        .map(|_| "seeded")
+        .map_err(class);
     crate::bind::UNREAD.set(Some(libc::EIO));
-    let unplaced = seeded(&store).map(|_| "seeded").map_err(class);
+    let unplaced = seeded(&store, &[shard_of(0)])
+        .map(|_| "seeded")
+        .map_err(class);
     let consumed = crate::bind::UNREAD.take().is_none();
     drop(store);
     fs::remove_dir_all(&root).unwrap();
@@ -350,9 +363,13 @@ fn an_undecodable_shard_record_beside_a_watermark_whose_read_returns_eio_answers
     staged(&directory.join("shard-1"), b"no whole record");
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
-    let loaded = seeded(&store).map(|_| "seeded").map_err(class);
+    let loaded = seeded(&store, &[shard_of(0)])
+        .map(|_| "seeded")
+        .map_err(class);
     crate::storage::store::READ_ERRNO.set(Some(libc::EIO));
-    let failed = seeded(&store).map(|_| "seeded").map_err(class);
+    let failed = seeded(&store, &[shard_of(0)])
+        .map(|_| "seeded")
+        .map_err(class);
     let consumed = crate::storage::store::READ_ERRNO.take().is_none();
     let kept = fs::read(&path).unwrap();
     drop(store);

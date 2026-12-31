@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-preserve-trace-correspondence-the-removed-slot-waits-for-a-certified-end",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of preserve-trace-correspondence in verification/obligations.json. The old words of the first: \"the model's free and quarantined payload units are apart, and together they are the units whose fills no slot holds\". The new words: \"the model's free payload units are the units whose fills no slot holds, and its quarantined ones are the units that a retired slot holds whose removal record is durable and whose block does not lie below the volume's certified end\". The old words of the second: \"behind an eviction one retired slot with no right left waits for its removal record's block, and none waits behind the tombDone\". The new words: \"behind an eviction one retired slot with no right left waits for its removal record's block, and behind the tombDone it waits for a certified end past that block\". Slot service returns a removed object's slot once a certified end that the store acknowledged passes the removal's block, and the durable block alone returns nothing. So behind the tombDone of tombCompleted the slot stands retired and holds its unit, where the model holds that unit in quarantine. The model, its traces and the driven steps are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "preserve-trace-correspondence",
+    "reason": "The invariant states both clauses. committed_preserve_traces_replay of net::takeover_history_tests::preserve_replay compares them at each driven state, and a_driver_that_certifies_each_durable_block_fails_at_the_tombstone_s_completion rejects a slot that returns at its removal's durable block."
+  }
+}

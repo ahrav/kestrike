@@ -37,6 +37,7 @@
 //! profiles deny regardless of capabilities.
 
 use std::ffi::CStr;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr::NonNull;
 
 use super::init::InitPhase;
@@ -84,13 +85,27 @@ impl HugepageSize {
 /// page-aligned, private, exactly `len` bytes long, zero-filled, and disjoint
 /// from every other unreleased mapping this implementation handed out. A
 /// [`map_hugepages`](Self::map_hugepages) result must meet the same
-/// requirements with alignment to the requested hugepage size.
+/// requirements with alignment to the requested hugepage size. A
+/// [`map_held_hugepages`](Self::map_held_hugepages) result must be live,
+/// page-aligned and, in its address range, disjoint from every other
+/// unreleased mapping this implementation handed out, and exactly `len` bytes
+/// long where the hugepage size of `file` is the `size` named. That is the
+/// caller's to hold, as `BufferArena::initialize_held` requires it of the held
+/// directory ahead of the call: `LinuxPlatform` holds `len` to `size` and
+/// reads no page size of `file`. Over a file of larger pages, for a `len` of
+/// no whole number of them, the kernel rounds the mapping up; that method then
+/// returns the code of the dump advice that the kernel refuses over `len`,
+/// with no base and the rounded mapping still mapped. The result need not be
+/// private or zero-filled: a shared mapping of a file holds the file's bytes.
+/// Its disjointness is of address ranges alone: two held mappings of one file
+/// stand at disjoint ranges and share the file's bytes, so a write through
+/// one is read through the other.
 ///
 /// A safe `impl` does not compile:
 ///
 /// ```compile_fail,E0200
 /// use std::ptr::NonNull;
-/// use kestrike::storage::{HugepageSize, NodeMask, OsCode, Platform, Topology};
+/// use kestrike::storage::{HugepageSize, NodeMask, OsCode, Platform, ProgramUnlocked, Topology};
 ///
 /// struct Bogus;
 ///
@@ -108,6 +123,9 @@ impl HugepageSize {
 ///         Ok(())
 ///     }
 ///     unsafe fn advise_normal_pages(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
+///         Ok(())
+///     }
+///     unsafe fn advise_dont_fork(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
 ///         Ok(())
 ///     }
 ///     unsafe fn protect_read_write(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
@@ -145,6 +163,9 @@ impl HugepageSize {
 ///     fn now_ticks(&self) -> Option<u64> {
 ///         Some(0)
 ///     }
+///     fn lock_program(&self) -> Result<u64, ProgramUnlocked> {
+///         Ok(0)
+///     }
 /// }
 /// ```
 ///
@@ -152,7 +173,7 @@ impl HugepageSize {
 ///
 /// ```
 /// use std::ptr::NonNull;
-/// use kestrike::storage::{HugepageSize, NodeMask, OsCode, Platform, Topology};
+/// use kestrike::storage::{HugepageSize, NodeMask, OsCode, Platform, ProgramUnlocked, Topology};
 ///
 /// struct Bogus;
 ///
@@ -173,6 +194,9 @@ impl HugepageSize {
 ///     unsafe fn advise_normal_pages(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
 ///         Ok(())
 ///     }
+///     unsafe fn advise_dont_fork(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
+///         Ok(())
+///     }
 ///     unsafe fn protect_read_write(&self, _: NonNull<u8>, _: usize) -> Result<(), OsCode> {
 ///         Ok(())
 ///     }
@@ -207,6 +231,9 @@ impl HugepageSize {
 ///     }
 ///     fn now_ticks(&self) -> Option<u64> {
 ///         Some(0)
+///     }
+///     fn lock_program(&self) -> Result<u64, ProgramUnlocked> {
+///         Ok(0)
 ///     }
 /// }
 /// ```
@@ -230,14 +257,28 @@ pub unsafe trait Platform: Sync {
     fn map_inaccessible(&self, len: usize) -> Result<NonNull<u8>, OsCode>;
 
     /// Maps `len` bytes of private anonymous hugetlb memory with no access
-    /// permissions. `len` is a positive multiple of `size`, the hugepage size
-    /// requested; no normal page ever substitutes for a hugepage.
+    /// permissions and no populated pages: the mapping is new, and nothing
+    /// populates a page of it ahead of its return. `len` is a positive
+    /// multiple of `size`, the hugepage size requested; no normal page ever
+    /// substitutes for a hugepage.
     ///
     /// # Errors
     ///
     /// `ENOMEM` when the free hugepage pool cannot cover `len`, `EINVAL`
     /// when `size` is not a configured hugepage size, or another kernel code.
+    /// `LinuxPlatform` also answers `EINVAL`, ahead of the mapping call, for
+    /// a `len` that is no positive multiple of `size`.
     fn map_hugepages(&self, len: usize, size: HugepageSize) -> Result<NonNull<u8>, OsCode>;
+
+    /// `map_held_hugepages` maps the first `len` bytes of `file` with `MAP_SHARED` and `PROT_NONE`.
+    fn map_held_hugepages(
+        &self,
+        _file: BorrowedFd<'_>,
+        _len: usize,
+        _size: HugepageSize,
+    ) -> Result<NonNull<u8>, OsCode> {
+        Err(OsCode(libc::ENOSYS))
+    }
 
     /// Requests transparent huge pages for the faults that populate the
     /// mapping. An EINVAL result is accepted when access observes ENOENT
@@ -279,13 +320,29 @@ pub unsafe trait Platform: Sync {
     /// The kernel's code on an unexplained failure.
     unsafe fn advise_normal_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode>;
 
+    /// Excludes the mapping from every later fork of the process: a child
+    /// forked after the call holds no mapping of the range, so no page of it
+    /// is shared copy-on-write with a child and a write of this process is
+    /// never served from another frame for such a share. The advice changes
+    /// nothing in this process and nothing in a child that already lives.
+    ///
+    /// # Safety
+    ///
+    /// As for [`protect_read_write`](Self::protect_read_write).
+    ///
+    /// # Errors
+    ///
+    /// The kernel's code if the advice is refused.
+    unsafe fn advise_dont_fork(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode>;
+
     /// Enables read and write access.
     ///
     /// # Safety
     ///
     /// `base` and `len` are the original base and full extent of a live
-    /// mapping from [`map_inaccessible`](Self::map_inaccessible) or
-    /// [`map_hugepages`](Self::map_hugepages).
+    /// mapping from [`map_inaccessible`](Self::map_inaccessible),
+    /// [`map_hugepages`](Self::map_hugepages) or
+    /// [`map_held_hugepages`](Self::map_held_hugepages).
     ///
     /// # Errors
     ///
@@ -302,7 +359,8 @@ pub unsafe trait Platform: Sync {
     /// `base..base + len` is a page-aligned range inside a live, readable and
     /// writable mapping from [`map_inaccessible`](Self::map_inaccessible), or
     /// a range of whole hugepages inside one from
-    /// [`map_hugepages`](Self::map_hugepages).
+    /// [`map_hugepages`](Self::map_hugepages) or
+    /// [`map_held_hugepages`](Self::map_held_hugepages).
     ///
     /// # Errors
     ///
@@ -322,8 +380,9 @@ pub unsafe trait Platform: Sync {
     /// # Safety
     ///
     /// `base..base + len` is a page-aligned range inside a live mapping from
-    /// [`map_inaccessible`](Self::map_inaccessible) or
-    /// [`map_hugepages`](Self::map_hugepages).
+    /// [`map_inaccessible`](Self::map_inaccessible),
+    /// [`map_hugepages`](Self::map_hugepages) or
+    /// [`map_held_hugepages`](Self::map_held_hugepages).
     ///
     /// # Errors
     ///
@@ -433,6 +492,8 @@ pub unsafe trait Platform: Sync {
         self.now_ticks()
     }
 
+    fn lock_program(&self) -> Result<u64, ProgramUnlocked>;
+
     /// Fault-injection point for phases that are not kernel calls (control
     /// initialization, transfer). The production platform always succeeds; a
     /// test platform may refuse to exercise rollback at that cut.
@@ -525,6 +586,12 @@ pub(crate) fn order_loads() {
 
 #[cfg(all(test, target_os = "linux"))]
 mod fault_tests;
+
+mod program;
+pub use program::{LockStep, ProgramUnlocked};
+
+#[cfg(all(test, target_os = "linux"))]
+mod program_tests;
 
 #[cfg(test)]
 mod raw_words_tests;
@@ -762,24 +829,53 @@ pub(crate) fn read_at(file: &std::fs::File, bytes: &mut [u8], at: u64) -> Option
 }
 
 /// A fresh private anonymous mapping of `len` bytes with no access, with
-/// `flags` added to `MAP_PRIVATE | MAP_ANONYMOUS`.
+/// `flags` added to `MAP_PRIVATE | MAP_ANONYMOUS`, advised `MADV_DONTDUMP` over its full extent before it is
+/// returned.
 /// `flags` selects backing pages only and never holds `MAP_FIXED`, so the kernel never replaces an existing mapping.
+///
+/// The advice sets `VM_DONTDUMP` on the mapping's area, and the kernel gives a hugetlb area or a private
+/// anonymous area with that flag no bytes in a core dump of the process, whatever the process's dump filter
+/// selects.
+///
+/// The advice has three limits. It covers the mappings this function makes, so the hugepage memory that the
+/// native environment maps for itself stands outside it. It reaches no allocator memory, where the key ring
+/// and the store client's credentials live. And excluding these mappings does not exclude every copy of
+/// object bytes.
+///
+/// # Errors
+///
+/// The kernel's code where the mapping call fails. Where the kernel refuses the advice, the mapping is released
+/// once, at its base and full extent, and the error is the advice's code, whatever it is: the caller reads a
+/// failed mapping call and holds no base. For a `len` of whole pages of the mapping's size, which the callers'
+/// contract requires and `LinuxPlatform::map_hugepages` holds a hugepage mapping to, the kernel's own handler
+/// of this advice, as read at Linux 6.12, refuses it only where it cannot change the area's flags, for want of
+/// memory or at the process's limit of areas (`EAGAIN`). A code from outside that handler, such as the `EPERM`
+/// of a system call filter, is returned the same way. A release that the kernel refuses behind a refused
+/// advice leaves the range mapped until the process ends, and no result names it. An inaccessible mapping left
+/// so stays inaccessible and unpopulated; a hugepage mapping left so keeps its `len` bytes of the hugepage pool
+/// reserved, with any charge the kernel made for them, and no engine budget is charged for them.
 fn map_anonymous(len: usize, flags: libc::c_int) -> Result<NonNull<u8>, OsCode> {
-    // SAFETY: an anonymous private mapping with a null hint, no file descriptor and no `MAP_FIXED` has no memory preconditions.
-    let base = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            len,
-            libc::PROT_NONE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | flags,
-            -1,
-            0,
-        )
-    };
+    mapped(len, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | flags, -1)
+}
+
+/// Callers must keep the `MAP_FIXED` bit clear so the kernel chooses the mapping address.
+fn mapped(len: usize, flags: libc::c_int, fd: libc::c_int) -> Result<NonNull<u8>, OsCode> {
+    // SAFETY: the kernel chooses the address and validates `fd`.
+    let base = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_NONE, flags, fd, 0) };
     if base == libc::MAP_FAILED {
         return Err(last_os_code());
     }
-    NonNull::new(base.cast::<u8>()).ok_or(OsCode(0))
+    let base = NonNull::new(base.cast::<u8>()).ok_or(OsCode(0))?;
+    // SAFETY: `base..base + len` is the mapping the call above made, and it is live.
+    if unsafe { linux_advice(base, len, libc::MADV_DONTDUMP) } == 0 {
+        return Ok(base);
+    }
+    let refused = last_os_code();
+    // SAFETY: the base and full extent of that mapping. No caller has seen it, so no reference into it exists.
+    // The release's result is dropped: the caller gets no base to retain a mapping by, and the error it reads is
+    // the advice's.
+    let _ = unsafe { libc::munmap(base.as_ptr().cast(), len) };
+    Err(refused)
 }
 
 /// `mbind(base, len, MPOL_BIND, nodes, flags)`.
@@ -826,10 +922,25 @@ unsafe fn mbind(
     }
 }
 
-// SAFETY: every method passes its arguments to the kernel unchanged and
-// reports the kernel's own result; `mmap` yields a fresh page-aligned private
-// mapping of exactly `len` bytes, and `munmap` releases exactly its range.
-// The kernel zero-fills an anonymous mapping, hugetlb pages included.
+// SAFETY: every method passes its arguments to the kernel unchanged.
+// `map_hugepages` and `map_held_hugepages` refuse a `len` of no positive
+// multiple of the hugepage size named ahead of any call, and
+// `advise_huge_pages` and `advise_normal_pages` report success for the
+// kernel's `EINVAL` where the control path of transparent hugepages is
+// absent. `mmap` yields a fresh page-aligned mapping,
+// private for `map_inaccessible` and `map_hugepages` and shared with its file
+// for `map_held_hugepages`, and `munmap` releases exactly its range.
+// The mapping is exactly `len` bytes long for the two private ones, and for a
+// held file whose hugepage size is the size its caller names, which is the
+// caller's to hold. Over a held file of larger pages the kernel rounds a
+// `len` of no whole number of them up; it then refuses the dump advice and
+// the release over `len`, and the method returns the advice's code with no
+// base.
+// The dump advice behind `mmap` changes a flag of the mapping's area alone,
+// and a mapping whose advice the kernel refuses is returned to no caller,
+// released or, where the kernel refuses the release as well, still mapped.
+// The kernel zero-fills an anonymous mapping, hugetlb pages included; a
+// shared mapping holds its file's bytes.
 // A hugetlb mapping begins on a boundary of its page size.
 unsafe impl Platform for LinuxPlatform {
     fn page_size(&self) -> Result<usize, OsCode> {
@@ -846,11 +957,29 @@ unsafe impl Platform for LinuxPlatform {
     }
 
     fn map_hugepages(&self, len: usize, size: HugepageSize) -> Result<NonNull<u8>, OsCode> {
+        // The kernel rounds a hugetlb mapping up to whole hugepages, while the dump advice and the release of a
+        // refused mapping name `len`. Over part of a hugepage the kernel refuses both, and the rounded mapping
+        // would stay, with its reservation of the pool and no base returned. Such a `len` maps nothing.
+        if len == 0 || !len.is_multiple_of(size.bytes()) {
+            return Err(OsCode(libc::EINVAL));
+        }
         let encoding = match size {
             HugepageSize::TwoMiB => libc::MAP_HUGE_2MB,
             HugepageSize::OneGiB => libc::MAP_HUGE_1GB,
         };
         map_anonymous(len, libc::MAP_HUGETLB | encoding)
+    }
+
+    fn map_held_hugepages(
+        &self,
+        file: BorrowedFd<'_>,
+        len: usize,
+        size: HugepageSize,
+    ) -> Result<NonNull<u8>, OsCode> {
+        if len == 0 || !len.is_multiple_of(size.bytes()) {
+            return Err(OsCode(libc::EINVAL));
+        }
+        mapped(len, libc::MAP_SHARED, file.as_raw_fd())
     }
 
     unsafe fn advise_huge_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
@@ -862,6 +991,16 @@ unsafe impl Platform for LinuxPlatform {
     unsafe fn advise_normal_pages(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
         // SAFETY: as for `advise_huge_pages`.
         unsafe { advise_page_size(base, len, libc::MADV_NOHUGEPAGE) }
+    }
+
+    unsafe fn advise_dont_fork(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        // SAFETY: the caller guarantees a live mapping at `base..base + len`.
+        let result = unsafe { linux_advice(base, len, libc::MADV_DONTFORK) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(last_os_code())
+        }
     }
 
     unsafe fn protect_read_write(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
@@ -1008,11 +1147,41 @@ unsafe impl Platform for LinuxPlatform {
         }
         usize::try_from(node).map_err(|_| OsCode(libc::EIO))
     }
+
+    fn lock_program(&self) -> Result<u64, ProgramUnlocked> {
+        let list = std::fs::read(MAPS_PATH)
+            .map_err(|error| OsCode(error.raw_os_error().unwrap_or(libc::EIO)));
+        let lock = |start: usize, len: usize| {
+            // SAFETY: `mlock` uses `start` as a numeric virtual address, and the kernel answers `ENOMEM` for a
+            // range that has left the address space since the list read.
+            match unsafe { libc::mlock(std::ptr::without_provenance(start), len) } {
+                0 => Ok(()),
+                _ => Err(last_os_code()),
+            }
+        };
+        program::lock(list, lock, memlock_limit)
+    }
+}
+
+const MAPS_PATH: &str = "/proc/self/maps";
+
+/// The tuple gives the soft and hard limits of locked memory in bytes, in that order. `u64::MAX` represents
+/// `RLIM_INFINITY`.
+fn memlock_limit() -> Option<(u64, u64)> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` record, which `limit` holds.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &raw mut limit) };
+    (read == 0).then_some((limit.rlim_cur, limit.rlim_max))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LinuxPlatform, Platform, parse_node_list, read_at, ticks_of};
+    use super::{
+        HugepageSize, LinuxPlatform, OsCode, Platform, parse_node_list, read_at, ticks_of,
+    };
 
     #[test]
     fn ticks_use_checked_arithmetic_and_reject_negative_fields() {
@@ -1099,5 +1268,51 @@ mod tests {
         assert_eq!(read_at(&file, &mut bytes, 10), Some(0));
         assert_eq!(read_at(&write_only, &mut bytes, 0), None);
         assert_eq!(read_at(&file, &mut bytes, 1 << 63), None);
+    }
+
+    #[test]
+    fn a_held_mapping_writes_its_file_and_the_file_keeps_the_bytes_behind_the_unmap() {
+        use std::os::{fd::AsFd, unix::fs::FileExt};
+
+        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "os-held", 0o700);
+        let path = dir.join("arena");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let size = HugepageSize::TwoMiB;
+        let len = size.bytes();
+        file.set_len(len as u64).unwrap();
+        file.write_all_at(&[0x3c], 4096).unwrap();
+        let mapped = |len| LinuxPlatform.map_held_hugepages(file.as_fd(), len, size);
+        assert_eq!(mapped(0), Err(OsCode(libc::EINVAL)));
+        assert_eq!(mapped(len + 4096), Err(OsCode(libc::EINVAL)));
+        let base = mapped(len).unwrap();
+        // SAFETY: The test has exclusive access to the entire live mapping `base..base + len`.
+        unsafe {
+            LinuxPlatform.protect_read_write(base, len).unwrap();
+            assert_eq!(
+                base.add(4096).read(),
+                0x3c,
+                "the mapping holds the byte the file held ahead of the map"
+            );
+            base.as_ptr().write_bytes(0xa5, 16);
+            base.add(len - 1).write(0x5a);
+        }
+        let mut bytes = [0; 16];
+        assert_eq!(read_at(&file, &mut bytes, 0), Some(16));
+        assert_eq!(
+            bytes, [0xa5; 16],
+            "a private mapping leaves the file zeroed"
+        );
+        // SAFETY: The test has exclusive access to the entire live mapping `base..base + len`.
+        unsafe { LinuxPlatform.unmap(base, len) }.unwrap();
+        drop(file);
+        let kept = std::fs::read(&path).unwrap();
+        assert_eq!(kept.len(), len);
+        assert_eq!((&kept[..16], kept[len - 1]), (&[0xa5; 16][..], 0x5a));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

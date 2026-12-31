@@ -8,12 +8,20 @@ use super::owner_tests::{OWNER, PRINCIPALS, key};
 use super::put_tests::{Scene, attempts, error, named_begin, request, scene, scene_with, versions};
 use super::upload::UploadOutcome;
 use crate::failover::records::CoveragePage;
-use crate::storage::page_coverage::page_len;
+use crate::storage::page_coverage::{page_len, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::{CacheVersion, store_tests};
 
 const PAGES: NonZeroU16 = NonZeroU16::new(2).unwrap();
+
+/// The name these cases write as `n`: the name above 0 at place `n / 2` among those whose key lies on page `n % 2`
+/// of the two. An odd `n` names a key of page 1 and an even `n` a key of page 0. A scene's frames carry a one-byte
+/// name whose key is `key(name)`, and `key_on` gives a key that has no such name.
+fn placed(n: u8) -> u8 {
+    let mut on_page = (1..=u8::MAX).filter(|name| page_of(&key(*name), PAGES) == u16::from(n % 2));
+    on_page.nth(usize::from(n / 2)).expect("a name on the page")
+}
 
 fn stored(client: &mut Client<Shared, MemLog>, page: u16) -> CoveragePage {
     let read = client.read::<CoveragePage>(Key::Page(store_tests::shard(), page));
@@ -24,7 +32,7 @@ fn saturated(scene: &mut Scene<'_, '_>) -> Client<Shared, MemLog> {
     let (store, record) = seeded(scene, PAGES, page_len(2) as u32);
     let mut client = fenced(scene, &store, &record);
     for name in [1, 3, 5] {
-        acknowledged(scene, &mut client, key(name), versions(4, 6));
+        acknowledged(scene, &mut client, key(placed(name)), versions(4, 6));
     }
     let page = stored(&mut client, 1);
     assert!(
@@ -36,7 +44,7 @@ fn saturated(scene: &mut Scene<'_, '_>) -> Client<Shared, MemLog> {
 }
 
 fn refusal(scene: &mut Scene<'_, '_>, at: u64, name: u8, version: u64) -> Option<Status> {
-    let begin = named_begin(scene, at, name, version);
+    let begin = named_begin(scene, at, placed(name), version);
     error(&scene.one(1, &begin))
 }
 
@@ -47,7 +55,8 @@ fn a_saturated_page_refuses_a_begin_of_each_of_its_keys_at_every_version_with_at
         let before = attempts(&scene);
         let begins = [(1, 5), (1, 9), (5, 0), (7, 0), (7, 9)];
         for (at, (name, version)) in (0..).zip(begins) {
-            let id = request(at % 4, 1 + u64::from(at / 4));
+            // A session holds two wire slots, and a refused BEGIN leaves its slot to the next generation.
+            let id = request(at % 2, 1 + u64::from(at / 2));
             assert_eq!(
                 refusal(&mut scene, id, name, version),
                 Some(Status::AttemptExhausted),
@@ -59,7 +68,7 @@ fn a_saturated_page_refuses_a_begin_of_each_of_its_keys_at_every_version_with_at
             before,
             "no refused BEGIN starts an attempt"
         );
-        let other = named_begin(&mut scene, request(1, 2), 2, 9);
+        let other = named_begin(&mut scene, request(1, 3), placed(2), 9);
         assert_eq!(
             scene.one(1, &other).kind,
             Kind::PutAuthority,
@@ -85,8 +94,10 @@ fn a_stored_saturated_page_with_no_entry_refuses_a_begin_with_attempt_exhausted(
         let _client = fenced(&mut scene, &store, &record);
         let before = attempts(&scene);
         for (at, (name, version)) in (0..).zip([(1, 0), (1, 9), (3, 9)]) {
+            // A session holds two wire slots, and a refused BEGIN leaves its slot to the next generation.
+            let id = request(at % 2, 1 + u64::from(at / 2));
             assert_eq!(
-                refusal(&mut scene, request(at, 1), name, version),
+                refusal(&mut scene, id, name, version),
                 Some(Status::AttemptExhausted),
                 "key {name} at version {version}"
             );
@@ -103,17 +114,19 @@ fn a_stored_saturated_page_with_no_entry_refuses_a_begin_with_attempt_exhausted(
 fn an_interval_and_a_held_entry_refuse_a_begin_with_contended_beside_a_saturated_page() {
     scene(&PRINCIPALS, |mut scene| {
         let mut client = saturated(&mut scene);
-        acknowledged(&mut scene, &mut client, key(2), versions(5, 9));
-        (scene.owner.coverage_mut().unwrap()).hold((key(4), versions(5, 9)));
+        acknowledged(&mut scene, &mut client, key(placed(2)), versions(5, 9));
+        (scene.owner.coverage_mut().unwrap()).hold((key(placed(4)), versions(5, 9)));
         let begins = [(2, 6), (2, 0), (4, 6), (4, 0)];
         for (at, (name, version)) in (0..).zip(begins) {
+            // A session holds two wire slots, and a refused BEGIN leaves its slot to the next generation.
+            let id = request(at % 2, 1 + u64::from(at / 2));
             assert_eq!(
-                refusal(&mut scene, request(at, 1), name, version),
-                Some(Status::Contended),
+                refusal(&mut scene, id, name, version),
+                Some(Status::Covered),
                 "key {name} at version {version}"
             );
         }
-        let outside = named_begin(&mut scene, request(0, 2), 2, 4);
+        let outside = named_begin(&mut scene, request(0, 3), placed(2), 4);
         assert_eq!(
             scene.one(1, &outside).kind,
             Kind::PutAuthority,
@@ -150,7 +163,7 @@ fn a_client_s_put_to_a_saturated_page_ends_failed_attempt_exhausted_on_its_one_b
         let _client = saturated(&mut scene);
         let now = scene.turn * 100;
         let id = scene.clients[0]
-            .put(key(7), CacheVersion(9), now, 1_000_000)
+            .put(key(placed(7)), CacheVersion(9), now, 1_000_000)
             .unwrap();
         for _ in 0..400 {
             if scene.clients[0].put_outcome(id).is_some() {

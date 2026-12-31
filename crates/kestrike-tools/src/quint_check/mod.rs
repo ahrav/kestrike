@@ -10,16 +10,18 @@ mod case;
 mod claims;
 #[cfg(target_os = "linux")]
 pub mod command;
-mod coverage;
+pub(crate) mod coverage;
 pub(crate) mod creation;
 mod custody;
 mod detect_route;
 mod dispatch;
+pub(crate) mod displaced;
 pub mod endbind;
 mod episode;
 mod escrow;
 pub(crate) mod extent;
 pub mod fill;
+mod following;
 pub mod forms;
 mod gate;
 mod grace;
@@ -36,15 +38,17 @@ mod mempool;
 mod mint;
 mod overlap;
 mod parked;
+mod payload;
 pub(crate) mod pool;
-mod prefix;
-mod preserve;
+pub(crate) mod prefix;
+pub(crate) mod preserve;
 mod projection;
 pub mod put;
 pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
+mod rewrite;
 #[cfg(target_os = "linux")]
 mod run;
 mod run_table;
@@ -54,11 +58,14 @@ pub(crate) mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
+mod shell;
+pub(crate) mod siblings;
 pub mod standbys;
 mod starting;
 #[cfg(target_os = "linux")]
 mod stepped;
-mod suffix;
+pub(crate) mod suffix;
+mod tail;
 pub mod tenure;
 mod traces;
 pub(crate) mod visit;
@@ -86,8 +93,8 @@ pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 #[cfg(target_os = "linux")]
 pub use command::{End, RunCase};
 pub(crate) use detect_route::{
-    Recipes, fixture_recipes as detect_route_recipes, trace_case as detect_route_trace_case,
-    witness_recipes as detect_witness_recipes,
+    Recipes, fixture_model as detect_route_fixture_model, fixture_recipes as detect_route_recipes,
+    trace_case as detect_route_trace_case, witness_recipes as detect_witness_recipes,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use dispatch::read_model;
@@ -98,4 +105,5 @@ pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
 pub(crate) use traces::LIMIT as FIXTURE_LIMIT;
+pub(crate) use traces::first_module;
 pub use traces::{Declaration, Trace, Traces, verify_fixtures};

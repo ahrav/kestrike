@@ -5,13 +5,19 @@ use serde_json::{Value, json};
 
 use super::{AGAIN, catalog, controls, firing_times, part, row, row_at, validate};
 use crate::failover::loss::Health;
-use crate::failover::report::status::{RECEIPTS, ReceiptCount, ZonePart, health_at};
+use crate::failover::report::status::{
+    RECEIPTS, ReceiptCount, STANDBYS, Standby, ZonePart, health_at,
+};
 use crate::failover::zone_loop::status::Blocker;
 
 type Set = fn(&mut ZonePart, u32);
 
 /// Each setter writes the `ZonePart` count that its catalog row reads.
-const RISING: [(&str, Set); 5] = [
+const RISING: [(&str, Set); 8] = [
+    ("moved-unserved", |part, count| part.moved_unserved = count),
+    ("no-standby-past-target", |part, count| {
+        part.standby[controls::slot(STANDBYS, Standby::Past)] = count
+    }),
     ("quorum-unreachable", |part, count| {
         part.blockers[Blocker::QuorumUnreachable.position()] = count
     }),
@@ -24,6 +30,9 @@ const RISING: [(&str, Set); 5] = [
     ("stale-serving", |part, count| {
         part.stale_serving = count;
         part.stale_oldest_us = (count > 0).then_some(1);
+    }),
+    ("standby-silent", |part, count| {
+        part.blockers[Blocker::StandbySilent.position()] = count
     }),
     ("volume-lost", |part, count| {
         part.volumes[health_at(Some(Health::Lost))] = count
@@ -52,21 +61,38 @@ fn fires(row: &Value, set: Set, reads: &[Read]) -> Vec<usize> {
     on.iter().map(position).collect()
 }
 
-fn fires_at(histories: &[(&[Read], &[usize])]) {
+fn guards_the_store(row: &Value) -> bool {
+    let guards = row["guard"].as_array().unwrap().iter();
+    guards
+        .map(|filter| &filter["field"])
+        .any(|field| field == "zones.flags.store")
+}
+
+fn fires_at(
+    judged: impl Fn(&Value) -> bool,
+    histories: &[(&[Read], &[usize])],
+) -> Vec<&'static str> {
     let catalog = catalog();
+    let mut ids = Vec::new();
     for (id, set) in RISING {
         let row = row(&catalog, id);
+        if !judged(&row) {
+            continue;
+        }
         for &(reads, expected) in histories {
             assert_eq!(fires(&row, set, reads), expected, "{id}: {reads:?}");
         }
+        ids.push(id);
     }
+    ids
 }
 
-pub(crate) fn rising(catalog: &Value) -> Vec<&str> {
+pub(crate) fn rising<'c>(catalog: &'c Value, source: &str) -> Vec<&'c str> {
     let rows = catalog["rows"].as_array().unwrap();
     let rising =
         |row: &&Value| row["condition"]["op"] == "positive" && row[AGAIN] == json!({"reports": 0});
-    let mut stated: Vec<&str> = (rows.iter().filter(rising))
+    let mut stated: Vec<&str> = (rows.iter().filter(|row| row["source"] == source))
+        .filter(rising)
         .map(|row| row["id"].as_str().unwrap())
         .collect();
     stated.sort_unstable();
@@ -75,12 +101,20 @@ pub(crate) fn rising(catalog: &Value) -> Vec<&str> {
 
 #[test]
 fn the_rows_that_hear_a_rise_of_a_standing_count_are_the_listed_ones() {
-    assert_eq!(rising(&catalog()), RISING.map(|(id, _)| id));
+    assert_eq!(rising(&catalog(), "status"), RISING.map(|(id, _)| id));
+    assert_eq!(rising(&catalog(), "report"), ["owner-unstarted"]);
 }
 
 #[test]
 fn a_standing_count_fires_at_its_start_and_on_each_rise_above_the_last_one_read() {
-    fires_at(&[
+    const FIRST: usize = 4;
+    const SECOND: usize = 364;
+    let counted = |at: usize| u32::from(at >= FIRST) + u32::from(at >= SECOND);
+    let hour: Vec<Read> = (0..500).map(|at| Whole(counted(at))).collect();
+    let fall: Vec<Read> = (0..500)
+        .map(|at| Whole(2 - u32::from(at >= SECOND)))
+        .collect();
+    let whole: [(&[Read], &[usize]); 8] = [
         (&[Whole(1), Whole(1), Whole(1), Whole(1)], &[0]),
         (
             &[Whole(0), Whole(1), Whole(2), Whole(2), Whole(4)],
@@ -90,20 +124,60 @@ fn a_standing_count_fires_at_its_start_and_on_each_rise_above_the_last_one_read(
         (&[Whole(2), Whole(1), Whole(2)], &[0, 2]),
         (&[Whole(2), Whole(0), Whole(1)], &[0, 2]),
         (&[Whole(2), Whole(2)], &[0]),
-    ]);
+        (&hour, &[FIRST, SECOND]),
+        (&fall, &[0]),
+    ];
+    assert_eq!(fires_at(|_| true, &whole), RISING.map(|(id, _)| id));
+    let catalog = catalog();
+    for (id, set) in RISING {
+        let mut standing = row(&catalog, id);
+        standing.as_object_mut().unwrap().remove(AGAIN);
+        assert_eq!(fires(&standing, set, &hour), [FIRST], "{id}");
+    }
 }
 
 #[test]
 fn a_partial_record_leaves_the_last_count_unless_its_own_count_proves_a_rise() {
-    fires_at(&[
-        (&[Whole(1), Partial(0), Whole(1)], &[0]),
-        (&[Whole(1), Partial(0), Whole(2)], &[0, 2]),
-        (&[Whole(2), Partial(1), Whole(2)], &[0]),
-        (&[Whole(1), Partial(2), Whole(2)], &[0, 1]),
-        (&[Partial(1), Whole(1)], &[0]),
-        (&[Partial(1), Whole(2)], &[0, 1]),
-        (&[Whole(2), Whole(0), Partial(1)], &[0, 2]),
-    ]);
+    let held = fires_at(
+        guards_the_store,
+        &[
+            (&[Whole(1), Partial(0), Whole(1)], &[0]),
+            (&[Whole(1), Partial(0), Whole(2)], &[0, 2]),
+            (&[Whole(2), Partial(1), Whole(2)], &[0]),
+            (&[Whole(1), Partial(2), Whole(2)], &[0, 1]),
+            (&[Partial(1), Whole(1)], &[0]),
+            (&[Partial(1), Whole(2)], &[0, 1]),
+            (&[Whole(2), Whole(0), Partial(1)], &[0, 2]),
+        ],
+    );
+    assert_eq!(
+        held,
+        [
+            "no-standby-past-target",
+            "quorum-unreachable",
+            "replacement-exhausted",
+            "replacement-held",
+            "standby-silent"
+        ]
+    );
+}
+
+#[test]
+fn a_row_whose_count_the_status_carries_reads_a_partial_record_as_a_whole_one() {
+    let read = fires_at(
+        |row| !guards_the_store(row),
+        &[
+            (&[Whole(1), Partial(0), Whole(1)], &[0, 2]),
+            (&[Whole(1), Partial(0), Partial(1)], &[0, 2]),
+            (&[Whole(1), Partial(0), Whole(2)], &[0, 2]),
+            (&[Whole(2), Partial(1), Whole(2)], &[0, 2]),
+            (&[Whole(1), Partial(2), Whole(2)], &[0, 1]),
+            (&[Partial(1), Whole(1)], &[0]),
+            (&[Partial(1), Whole(2)], &[0, 1]),
+            (&[Whole(2), Whole(0), Partial(1)], &[0, 2]),
+        ],
+    );
+    assert_eq!(read, ["moved-unserved", "stale-serving", "volume-lost"]);
 }
 
 #[test]
