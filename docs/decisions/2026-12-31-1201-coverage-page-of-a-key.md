@@ -28,7 +28,7 @@ What follows from it:
 - The store client's creation of a shard goes on over pages that an earlier
   build left empty in format 1, and the shard opens. The reconciler's
   `create_first` does not reach that point behind a cut that left the
-  volume's record and no shard's: it ends `VolumeRecorded`, as before.
+  volume's record and no shard's: it ends `VolumeRecorded`, as before, if the retried shape still passes the creation's admission. That admission is asked ahead of the volume, and a shape of several pages under the least room of a page ends `SmallPages` there (`spread` in `crates/kestrike/src/failover/reconcile.rs`).
 
 Serving a standing shard by the function that its own pages state was
 considered. It would refuse no shard, at the price of two functions in the
