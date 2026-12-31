@@ -277,10 +277,10 @@ first gives the loop's view the verified inventory of the zone's shard
 records.
 
 **1.10 `Handoff` and `Removed`.**
-*Rule.* The controller queues each as ordered, under 1.4 and no further
-check of its own. Its entry keeps the `Handoff`'s id, so that a copy is the
-same command, and the directory revision of a `Removed` as its author read
-it.
+*Rule.* The controller queues each as ordered, under 1.4, the host's hold
+of 4.6 and no further check of its own. Its entry keeps the `Handoff`'s
+id, so that a copy is the same command, and the directory revision of a
+`Removed` as its author read it.
 *Rests on.* RECEIPTS and REMOVED in `gate.rs`; RB-handoff; RB-wave step 8.
 *Without it.* A copy of a `Handoff` under a new id asks for a second
 transfer, and a `Removed` under another revision than its author read is
@@ -754,6 +754,24 @@ the controller alone.
 *Case.* Part 4's case of 1.2: nothing but the eight commands reaches the
 queue. Clause 6 names the marks that wait for those acts.
 
+**4.6 A hold on handoffs onto a host.**
+*Rule.* A hold on a host is one entry of the record, from which the
+controller queues no `Handoff` for a shard whose record names that host
+standby, until the entry of its end on a person's order. The hold is
+shared and names no drain; the controller prints the holds that stand,
+and a successor starts under them.
+*Rests on.* RB-handoff step 5, the first check of its Precondition, which
+marks the controller's hold "that keeps such handoffs unsent for the whole
+draining state, and its readback".
+*Without it.* The gate accepts a `draining` target, so a `Handoff` sent
+behind the drain's checks makes the drained host an owner.
+*Case.* Part 7: with a hold entered, an order of a `Handoff` whose shard's
+record names the held host standby queues nothing.
+*Limit.* The gate takes a handoff's target from the record at the tick
+that admits it, so a standby named between the controller's check and
+that tick passes the hold. The controller reads the admitted action's
+target, enters it and escalates.
+
 ## Clause 5. The parts, in the order they are built
 
 Each part is one unit under the four terms. A later part builds on the
@@ -802,11 +820,12 @@ controller's own code in the place of the harness's model of a controller
    1.11. Carries 1.6. Shows condition 6, by one case for each accepted
    fault. Unshown: every read that step 11 of RB-activation marks, the
    read that binds a running process to its file among them.
-7. **The stop, the resume and the abandons.** Carries 1.8 and 4.4, and of
-   3.4 the abandon. Shows none of the sixteen conditions: it holds the
-   rules of RB-emergency-stop step 1 and of RB-wave step 7. Unshown: the
-   two forms of an `Abandon` that 1.8 withholds, and the end of an
-   abandoned action's request.
+7. **The stop, the resume and the abandons.** Carries 1.8, 4.4 and 4.6,
+   and of 3.4 the abandon. Shows none of the sixteen conditions: it holds
+   the rules of RB-emergency-stop step 1, of RB-wave step 7 and of the
+   hold of RB-handoff step 5. Unshown: the two forms of an `Abandon` that
+   1.8 withholds, the end of an abandoned action's request, and a handoff
+   whose target the record named behind the hold's check.
 8. **The verified inventory in the loop's view.** The survey builds the
    inventory of the zone's shard records that a first `HostMove` is
    accepted on. Carries the premise of 1.9. Shows, of condition 7, that a
@@ -892,7 +911,8 @@ marked sentence as it stands.
 **6.2 The marked places, by what each waits for.** The places are those of
 RB-wave, RB-rollback and RB-emergency-stop that wait for the controller. A
 marked place of another runbook that waits for the same thing, as the
-handoff command's access in RB-handoff, falls under the same row.
+handoff command's access and the controller's hold of RB-handoff step 5,
+falls under the row of the command path.
 
 | What the place waits for | Where | A ruled contract | A lab build |
 | --- | --- | --- | --- |
