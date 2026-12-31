@@ -814,7 +814,13 @@
 //! The reads are of one instant. The reservation binds the lane's sweeps and controllers that run
 //! under the lane's default custody directory: one that is given another directory, and a program that
 //! takes no lock of the lane and reads no marker, is not excluded by it, and a process that starts behind
-//! the walk of the process table is not read. Nothing of either check has run on a host.
+//! the walk of the process table is not read. The walk finds a holder of a VFIO node or of the
+//! hugepage directory by a descriptor's path alone. The owner program's `kill` takes the newest child
+//! of the record anew behind the checks, so a child that ended between the check and that call hands
+//! the signal to its successor, which the case finds only behind the signal. The takeover's signal
+//! reaches every process of the unit's control group, which no look reads ahead of it. A program
+//! that does not start, the service manager or the owner program, ends the case in a panic, which
+//! leaves the marker, the mask and the unit as they stand. Nothing of either check has run on a host.
 //!
 //! # The rows of a kill form
 //!
