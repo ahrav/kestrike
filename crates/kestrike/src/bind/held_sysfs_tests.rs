@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mounted, own_user_namespace};
 use super::fixture::{Fixture, VOLUME, make_fifo, mountinfo, not_run, release, run_body, watched};
+use super::held_directory::CALLS as OPENS;
 use super::host::Host;
 use super::identity::IdentityError;
 use super::kind::DeviceRequest;
@@ -62,6 +63,53 @@ fn a_held_base_that_is_not_the_selected_mount_s_root_certifies_no_miss() {
         missed(&fixture),
         Err(IdentityError::NotFound),
         "the missing listing under the held root of the selected mount"
+    );
+}
+
+#[test]
+fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_and_a_missed_lookup()
+ {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        not_run("root reads a directory of mode 0o300");
+        return;
+    }
+    let fixture = Fixture::new(4096);
+    let mode = |mode: u32| {
+        fs::set_permissions(&fixture.root, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o300);
+    let listed = fs::read_dir(&fixture.root)
+        .map(drop)
+        .map_err(|error| error.kind());
+    OPENS.set(0);
+    let unused = fixture.host.check_unused("nvme1n1").map(drop);
+    let checked = OPENS.replace(0);
+    fixture.mounts(TABLE);
+    OPENS.set(0);
+    let lookup = missed(&fixture);
+    let looked = OPENS.replace(0);
+    mode(0o700);
+    assert_eq!(
+        (listed, unused, lookup),
+        (
+            Err(std::io::ErrorKind::PermissionDenied),
+            Ok(()),
+            Err(IdentityError::NotFound)
+        ),
+        "(a listing of the fixture's root at mode 0o300, the unused check of an idle host, a missed lookup): \
+         each holds the resolved root by an `O_PATH` open, which needs search permission alone; an open of \
+         the root for reading fails, the check then refuses as configfs and the lookup as controllers"
+    );
+    assert_eq!(
+        (checked, looked),
+        (1, 1),
+        "(the bind module's bounded opens on this thread during the unused check, during the missed lookup). \
+         Each is one by hand: the `O_PATH` open of the resolved root, the one open that either makes by its \
+         path. The counter holds that module's opens alone, so a root opened through the standard library's \
+         options leaves none. On a GNU target the answers above show no such open, since the flag reaches \
+         the kernel there: the standard library clears from its custom flags what the C library's access \
+         mask holds, and under a mask that holds `O_PATH` the open asks to read"
     );
 }
 
@@ -423,6 +471,69 @@ fn a_planted_host_at_the_root_directory_runs_the_mount_ties() {
                 NO_ID_MAP => panic!("the writes of setgroups, uid_map and gid_map were refused"),
                 NO_CHROOT => panic!("chroot refused in the user namespace"),
                 CERTIFIED => panic!("a planted sys at the root directory certified a miss"),
+                code => panic!("the copy exited {code}"),
+            }
+        },
+    );
+}
+
+const ENI_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
+const UNLISTED: i32 = 13;
+const ELSEWHERE: i32 = 14;
+const UNREAD: i32 = 15;
+
+fn listed_past_covered_aliases(fixture: &Fixture) -> i32 {
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    let listed = || (fixture.host.netdevs_with_mac(ENI_MAC)).map(|found| found == ["ens6"]);
+    match listed() {
+        Ok(true) => {}
+        Ok(false) => return UNLISTED,
+        Err(_) => return UNREAD,
+    }
+    // SAFETY: any thread may call `gettid`, which reads its own thread ID.
+    let descriptors = format!("/proc/self/task/{}/fd", unsafe { libc::gettid() });
+    let descriptors = Path::new(&descriptors);
+    if !mounted(Path::new("none"), descriptors, c"tmpfs", 0) {
+        return NO_MOUNT;
+    }
+    let decoy = fixture.root.join("decoy");
+    for descriptor in 0..1024 {
+        symlink(&decoy, descriptors.join(descriptor.to_string())).unwrap();
+    }
+    match listed() {
+        Ok(true) => 0,
+        Ok(false) => ELSEWHERE,
+        Err(_) => UNREAD,
+    }
+}
+
+#[test]
+fn a_class_listing_reads_the_held_directory_where_each_descriptor_alias_reaches_a_decoy() {
+    run_body(
+        "bind::held_sysfs_tests::a_class_listing_reads_the_held_directory_where_each_descriptor_alias_reaches_a_decoy",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            fixture.mounts(TABLE);
+            fixture.file("sys/class/net/ens6/address", "0a:11:22:33:44:55\n");
+            fs::create_dir(fixture.root.join("decoy")).unwrap();
+            match in_a_copy(|| listed_past_covered_aliases(&fixture)) {
+                0 => {}
+                NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+                UNLISTED => panic!(
+                    "premise: ahead of the cover, the listing of the class names the one device \
+                     that carries the MAC"
+                ),
+                ELSEWHERE => panic!(
+                    "each alias of a descriptor reaches an empty decoy, and the listing no longer \
+                     names the device of the held class directory"
+                ),
+                UNREAD => panic!(
+                    "a listing of the class ended in an error, ahead of the cover or behind it: \
+                     the copy read no list, which shows neither the device nor its absence"
+                ),
                 code => panic!("the copy exited {code}"),
             }
         },

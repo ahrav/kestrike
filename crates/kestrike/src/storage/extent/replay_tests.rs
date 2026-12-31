@@ -25,9 +25,11 @@ use super::{
     ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, LOCATOR_LEN_LIMIT,
     LOCATOR_START_LIMIT, LocatorError, RunNode, space_words,
 };
-use crate::replay_trace::{self, Trace, fixtures, n};
+use crate::replay_trace::{self, Trace, fixtures, n, step_line};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/extent.qnt");
+/// The model's `step`, whose two choices the replay drives.
+const STEP: &str = "  action step = any {someReserve, someRelease}";
 const STATE: &str = "extentCase::extent::st";
 /// The model's volume, in units.
 const UNITS: u64 = 8;
@@ -301,12 +303,7 @@ fn committed_extent_traces_replay_and_reach_every_step_choice() {
         );
     }
     // `init` and both choices of the model's `step`, each a wrapper that draws its action's arguments.
-    assert!(
-        std::str::from_utf8(MODEL)
-            .unwrap()
-            .contains("  action step = any {someReserve, someRelease}\n"),
-        "the model's step chooses among other actions than the replay drives"
-    );
+    assert_eq!(step_line(std::str::from_utf8(MODEL).unwrap(), STEP), Ok(()));
     assert_eq!(
         reached,
         BTreeSet::from(
@@ -322,6 +319,13 @@ fn committed_extent_traces_replay_and_reach_every_step_choice() {
             .map(|(act, res)| (act.to_owned(), res.to_owned()))
         )
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed
+/// declaration in a comment.
+#[test]
+fn negative_control_an_extent_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 #[test]

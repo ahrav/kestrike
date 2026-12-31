@@ -1,5 +1,7 @@
 //! Replays the committed traces of the Starting-order model `quint/starting.qnt` against the supervisor core
 //! ([`Core`]), its keeper ([`Unpublished`]), the volume's status cell ([`StatusCell`]) and the host agent's turn.
+//! The model's cell corresponds to the status cell's first slot, which holds the replay's entryless statuses. The
+//! second slot takes only a status that carries an entry.
 //!
 //! The core runs under [`policy`], which holds the model's `TRIES` and `BACKOFF`, and takes the model's `now`
 //! as its clock's reading. The incarnations are stand-ins: a [`Child`] is the handle of one started
@@ -42,12 +44,20 @@ use super::Exit;
 use super::agent::tests::{agent, row_of};
 use super::agent::{Agent, Inputs};
 use super::link::{Incarnation, Status, StatusCell};
-use super::supervise::{Core, Event, Output, Policy, State, Terms, Unpublished};
+use super::supervise::{Carry, Core, Event, Output, Policy, State, Terms, Unpublished};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
-use crate::net::ownership::Shard;
+use crate::host::time_namespace::Source;
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::replay_trace;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/starting.qnt");
+/// The model's `step`, whose eight choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet dt = Set(0, 1).oneOf()
+    nondet ok = Set(true, false).oneOf()
+    any {tick(dt), announce, serve, take, kill, leave(ok), handOver(ok), stop}
+  }";
 const STATE: &str = "startingCase::starting::st";
 const TRIES: u32 = 2;
 const BACKOFF: u64 = 1;
@@ -125,7 +135,12 @@ impl Driver {
         {
             let incarnation = Incarnation::next(core.last(), now_us)?;
             let ended = core.ended();
-            return Some(Output::Start { incarnation, ended });
+            let unsettled = core.carry() != Carry::Settled;
+            return Some(Output::Start {
+                incarnation,
+                ended,
+                unsettled,
+            });
         }
         core.step(event)
     }
@@ -137,9 +152,17 @@ impl Driver {
         };
         Some(match (payload, output?) {
             (Payload::Wake, Output::Wake { at_us }) => Output::Wake { at_us: at_us + 1 },
-            (Payload::Label, Output::Start { incarnation, ended }) => Output::Start {
+            (
+                Payload::Label,
+                Output::Start {
+                    incarnation,
+                    ended,
+                    unsettled,
+                },
+            ) => Output::Start {
                 incarnation,
                 ended: ended.xor(Some(Ended::Stopped)),
+                unsettled,
             },
             (Payload::Try, Output::Publish { incarnation }) => Output::Publish {
                 incarnation: Incarnation::new(incarnation.get() + 1)?,
@@ -204,6 +227,12 @@ fn volume() -> VolumeId {
 fn status(incarnation: Incarnation, phase: Phase, ended: Option<Ended>) -> Status {
     let mut status = Status::idle(Shard::new(1).unwrap(), volume(), (PID, incarnation), phase);
     status.ended = ended;
+    status.tenure = (phase == Phase::Serving).then(|| {
+        (
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(2).unwrap(),
+        )
+    });
     status
 }
 
@@ -330,7 +359,7 @@ impl World {
     fn new(driver: Driver) -> Self {
         Self {
             driver,
-            core: Core::new(policy(), None),
+            core: Core::new(policy(), None, &Source::INITIAL).unwrap(),
             keeper: Unpublished::new(),
             cell: StatusCell::default(),
             agent: agent(),
@@ -356,7 +385,9 @@ impl World {
     fn answered(&mut self, output: Option<Output>) -> Option<Output> {
         let output = self.driver.handed(output);
         match output {
-            Some(Output::Start { incarnation, ended }) => self.children.push(Child {
+            Some(Output::Start {
+                incarnation, ended, ..
+            }) => self.children.push(Child {
                 incarnation,
                 ended,
                 announced: false,
@@ -596,6 +627,7 @@ impl World {
             Some(Output::Start {
                 incarnation: started,
                 ended,
+                ..
             }) if Some(started) != incarnation("child")? || ended != label => {
                 let number = started.get();
                 Err(format!("start of {number} behind {ended:?}"))
@@ -714,16 +746,7 @@ fn committed_starting_traces_replay_and_reach_every_action_and_outcome() {
             replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}"));
         reached.extend(steps);
     }
-    assert!(
-        model.contains(
-            "    any {tick(dt), announce, serve, take, kill, leave(ok), handOver(ok), stop}\n"
-        ),
-        "the model's step chooses among other actions than the replay drives"
-    );
-    assert!(
-        model.contains("    nondet dt = Set(0, 1).oneOf()\n"),
-        "the model's step ticks by other amounts than the replay takes"
-    );
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     let reached: Vec<(&str, &str)> = reached
         .iter()
         .map(|(act, res)| (act.as_str(), res.as_str()))
@@ -751,6 +774,13 @@ fn committed_starting_traces_replay_and_reach_every_action_and_outcome() {
             ("tick", "Wake"),
         ]
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn control_a_starting_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// The planted driver starts incarnation 2 at the tick of step 4 of `abandoned_hand_over`, where the first

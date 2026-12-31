@@ -1,0 +1,44 @@
+[Unit]
+Description=Kestrike owner supervisor of one volume (lab build)
+Wants=network-online.target
+After=network-online.target local-fs.target
+# The supervisor restarts by its own policy and the unit restarts the supervisor: no count of starts ends either.
+StartLimitIntervalSec=0
+
+[Service]
+# One instance a volume: the instance names the volume's configuration file. A default build of the binary holds
+# no supervisor and refuses with status 2.
+Type=exec
+ExecStart=/usr/local/bin/kestrike-owner supervise --config /etc/kestrike-owner/%i.conf
+Restart=always
+RestartSec=1
+# 2: a refused command line or configuration, of the supervisor's own or of the owner it started, or a build that
+# holds no supervisor. 9: the owner's store cycle ended, and the next start follows a reset. Both wait for an
+# operator.
+RestartPreventExitStatus=2 9
+# A stop reaches the supervisor and the owner it started; the supervisor forwards it, reaps the owner and exits 0.
+# The supervisor sends no SIGKILL: an owner that outlasts the stop timeout is ended by it. The timeout stands above
+# the 126 s that the bounds of a stop's stages sum to, one behind another: the 30 s drain of the owner's teardown
+# (PATIENCE_US of run/tenure.rs), the 30 s of the controller's proven stop (PATIENCE of run/stage.rs), the 60 s of
+# the dataplane's release (Plan::dataplane of host/plan.rs), the 2 s drain of each of the owner's two line
+# handoffs (DRAIN of run/lines.rs) and the 2 s drain of the supervisor's (DRAIN of supervise.rs). The 24 s above
+# the sum are for the steps between the stages. A stop that runs each stage to its bound ends by its own exit.
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=150
+# A kernel memory kill of the owner leaves the supervisor running. The supervisor reads the kill as its child's
+# end and starts the next incarnation under its policy. On a host with no IOMMU that incarnation meets the mark
+# of the boot and proves the volume's controller and the recorded network function quiet. Where both proofs
+# pass, it removes the mark and ends, and the incarnation behind it serves. Where a claim or a proof is refused,
+# it ends refused, and each later one does, until a start's proofs pass or the host restarts.
+OOMPolicy=continue
+# The owner locks its hugepage arena and the readable mappings of each file it maps executable.
+LimitMEMLOCK=infinity
+# A dump of an owner holds the wire key ring, the store client's credentials and cached object bytes. The limit is
+# 1 byte, soft and hard, and the owner inherits it: a limit of zero is ignored where the host's core pattern pipes
+# to a collector (core(5)). Whether a dump is written or collected under this limit is read on a host of the kind.
+LimitCORE=1
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

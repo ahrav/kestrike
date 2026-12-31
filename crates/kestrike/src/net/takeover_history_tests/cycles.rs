@@ -739,7 +739,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
     let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
     let tenure = record_now(world);
     let mut reconciler = Reconciling::new(store_client(&world.records));
-    let witness = reconciler.detachable(Zone(1), &tenure, volume_id, host, &[]);
+    let witness = reconciler.detachable(Zone(1), &tenure, volume_id, host, &[], &[]);
     let witness = witness.expect("the fenced entry's detach witness");
     let held = volume_now(world);
     let listed: Vec<String> = (held.live_hosts())
@@ -753,10 +753,17 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         requested: 0,
         settle: SETTLE_US,
     };
-    let released =
-        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        });
+    let released = reconciler.release_attach(
+        &gate,
+        &tenure,
+        tenure.standby,
+        &witness,
+        &settled,
+        window,
+        &[],
+        &[],
+        || Err(crate::failover::attachments::Unlisted),
+    );
     released.expect("the fenced entry is recorded gone");
     let unbound: Vec<Peer> = (held.live_hosts())
         .filter(|live| {
@@ -771,6 +778,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         instance: instance_of(host),
         unbound: &unbound,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
     let recorded =
@@ -813,7 +821,7 @@ fn designated_as(world: &World, host: Host) -> Result<(), String> {
             crate::storage::store_tests::target_now(&world.records, shard()),
             &roomy(host),
             |_| None,
-            |other| other != host,
+            |_, _, other| other != host,
         )
         .map_err(|refusal| format!("reserve: {refusal:?}"))?;
     reconciler
@@ -1549,8 +1557,6 @@ fn rewrite_volume(world: &World, edit: impl FnOnce(&mut VolumeRecord)) {
 
 /// `make_room` removes one gone entry for an attach of `host` when `record` is full.
 /// A record of [`MAX_EVENTS`] entries loses the gone entry `record_standby` removes before the same append.
-/// Among candidates whose instances `listed` omits, [`VolumeRecord::preferred_shed`] sheds an entry behind another
-/// host's mark only when shedding any candidate would close a host.
 /// Panics when a full record holds no such entry.
 ///
 /// [`MAX_EVENTS`]: crate::failover::records::MAX_EVENTS
@@ -1650,6 +1656,7 @@ fn ended_stays(
             instance: probe,
             unbound: &[],
             listing: Some(&listed),
+            stated: &[],
         };
         let limits = crate::storage::gate_fixture::limits();
         let bounds = crate::storage::gate_fixture::bounds_of(limits);
@@ -1706,6 +1713,7 @@ fn attached(
         instance: instance_of(host),
         unbound: &unbound,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
     let volume_id = restart_tests::volume_id();
@@ -1841,7 +1849,7 @@ fn released(
         .event(seq)
         .and_then(|entry| entry.instance);
     let unreleased = "the replaced host was not detached and released";
-    let witness = match reconciler.detachable(Zone(1), &tenure, volume_id, replaced, &[]) {
+    let witness = match reconciler.detachable(Zone(1), &tenure, volume_id, replaced, &[], &[]) {
         Ok(witness) => witness,
         Err(error) => {
             let at = format!("{at}: detachable: {error:?}");
@@ -1876,9 +1884,11 @@ fn released(
         let refused = reconciler.release_attach(
             &gate,
             &tenure,
+            tenure.standby,
             &witness,
             &settled(&shown),
             window,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted),
         );
@@ -1905,9 +1915,11 @@ fn released(
                 let released = reconciler.release_attach(
                     &gate,
                     &tenure,
+                    tenure.standby,
                     &witness,
                     &early,
                     window,
+                    &[],
                     &[],
                     || Err(crate::failover::attachments::Unlisted),
                 );
@@ -1927,9 +1939,11 @@ fn released(
     let released = reconciler.release_attach(
         &gate,
         &tenure,
+        tenure.standby,
         &witness,
         &settled(&listed),
         window,
+        &[],
         &[],
         || Err(crate::failover::attachments::Unlisted),
     );
@@ -2357,8 +2371,10 @@ fn tenure(
         fail(&mut run.safety, rule, at(&entry));
     }
     let restored = resident.len() as u64;
-    let ends = serving.owner.certified().unwrap_or_default();
-    let suffix = serving.open_certifying(&world.records, &ends);
+    let suffix = match run.planted(Plant::SwappedClass) {
+        true => serving.open_suffix_of_a_planted_cold_start(&world.records),
+        false => serving.open_suffix(&world.records),
+    };
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;
@@ -2546,6 +2562,7 @@ fn serve_phase(
                         return Err(did);
                     }
                     let n = run.next_fill;
+                    let held = serving.owner.fills_held().is_some();
                     let published = n <= run.config.fills.1 && serving.fill(world, n);
                     // The fill table's records of both index shards are released, as the storage's fill
                     // service does between fills.
@@ -2561,7 +2578,7 @@ fn serve_phase(
                         phase.report.buckets.applied += 1;
                     } else {
                         phase.report.buckets.refused += 1;
-                        if suffix && n <= run.config.fills.1 {
+                        if suffix && !held && n <= run.config.fills.1 {
                             let rule =
                                 "a FILL a tenure with an open suffix was offered did not publish";
                             fail(&mut run.progress, rule, at(&format!("object {n}")));
@@ -2770,6 +2787,7 @@ fn sampled(
         .read::<VolumeRecord>(Key::Volume(record.active))
         .expect("the volume record");
     let (coverage_entries, page_bytes) = coverage_of(&world.records);
+    let evicted = serving.storage.maintain_totals().evicted;
     let in_flight = |pass: &Pass| {
         use crate::storage::CaptureError;
         !matches!(
@@ -2799,7 +2817,7 @@ fn sampled(
         suffixes: record.ancestry.as_slice().len() as u64,
         attachments: volume.value().live_hosts().count() as u64,
         accounted: Accounted {
-            resident_slots: restored + u64::from(fills) - removed,
+            resident_slots: restored + u64::from(fills) - removed - evicted,
             coverage_entries: run.covered.len() as u64,
             suffixes: run.suffixes,
         },
@@ -3478,9 +3496,10 @@ pub(crate) fn volume_loss_control(recorded: bool) -> ([Verdict; 2], [usize; 2]) 
 fn owned(world: &World) -> Verdict {
     match world.ownership() {
         Ok(()) => Verdict::Pass,
-        Err(Judged::Violation(violation)) => {
-            Verdict::Fail(violation.rule, format!("ownership step {}", violation.op.0))
-        }
+        Err(Judged::Violation(violation)) => Verdict::Fail(
+            violation.rule.text(),
+            format!("ownership step {}", violation.op.0),
+        ),
         Err(_) => Verdict::Inconclusive("the ownership judgment was inconclusive"),
     }
 }

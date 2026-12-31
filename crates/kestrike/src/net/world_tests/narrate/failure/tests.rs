@@ -6,7 +6,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::oracle::Obligation;
+use crate::oracle::{Obligation, RuleText};
 use crate::sim::choice::Domain;
 use crate::sim::trace::{Event, Field, Outcome, RECORD, Recorder, Tag, Terminal, Work};
 use crate::sim::turn::{End, Limit, Limits};
@@ -33,7 +33,7 @@ fn violation(violated: &Violated) -> [u8; RECORD] {
     violation_record(&violated.code())
 }
 
-fn rule(obligation: Obligation, rule: &'static str) -> Violated {
+fn rule(obligation: Obligation, rule: RuleText) -> Violated {
     Violated::Observed(Failure::Violation(obligation, rule))
 }
 
@@ -60,6 +60,11 @@ fn section(text: &str) -> Vec<&str> {
         .collect()
 }
 
+fn unsuccessful(bundle: &[u8]) -> Option<String> {
+    let loaded = crate::sim::trace::load(bundle, u64::MAX).unwrap();
+    super::super::super::bundle::unsuccessful_rule(&loaded)
+}
+
 /// A run-site failure following a turn is that turn's action's, the last
 /// turn before it and not an earlier or later one; one following a clock
 /// move is the stopped-boundary check's and names no turn, though a turn
@@ -72,7 +77,10 @@ fn section(text: &str) -> Vec<&str> {
 /// The header names the failure tier and each view ends at the terminal.
 #[test]
 fn failures_name_the_record_boundary_that_raised_them() {
-    let held = rule(Obligation::Custody, "a source slot tenure was taken twice");
+    let held = rule(
+        Obligation::Custody,
+        rule!("a source slot tenure was taken twice"),
+    );
     let run = event_record(&held.identity(Site::Run));
     let settled = event_record(&held.identity(Site::Settled));
     let mut later = turn(700, 2);
@@ -181,7 +189,10 @@ fn recovery_failures_name_no_turn() {
         assert_eq!(narrated.code, 0, "{}", narrated.err);
         narrated.text.unwrap()
     };
-    let held = rule(Obligation::Restart, "a lookup read bytes no write produced");
+    let held = rule(
+        Obligation::Restart,
+        RuleText::unlisted("a lookup read bytes no write produced"),
+    );
     let raised = "raised: at settlement: a recovery check during the run raised it; the bundle names no turn";
     let records = [
         clock(600),
@@ -191,7 +202,7 @@ fn recovery_failures_name_no_turn() {
     ];
     let text = recovery(&records, VIOLATION);
     assert_eq!(section(&text)[2], raised, "{text}");
-    let leaked = rule(Obligation::Restart, crate::net::observe::FREE_RUNS);
+    let leaked = rule(Obligation::Restart, rule!(crate::net::observe::FREE_RUNS));
     let records = [
         clock(600),
         turn(600, 4),
@@ -214,7 +225,10 @@ fn recovery_failures_name_no_turn() {
 /// before the terminal record renders no terminal line.
 #[test]
 fn an_infrastructure_failure_view_keeps_its_violation() {
-    let held = rule(Obligation::Custody, "a source slot tenure was taken twice");
+    let held = rule(
+        Obligation::Custody,
+        rule!("a source slot tenure was taken twice"),
+    );
     let records = [
         clock(600),
         turn(600, 4),
@@ -259,8 +273,9 @@ fn an_infrastructure_failure_view_keeps_its_violation() {
 /// site unknown.
 #[test]
 fn rules_render_known_unknown_or_inconsistent() {
-    let known = "unrelated work stalled or read bytes outside the visible versions";
-    let shared = "unrelated work stalled or read bytes outside the cache";
+    let known = rule!("unrelated work stalled or read bytes outside the visible versions");
+    let absent = "unrelated work stalled or read bytes outside the cache";
+    let shared = RuleText::unlisted(absent);
     let progress = |text| rule(Obligation::Progress, text);
     let identity = |violated: &Violated| event_record(&violated.identity(Site::Run));
     let line = |records: Vec<[u8; RECORD]>| {
@@ -294,21 +309,21 @@ fn rules_render_known_unknown_or_inconsistent() {
         violation(&progress(shared)),
         identity(&progress(shared)),
     ]);
-    let hash = super::super::super::branch::hex(&Sha256::digest(shared.as_bytes()));
+    let hash = super::super::super::branch::hex(&Sha256::digest(absent.as_bytes()));
     assert_eq!(
         unknown,
         format!(
             "rule: unknown: no cataloged rule hashes to {hash}; the bundle holds 41 of its {} \
             bytes",
-            shared.len()
+            absent.len()
         )
     );
     assert!(unknown_line.contains("(rule unknown: no cataloged rule hashes to"));
     let (inconsistent, _, _) = line(vec![
-        violation(&progress("an unexpected binding")),
+        violation(&progress(rule!("an unexpected binding"))),
         identity(&progress(known)),
     ]);
-    let known_hash = super::super::super::branch::hex(&Sha256::digest(known.as_bytes()));
+    let known_hash = super::super::super::branch::hex(&Sha256::digest(known.text().as_bytes()));
     assert_eq!(
         inconsistent,
         format!(
@@ -411,7 +426,7 @@ fn audit_violations_render_their_audit_code() {
         actor: 5,
         toward: 3,
     });
-    let other = rule(Obligation::Bytes, "an unexpected binding");
+    let other = rule(Obligation::Bytes, rule!("an unexpected binding"));
     let unknown = "audit: actor and link end unknown: no audit identity follows";
     assert_eq!(render(&near, Some(other.identity(Site::Run))), unknown);
     assert_eq!(render(&near, None), unknown);
@@ -430,7 +445,7 @@ fn audit_violations_render_their_audit_code() {
 /// whole.
 #[test]
 fn the_failure_view_keeps_the_first_failure() {
-    let first = rule(Obligation::Bytes, "an unexpected binding");
+    let first = rule(Obligation::Bytes, rule!("an unexpected binding"));
     let later = failure_event(&Failure::Unsuccessful("a required witness never fired"));
     let records = [
         clock(600),
@@ -780,9 +795,15 @@ fn a_recorded_shortfall_names_the_minima_its_coverage_misses() {
     }
 }
 
+/// A recorded run that ends short of its minima places its minimum check
+/// at settlement.
 #[test]
 fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
-    let bytes = super::super::tests::recorded("cluster-broad", 11);
+    const RULE: &str = "fewer exact reads than the profile requires";
+    let bytes = (1..=200)
+        .map(|root| super::super::tests::recorded("cluster-broad", root))
+        .find(|bytes| unsuccessful(bytes).is_some_and(|rule| rule.starts_with("fewer exact reads")))
+        .expect("the premise: a root from 1 to 200 ends with fewer exact reads than it requires");
     let narrated = narrate(&unique("settled"), &bytes, &["--failure"], &here());
     assert_eq!(narrated.code, 0, "{}", narrated.err);
     let text = narrated.text.unwrap();
@@ -793,6 +814,11 @@ fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
             .split_once(' ')
             .is_some_and(|(_, at)| at.starts_with('#') && at.contains(" settle: event OBSERVED ")),
         "{lines:#?}"
+    );
+    let kept = &RULE[..crate::sim::trace::PAYLOAD - 3];
+    assert!(
+        lines[1].contains(&format!(" rule=\"{kept}\"")),
+        "the settle line names the minimum the run ends short of, its exact reads: {lines:#?}"
     );
     assert!(lines[3].starts_with("minimum: short of "), "{lines:#?}");
 }
@@ -819,23 +845,34 @@ fn a_recorded_leak_names_its_probed_owner() {
 /// world's own collected-as-published rule among them; the passing upload
 /// run names its outcome and terminal alone. Every recorded identity here
 /// is a run site; `failures_name_the_record_boundary_that_raised_them` and
-/// the recorder's settled-identity test cover settlement.
+/// the recorder's settled-identity test cover settlement. Each failing row
+/// names the rule its plant ends under.
 #[test]
 fn recorded_failures_name_their_site_and_rule() {
     let clock = "raised: at the clock boundary after ";
+    let record = "a bound slot\\'s record fails its header or chunk checks";
+    let unanswered = "an upload collected as published without its result";
+    let stale = "a GET returned a version older than one collected or removed before it";
     for (profile, raised) in [
-        ("planted", Some(clock)),
-        ("corrupted", Some(clock)),
-        ("acked", Some(clock)),
-        ("settled-planted", Some(clock)),
-        ("cluster-stale-read", Some("raised: by turn ")),
+        ("planted", Some((clock, record))),
+        ("corrupted", Some((clock, record))),
+        ("acked", Some((clock, unanswered))),
+        ("settled-planted", Some((clock, record))),
+        ("cluster-stale-read", Some(("raised: by turn ", stale))),
         ("upload", None),
     ] {
-        let bytes = super::super::tests::recorded(profile, 3);
+        let bytes = (1..=40)
+            .map(|root| super::super::tests::recorded(profile, root))
+            .find(|bytes| {
+                let terminal = crate::sim::trace::load(bytes, u64::MAX).unwrap().terminal;
+                let undecided = [Outcome::Inconclusive, Outcome::Unsuccessful];
+                !matches!(terminal, Terminal::Complete { outcome, .. } if undecided.contains(&outcome))
+            })
+            .unwrap_or_else(|| panic!("the premise: no root from 1 to 40 decides {profile}"));
         let narrated = narrate(&unique(profile), &bytes, &["--failure"], &here());
         let text = narrated.text.unwrap();
         let lines = section(&text);
-        let Some(raised) = raised else {
+        let Some((raised, rule)) = raised else {
             assert_eq!(lines[0], "failure: pass", "{profile}");
             assert!(
                 lines[1].starts_with("terminal: #") && lines.len() == 2,
@@ -846,16 +883,11 @@ fn recorded_failures_name_their_site_and_rule() {
         assert_eq!(lines[0], "failure: violation", "{profile}: {lines:#?}");
         assert!(lines[2].starts_with(raised), "{profile}: {lines:#?}");
         assert!(lines[3].contains(" site=run "), "{profile}: {lines:#?}");
-        assert!(
-            lines[4].starts_with("rule: known \""),
-            "{profile}: {lines:#?}"
+        assert_eq!(
+            lines[4],
+            format!("rule: known \"{rule}\""),
+            "the premise: the root that decides {profile} ends under its plant's rule: {lines:#?}"
         );
-        if profile == "acked" {
-            assert_eq!(
-                lines[4],
-                "rule: known \"an upload collected as published without its result\""
-            );
-        }
     }
 }
 
@@ -865,7 +897,15 @@ fn recorded_failures_name_their_site_and_rule() {
 /// the writer's layout and not only with a hand-built one.
 #[test]
 fn a_recorded_cluster_configuration_admits_the_derived_cause() {
-    let bytes = super::super::tests::recorded("cluster-broad", 5);
+    let bytes = (1..=40)
+        .map(|root| super::super::tests::recorded("cluster-broad", root))
+        .find(|bytes| {
+            crate::sim::trace::load(bytes, u64::MAX)
+                .unwrap()
+                .terminal
+                .counts()
+        })
+        .expect("the premise: a broad run from root 1 to 40 passes");
     let (loaded, manifest) = super::super::super::replay::recorded(&bytes).unwrap();
     let mut recorder = Recorder::new(Vec::new(), manifest.capacity());
     for record in bytes.as_chunks::<RECORD>().0 {

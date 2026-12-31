@@ -1,14 +1,31 @@
 //! The two record files of a supervised volume, in its state directory: the supervisor's record, to which the
-//! shell appends one line for each start, each end and each line of its child's standard output that is no
-//! open line, and one where it stopped reading that output at its bound; and the open file, which holds the
-//! newest open line the child printed.
+//! shell appends; and the open file, which holds the newest open line the child printed.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
 //! boot clock in microseconds at which the shell wrote it, or for an `end` line the reading right behind the
 //! wait that returned the end, then the kind's own fields:
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
-//!   or `none` where the process table did not show it; `command=`, its command line to the line's end.
+//!   or `none` where the process table did not show it; `executable-sha256=`, the SHA-256, as 64 lowercase
+//!   hexadecimal digits, of the bytes the supervisor read from the file the child's process executed when
+//!   the supervisor's helper thread opened it, the kernel's link of the process, behind the spawn and
+//!   beside the shell's loop, or `unread` where the shell took no digest inside 1 s of the spawn's return
+//!   (`IMAGE_WAIT` of `shell`): the image could not be read, the child had ended ahead of the open, the
+//!   read was still out at that bound, the shell had not offered the read by that bound, an earlier
+//!   start's read was still out at this start, or the helper thread had not started; `command=`, its
+//!   command line to the line's end. A child that ends behind the open does not read `unread` for that
+//!   reason. The file is the program of the command line only where that program had not replaced itself
+//!   by a further exec ahead of the open: where it had, once or more than once, the line states, under
+//!   the first program's command line, the digest of the image the process ran at the open. The digest is
+//!   of the bytes that were read: bytes of the file that another hand changes behind the open are not
+//!   excluded. The digest's field stands in that one place: the
+//!   command line's text neither supplies a digest nor invalidates the field's. A line that an earlier
+//!   build wrote holds no such field, and reads as a start whose digest is `unread`. A reader of the build
+//!   before the field stops at `pid=` and ignores the field.
+//! - `status`: `phase=`, the phase of a status the child wrote to its status pipe, and for the phase
+//!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where that entry is the
+//!   status's own and holds one (`Agent::own_entry` of `host::agent`). Each
+//!   is the name of the label's variant in the report's label table, which holds no other text for it.
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
@@ -51,15 +68,34 @@
 //! - ONE-SPELLING: [`LABELS`] is the one table of the exit labels' words. The record's `label=`, the word a
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
+//!   Each label word matches `[a-z-]+` ([`label_form`]).
+//! - EMPTYING-TOLD: the record keeps the length its own appends left its file at, the length at its open
+//!   and what each write took since, and [`Record::emptied`] reads the file's length through the append
+//!   descriptor and answers once where the file is shorter than that. The record has one writer
+//!   (ONE-SUPERVISOR), so a shorter file is one that another hand cut. The one code of the tree that
+//!   does is a reset's emptying ([`emptied_in_place`]), behind the store's removals; every other cut of
+//!   the file while its supervisor holds it answers the same, a rotation that copies and truncates among
+//!   them. The length is kept by
+//!   count and not read behind an append, so a line appended behind the emptying hides nothing: the file
+//!   then holds that line alone, short of the count by what was cut. A record that held no byte when it
+//!   was emptied tells nothing. Where the file was renamed away or replaced under its name, the
+//!   descriptor still reads the old file and reads no file under the name, so the emptying of a new file
+//!   under the name is missed. The
+//!   supervisor's agent asks ahead of each of its
+//!   turns (ERASED-ON-RESET of `agent`); nothing of the answer reaches a start.
 //!
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
-//! and nothing of it is read back into a start. Each `at_us` is a reading of the boot clock of the boot that
+//! and nothing of it is read back into a start: of its record the supervisor reads the last byte, once,
+//! at its open, to tell a line that was cut (`unterminated`), and the file's length, there and ahead of
+//! its agent's turns (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
 //! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
 //! holds no mark between two boots' lines, so the times and the incarnations of two lines compare only
-//! where both lines are of one boot. No code of the tree truncates or removes the record: it grows by its
-//! lines.
+//! where both lines are of one boot. The record grows by its lines until a reset of the state directory
+//! empties it in place, and the open file with it ([`reset_files`], [`emptied_in_place`]); no other code of
+//! the tree truncates or removes either.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -71,8 +107,10 @@ use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
 use super::super::tool::{Word, raw};
 use crate::failover::records::VolumeId;
-use crate::failover::report::Ended;
+use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
+use crate::net::ownership::Shard;
+use crate::version::DIGEST;
 
 /// The name of the supervisor's record in the state directory.
 pub const RECORD_NAME: &str = "supervisor";
@@ -80,8 +118,8 @@ pub const RECORD_NAME: &str = "supervisor";
 pub const OPEN_NAME: &str = "open";
 
 /// The words of the exit labels, each with the label it names: `none` for a volume with no last end and for
-/// an end that names no label, and the eight labels of the closed set (ONE-SPELLING).
-pub const LABELS: [(&str, Option<Ended>); 9] = [
+/// an unlabeled end, and the ten labels of the closed set (ONE-SPELLING).
+pub const LABELS: [(&str, Option<Ended>); 11] = [
     ("none", None),
     ("stopped", Some(Ended::Stopped)),
     ("rerun", Some(Ended::Rerun)),
@@ -91,12 +129,26 @@ pub const LABELS: [(&str, Option<Ended>); 9] = [
     ("refused", Some(Ended::Refused)),
     ("retired", Some(Ended::Retired)),
     ("fault", Some(Ended::Fault)),
+    ("role-changed", Some(Ended::RoleChanged)),
+    ("takeover", Some(Ended::Takeover)),
 ];
 
 /// The word of [`LABELS`] that names `label`.
 pub fn word(label: Option<Ended>) -> &'static str {
     let listed = LABELS.iter().find(|(_, named)| *named == label);
     listed.map_or("none", |(word, _)| word)
+}
+
+/// Whether `word` matches `[a-z-]+`, the form of a label's word (ONE-SPELLING).
+pub(super) fn label_form(word: &str) -> bool {
+    let letters = |byte: u8| byte.is_ascii_lowercase() || byte == b'-';
+    !word.is_empty() && word.bytes().all(letters)
+}
+
+pub const TAKEOVERS: [(&str, bool); 2] = [("settled", false), ("unsettled", true)];
+
+pub fn takeover_word(unsettled: bool) -> &'static str {
+    TAKEOVERS[usize::from(unsettled)].0
 }
 
 /// How a wait through a child's descriptor read its end.
@@ -106,6 +158,16 @@ pub enum Waited {
     Exit(i32),
     /// A signal of this number ended the child.
     Signal(i32),
+}
+
+impl fmt::Display for Waited {
+    /// The field of an `end` line that states the wait: `exit=<code>` or `signal=<number>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exit(code) => write!(f, "exit={code}"),
+            Self::Signal(signal) => write!(f, "signal={signal}"),
+        }
+    }
 }
 
 /// The supervisor's record and the open file of one state directory (ONE-SUPERVISOR).
@@ -121,6 +183,8 @@ pub(super) struct Record {
     /// Whether the file ends in a part of a line: the last write took a part of its line, or the file
     /// ended in one at the open (LINES-WHOLE).
     torn: bool,
+    /// The length this record's own appends left the file at (EMPTYING-TOLD).
+    end: u64,
 }
 
 impl Record {
@@ -159,13 +223,29 @@ impl Record {
         }
         appending(&file)?;
         let torn = unterminated(&file)?;
+        let end = file.metadata()?.len();
         Ok(Some(Self {
             file,
             state,
             _locked: locked,
             volume,
             torn,
+            end,
         }))
+    }
+
+    /// Whether another hand cut the record's file since the last call, or since the open: the file is
+    /// shorter than this record's own appends left it (EMPTYING-TOLD). The answer is given once: the call
+    /// takes the length it read as what the appends left. A length that cannot be read answers false.
+    pub(super) fn emptied(&mut self) -> bool {
+        let Ok(read) = self.file.metadata() else {
+            return false;
+        };
+        let cut = read.len() < self.end;
+        if cut {
+            self.end = read.len();
+        }
+        cut
     }
 
     /// Appends one line of `kind` for `incarnation` at `at_us`, with `fields` behind the three every line
@@ -197,7 +277,10 @@ impl Record {
             byte => *byte,
         }));
         line.push(b'\n');
-        match self.file.write(&line) {
+        let written = self.file.write(&line);
+        // EMPTYING-TOLD: the length is kept by what each write took.
+        self.end += written.as_ref().map_or(0, |taken| *taken as u64);
+        match written {
             Ok(taken) if taken == line.len() => {
                 self.torn = false;
                 Ok(())
@@ -212,7 +295,8 @@ impl Record {
     }
 
     /// The `start` line of the child `pid` the shell started as `incarnation` with `command`, whose process
-    /// started in the clock tick `started`.
+    /// started in the clock tick `started` and ran the image of the SHA-256 `image` when the shell read it,
+    /// `None` where the shell took no digest of that image inside its bound.
     ///
     /// # Errors
     ///
@@ -221,11 +305,16 @@ impl Record {
         &mut self,
         incarnation: Incarnation,
         at_us: u64,
-        (pid, started): (u32, Option<u64>),
+        (pid, started, image): (u32, Option<u64>, Option<[u8; 32]>),
         command: &[OsString],
     ) -> io::Result<()> {
         let started = started.map_or_else(|| "none".to_owned(), |tick| tick.to_string());
-        let mut fields = format!("pid={pid} started={started} command=").into_bytes();
+        let image = image.map_or_else(
+            || "unread".to_owned(),
+            |digest| digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        );
+        let mut fields =
+            format!("pid={pid} started={started} {DIGEST}{image} command=").into_bytes();
         for (at, word) in command.iter().enumerate() {
             if at > 0 {
                 fields.push(b' ');
@@ -233,6 +322,46 @@ impl Record {
             fields.extend_from_slice(word.as_bytes());
         }
         self.append("start", incarnation, at_us, &fields)
+    }
+
+    /// The `status` line of a status of the child of `incarnation` in `phase`, with the withdrawal label
+    /// `withdrawal` of its own volume entry, which the line carries for the phase `Withdrawn` alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`append`](Self::append).
+    pub(super) fn status(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        (phase, withdrawal): (Phase, Option<Withdrawal>),
+        shard: Option<Shard>,
+    ) -> io::Result<()> {
+        let mut fields = match withdrawal {
+            Some(label) if phase == Phase::Withdrawn => {
+                format!("phase={phase:?} withdrawal={label:?}")
+            }
+            _ => format!("phase={phase:?}"),
+        };
+        if let Some(shard) = shard {
+            fields.push_str(&format!(" shard={}", shard.get()));
+        }
+        self.append("status", incarnation, at_us, fields.as_bytes())
+    }
+
+    pub(super) fn counts(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        reports_late: Option<u32>,
+        shard: Option<Shard>,
+    ) -> io::Result<()> {
+        let late = reports_late.map_or_else(|| "none".to_owned(), |late| late.to_string());
+        let mut fields = format!("reports_late={late}");
+        if let Some(shard) = shard {
+            fields.push_str(&format!(" shard={}", shard.get()));
+        }
+        self.append("counts", incarnation, at_us, fields.as_bytes())
     }
 
     /// The `end` line of the child of `incarnation`, whose wait returned `waited` at `at_us`, under `label`.
@@ -247,10 +376,6 @@ impl Record {
         waited: Waited,
         label: Option<Ended>,
     ) -> io::Result<()> {
-        let waited = match waited {
-            Waited::Exit(code) => format!("exit={code}"),
-            Waited::Signal(signal) => format!("signal={signal}"),
-        };
         let fields = format!("{waited} label={}", word(label));
         self.append("end", incarnation, at_us, fields.as_bytes())
     }
@@ -296,18 +421,35 @@ impl Record {
     ///
     /// The error of that removal, other than for a name that links nothing, and of the record write.
     pub(super) fn opened(&mut self, line: &[u8]) -> io::Result<()> {
-        let name = OsStr::new(OPEN_NAME);
-        let mut staging = name.to_owned();
-        staging.push(STAGING_SUFFIX);
-        match self.state.unlink(&staging) {
-            Ok(()) => {}
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
         let mut whole = line.to_vec();
         whole.push(b'\n');
-        Mappings::write_private_in(&self.state, name, &whole)
+        replaced(&self.state, OsStr::new(OPEN_NAME), &whole)
     }
+
+    /// The state directory the record holds (HELD-STATE): the directory whose lock this supervisor took, in
+    /// which the shell's one read takes the owner lock.
+    pub(super) fn state(&self) -> &HeldDirectory {
+        &self.state
+    }
+}
+
+/// Replaces the entry `name` of the state directory `state` with `whole` through the record writer's staged
+/// rename (`Mappings::write_private_in`), so a reader finds the earlier bytes or the new ones, whole. An
+/// entry at the name's staging name is one an earlier replacement of the entry's one writer left ahead of
+/// its rename, and is removed first.
+///
+/// # Errors
+///
+/// The error of that removal, other than for a name that links nothing, and of the record write.
+pub(super) fn replaced(state: &HeldDirectory, name: &OsStr, whole: &[u8]) -> io::Result<()> {
+    let mut staging = name.to_owned();
+    staging.push(STAGING_SUFFIX);
+    match state.unlink(&staging) {
+        Ok(()) => {}
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Mappings::write_private_in(state, name, whole)
 }
 
 /// Whether `file`, the record under its supervisor's lock, ends in a part of a line: it holds bytes and the
@@ -327,7 +469,8 @@ fn unterminated(file: &File) -> io::Result<bool> {
 }
 
 /// Sets `file`, the record's descriptor as [`HeldDirectory::regular_placed`] opened it, to append: each write
-/// then goes to the file's end as it stands at that write (LINES-WHOLE). The one `fcntl` sets the status
+/// then goes to the file's end as it stands at that write (LINES-WHOLE), also behind a reset that emptied the
+/// file in place. The one `fcntl` sets the status
 /// flags to `O_APPEND` alone, which takes away the `O_NONBLOCK` that open leaves, a flag a regular file does
 /// not read.
 ///
@@ -346,4 +489,91 @@ fn appending(file: &File) -> io::Result<()> {
     // SAFETY: `file` is a descriptor the caller holds open across the call; `F_SETFL` takes the flags by
     // value and touches no memory.
     kept_threads::descriptor::wrapped("fcntl", || unsafe { raw(libc::SYS_fcntl, words) })
+}
+
+/// The two record files of the state directory `state` that stand, each opened for writing, for a reset to
+/// empty behind its removals: the supervisor's record and the open file. Each name is read through the held
+/// directory with no link followed, and `kept` names the files a reset keeps, by device and inode, each with
+/// the words a refusal names it by. The device, the inode and the link count are those of the opened file,
+/// which is the file [`emptied_in_place`] empties.
+///
+/// A reset takes and reads no lock of a supervisor: that lock is the state directory's (ONE-SUPERVISOR),
+/// and a reset runs under the owner lock, which an owner holds for its whole run. So a reset runs with no
+/// supervisor over the directory, or between two children of one that runs. Such a supervisor's agent
+/// reads the emptying of the record that these files are opened for as the reset's sign (EMPTYING-TOLD):
+/// a reset that left the record's bytes as they stood would leave that agent sealing the statuses of the
+/// store it erased.
+///
+/// # Errors
+///
+/// As text for the caller's operator, with no file emptied: an entry under one of the two names that cannot
+/// be read or opened, that is no regular file, that is a file of `kept` under another name, or that has
+/// more than one link, since a second name of a file that is emptied in place would lose its bytes.
+pub(crate) fn reset_files(
+    state: &HeldDirectory,
+    kept: &[((u64, u64), &str)],
+) -> Result<Vec<(&'static str, File)>, String> {
+    let mut records = Vec::new();
+    for name in [RECORD_NAME, OPEN_NAME] {
+        let unread = |error: io::Error| {
+            format!(
+                "supervisor's records: the entry {name:?} cannot be read, and nothing is removed: {error}"
+            )
+        };
+        let entry = match state.link_metadata(name.as_ref()) {
+            Ok(entry) => entry,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(unread(error)),
+        };
+        if !entry.file_type().is_file() {
+            return Err(format!(
+                "supervisor's records: the entry {name:?} of the state directory is no regular file, and a \
+                 reset empties records alone; nothing is removed"
+            ));
+        }
+        let file = state.regular(name.as_ref(), true).map_err(|error| {
+            format!(
+                "supervisor's records: the entry {name:?} does not open, and nothing is removed: {error}"
+            )
+        })?;
+        let opened = file.metadata().map_err(unread)?;
+        let numbers = (opened.dev(), opened.ino());
+        if let Some((_, what)) = kept.iter().find(|(file, _)| *file == numbers) {
+            return Err(format!(
+                "supervisor's records: the entry {name:?} of the state directory is {what} under another name, \
+                 which a reset keeps; nothing is removed"
+            ));
+        }
+        if opened.nlink() != 1 {
+            return Err(format!(
+                "supervisor's records: the entry {name:?} of the state directory has more than one link, and \
+                 a reset empties it in place; nothing is removed"
+            ));
+        }
+        records.push((name, file));
+    }
+    Ok(records)
+}
+
+/// Empties each file of `records`, which [`reset_files`] opened, in place: the file keeps its name and its
+/// inode. A supervisor that runs across the reset writes its next line at the record's new end, since its
+/// descriptor appends, and replaces the open file whole at its child's next open line. Where the record
+/// ended in a part of a line ahead of the reset, that supervisor's next line follows a carriage return and a
+/// line feed at the file's start, which a reader passes over (LINES-WHOLE). The emptying of the record is
+/// the reset's sign to that supervisor's agent, which reads the record's length ahead of each of its turns
+/// and drops the statuses it holds of the volume where the record is shorter than its supervisor's
+/// appends left it (EMPTYING-TOLD, ERASED-ON-RESET of `agent`). A reset empties the record behind the
+/// store's removals, so a turn that reads the sign reads it of a store that is gone.
+///
+/// # Errors
+///
+/// As text for the caller's operator: the first file that did not empty, with the files behind it as they
+/// stood, which a further reset empties.
+pub(crate) fn emptied_in_place(records: Vec<(&'static str, File)>) -> Result<(), String> {
+    for (name, file) in records {
+        file.set_len(0).map_err(|error| {
+            format!("supervisor's records: the entry {name:?} was not emptied: {error}")
+        })?;
+    }
+    Ok(())
 }

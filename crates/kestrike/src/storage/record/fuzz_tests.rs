@@ -22,12 +22,13 @@
 //! [`super::geometry_fuzz_tests`] judge them. Every other mode is
 //! unsupported.
 
+use super::super::device::{AttachFacts, AttachShape};
 use super::super::hit_tests::published;
 use super::super::layout::{IO_UNIT, SECTOR};
 use super::super::publish_tests::key;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
-    BUFFER, Device, arena_for_chunk, attach_with, drive, extent, settle,
+    BUFFER, Device, OfKind, arena_for_chunk, attach_with, drive, extent, settle,
 };
 use super::super::writable_tests::{bytes as content, wide};
 use super::super::{ReadStatus, Storage};
@@ -41,6 +42,7 @@ use super::header::{
 use super::layout::{RecordConfig, RecordLayout, ValidRecordConfig};
 use super::scan_fuzz_tests::scan_mode;
 use super::{Crc32c, ExpectedHeader, ExtentPosition, seal_header};
+use crate::bind::DeviceKind;
 use crate::sim::fuzz::{Class, MAX_INPUT, Target};
 
 /// The first byte of every input; a mode byte follows it, then the
@@ -61,8 +63,12 @@ const CHUNK_LEN: u32 = 4096;
 const METADATA: u32 = 100;
 const BODY: u32 = 9_000;
 
-/// Bytes of a header's fixed fields; its chunk table starts here.
+/// Bytes of a version 3 header's fixed fields; its chunk table starts here.
 pub(crate) const FIXED: usize = 108;
+
+/// Bytes of a version 4 header ahead of its chunk table: the fields of version 3 through `body_len`, then the
+/// context crc32c. The header describes the one extent of an object, at index 0 and offset 0.
+const COMPACT_FIXED: usize = 84;
 
 pub(crate) const IDENTITY: RecordIdentity = RecordIdentity {
     key: [0x5a; 32],
@@ -151,8 +157,7 @@ impl Judgment {
 /// What a record image is judged against: the identity the reader
 /// expects, the index and payload offset of the extent it expects, the
 /// record chunk length, the extent's units and, for a volume read of a
-/// one-extent object, the bytes it covers: its locator's record end
-/// rounded up to the device block, within the extent.
+/// one-extent object, the read's byte range.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Expected {
     pub(crate) identity: RecordIdentity,
@@ -222,10 +227,32 @@ pub(crate) fn read_back_from(
     payload: &[u8],
     mutate: impl FnOnce(Vec<u8>, u32) -> Vec<u8>,
 ) -> (Judgment, Vec<u8>, Expected) {
+    read_back_on(DeviceKind::Ebs, storage, metadata, payload, mutate)
+}
+
+fn of_kind(facts: &mut AttachFacts, kind: DeviceKind) {
+    (facts.kind, facts.read_share) = (kind, AttachShape::facts(kind).read_share);
+}
+
+pub(crate) fn read_back_on(
+    kind: DeviceKind,
+    storage: &Storage<TestPlatform>,
+    metadata: usize,
+    payload: &[u8],
+    mutate: impl FnOnce(Vec<u8>, u32) -> Vec<u8>,
+) -> (Judgment, Vec<u8>, Expected) {
     let chunk_len = storage.record.chunk_len();
     let buffers = arena_for_chunk(chunk_len);
     // The device moves at least one chunk per command.
-    let (volume, control) = attach_with(storage, &buffers, BUFFER.max(chunk_len));
+    let (volume, control) = {
+        let given: Option<fn(&mut AttachFacts)> = match kind {
+            DeviceKind::Ebs => None,
+            DeviceKind::Nvme => Some(|facts| of_kind(facts, DeviceKind::Nvme)),
+            DeviceKind::Hdd => Some(|facts| of_kind(facts, DeviceKind::Hdd)),
+        };
+        let _kind = given.map(OfKind::hold);
+        attach_with(storage, &buffers, BUFFER.max(chunk_len))
+    };
     let mut dev = Device { volume, control };
     let lease = published(storage, &mut dev, &key(1), metadata, payload);
     let locator = storage.live_pool().unwrap().records()[lease.id().slot_index()].locator();
@@ -243,13 +270,15 @@ pub(crate) fn read_back_from(
         offset: 0,
         chunk_len: storage.record.chunk_len(),
         units: locator.len_units(),
-        // A read covers its locator's record end rounded up to the device
-        // block, the simulated device's one sector, within the extent.
         end: Some(
-            locator
-                .record_end()
-                .next_multiple_of(SECTOR as u64)
-                .min(pristine.len() as u64),
+            if AttachShape::facts(kind).whole_unit && locator.len_units() == 1 {
+                IO_UNIT as u64
+            } else {
+                locator
+                    .record_end()
+                    .next_multiple_of(SECTOR as u64)
+                    .min(pristine.len() as u64)
+            },
         ),
     };
     let mut image = mutate(pristine.clone(), expected.chunk_len);
@@ -301,6 +330,35 @@ pub(crate) fn header_len(payload: u64, chunk_len: u32) -> u64 {
     FIXED as u64 + 4 * (payload.div_ceil(u64::from(chunk_len)) + 1)
 }
 
+/// The I/O units of the chunk length that the version word of `fixed` states in its high half, when its low half
+/// states version 4.
+pub(crate) fn compact_units(fixed: &[u8]) -> Option<u32> {
+    let word = u32_at(fixed, 8);
+    (word & 0xFFFF == 4).then_some(word >> 16)
+}
+
+/// The header bytes a version 4 record of `payload` payload bytes holds under `chunk_len`-byte windows: 84 fixed
+/// bytes and one entry for each chunk. The chunks are the fewest windows `n` from the record's start that hold the
+/// header and the payload, so `84 + 4n + payload <= n * chunk_len`. An empty payload has no chunk.
+fn compact_header_len(payload: u64, chunk_len: u32) -> u64 {
+    let fixed = COMPACT_FIXED as u64;
+    let chunks = match payload {
+        0 => 0,
+        _ => (fixed + payload).div_ceil(u64::from(chunk_len) - 4),
+    };
+    fixed + 4 * chunks
+}
+
+/// The header bytes the fixed fields at the start of `fixed`, at least 108 bytes, claim under `chunk_len`-byte
+/// windows, by the form their version word names.
+pub(crate) fn claimed_header_len(fixed: &[u8], chunk_len: u32) -> u64 {
+    let payload = claimed_payload(fixed);
+    match compact_units(fixed) {
+        Some(_) => compact_header_len(payload, chunk_len),
+        None => header_len(payload, chunk_len),
+    }
+}
+
 /// Returns the CRC-32C of `first ++ second`, given their CRC-32Cs `a` and `b`
 /// and the length `len` of `second`.
 fn crc32c_combine(a: u32, b: u32, len: u64) -> u32 {
@@ -342,18 +400,22 @@ pub(crate) fn coverage(metadata_len: u32, body_len: u32, index: u32) -> Option<u
 
 /// The payload the fixed fields at the start of `fixed`, at least 108
 /// bytes, claim for their record: the [`coverage`] of the extent their
-/// index field names, or the whole metadata and body when [`coverage`]
-/// returns `None`.
+/// index field names, extent 0 under version 4, or the whole metadata and
+/// body when [`coverage`] returns `None`.
 pub(crate) fn claimed_payload(fixed: &[u8]) -> u64 {
     let (metadata_len, body_len) = (u32_at(fixed, 72), u32_at(fixed, 76));
-    coverage(metadata_len, body_len, u32_at(fixed, 88))
-        .unwrap_or(u64::from(metadata_len) + u64::from(body_len))
+    let index = match compact_units(fixed) {
+        Some(_) => 0,
+        None => u32_at(fixed, 88),
+    };
+    coverage(metadata_len, body_len, index).unwrap_or(u64::from(metadata_len) + u64::from(body_len))
 }
 
-/// A header the literal parser accepted: its header bytes, the record
-/// end, the chunk length, the index of the window holding the first
-/// payload byte, and the chunk count.
+/// A header the literal parser accepted: the start of its chunk table, its
+/// header bytes, the record end, the chunk length, the index of the window
+/// holding the first payload byte, and the chunk count.
 struct Accepted {
+    table: usize,
     header: usize,
     end: u64,
     window: u64,
@@ -371,7 +433,7 @@ impl Accepted {
     /// The crc32c the table at the start of `bytes` records for chunk
     /// `index`.
     fn stored(&self, bytes: &[u8], index: u64) -> u32 {
-        u32_at(bytes, FIXED + 4 * index as usize)
+        u32_at(bytes, self.table + 4 * index as usize)
     }
 }
 
@@ -384,6 +446,12 @@ impl Accepted {
 /// identity, the session against `expected.reader`, the extent index and
 /// offset, the context crc over the context fields and the table's chunk
 /// crcs, then each chunk in order. A chunk the image ends inside fails.
+///
+/// A version 4 header takes the same checks in the same order. It stores no
+/// verified length, chunk count, index or offset: its lengths name one
+/// extent, its count is the derived one and its extent lies at index 0 and
+/// offset 0. A volume read takes version 4 of a record that shares a tail
+/// page alone, and the target publishes none, so there it fails the version.
 pub(crate) fn literal(bytes: &[u8], expected: &Expected) -> Judgment {
     let accepted = match literal_header(bytes, expected, Some(expected.reader)) {
         Ok(accepted) => accepted,
@@ -431,28 +499,38 @@ fn literal_header(
     if magic != u64::from_le_bytes(*b"IMGCREC1") {
         return Err(HeaderMismatch::Magic { found: magic });
     }
-    let version = u32_at(bytes, 8);
-    if version != 3 {
-        return Err(HeaderMismatch::Version { found: version });
+    let word = u32_at(bytes, 8);
+    let compact = compact_units(bytes);
+    if word != 3 && (compact.is_none() || expected.end.is_some()) {
+        return Err(HeaderMismatch::Version { found: word });
     }
-    if bytes.len() < FIXED {
-        return Err(truncated);
+    let table = compact.map_or(FIXED, |_| COMPACT_FIXED);
+    if bytes.len() < table {
+        return Err(HeaderMismatch::Truncated {
+            len: bytes.len(),
+            needed: table,
+        });
     }
     let (metadata_len, body_len) = (u32_at(bytes, 72), u32_at(bytes, 76));
     let lengths = HeaderMismatch::Lengths {
         metadata_len,
         body_len,
     };
-    let payload = coverage(metadata_len, body_len, expected.index).ok_or(lengths)?;
-    let header = header_len(payload, chunk);
+    let whole = u64::from(metadata_len) + u64::from(body_len);
+    let payload = coverage(metadata_len, body_len, expected.index)
+        .filter(|_| compact.is_none() || whole <= EXTENT_BYTES)
+        .ok_or(lengths)?;
+    let header = match compact {
+        Some(_) => compact_header_len(payload, chunk),
+        None => header_len(payload, chunk),
+    };
     if (header + payload).div_ceil(IO_UNIT as u64) != u64::from(units) {
         return Err(lengths);
     }
-    let extent_len = u32_at(bytes, 92);
-    if u64::from(extent_len) != payload {
+    if compact.is_none() && u64::from(u32_at(bytes, 92)) != payload {
         return Err(HeaderMismatch::ExtentLength {
             expected: payload,
-            found: extent_len,
+            found: u32_at(bytes, 92),
         });
     }
     let window = u64::from(chunk);
@@ -462,14 +540,16 @@ fn literal_header(
     } else {
         (header + payload - 1) / window - first + 1
     };
-    let (chunk_len, chunk_count) = (u32_at(bytes, 80), u32_at(bytes, 84));
+    let (chunk_len, chunk_count) = match compact {
+        Some(units) => (units * IO_UNIT as u32, count as u32),
+        None => (u32_at(bytes, 80), u32_at(bytes, 84)),
+    };
     if (u64::from(chunk_len), u64::from(chunk_count)) != (window, count) {
         return Err(HeaderMismatch::ChunkParameters {
             chunk_len,
             chunk_count,
         });
     }
-    let whole = u64::from(metadata_len) + u64::from(body_len);
     if expected
         .end
         .is_some_and(|end| header + payload > end || whole > EXTENT_BYTES)
@@ -527,14 +607,16 @@ fn literal_header(
             });
         }
     }
-    let index = u32_at(bytes, 88);
+    let (index, offset) = match compact {
+        Some(_) => (0, 0),
+        None => (u32_at(bytes, 88), u64_at(bytes, 96)),
+    };
     if index != expected.index {
         return Err(HeaderMismatch::ExtentIndex {
             expected: expected.index,
             found: index,
         });
     }
-    let offset = u64_at(bytes, 96);
     if offset != expected.offset {
         return Err(HeaderMismatch::Offset {
             expected: expected.offset,
@@ -542,13 +624,18 @@ fn literal_header(
         });
     }
     let accepted = Accepted {
+        table,
         header,
         end: header as u64 + payload,
         window,
         first,
         count,
     };
-    let context = [&bytes[8..12], &bytes[16..80], &bytes[88..104]].concat();
+    let position = match compact {
+        Some(_) => &[],
+        None => &bytes[88..104],
+    };
+    let context = [&bytes[8..12], &bytes[16..80], position].concat();
     let mut bound = crc32c(&context);
     for index in 0..count {
         let range = accepted.chunk(index);
@@ -558,7 +645,7 @@ fn literal_header(
             range.end - range.start,
         );
     }
-    let stored = u32_at(bytes, 104);
+    let stored = u32_at(bytes, table - 4);
     if stored != bound {
         return Err(HeaderMismatch::ContextCrc {
             stored,
@@ -616,8 +703,12 @@ pub(crate) fn literal_claim(bytes: &[u8], chunk_len: u32) -> Result<Claim, Heade
     // Below `FIXED` bytes the parser refuses before it reads an expected field,
     // so zeros stand in for the missing ones.
     let fixed = fixed_fields(bytes);
-    let payload = claimed_payload(&fixed);
+    let record = claimed_header_len(&fixed, chunk_len) + claimed_payload(&fixed);
     let session = u64_at(&fixed, 56);
+    let (index, offset) = match compact_units(&fixed) {
+        Some(_) => (0, 0),
+        None => (u32_at(&fixed, 88), u64_at(&fixed, 96)),
+    };
     let expected = Expected {
         identity: RecordIdentity {
             key: fixed[16..48].try_into().expect("a key"),
@@ -626,10 +717,10 @@ pub(crate) fn literal_claim(bytes: &[u8], chunk_len: u32) -> Result<Claim, Heade
             version: u64_at(&fixed, 64),
         },
         reader: session,
-        index: u32_at(&fixed, 88),
-        offset: u64_at(&fixed, 96),
+        index,
+        offset,
         chunk_len,
-        units: (header_len(payload, chunk_len) + payload).div_ceil(IO_UNIT as u64) as u32,
+        units: record.div_ceil(IO_UNIT as u64) as u32,
         end: None,
     };
     let accepted = literal_header(bytes, &expected, None)?;
@@ -662,7 +753,7 @@ pub(crate) fn mutated(reseal: bool, ops: &[u8]) -> Option<Vec<u8>> {
 /// The record `ops` make from `bytes`, a record under `chunk_len`-byte
 /// windows, or `None` for more ops than the bound; a trailing partial op
 /// is ignored. With `reseal` set, a result that holds its `FIXED` fixed bytes
-/// and the header they claim, sized by [`claimed_payload`], takes a fresh
+/// and the header they claim, sized by [`claimed_header_len`], takes a fresh
 /// header crc32c over that header.
 /// Each op names its family in its first byte: a fixed-field byte, a `u32`
 /// field, the first byte of one of the eight four-byte slots after the
@@ -721,7 +812,7 @@ pub(crate) fn apply(
         }
     }
     if reseal && bytes.len() >= FIXED {
-        let header = header_len(claimed_payload(&bytes), chunk_len) as usize;
+        let header = claimed_header_len(&bytes, chunk_len) as usize;
         if header <= bytes.len() {
             let computed = sealed_crc(&bytes[..header]);
             bytes[12..16].copy_from_slice(&computed.to_le_bytes());
@@ -885,7 +976,7 @@ pub(crate) fn seeds() -> Vec<(String, Vec<u8>)> {
 
 /// The fixed-geometry modes' seeds.
 fn fixed_seeds() -> Vec<(String, Vec<u8>)> {
-    let ops: [(&str, &[u8]); 16] = [
+    let ops: [(&str, &[u8]); 20] = [
         ("valid", &[]),
         ("magic", &[7, 0, 1, 0]),
         ("lengths", &[1, 3, 40, 1]),
@@ -902,6 +993,16 @@ fn fixed_seeds() -> Vec<(String, Vec<u8>)> {
         ("chunk-truncation", &[4, 0, 42, 0]),
         ("table", &[2, 1, 1, 0]),
         ("record-end", &[0, 0x49, 2, 0, 1, 7, 136, 185]),
+        ("version-4", &[1, 0, 1, 0]),
+        ("version-4-chunk-length", &[1, 0, 1, 0, 0, 10, 1, 0]),
+        (
+            "version-4-lengths",
+            &[1, 0, 1, 0, 0, 10, 1, 0, 0, 0x4e, 4, 0],
+        ),
+        (
+            "version-4-truncation",
+            &[1, 0, 1, 0, 0, 10, 1, 0, 4, 0, 31, 0],
+        ),
     ];
     ops.iter()
         .flat_map(|(name, ops)| {
@@ -960,7 +1061,7 @@ mod tests {
     fn header_verification_reaches_each_rejection_in_order() {
         let expected = standalone();
         let header = valid().0.header_bytes();
-        let cases: [(bool, &[u8], &str); 15] = [
+        let cases: [(bool, &[u8], &str); 19] = [
             (false, &[4, 0, 20, 0], "Truncated { len: 60, needed: 108 }"),
             (false, &[7, 0, 1, 0], "Magic"),
             (true, &[0, 8, 1, 0], "Version"),
@@ -976,6 +1077,22 @@ mod tests {
             (true, &[1, 6, 1, 0], "ExtentIndex"),
             (true, &[1, 8, 1, 0], "Offset"),
             (true, &[1, 9, 1, 0], "ContextCrc"),
+            (
+                true,
+                &[1, 0, 1, 0],
+                "ChunkParameters { chunk_len: 0, chunk_count: 3 }",
+            ),
+            (true, &[1, 0, 1, 0, 0, 10, 1, 0], "ContextCrc"),
+            (
+                true,
+                &[1, 0, 1, 0, 0, 10, 1, 0, 4, 0, 27, 0],
+                "Truncated { len: 81, needed: 84 }",
+            ),
+            (
+                true,
+                &[1, 0, 1, 0, 0, 10, 1, 0, 4, 0, 31, 0],
+                "Truncated { len: 93, needed: 96 }",
+            ),
         ];
         assert_eq!(
             header, 124,

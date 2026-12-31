@@ -3,10 +3,18 @@
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! kestrike-inspect clock-writer --pid <n> [--segment <path>]
-//! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
+//! kestrike-inspect formats listed <file>
+//! kestrike-inspect formats compare <listed file> <printed file>
+//! kestrike-inspect formats built --record <file> [--laid <file>]... [--printed <file>]...
+//! kestrike-inspect bind-record --state-dir <dir> --address <pci> --volume <id> [--eni <id>]
+//! kestrike-inspect bind-record --state-dir <dir> --address <pci> --eni <id>
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
-//! kestrike-inspect format-compare --present <file> --target <file>
+//! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
+//! kestrike-inspect owners [--locks <dir>]
+//! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
+//!     [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+//! kestrike-inspect plan --config <file>
 //! kestrike-inspect --version
 //! ```
 //!
@@ -14,7 +22,13 @@
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
-//! The image scan runs for every other command line.
+//! `plan` prints the start plan's figures for an owner's sizing values and its volume's two rates, or the bounds that
+//! the plan of one configuration file asks of its volume, and exits 1 with the plan's refusal.
+//! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor,
+//! and each ended owner whose start's files stand.
+//! `formats` reads files of the sets `format-set` prints, and a build record that holds such sets, as the
+//! `formats` module states its three words.
+//! The image scan is the default after the version check and first-argument command dispatch.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
 //! the chunk length its own header states, and its line prints that length:
@@ -32,18 +46,20 @@
 //! exactly. The image is only read.
 //!
 //! `--serial <serial>` and `--sha256 <digest>` state the image the caller expects. The scan exits 2 when
-//! the opened image differs from the stated value, and when a file's length changes between its digest
-//! and the scan's end.
+//! the opened image differs from the stated value, and when a file's length, modification time or change
+//! time changes between its digest and the scan's end.
 //!
-//! The scan writes the image's line ahead of its first read. It writes the
+//! The scan writes the image's line ahead of its first read of a unit; the
+//! reads of a stated digest stand ahead of that line. It writes the
 //! lines it holds at a reading of its clock that stands `LONGEST_HOLD` or
 //! more behind the last write a reading called for, and takes a reading
 //! where a read stands `CLOCK_STRIDE` past the last one, as `Hold` states:
 //! a line is held for one hold and the time the reads take to the next
 //! reading, and for as long as one read takes. A scan that is stopped has
-//! so written what it found up to its last write. A read that fails ends
-//! the scan with exit status 2 and a line that names the read's length and
-//! offset; the scan reads no further unit and prints no closing line.
+//! so written what it found up to its last write. A read that fails, in
+//! the digest's pass or in the scan's, ends the scan with exit status 2 and
+//! a line that names the read's length and offset; the scan reads no
+//! further unit and prints no closing line.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -175,10 +191,8 @@ mod clock_probe {
     }
 
     /// The decimal count `value` holds for the word `name`.
-    fn count<T: FromStr>(name: &str, value: &OsStr) -> Result<T, String> {
-        value
-            .to_str()
-            .and_then(|text| text.parse().ok())
+    fn count<T: FromStr + ToString>(name: &str, value: &OsStr) -> Result<T, String> {
+        kestrike::bind::canonical_number(value.as_encoded_bytes())
             .ok_or_else(|| format!("{name} needs a decimal count"))
     }
 
@@ -754,6 +768,565 @@ mod clock_writer {
     }
 }
 
+mod formats {
+    //! `kestrike-inspect formats`: three words over files of declared format sets, the text a program's word
+    //! `format-set` writes, and for the third over a build record that holds such sets.
+    //!
+    //! ```text
+    //! kestrike-inspect formats listed <file>
+    //! kestrike-inspect formats compare <listed file> <printed file>
+    //! kestrike-inspect formats built --record <file> [--laid <file>]... [--printed <file>]...
+    //! ```
+    //!
+    //! A file of sets holds sets, none, one or several, each a form line, a digest line and the family rows
+    //! under them, as `kestrike::failover::rollout::print` states the lines. The words read a file through
+    //! that module's `entries`, which refuses three lines alone: one that is no line of an entry in its place,
+    //! a row with a range that runs high to low, and a row that names a family a second time in its entry. So
+    //! an entry that lacks a family of the set, or names one beyond it, is read and compared.
+    //!
+    //! - `listed` prints each entry of the file as a set, in the file's order.
+    //! - `compare` takes each entry of the printed file in turn and prints one verdict behind its digest line:
+    //!   `absent` where the listed file holds no entry of that digest; `equal` where every listed entry of that
+    //!   digest holds the entry's rows; and otherwise `differs` with the first family in which the entry
+    //!   differs from the first listed entry of that digest, in the file's order, that holds other rows, and
+    //!   with the side that holds it, `listed`, `printed`, `both` or `neither`. Two entries hold equal rows
+    //!   only family by family, in the read range and in the write range, over each family of the set in the
+    //!   set's order and then each further family either entry names; a family that one side alone holds is a
+    //!   difference, and so is a family of the set that neither holds, so two entries are equal only where each
+    //!   holds every family of the set. Under a `differs` line stands the row each side holds of that family,
+    //!   behind the side's name. A printed file that holds no entry gets the one line
+    //!   `absent: the printed file states no build`.
+    //! - `built` holds laid files and captured prints to a build record, as the module `built` states it.
+    //!
+    //! `equal` holds the rows of two entries of one digest to each other and says nothing more: it shows
+    //! neither that the listed file is a release's whole list nor where either file came from. Whether two
+    //! builds' sets are compatible is the word `format-compare` of this program, over two files of one set
+    //! each; these three words say nothing of it.
+    //!
+    //! Exit status: 0 where `listed` printed its file, where `compare` printed `equal` for each entry of a
+    //! printed file that holds one or more, and where `built` read every output's laid file and every
+    //! capture as `equal`; 1 for another verdict, the `unread` among them that `built` gives a laid file
+    //! which is no regular file or which is not read whole; 2 for a refused command line, for a file of
+    //! sets or a build record that is no regular file, that cannot be read as text of at most [`LIMIT`]
+    //! bytes or that its reader refuses, and for a report that cannot be written, at the process's file
+    //! size limit too, where no signal ends the run. Each word opens the files it is given for reading and
+    //! writes to its two standard streams alone. A word reads its files whole and refuses them ahead of its
+    //! first write. `listed` and `compare` then write each entry or verdict as they decide it, so they hold
+    //! no report; `built` holds the lines of the record's outputs and of the laid files, which the record's
+    //! bound and the command line bound, and writes each capture's verdict as it decides it. A report that
+    //! cannot be written can end 2 behind the lines that were.
+
+    use std::ffi::{OsStr, OsString};
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, BufWriter, Read, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Path;
+    use std::process::ExitCode;
+
+    use kestrike::failover::rollout::Family;
+    use kestrike::failover::rollout::print::{self, Entry};
+    use kestrike::failover::zone_loop::directory::MAX_HOSTS;
+    use kestrike::version;
+
+    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...";
+
+    /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
+    /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
+    /// and a set of the families holds under 2 KiB, so a file of a release's whole list stands within the
+    /// bound: 8,390,656 bytes.
+    const LIMIT: u64 = (MAX_HOSTS as u64 + 1) * 2048;
+
+    /// What a word writes behind its files, which it has read and has not refused: it writes its report to the
+    /// writer it is given, each entry or verdict as it decides it, and returns its exit status.
+    type Report = Box<dyn FnOnce(&mut dyn Write) -> io::Result<u8>>;
+
+    /// A word's report, or the sentence that refuses the run with status 2.
+    type Verdict = Result<Report, String>;
+
+    /// The file at `path`, opened for reading as a regular file. The open waits for no other process
+    /// (`O_NONBLOCK`), so the open of a pipe with no writer returns at once, and a file that is no regular
+    /// file is refused by the kind of the opened descriptor, ahead of a read: a read of a pipe would wait for
+    /// a writer. The flag stays set, since a read of a regular file waits for no process with it or without
+    /// it.
+    fn opened(path: &Path) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        Ok(file)
+    }
+
+    /// The text of the file at `path`, a regular file that [`opened`] gives. `Debug` escapes the bytes a
+    /// path holds that are not UTF-8, so a refusal names the path exactly.
+    fn file(path: &Path) -> Result<String, String> {
+        let mut text = String::new();
+        let read = opened(path).and_then(|file| file.take(LIMIT + 1).read_to_string(&mut text));
+        match read {
+            Ok(_) if text.len() as u64 > LIMIT => Err(format!(
+                "reading {path:?}: the file holds more than {LIMIT} bytes"
+            )),
+            Ok(_) => Ok(text),
+            Err(error) => Err(format!("reading {path:?}: {error}")),
+        }
+    }
+
+    /// The entries of the file of sets at `path`.
+    fn entries(path: &Path) -> Result<Vec<Entry>, String> {
+        print::entries(&file(path)?).map_err(|refusal| format!("{path:?}: {refusal:?}"))
+    }
+
+    fn listed(path: &Path) -> Verdict {
+        let entries = entries(path)?;
+        Ok(Box::new(move |out| {
+            for entry in &entries {
+                write!(out, "{entry}")?;
+            }
+            Ok(0)
+        }))
+    }
+
+    /// The `differs` verdict on the first family in which `listed` and `printed` differ, with the row each
+    /// holds of it on a line of its own; none where the two hold equal rows. A family of the set that neither
+    /// holds is a difference with no row under it.
+    fn difference(listed: &Entry, printed: &Entry) -> Option<String> {
+        let held = |entry: &Entry, family: &str| {
+            let row = entry.rows.iter().find(|(name, _)| name == family);
+            row.map(|(_, versions)| *versions)
+        };
+        let known = Family::ALL.map(|family| format!("{family:?}"));
+        let further = listed.rows.iter().chain(&printed.rows);
+        let differs = |family: &&String| held(listed, family) != held(printed, family);
+        let family = (known.iter())
+            .find(|family| differs(family) || held(listed, family).is_none())
+            .or_else(|| further.map(|(name, _)| name).find(differs))?;
+        let row = |side: &str, entry: &Entry| {
+            let versions = held(entry, family)?;
+            Some(format!(
+                "\n{side} {}",
+                version::family_row(family, versions)
+            ))
+        };
+        let (listed, printed) = (row("listed", listed), row("printed", printed));
+        let holder = match (&listed, &printed) {
+            (Some(_), None) => "listed",
+            (None, Some(_)) => "printed",
+            (Some(_), Some(_)) => "both",
+            (None, None) => "neither",
+        };
+        Some(format!(
+            "differs family={family} held={holder}{}{}",
+            listed.unwrap_or_default(),
+            printed.unwrap_or_default()
+        ))
+    }
+
+    /// Writes the verdict of each entry of `printed` against the entries of `listed`, as the word `compare`
+    /// states its verdicts: one line behind the entry's digest line, with the rows of a difference under
+    /// it, and for a list of no entry the one line that says so. Returns the digest of each entry that read
+    /// `equal`, one for each such entry.
+    fn verdicts(
+        listed: &[Entry],
+        printed: &[Entry],
+        out: &mut dyn Write,
+    ) -> io::Result<Vec<[u8; 32]>> {
+        if printed.is_empty() {
+            out.write_all(b"absent: the printed file states no build\n")?;
+        }
+        let mut equal = Vec::new();
+        for build in printed {
+            let named = |entry: &&Entry| entry.digest == build.digest;
+            let same: Vec<&Entry> = listed.iter().filter(named).collect();
+            // The verdict other than `equal`, where the build has one.
+            let other = if same.is_empty() {
+                Some("absent".to_owned())
+            } else {
+                same.iter().find_map(|entry| difference(entry, build))
+            };
+            if other.is_none() {
+                equal.push(build.digest);
+            }
+            let line = build.digest_line();
+            writeln!(out, "{line} {}", other.as_deref().unwrap_or("equal"))?;
+        }
+        Ok(equal)
+    }
+
+    fn compare(listed: &Path, printed: &Path) -> Verdict {
+        let (listed, printed) = (entries(listed)?, entries(printed)?);
+        Ok(Box::new(move |out| {
+            let equal = verdicts(&listed, &printed, out)?;
+            Ok(u8::from(printed.is_empty() || equal.len() != printed.len()))
+        }))
+    }
+
+    mod built {
+        //! `kestrike-inspect formats built`: holds laid files and captured prints to a build record, the
+        //! file that the tool `build-record write` leaves of one build.
+        //!
+        //! RECORD-FORM: a record is these lines, in this order, as the tool's module `record` states them:
+        //!
+        //! ```text
+        //! build-record=1
+        //! source-revision=<the commit's full name>
+        //! output=<name> executable-sha256=<digest> set-printed-by=<digest>
+        //! output=kestrike-owner executable-sha256=<digest> set-printed-by=<digest> because=it-prints-none
+        //! format-set=1
+        //! executable-sha256=<digest>
+        //! family=<name> reads=<low>-<high> writes=<low>-<high>
+        //! ```
+        //!
+        //! The form holds two names, [`OWNER`] and [`INSPECTOR`], as the tool holds them: the line of the
+        //! output named `kestrike-owner` ends in `because=it-prints-none` and names, as the file whose
+        //! print is its set, the digest of the output named `kestrike-inspect`. The line of every other
+        //! output states no `because=` and names the output's own digest twice.
+        //!
+        //! The word refuses a record whole, ahead of its first line, that is not of that form: a line that
+        //! is no line of a record in its place; a revision that is not 40 or 64 lowercase hexadecimal
+        //! digits; an output's name out of the names' order, and a name or a digest that two outputs share;
+        //! an output that takes another file's set with no `because=`, or states one for its own; an
+        //! output other than `kestrike-owner` that states a `because=`; a line of `kestrike-owner` that
+        //! states none, or that names another digest than that of the output `kestrike-inspect`; a set
+        //! with no row, a second set of one digest, and a set that is the print of no output, which is one
+        //! whose digest is no output's own with that output naming it as its print; and an output whose set
+        //! the record does not hold. The sets are read by `print::entries`, with its three refusals.
+        //!
+        //! BOUND-BY-DIGEST: the word computes the SHA-256 of each laid file itself and calls the file
+        //! `equal` only where that digest is the record's for the output whose name is the last name of the
+        //! file's path. It matches no file by its digest alone and trusts no digest that a file states of
+        //! itself. A capture is held to the record's set of the capture's digest, as `compare` holds a
+        //! printed entry to a listed one.
+        //!
+        //! The lines, in this order: the record's own SHA-256 with its revision; each output's line of the
+        //! record with its verdict, `equal`, `differs` with the digest computed, `unread`, each with the
+        //! laid path, or `missing` where no laid file has that name; `unrecorded` for each laid file of no
+        //! output's name, with its digest or `unread`; each capture's verdicts; and the counts, the outputs
+        //! that read `equal` of all outputs and the record's sets that an equal capture states of all its
+        //! sets. The owner's line says, as the record does, that its set is the print of another file. The
+        //! word prints no set of a release's list and reads none, and no line holds a time.
+        //!
+        //! A pass holds the laid files to the record and says nothing of the record's source: the record
+        //! carries no signature, and whoever can write it can write one for other files.
+
+        use std::ffi::{OsStr, OsString};
+        use std::io::{self, Read};
+        use std::path::{Path, PathBuf};
+
+        use kestrike::bind::escaped_path;
+        use kestrike::failover::rollout::print::{self, Entry, RowRefusal};
+        use kestrike::version;
+        use sha2::{Digest, Sha256};
+
+        use super::{USAGE, Verdict, entries, file, opened, verdicts};
+
+        /// The name of the output that prints no set, whose line of a record alone takes another file's
+        /// set: `OWNER` of the tool `build-record` (RECORD-FORM).
+        const OWNER: &str = "kestrike-owner";
+
+        /// The name of the output whose print stands in a record for the owner's file: `INSPECTOR` of
+        /// the tool `build-record` (RECORD-FORM).
+        const INSPECTOR: &str = "kestrike-inspect";
+
+        /// One output line of a record.
+        struct Output<'r> {
+            /// The line as the record holds it.
+            line: &'r str,
+            name: &'r str,
+            /// The digest of the output's file, as the line spells it.
+            own: &'r str,
+            /// The digest of the file whose print is the output's set.
+            set: &'r str,
+        }
+
+        /// The 64 lowercase hexadecimal digits of `bytes`.
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+
+        /// The output that `line` states and whether it states `because=it-prints-none`; none for a line
+        /// that is no output line. A name is one or more ASCII letters, digits, `-`, `_` and `.`.
+        fn output(line: &str) -> Option<(Output<'_>, bool)> {
+            fn digest(field: &str) -> Option<&str> {
+                let lower = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+                (field.len() == 64 && field.bytes().all(lower)).then_some(field)
+            }
+            let mut fields = line.strip_prefix("output=")?.split(' ');
+            let name = fields.next()?;
+            let named = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+            let own = digest(fields.next()?.strip_prefix("executable-sha256=")?)?;
+            let set = digest(fields.next()?.strip_prefix("set-printed-by=")?)?;
+            let because = match (fields.next(), fields.next()) {
+                (None, _) => false,
+                (Some("because=it-prints-none"), None) => true,
+                _ => return None,
+            };
+            let stated = Output {
+                line,
+                name,
+                own,
+                set,
+            };
+            let formed = !name.is_empty() && name.bytes().all(named) && !(because && own == set);
+            formed.then_some((stated, because))
+        }
+
+        /// The revision, the outputs and the sets of the record `text` (RECORD-FORM).
+        ///
+        /// # Errors
+        ///
+        /// The sentence of the first fault of the record's form, with its line counted from 1.
+        fn record(text: &str) -> Result<(&str, Vec<Output<'_>>, Vec<Entry>), String> {
+            let place =
+                |line: usize| format!("line {line} is no line of a build record in its place");
+            let mut lines = text.split_terminator('\n');
+            if lines.next() != Some("build-record=1") {
+                return Err(place(1));
+            }
+            let revision = lines
+                .next()
+                .and_then(|line| line.strip_prefix("source-revision="));
+            let revision = revision.ok_or_else(|| place(2))?;
+            if !matches!(revision.len(), 40 | 64) || !version::is_revision(revision) {
+                return Err(
+                    "line 2 states no revision of 40 or 64 lowercase hexadecimal digits".to_owned(),
+                );
+            }
+            let mut outputs: Vec<Output<'_>> = Vec::new();
+            // The bytes of the lines ahead of the sets: the two head lines and each output line.
+            let mut head = "build-record=1\nsource-revision=\n".len() + revision.len();
+            for line in lines.take_while(|line| line.starts_with("output=")) {
+                let number = outputs.len() + 3;
+                let (stated, because) = output(line).ok_or_else(|| place(number))?;
+                let last = outputs.last().map(|output| output.name);
+                if last == Some(stated.name) {
+                    return Err(format!(
+                        "line {number} names an output that an earlier line names"
+                    ));
+                }
+                if last.is_some_and(|last| last > stated.name) {
+                    return Err(format!(
+                        "line {number} names an output out of the order of the names"
+                    ));
+                }
+                if outputs.iter().any(|output| output.own == stated.own) {
+                    return Err(format!(
+                        "line {number} states a digest that an earlier output holds"
+                    ));
+                }
+                // The names stand in their order, so the inspector's line stands ahead of the owner's.
+                let inspector = outputs.iter().find(|output| output.name == INSPECTOR);
+                let fault = if !because && stated.own != stated.set {
+                    Some("takes another file's set with no because=")
+                } else if stated.name != OWNER {
+                    because.then_some("states because= for an output other than kestrike-owner")
+                } else if !because {
+                    Some("gives kestrike-owner a set of its own print")
+                } else if inspector.is_none_or(|inspector| inspector.own != stated.set) {
+                    Some("takes the set of another file than kestrike-inspect")
+                } else {
+                    None
+                };
+                if let Some(fault) = fault {
+                    return Err(format!("line {number} {fault}"));
+                }
+                head += line.len() + 1;
+                outputs.push(stated);
+            }
+            if outputs.is_empty() {
+                return Err(place(3));
+            }
+            let above = outputs.len() + 2;
+            let sets =
+                print::entries(text.get(head..).unwrap_or("")).map_err(
+                    |refusal| match refusal {
+                        RowRefusal::Line(line) => place(line + above),
+                        RowRefusal::Range(line) => {
+                            format!("line {} holds a range that runs high to low", line + above)
+                        }
+                        RowRefusal::Repeated(line) => format!(
+                            "line {} names a family a second time in its set",
+                            line + above
+                        ),
+                    },
+                )?;
+            let stated = |set: &Entry| hex(&set.digest);
+            let mut opens = above + 1;
+            for (at, set) in sets.iter().enumerate() {
+                let digest = stated(set);
+                let prints = |output: &Output<'_>| output.own == digest && output.set == digest;
+                let fault = if set.rows.is_empty() {
+                    Some("a set with no row")
+                } else if sets[..at].iter().any(|held| held.digest == set.digest) {
+                    Some("a second set of one digest")
+                } else if !outputs.iter().any(prints) {
+                    Some("a set that no output of the record prints")
+                } else {
+                    None
+                };
+                if let Some(fault) = fault {
+                    return Err(format!("line {opens} opens {fault}"));
+                }
+                opens += set.rows.len() + 2;
+            }
+            for (at, output) in outputs.iter().enumerate() {
+                if !sets.iter().any(|set| stated(set) == output.set) {
+                    return Err(format!(
+                        "line {} names a set that the record does not hold",
+                        at + 3
+                    ));
+                }
+            }
+            Ok((revision, outputs, sets))
+        }
+
+        /// The files a command line names: the record, the laid files, no two of one last name and each
+        /// with one, and the captures. None for a command line the word refuses.
+        fn words(args: &[OsString]) -> Option<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)> {
+            let (mut record, mut laid, mut printed) = (None, Vec::<PathBuf>::new(), Vec::new());
+            let mut args = args.iter();
+            while let Some(option) = args.next() {
+                let value = PathBuf::from(args.next()?);
+                match option.to_str()? {
+                    "--record" if record.is_none() => record = Some(value),
+                    "--laid" => {
+                        let name = value.file_name()?;
+                        if laid.iter().any(|held| held.file_name() == Some(name)) {
+                            return None;
+                        }
+                        laid.push(value);
+                    }
+                    "--printed" => printed.push(value),
+                    _ => return None,
+                }
+            }
+            Some((record?, laid, printed))
+        }
+
+        /// The SHA-256 of the regular file at `path`, as its 64 digits; none for a file that
+        /// [`opened`] refuses or that is not read whole.
+        fn digest(path: &Path) -> Option<String> {
+            let mut file = opened(path).ok()?;
+            let mut hash = Sha256::new();
+            let mut buffer = vec![0; 1 << 16];
+            loop {
+                match file.read(&mut buffer) {
+                    Ok(0) => return Some(hex(&hash.finalize())),
+                    Ok(count) => hash.update(&buffer[..count]),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => return None,
+                }
+            }
+        }
+
+        /// The word's report for the command line `args` behind `built`.
+        pub(super) fn built(args: &[OsString]) -> Verdict {
+            let (path, laid, printed) = words(args).ok_or_else(|| USAGE.to_owned())?;
+            let text = file(&path)?;
+            let (revision, outputs, sets) =
+                record(&text).map_err(|sentence| format!("{path:?}: {sentence}"))?;
+            let captures: Vec<Vec<Entry>> = (printed.iter())
+                .map(|path| entries(path))
+                .collect::<Result<_, _>>()?;
+            let mut lines = format!(
+                "build-record-sha256={} source-revision={revision}\n",
+                hex(&Sha256::digest(text.as_bytes()))
+            );
+            let named = |path: &&PathBuf, name: &str| path.file_name() == Some(OsStr::new(name));
+            let mut equal = 0;
+            for output in &outputs {
+                let verdict = match laid.iter().find(|path| named(path, output.name)) {
+                    None => "missing".to_owned(),
+                    Some(path) => match digest(path) {
+                        None => format!("unread path={}", escaped_path(path)),
+                        Some(digest) if digest == output.own => {
+                            equal += 1;
+                            format!("equal path={}", escaped_path(path))
+                        }
+                        Some(digest) => {
+                            format!("differs laid-sha256={digest} path={}", escaped_path(path))
+                        }
+                    },
+                };
+                lines.push_str(&format!("{} {verdict}\n", output.line));
+            }
+            let further = |path: &&PathBuf| !outputs.iter().any(|output| named(path, output.name));
+            let mut whole = equal == outputs.len();
+            for path in laid.iter().filter(further) {
+                whole = false;
+                let digest = digest(path).map_or_else(
+                    || "unread".to_owned(),
+                    |digest| format!("laid-sha256={digest}"),
+                );
+                lines.push_str(&format!(
+                    "unrecorded {digest} path={}\n",
+                    escaped_path(path)
+                ));
+            }
+            let outputs = outputs.len();
+            Ok(Box::new(move |out| {
+                out.write_all(lines.as_bytes())?;
+                let mut stated = Vec::new();
+                for capture in &captures {
+                    let read = verdicts(&sets, capture, out)?;
+                    whole &= !capture.is_empty() && read.len() == capture.len();
+                    stated.extend(read);
+                }
+                let printed = sets.iter().filter(|set| stated.contains(&set.digest));
+                let printed = printed.count();
+                writeln!(
+                    out,
+                    "laid={equal}/{outputs} printed={printed}/{}",
+                    sets.len()
+                )?;
+                Ok(u8::from(!whole))
+            }))
+        }
+    }
+
+    /// Runs the word `args` name, the command line behind `formats`, and returns its exit status.
+    pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+        // A write at the process's file size limit comes back as that write's error, so a report that cannot be
+        // written there ends 2 and not by the limit's signal. Set ahead of every write.
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let word = args.next();
+        let rest: Vec<OsString> = args.collect();
+        let paths: Vec<&Path> = rest.iter().map(Path::new).collect();
+        let verdict = match (word.as_deref().and_then(OsStr::to_str), paths.as_slice()) {
+            (Some("listed"), [file]) => listed(file),
+            (Some("compare"), [listed, printed]) => compare(listed, printed),
+            (Some("built"), _) => built::built(&rest),
+            _ => Err(USAGE.to_owned()),
+        };
+        // The report goes out through a buffered writer over a duplicate of standard output, whose write returns
+        // the error the process's own handle hides for a descriptor open for reading alone. The duplicate is
+        // taken behind the read of every file, so a refused file is reported ahead of a stream that takes no
+        // byte.
+        let written = verdict.and_then(|report| {
+            let reported = || {
+                let out = io::stdout().as_fd().try_clone_to_owned()?;
+                let mut out = BufWriter::new(File::from(out));
+                let status = report(&mut out)?;
+                out.flush()?;
+                Ok(status)
+            };
+            reported().map_err(|error: io::Error| format!("writing the report: {error}"))
+        });
+        match written {
+            Ok(status) => ExitCode::from(status),
+            Err(sentence) => {
+                // A diagnostic that cannot be written changes no exit status.
+                let _ = writeln!(io::stderr(), "kestrike-inspect: formats: {sentence}");
+                ExitCode::from(2)
+            }
+        }
+    }
+}
+
 mod bind_words {
     use std::ffi::OsString;
     use std::io::{self, Write};
@@ -766,8 +1339,7 @@ mod bind_words {
     };
 
     const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
-    const RECORD: &str =
-        "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
+    const RECORD: &str = "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone";
 
     pub(super) fn refused(word: &str, sentence: &str) -> ExitCode {
         let _ = writeln!(io::stderr(), "kestrike-inspect: {word}: {sentence}");
@@ -891,15 +1463,13 @@ mod bind_words {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {RECORD}")),
         };
-        let (Some(dir), Some(volume), Some(address)) = (dir, volume, address) else {
-            return refused(format!(
-                "--state-dir, --volume and --address are required; {RECORD}"
-            ));
+        let (Some(dir), Some(address)) = (dir, address) else {
+            return refused(format!("--state-dir and --address are required; {RECORD}"));
         };
-        let words = text("--volume", &volume).and_then(|volume| {
-            let address = text("--address", &address)?;
+        let words = text("--address", &address).and_then(|address| {
+            let volume = volume.as_ref().map(|volume| text("--volume", volume));
             let eni = eni.as_ref().map(|eni| text("--eni", eni)).transpose()?;
-            Ok((volume, address, eni))
+            Ok((volume.transpose()?, address, eni))
         });
         let asked = words.and_then(|(volume, address, eni)| {
             Asked::new(PathBuf::from(dir), volume, address, eni).map_err(str::to_owned)
@@ -938,18 +1508,19 @@ mod format_words {
     use super::bind_words::{options, refused};
 
     const SET: &str = "give format-set
-  prints format-set=<form>, then executable-sha256= with the SHA-256 of the file this process runs from, the kestrike-inspect executable, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
-  the digest is of the kestrike-inspect file alone: a release lists a set under the digest of the executable that seals a host's report
+  prints format-set=<form>, then executable-sha256= with the SHA-256 of the regular file at /proc/self/exe, which on the kernel's own /proc is the file the kernel started, the kestrike-inspect executable where the program is started by its path, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
+  the digest is of that file alone: a release lists a set under the digest of the executable that seals a host's report
   exit 0: the set is printed
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
 
-    const COMPARE: &str = "give format-compare --present <file> --target <file>
+    const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
-  exit 0: compatible: each of the two builds reads every version the other writes, in every family
+  --command names the direction the answer is for, start where it is not given, and for a command that names a gate's installed release it is the word of the command that installed that release: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
+  exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
 
-    fn put(word: &str, text: &str, status: u8) -> ExitCode {
+    pub(super) fn put(word: &str, text: &str, status: u8) -> ExitCode {
         let written = (io::stdout().as_fd().try_clone_to_owned())
             .map(File::from)
             .and_then(|mut out| out.write_all(text.as_bytes()));
@@ -1000,12 +1571,18 @@ mod format_words {
         if kestrike::soak::limits_as_errors().is_err() {
             return ExitCode::from(2);
         }
-        let [present, target] = match options(["--present", "--target"], args) {
+        let [present, target, command] = match options(["--present", "--target", "--command"], args)
+        {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {COMPARE}")),
         };
         let (Some(present), Some(target)) = (present, target) else {
             return refused(format!("--present and --target are required; {COMPARE}"));
+        };
+        let rollback = match command.as_ref().map(|word| word.to_str()) {
+            None | Some(Some("start")) => false,
+            Some(Some("rollback")) => true,
+            Some(_) => return refused(format!("--command takes start or rollback; {COMPARE}")),
         };
         let sets = read("--present", &present)
             .and_then(|present| Ok((present, read("--target", &target)?)));
@@ -1013,7 +1590,7 @@ mod format_words {
             Ok(sets) => sets,
             Err(sentence) => return refused(sentence),
         };
-        match compatible(&present.set, &target.set) {
+        match compatible(&present.set, &target.set, rollback) {
             Ok(()) => put("format-compare", "compatible\n", 0),
             Err(refusal) => put(
                 "format-compare",
@@ -1024,8 +1601,267 @@ mod format_words {
     }
 }
 
+mod plan_word {
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::process::ExitCode;
+
+    use kestrike::bind::{Mappings, NvmeBinding};
+    use kestrike::failover::records::Layout;
+    use kestrike::host::config::{Config, ENGINE_BYTES};
+    use kestrike::host::plan::{Plan, sizing::Sizing};
+    use kestrike::storage::CpuSet;
+
+    use super::bind_words::{options, refused, text};
+    use super::format_words::put;
+
+    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key, and on nvme and hdd the bytes of the tables of shared tail pages beside it; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
+  --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
+  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
+  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
+  the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
+  for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
+  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
+  exit 0: the plan's figures are printed
+  exit 1: the plan refuses the values
+  exit 2: an argument, or an answer that cannot be written";
+
+    fn count(name: &str, value: &OsString, least: u64) -> Result<u64, String> {
+        let given = text(name, value)?;
+        let parsed = given.parse::<u64>().ok();
+        parsed
+            .filter(|count| *count >= least && count.to_string() == given)
+            .ok_or_else(|| format!("{name} needs a decimal count from {least} to {}", u64::MAX))
+    }
+
+    fn lacks(tails: Option<u64>) -> String {
+        tails.map_or_else(|| "-".to_owned(), |bytes| bytes.to_string())
+    }
+
+    fn figures(sizing: &Sizing) -> String {
+        let Layout {
+            units,
+            slots,
+            slot_units,
+            entries,
+        } = sizing.layout;
+        let Sizing {
+            delta_blocks,
+            engine_charge,
+            kept_places,
+            tails_lack,
+            engine_budget,
+            allowance,
+            headroom,
+            budgets,
+            placed_bytes,
+            rest,
+            fills,
+            journal,
+            arena_bytes,
+            arena_page,
+            open_writes,
+            short_open_writes,
+            ..
+        } = *sizing;
+        let queue = short_open_writes.map_or_else(String::new, |short| {
+            format!("queue open_writes={open_writes} open_writes_at_64_entries={short}\n")
+        });
+        let journal = journal.map(|(kind, blocks)| format!(" {kind}_blocks_a_second={blocks}"));
+        let pages = arena_bytes / arena_page;
+        format!(
+            "layout units={units} slots={slots} slot_units={slot_units} entries={entries} delta_blocks={delta_blocks}\n\
+             engine charge_bytes={engine_charge} budget_bytes={engine_budget} kept_places={kept_places} tails_lack_bytes={}\n\
+             budgets start_bytes={allowance} headroom_bytes={headroom} sum_bytes={budgets}\n\
+             rest objects={rest} placed_bytes={placed_bytes} fills_a_second={fills}\n\
+             journal{}\n\
+             arena pages={pages} page_bytes={arena_page} bytes={arena_bytes}\n{queue}",
+            lacks(tails_lack),
+            journal.concat()
+        )
+    }
+
+    /// The line of the plan that an owner's start makes of the configuration at `path`: `Err` holds the refusal's
+    /// words and whether the plan is what refused.
+    fn started(path: &OsString) -> Result<String, (bool, String)> {
+        let path = Path::new(path);
+        let config = Config::load(path)
+            .map_err(|refused| (false, format!("--config {path:?}: {refused:?}")))?;
+        let mappings = Mappings::ruled_at(&config.state).map_err(|refused| {
+            (
+                false,
+                format!("the mappings of {:?}: {refused:?}", config.state),
+            )
+        })?;
+        let mapped = (mappings.nvme).ok_or_else(|| {
+            (
+                false,
+                format!("the mappings of {:?} record no volume", config.state),
+            )
+        })?;
+        let plan = Plan::starting(&config, CpuSet::empty(), Some(&mapped))
+            .map_err(|refused| (true, refused.to_string()))?;
+        let short = plan.short_open_writes().map_or_else(String::new, |short| {
+            format!(" open_writes_at_64_entries={short}")
+        });
+        Ok(format!(
+            "shape={} kind={} body_check_threads={} tails_lack_bytes={}{short}\n",
+            plan.run_bounds(),
+            mapped.kind,
+            plan.body_checkers(),
+            lacks(plan.tails_lack())
+        ))
+    }
+
+    pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let refused = |sentence: String| refused("plan", &sentence);
+        let names = [
+            "--volume-bytes",
+            "--keys-max",
+            "--object-bytes",
+            "--engine-bytes",
+            "--volume-iops",
+            "--volume-bytes-per-sec",
+            "--kind",
+            "--config",
+        ];
+        let values = match options(names, args) {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {PLAN}")),
+        };
+        if let [None, None, None, None, None, None, None, Some(path)] = &values {
+            return match started(path) {
+                Ok(line) => put("plan", &line, 0),
+                Err((true, refusal)) => put("plan", &format!("{refusal}\n"), 1),
+                Err((false, sentence)) => refused(sentence),
+            };
+        }
+        let [
+            Some(volume),
+            Some(keys),
+            Some(object),
+            engine,
+            iops,
+            bytes,
+            kind,
+            None,
+        ] = values
+        else {
+            return refused(format!(
+                "--volume-bytes, --keys-max and --object-bytes are required, or --config alone; {PLAN}"
+            ));
+        };
+        let rates = match (iops, bytes) {
+            (Some(iops), Some(bytes)) => Some((iops, bytes)),
+            (None, None) => None,
+            _ => {
+                return refused(format!(
+                    "--volume-iops and --volume-bytes-per-sec are given together or not at all; {PLAN}"
+                ));
+            }
+        };
+        let counts = count(names[0], &volume, 0).and_then(|volume| {
+            let (keys, object) = (count(names[1], &keys, 0)?, count(names[2], &object, 0)?);
+            let engine = (engine.map(|engine| count(names[3], &engine, 0))).transpose()?;
+            let rates = rates.map(|(iops, bytes)| {
+                Ok::<_, String>((count(names[4], &iops, 1)?, count(names[5], &bytes, 1)?))
+            });
+            let kinded = |value: OsString| {
+                let word = text(names[6], &value)?;
+                let kind = NvmeBinding::of_kind(word);
+                kind.ok_or_else(|| format!("{} needs ebs, nvme or hdd, not {word:?}", names[6]))
+            };
+            let kind = kind.map(kinded).transpose()?;
+            Ok((volume, keys, object, engine, rates.transpose()?, kind))
+        });
+        let (volume, keys, object, engine, rates, kind) = match counts {
+            Ok(counts) => counts,
+            Err(message) => return refused(format!("{message}; {PLAN}")),
+        };
+        let stated = rates.map_or_else(String::new, |(iops, bytes)| {
+            format!(" volume_iops={iops} volume_bytes_per_sec={bytes}")
+        });
+        let kind = kind.as_ref();
+        let planned = kind.map_or_else(String::new, |entry| format!(" kind={}", entry.kind));
+        let asked = format!(
+            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={}{stated}{planned}\n",
+            engine.unwrap_or(ENGINE_BYTES)
+        );
+        match Sizing::on_kind(volume, keys, object, engine, rates, kind) {
+            Ok(sizing) => put("plan", &format!("{asked}{}", figures(&sizing)), 0),
+            Err(refusal) => put("plan", &format!("{asked}{refusal}\n"), 1),
+        }
+    }
+}
+
+mod owners_word {
+    use std::ffi::OsString;
+    use std::io::{self, Write};
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+
+    use kestrike::bind::{Counted, DEVICE_LOCKS, OwnerBudgets};
+
+    use super::bind_words::{options, refused};
+    use super::format_words::put;
+
+    const OWNERS: &str = "give owners [--locks <dir>]
+  reads the host's table of owner budgets in <dir>, /run/kestrike-bind without --locks, under the table's lock, as a start of an owner does; run it as the owners' user
+  prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; one line for each ended owner whose start's files stand: ended, with the same keys, its name followed by where the files stand, and a processor that a start reads as free; then one line owners, with count and sum_bytes of the running owners and ended and ended_bytes of the ended ones, whose bytes a start counts for the node of their processor
+  an entry whose owner ended with no file standing is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, and none is made
+  exit 0: the lines are printed
+  exit 1: the table does not read
+  exit 2: an argument, or an answer that cannot be written";
+
+    fn listed(counted: &[Counted]) -> String {
+        let mut text = String::new();
+        let (mut running, mut ended) = ((0_usize, 0_u128), (0_usize, 0_u128));
+        for owner in counted {
+            let processor = owner.processor.map(|processor| processor.to_string());
+            let processor = processor.unwrap_or_else(|| "unknown".to_owned());
+            let (bytes, name) = (owner.bytes, &owner.name);
+            let (word, tally) = match owner.ended {
+                true => ("ended", &mut ended),
+                false => ("owner", &mut running),
+            };
+            text.push_str(&format!(
+                "{word} bytes={bytes} processor={processor} name={name}\n"
+            ));
+            *tally = (tally.0 + 1, tally.1 + u128::from(bytes));
+        }
+        let ((count, sum), (gone, held)) = (running, ended);
+        text.push_str(&format!(
+            "owners count={count} sum_bytes={sum} ended={gone} ended_bytes={held}\n"
+        ));
+        text
+    }
+
+    pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let [locks] = match options(["--locks"], args) {
+            Ok(values) => values,
+            Err(message) => return refused("owners", &format!("{message}; {OWNERS}")),
+        };
+        let locks = locks.map_or_else(|| PathBuf::from(DEVICE_LOCKS), PathBuf::from);
+        match OwnerBudgets::counted(&locks) {
+            Ok(counted) => put("owners", &listed(&counted), 0),
+            Err(unread) => {
+                let _ = writeln!(io::stderr(), "kestrike-inspect: owners: {unread}");
+                ExitCode::from(1)
+            }
+        }
+    }
+}
+
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set or format-compare runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -1059,6 +1895,9 @@ fn main() -> ExitCode {
                 | "clock-writer"
                 | "format-compare"
                 | "format-set"
+                | "formats"
+                | "owners"
+                | "plan"
         )
     );
     let image = match scanning.then(|| images(&words)).transpose() {
@@ -1095,6 +1934,18 @@ fn main() -> ExitCode {
             args.next();
             clock_writer::run(args)
         }
+        Some("owners") => {
+            args.next();
+            owners_word::run(args)
+        }
+        Some("plan") => {
+            args.next();
+            plan_word::run(args)
+        }
+        Some("formats") => {
+            args.next();
+            formats::run(args)
+        }
         _ => scan(args, image),
     }
 }
@@ -1112,7 +1963,10 @@ fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
         Some(value) => Some(
             bind_words::text("--range", &value)?
                 .split_once(':')
-                .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+                .and_then(|(start, end)| {
+                    let offset = |text: &str| kestrike::bind::canonical_number(text.as_bytes());
+                    Some((offset(start)?, offset(end)?))
+                })
                 .ok_or("--range needs <start>:<end> byte offsets")?,
         ),
     };
@@ -1244,7 +2098,9 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
         Some(stated) => match opened.differs(stated) {
             Ok(None) => format!("{stated} as stated"),
             Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
-            Err(error) => return refused(format_args!("reading {shown}: {error}")),
+            Err((failed, error)) => {
+                return refused(format_args!("{} {shown}: {error}", reading(failed)));
+            }
         },
     };
     let out = match standard_output() {
@@ -1383,6 +2239,12 @@ where
     }
 }
 
+/// The words that name the failed read `(offset, len)` in the scan's diagnostic, ahead of the image: its
+/// length and its offset. A read of a stated digest and a read of a unit are named by the same words.
+fn reading((offset, len): (u64, usize)) -> String {
+    format!("reading {len} bytes at {offset} of")
+}
+
 /// The buffer the scan writes its lines through: [`HELD_BYTES`] of them over `out`, shared by the scan's lines
 /// and the rule's writes. Each caller of [`scanned`] builds its buffer here, so its size stands in one place.
 fn held<W: Write>(out: W) -> RefCell<BufWriter<W>> {
@@ -1420,7 +2282,7 @@ fn scanned<I: Image + ?Sized, W: Write>(
     let named = |error| {
         // The scan's one other source of an error is a write of its lines.
         let step = match watched.failed.get() {
-            Some((offset, len)) => format!("reading {len} bytes at {offset} of"),
+            Some(failed) => reading(failed),
             None => "writing the report of".to_owned(),
         };
         (step, error)
@@ -2358,6 +3220,54 @@ mod clock_probe_tests {
         }
     }
 
+    #[test]
+    fn each_count_takes_the_one_decimal_spelling_of_its_number() {
+        let parsed = |name: &str, value: &str| {
+            let mut settings = [
+                ("--scale", "utc-smeared"),
+                ("--read-attempts", "4"),
+                ("--bracket-limit-ns", "5"),
+                ("--max-uncertainty-ns", "6"),
+                ("--wait-ms", "7"),
+            ];
+            let given = settings.iter_mut().find(|(word, _)| *word == name);
+            given.expect("a word of the settings").1 = value;
+            let args = settings.iter().flat_map(|(word, value)| [*word, *value]);
+            words(args.map(OsString::from)).map(|words| match name {
+                "--read-attempts" => u64::from(words.read_attempts),
+                "--bracket-limit-ns" => words.bracket_limit_ns,
+                "--max-uncertainty-ns" => words.max_uncertainty_ns,
+                _ => words.wait_ms.expect("a bound"),
+            })
+        };
+        const U32: (&str, &str) = ("4294967295", "4294967296");
+        const U64: (&str, &str) = ("18446744073709551615", "18446744073709551616");
+        for (name, (greatest, above)) in [
+            ("--read-attempts", U32),
+            ("--bracket-limit-ns", U64),
+            ("--max-uncertainty-ns", U64),
+            ("--wait-ms", U64),
+        ] {
+            let refusal = format!("{name} needs a decimal count");
+            for value in ["+3", "003", "00", above] {
+                assert_eq!(parsed(name, value), Err(refusal.clone()), "{name} {value}");
+            }
+            assert_eq!(
+                parsed(name, greatest),
+                Ok(greatest.parse().unwrap()),
+                "{name}"
+            );
+            // `count` accepts "0"; `--max-uncertainty-ns` requires a positive width.
+            let zero = match name {
+                "--max-uncertainty-ns" => {
+                    Err("--max-uncertainty-ns needs a width above zero".to_owned())
+                }
+                _ => Ok(0),
+            };
+            assert_eq!(parsed(name, "0"), zero, "{name} 0");
+        }
+    }
+
     /// Two inputs that opened and gave nothing and two that did not open print the same three reads under a bound,
     /// and differ in the first line's word `inputs`, which names each input that did not open. In a run with no
     /// bound on x86-64 the pair that opened reads read 3 blocked, and a pair with an input unopened reads it
@@ -2455,8 +3365,6 @@ mod clock_probe_tests {
     const MARKER: u64 = 0xD15C;
 
     /// A fresh segment with an equal marker, through the word's own report, in one thread and with no pause. The
-    /// case constructs the reader over two files it owns and then writes the segment with an `as_of` sampled behind
-    /// that construction, so the writer's update stands behind the reader's floor, and calls `reported` with a
     /// bound of zero and a clock that stands still. The bracket limit it gives the reader is an hour, wider than any
     /// pause of the host, so neither the bracket of the reader's construction nor that of its reading rests on how
     /// soon the case's thread runs again between two clock samples. On x86-64 the reading is trusted and twice the
@@ -2514,8 +3422,19 @@ mod clock_probe_tests {
                     .chain(settings.split(' ').map(OsString::from)),
             )
             .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
-            std::fs::write(&segment, fresh_segment(monotonic_ns())).unwrap();
+            let (reader, inputs, written) = (0..8)
+                .find_map(|_| {
+                    let written = monotonic_ns();
+                    let as_of = written + 50_000_000;
+                    std::fs::write(&segment, fresh_segment(as_of)).unwrap();
+                    let (reader, inputs) =
+                        reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+                    (monotonic_ns() < as_of).then_some((reader, inputs, written))
+                })
+                .expect("premise: a reader opens within 50 ms of the segment's write");
+            while monotonic_ns() < written + 80_000_000 {
+                std::hint::spin_loop();
+            }
             let mut out = Vec::new();
             let status = reported(
                 &words,

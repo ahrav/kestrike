@@ -55,7 +55,6 @@ use super::lease::{ExtentLease, Resident};
 use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::probe::{self, Primitive};
-use super::readiness::State as Readiness;
 #[cfg(test)]
 use super::slot::expired;
 use super::tables::RetainCounters;
@@ -106,8 +105,6 @@ pub(super) enum LeaseRefusal {
     /// The object's count read zero, so its anchor and every right were
     /// released, or its word carries a different incarnation or is malformed.
     Retired,
-    /// The slot carries the recovered-origin marker and the readiness word
-    /// differs from `Live`, so READ-READY refuses the grant.
     NotLive,
 }
 
@@ -273,7 +270,7 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
         budget: &mut WorkBudget,
     ) -> Result<(), LeaseRefusal> {
         // READ-READY requires `Live` readiness before granting access to a slot carrying the recovered-origin marker.
-        if current & word::MARKER != 0 && self.storage.readiness.state() != Readiness::Live {
+        if current & word::MARKER != 0 && !self.storage.readiness.grants_recovered() {
             return Err(LeaseRefusal::NotLive);
         }
         reserve_credit(self.storage, root.lease_limit, credit, budget)?;
@@ -294,12 +291,27 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
     }
 
     /// Sets the visited bit of the object a [`Hit::OnGrant`] reservation
-    /// counted. The caller holds that right, so the word's incarnation is
+    /// counted in `slot`, the slot of these counters, and moves the horizon by
+    /// its age. The caller holds that right, so the word's incarnation is
     /// the object's own and no reuse of the slot can receive the bit.
     #[inline(always)]
-    pub(super) fn visit(self) {
+    pub(super) fn visit(self, slot: usize) {
         probe::note(Primitive::Rmw);
         word::visit(self.slot_word);
+        self.age(slot);
+    }
+
+    /// Moves the horizon by a hit on the object in `slot`, the slot of these
+    /// counters, whose right the caller holds. The step of an object that left
+    /// the membership reads zero and names no age.
+    #[inline(always)]
+    pub(super) fn age(self, slot: usize) {
+        let pool = &self.storage.pool;
+        let step = pool.steps()[slot].load(Ordering::Relaxed);
+        if step != 0 {
+            let clock = pool.insert_step.load(Ordering::Relaxed);
+            self.storage.maintain.horizon.hit(step, clock);
+        }
     }
 
     /// Gives back what [`reserve`](Self::reserve) took, in reverse order:

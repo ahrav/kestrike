@@ -897,32 +897,66 @@ fn git(case: &Path, args: &[String]) -> u64 {
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        // The remote's head is `git.head`; only a fetch of `main` from
-        // `origin` moves `origin/main`, kept in `git.fetched`.
-        ["fetch", "--quiet", "origin", "main"] => {
-            if case.join("git.fetch.fail").exists() {
+        // The remote's head is `git.head`; only a fetch of `verified` from
+        // `origin` moves `origin/verified`, kept in `git.fetched`.
+        [
+            "fetch",
+            "--no-tags",
+            "origin",
+            "refs/heads/verified:refs/remotes/origin/verified",
+        ] => {
+            if let Ok(failure) = fs::read_to_string(case.join("git.fetch.fail")) {
                 log(
                     case,
                     &json!({"event": "fetch-failed", "command": "git", "t": now_ms()}),
                 );
+                if failure == "lock" {
+                    eprintln!("From origin");
+                    eprintln!("error: cannot lock ref 'refs/remotes/origin/verified'");
+                    eprintln!(
+                        " ! [new branch] verified -> origin/verified (unable to update local ref)"
+                    );
+                    eprintln!("Auto packing the repository for optimum performance.");
+                    eprintln!("error: task 'gc' failed");
+                    return 1;
+                }
                 eprintln!("fatal: unable to access the remote");
+                eprintln!("Auto packing the repository for optimum performance.");
                 return 128;
             }
-            fs::write(case.join("git.fetched"), head(case)).expect("the fetched head");
+            let remote = head(case);
+            let tracking = case.join("git.fetched");
+            if let Ok(refused) = fs::read_to_string(case.join("git.rewind"))
+                && let Ok(local) = fs::read_to_string(&tracking)
+                && refused == format!("{local} {remote}")
+            {
+                log(
+                    case,
+                    &json!({"event": "rewind-refused", "command": "git", "t": now_ms()}),
+                );
+                eprintln!(" ! [rejected] verified -> origin/verified (non-fast-forward)");
+                eprintln!("Auto packing the repository for optimum performance.");
+                return 1;
+            }
+            fs::write(tracking, remote).expect("the fetched head");
         }
         ["fetch", ..] => {
-            eprintln!("fatal: the fake fetches only main from origin");
+            eprintln!("fatal: the fake fetches only verified from origin");
             return 128;
         }
-        ["rev-parse", "origin/main"] => match fs::read_to_string(case.join("git.fetched")) {
+        [
+            "rev-parse",
+            "--verify",
+            "refs/remotes/origin/verified^{commit}",
+        ] => match fs::read_to_string(case.join("git.fetched")) {
             Ok(fetched) => println!("{}", fetched.trim()),
             Err(_) => {
-                eprintln!("fatal: ambiguous argument 'origin/main': unknown revision");
+                eprintln!("fatal: ambiguous argument 'origin/verified': unknown revision");
                 return 128;
             }
         },
         ["rev-parse", ..] => {
-            eprintln!("fatal: the fake resolves only origin/main");
+            eprintln!("fatal: the fake resolves only origin/verified");
             return 128;
         }
         ["status", ..] => print!(

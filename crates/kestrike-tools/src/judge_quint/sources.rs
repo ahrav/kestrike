@@ -29,7 +29,7 @@ use crate::red_green::tree::{
 use crate::text::{Text, strip_str, text};
 
 /// [`sources`] checks each of these checkout-relative pathspecs against the expected commit.
-pub const BUILT: [&str; 17] = [
+pub const BUILT: [&str; 18] = [
     "Cargo.toml",
     "crates/kestrike",
     "crates/spdk-sys",
@@ -43,6 +43,7 @@ pub const BUILT: [&str; 17] = [
     "scripts/hardware-profiles.json",
     "scripts/recovery-package-lines.json",
     "scripts/test-inventory.json",
+    "tla/Recovery.tla",
     "verification/obligations.json",
     "verification/pairs/model.pict",
     "verification/pairs/rows.tsv",
@@ -153,12 +154,13 @@ pub(super) fn head(top: &Path, environ: &Environ) -> Result<String, Error> {
 }
 
 /// A Git child that starts in `own(environ)` reads the repository it finds from its `-C` directory.
-fn own(environ: &Environ) -> Environ {
+pub(crate) fn own(environ: &Environ) -> Environ {
     let mut own = without_pathspec_modes(environ.clone());
     for name in REPOSITORY_VARIABLES {
         environ::remove(&mut own, name);
     }
     environ::set(&mut own, "GIT_NO_LAZY_FETCH", "1".into());
+    environ::set(&mut own, "GIT_ALLOW_PROTOCOL", OsString::new());
     own
 }
 

@@ -23,7 +23,7 @@ use std::io::{self, Write};
 /// unnamed file in the record's directory (`Create`), writes it, syncs it,
 /// links it at the staging name, renames it onto the record's path, and
 /// opens and syncs the directory holding that path. A create-only write
-/// (`Mappings::create_bytes`, `Mappings::create_bytes_in`) takes the same
+/// (`Mappings::create_bytes_in`) takes the same
 /// steps, and its [`RecordStep::Rename`] is a rename that leaves an entry
 /// standing under the record's name. Its removal
 /// ([`Mappings::remove_in`](super::Mappings::remove_in),
@@ -34,12 +34,13 @@ use std::io::{self, Write};
 /// (`Mappings::write_kept_over`) takes the record write's steps through
 /// [`RecordStep::Link`]. Its [`RecordStep::Rename`] moves the staging file
 /// to the record's displaced name and replaces no entry. It then exchanges
-/// that name with the record's ([`RecordStep::Exchange`]), looks at the
-/// entry the exchange displaced ([`RecordStep::Probe`]) and, where that is
-/// the file its caller read, unlinks it ([`RecordStep::Unlink`]) and opens
-/// and syncs the directory. Where the displaced entry is another file, or
-/// the look fails, a second [`RecordStep::Exchange`] swaps the two names
-/// back, and the write ends with no directory step.
+/// the displaced name with the record's name ([`RecordStep::Exchange`]). One
+/// [`RecordStep::Probe`] looks for the file read at the displaced name and
+/// for the written file at the record's name. If both looks match, the write
+/// unlinks the file read ([`RecordStep::Unlink`]), then opens and syncs the
+/// directory. If a look finds another file or fails, a second
+/// [`RecordStep::Exchange`] swaps the two names back and ends the write's
+/// steps.
 ///
 /// Any entry at the hold's name counts as a standing hold. A probe that finds
 /// no entry opens and syncs the directory before the hold reads as absent.
@@ -47,11 +48,11 @@ use std::io::{self, Write};
 /// entry and syncs the directory. If a removal step fails after the first
 /// probe, the removal probes the hold's name again and writes the hold back:
 /// through a record write when the name is absent, and through the exclusive
-/// create when the probe fails. After the exclusive create, the hold's
-/// operation writes and syncs the hold file, then opens and syncs its
-/// directory.
+/// create when the probe fails or when that record write fails. After the
+/// exclusive create, the hold's operation writes and syncs the hold file,
+/// then opens and syncs its directory.
 ///
-/// A lab cycle's reset of the soak store (`soak::store::emptied`) takes its
+/// A lab cycle's reset of the soak store (`soak::store::emptied_with`) takes its
 /// steps in this order: it reads the shard record's name and then the
 /// watermark's in the store directory, each as [`RecordStep::Probe`];
 /// unlinks each record of the store directory but
@@ -75,11 +76,18 @@ use std::io::{self, Write};
 /// [`Mappings::remove_in`](super::Mappings::remove_in). Where the mark's name
 /// links another file than the removal's at its first read, the removal ends
 /// there. An entry is renamed back by a second [`RecordStep::Rename`], which
-/// replaces no entry, where the entry at the process's name is not the
-/// removal's file or the read of that name failed. An admission's removal
+/// replaces no entry, where the first read of the process's name finds that
+/// the entry there is not the removal's file, or fails. An admission's removal
 /// reads its file a second time behind that read, which is no record step,
 /// and renames the entry back as well where the mark is stale no longer.
-/// Behind a return that succeeds the directory is opened and synced.
+/// Behind a return that succeeds the directory is opened and synced. Where
+/// the first read of the process's name finds the removal's file with no link
+/// left, the removal unlinks nothing and renames nothing back: it reads that
+/// name again, each read a [`RecordStep::Probe`], thirty-two times at the
+/// most. A read there that finds a name that links nothing is followed by
+/// the directory's open and sync. Where one of those reads finds another
+/// file or fails, or the last still finds the removal's file, the removal
+/// ends with no second rename and no directory sync.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
@@ -88,8 +96,7 @@ pub(crate) enum RecordStep {
     FileSync,
     Link,
     Rename,
-    /// `Exchange` swaps the entries at two names in one call. The write for a
-    /// caller that replaces the file it read reaches it, and no other write.
+    /// `Exchange` swaps the entries at two names in one call.
     Exchange,
     DirectoryOpen,
     DirectorySync,

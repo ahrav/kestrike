@@ -31,6 +31,15 @@
 //! foreground reservation and the campaign authority. `revisions.json` logs every version of the
 //! frame, statistics and policy records with the SHA-256 of its bytes, in order from version 1.
 //!
+//! A commit can also hold `claimed-improvement.json` in that directory, and so registers at most
+//! one term: the one whose improvement a campaign that measures the commit may claim where the
+//! campaign names a target under a policy version above 6. The file is one JSON object of exactly
+//! the members `class`, `field` and `stratum`, each a filled text taken as written, the stratum one
+//! of the hit gate's phases or `all`, as `{"class": "warm-takeover", "field": "rto", "stratum":
+//! "all"}`; a commit with no such file, or with one off that form, registers no term. It is none
+//! of the four records: no pin names it, the log holds no entry for it and `check` does not read
+//! it. `report` reads it at the commit of such a campaign alone, as `target` below states.
+//!
 //! [`FIXED`] holds the canonical SHA-256 of each record's content apart from its owner inputs:
 //! [`fixed`] hashes the record with its version, pins, envelope values other than E_max,
 //! population manifest, the sources of every field, stage and calibration
@@ -190,7 +199,9 @@
 //! - `policy`, `frame`, `statistics`: `{version, sha256}` of each record the runs were registered
 //!   under. When a campaign omits `policy`, `report` returns `exploratory`. A campaign naming an
 //!   earlier logged policy reads `retained` where its revision's commit holds the three records it
-//!   names and its campaign id is the one those records and the revision derive: it is registered
+//!   names, the policy record there states the pin's version and its campaign id is the one that
+//!   `campaign` below derives for it, and, where its pin names a version above 6 and it names a
+//!   target, that commit registers the target's term as `target` below states: it is registered
 //!   under that version, and its receipt records that registration alone. A receipt issued under
 //!   the campaign's own policy version shows whether it was judged, and with what verdict.
 //!   `report` refuses such a campaign where its commit holds the three records it names under
@@ -201,10 +212,33 @@
 //!   the three records the campaign names at `verification/measurement/`, or holds it under
 //!   another digest, gives a reason of the receipt and binds no gate samples; the commit is the
 //!   hit gate's candidate, whose hash seeds every run's schedule and workload, so the records
-//!   precede the runs.
+//!   precede the runs. For a campaign whose pin names a version above 6 and that names a target, a
+//!   commit that does not register the target's term, as `target` below states, gives a reason of
+//!   the receipt and binds no gate samples as well.
 //! - `campaign`: `measure-` and the first 16 hex digits of SHA-256 over the digests of the frame,
 //!   statistics and policy the campaign names, the commit and the patch digest, and a revision
-//!   contrast's baseline commit and patch digest, joined by `/`.
+//!   contrast's baseline commit and patch digest, joined by `/`. A campaign whose policy pin names
+//!   a version above 6 adds three parts where the cell key of its `target` decodes, names one of
+//!   the classes and holds a filled text for its field and for its stratum: the key's class, its
+//!   field, and its stratum where that is one of the hit gate's phases or `all` where it is not,
+//!   since every other stratum selects all postures of the class. Any other key adds no part, a key
+//!   whose own text holds a lone surrogate among them, and a campaign under policy version 6 or
+//!   below leaves its target out of its id. The pin decides the id's form, so a later policy alone
+//!   leaves a campaign's id as it was; the id stands while the list of phases and the reading of a
+//!   cell key stand. A pin whose version differs from the one the policy record at the campaign's
+//!   commit states is a reason of the receipt, and so is a pin above version 6 over a record that
+//!   states none. `report` derives the id of a campaign that names a policy from the campaign file
+//!   alone and names it in a reason of the receipt where the campaign's own `campaign` differs.
+//!   Where
+//!   the field or the stratum of a key that adds its parts holds a lone surrogate, which has no
+//!   UTF-8 form, `report` exits 2 with that fault on standard error and writes no receipt. Where
+//!   the decode of a cell key fails a reservation of memory, `report` writes no receipt and
+//!   refuses as it does where the parse of the campaign's JSON fails one, with an empty sentence:
+//!   for the target's key under a pin above version 6, for a cited cell's key and for a judged
+//!   cell's key. A key that is no JSON names no cell, unless its parse fails a reservation ahead of
+//!   the syntax error: the failed reservation outranks it, as `identity_values` states. As for every
+//!   refusal of the command, the exit is 2 where the refusal line reaches standard error and 120
+//!   where that write fails.
 //! - `header`: every path checks that a supplied header is an object. Under the records' policy its
 //!   keys must exactly match the frame's conditional header keys, and a value off its type or the
 //!   frame's envelope, or a rate off the qualification's offered rate, is a reason of the receipt
@@ -231,12 +265,14 @@
 //!   leaves a reason. The binding adds a reason for another candidate, for a role's instance that
 //!   no admitted host names, for an untrusted client
 //!   clock and for samples that two runs carry; the report adds one where the registration or the
-//!   campaign id is unestablished and otherwise one for the header and the controls, and one more
+//!   campaign id is unestablished, or the commit of a campaign above version 6 that names a target
+//!   does not register it, and otherwise one for the header and the controls, and one more
 //!   for a patch where the campaign names a hit-gate file. A revision contrast's bound verdict
 //!   reads for H the binding's result, ahead of the report's demotions,
 //!   since the contrast's validity faults withhold a decision and an underived control withholds
 //!   PASS alone. Gate samples bind cells only when the gate's candidate is the campaign's commit,
-//!   the registration and the campaign id stand, the campaign is unpatched and every role of their
+//!   the registration and the campaign id stand, the commit registers the target that a campaign
+//!   above version 6 names, the campaign is unpatched and every role of their
 //!   gate cell ran on an admitted host: the gate's lane
 //!   credits a run only from an unmodified tree of its revision.
 //! - `cells`, `[{class, field, stratum, evidence, host, samples?: {path, sha256}, header?}]`:
@@ -268,7 +304,43 @@
 //!   reason, so the bound verdict reads `INCONCLUSIVE`.
 //! - `target`, a revision contrast's optional `{receipt: {path, sha256}, cell}`: the
 //!   measurement-frame receipt and the cell key of the binding term the optimization attacks; the
-//!   receipt must hold that cell, whose identity values name the target's class and field.
+//!   receipt must hold that cell, whose identity values name the target's class and field. Under a
+//!   policy version above 6, the receipt's entry for that cell must also hold one of the four
+//!   evidence kinds, which a report writes for a cell whose field, class and kind it knows and
+//!   whose field admits that kind, and for no other cell, and the cell key must name the receipt's
+//!   campaign as a nonempty text. The frame the campaign is judged under must then define the
+//!   key's field, as a field or as a stage; the key's class must be one that frame does not
+//!   exclude for the field: a class that `comparison.row_classes` lists for the field, where
+//!   it lists the field, and never the cold class for the warm-only retained-hit recovery or held
+//!   capacity; and the frame's term of that name must admit the entry's evidence kind and the
+//!   evidence word of the key. These tests show that the judging frame defines the key's field,
+//!   does not exclude the key's class for it, and admits the key's evidence word and the entry's
+//!   kind, and not that the receipt is genuine. The conditions under a policy version above 6 are
+//!   conditions of the citation alone: an id that takes a target takes the class, the field and
+//!   the projected stratum of the key, as `campaign` above states, whether or not the target
+//!   resolves. Under a
+//!   policy version whose campaign id takes the target, the target must be named before the blocks
+//!   are scheduled, since the id that seeds their orders holds its class, field and posture
+//!   selection; that is what the frame requires, and nothing the seed proves. The campaign's
+//!   commit must register the target's term: its tree holds
+//!   `claimed-improvement.json` under `verification/measurement/`, in the form the records' section
+//!   states, with the key's class, its field, and its stratum where that is one of the hit gate's
+//!   phases or `all` where it is not. A commit that holds no such file, a refused read of it, a
+//!   file off that form and a file of another term are each a reason of the receipt, also where
+//!   the target's key names no term: under a later policy the campaign then reads `inconclusive`
+//!   and not `retained`, and under the records' policy the bound verdict reads `INCONCLUSIVE`.
+//!   For a campaign judged under the records' policy, a block that the campaign lists in
+//!   another order than the derived id seeds is a comparison reason, and the bound verdict then
+//!   reads `INCONCLUSIVE`. The listed order is the driver's declaration: blocks listed in the
+//!   seeded order do not show that they ran in it, whole blocks relisted in the order a rewritten
+//!   id seeds draw no reason on the id or the order, and a group of one block has one order under
+//!   every id. The tree of the commit fixes at most one term all the same, so a campaign that names
+//!   another term there draws the registration's reason, relisted or not. The registered term can
+//!   be one the commit inherits and no choice made anew, and it dates neither the commit nor the
+//!   blocks. A second commit that registers the other term gives no such reason, and a campaign
+//!   there leaves H undecided without hit-gate runs of that commit. No check ties a block to the
+//!   builds of its arms: blocks relisted in the order that the id of another baseline or patch
+//!   digest seeds read as that campaign's.
 //! - `safety`: the hit gate's AWS safety manifest, which [`crate::hit_gate::safety_gaps`] judges,
 //!   whose standing or created resources cover every campaign host's instance and every volume the
 //!   blocks and the calibration name, plus `host_hours`; its budget and host hours must lie within
@@ -382,7 +454,8 @@
 //! change (only `PASS`), each member's verdict, the frame's requalification and frozen rules and
 //! the ticket's reasons.
 //!
-//! `UNACCEPTABLE_REGRESSION` needs a standing campaign (its registration and id, its header and
+//! `UNACCEPTABLE_REGRESSION` needs a standing campaign (its registration and id, the target its
+//! commit registers where the campaign stands above version 6 and names one, its header and
 //! platform row, every control except one whose declared outcome no judge derives, the AWS safety
 //! manifest and authority, a baseline other than its own revision, the blocks, the calibration and
 //! the target), every class and posture stratum holding every member key, and one regressing
@@ -413,7 +486,8 @@
 //! campaign again under the records and the manifest it reads, as `report` does, and refuses a
 //! receipt file whose bytes differ from the text of the receipt it derives. That text depends on
 //! the frame judge's build-time digest, the hit gate judge's where the gate judges the campaign's
-//! `hit_gate` file, the manifest, the records with their policy and the evidence files the
+//! `hit_gate` file, the manifest, the records with their policy, the file of the registered target
+//! at the commit of a campaign above version 6 that names a target, and the evidence files the
 //! report reads.
 //!
 //! `ticket` then prints the block of the derived receipt that ends with the line `Gate head: SHA`

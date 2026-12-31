@@ -13,6 +13,7 @@ const LIMITS: SuffixLimits = SuffixLimits {
     queue_blocks: 64,
     oldest_ns: 1_000_000_000,
     uncertified: 1 << 40,
+    rest_ns: 50_000_000,
 };
 
 const FORMS: [BlockWrite; 2] = [BlockWrite::Atomic, BlockWrite::Sealed];
@@ -156,7 +157,7 @@ fn bounds_are_admitted_from_a_margin_of_five_blocks_and_a_step_of_six() {
             ..LIMITS
         },
         SuffixLimits {
-            oldest_ns: LIMITS.flush_ns,
+            oldest_ns: u64::from(LIMITS.flush_ns),
             ..LIMITS
         },
     ];
@@ -214,6 +215,35 @@ fn over_a_region_bounds_are_admitted_with_a_step_within_it_and_a_margin_below_it
     assert_eq!(bounds(4, 6).admitted_over(3), Err(margin));
     let step = BoundsRefusal::Step { step: 5, span: 5 };
     assert_eq!(bounds(5, 5).admitted_over(3), Err(step));
+}
+
+#[test]
+fn a_created_layout_is_admitted_exactly_where_some_bounds_are_admitted_over_its_delta_region() {
+    use crate::failover::records::{LayoutRefusal, delta_blocks};
+    let bounds = |margin, step| SuffixBounds {
+        limits: LIMITS,
+        step,
+        margin,
+    };
+    for blocks in 0..=8 {
+        let layout = Layout {
+            units: FIRST_SLOT_UNIT + 6 + blocks,
+            slots: 3,
+            slot_units: 2,
+            entries: 41,
+        };
+        assert_eq!(delta_blocks(&layout), blocks);
+        let opens = (0..=9)
+            .any(|margin| (0..=9).any(|step| bounds(margin, step).admitted_over(blocks).is_ok()));
+        assert_eq!(opens, blocks >= 6, "{blocks} delta blocks: the bounds");
+        let refused = LayoutRefusal::TooFewDeltaBlocks {
+            units: 15 + blocks,
+            least: 21,
+        };
+        let created = if opens { Ok(()) } else { Err(refused) };
+        assert_eq!(layout.check_created(), created, "{blocks} delta blocks");
+    }
+    assert_eq!(SuffixBounds::least_region(), 5 + 1);
 }
 
 #[test]

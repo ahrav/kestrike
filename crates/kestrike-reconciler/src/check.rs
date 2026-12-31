@@ -11,7 +11,8 @@ use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::{Follows, SuccessionRefusal};
 use kestrike_aws::sha256_hex;
 
-use crate::change::{self, Keyed};
+use crate::base::{self, Named, Unbased};
+use crate::change::{self, Keyed, Unkept};
 use crate::config::{self, ConfigError, Target};
 use crate::directory::{self, DirectoryError, SUCCESSION};
 use crate::file::{self, Access, FileError};
@@ -26,6 +27,7 @@ pub struct Prior {
 pub struct Words {
     pub prior: Option<Prior>,
     pub retire: Vec<Host>,
+    pub lost: Vec<Host>,
     pub uncompared: bool,
 }
 
@@ -39,8 +41,12 @@ pub enum Change {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Checked {
+    pub zone: Zone,
     pub compared: PathBuf,
+    pub disks: usize,
     pub change: Change,
+    /// `check` prints a line for each host an edit adds or activates outside the file's zone.
+    pub outside: Vec<String>,
     pub digest: String,
 }
 
@@ -50,6 +56,10 @@ const ALONE: &str =
 impl fmt::Display for Checked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let compared = self.compared.display();
+        write!(f, "zone {}; ", self.zone.0)?;
+        if self.disks > 0 {
+            write!(f, "disks listed: {}; ", self.disks)?;
+        }
         let admits = format!("a loop that last admitted directory file {compared} admits it: ");
         match &self.change {
             Change::Repeats(version) => write!(
@@ -106,6 +116,17 @@ impl fmt::Display for Unread {
     }
 }
 
+/// Each variant explains why the retirement rule refuses `--lost` for a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlost {
+    /// `--lost` requires the candidate to set the host to `retired`.
+    Unretired,
+    /// The compared directory lists the host `draining`, which `--retire` alone retires.
+    Drained,
+    /// `--lost` requires comparison with an earlier directory.
+    Uncompared,
+}
+
 #[derive(Debug)]
 pub enum Refused {
     Config(ConfigError),
@@ -116,12 +137,21 @@ pub enum Refused {
     Retire {
         unnamed: Vec<Host>,
         unretired: Vec<Host>,
+        undrained: Vec<Host>,
+        unlost: Vec<(Host, Unlost)>,
     },
     Compared(PathBuf),
     Pair,
-    Prior {
+    Base(Box<Unbased>),
+    Unkept {
+        compared: PathBuf,
+        fails: String,
+        unkept: Vec<Unkept>,
+    },
+    Version {
         configured: PathBuf,
-        prior: PathBuf,
+        stood: u64,
+        version: u64,
     },
     PriorDigest {
         prior: PathBuf,
@@ -150,7 +180,12 @@ impl fmt::Display for Refused {
                 "refused by succession ({refusal:?}) over directory file {}; {SUCCESSION}",
                 compared.display()
             ),
-            Self::Retire { unnamed, unretired } => {
+            Self::Retire {
+                unnamed,
+                unretired,
+                undrained,
+                unlost,
+            } => {
                 let unnamed = unnamed.iter().map(|host| {
                     let host = host.get();
                     format!(
@@ -163,7 +198,34 @@ impl fmt::Display for Refused {
                         host.get()
                     )
                 });
-                let parts: Vec<String> = unnamed.chain(unretired).collect();
+                let undrained = undrained.iter().map(|host| {
+                    let host = host.get();
+                    format!(
+                        "it sets host {host} to `retired`, which the compared directory does not list `draining`, \
+                         and no `--lost {host}` names that host"
+                    )
+                });
+                let unlost = unlost.iter().map(|(host, cause)| {
+                    let host = host.get();
+                    match cause {
+                        Unlost::Unretired => {
+                            format!("`--lost {host}` names a host that it does not set to `retired`")
+                        }
+                        Unlost::Drained => format!(
+                            "`--lost {host}` names a host that the compared directory lists `draining`, which \
+                             `--retire {host}` alone retires"
+                        ),
+                        Unlost::Uncompared => format!(
+                            "`--lost {host}` names a host where the candidate is compared with no earlier \
+                             directory, which lists no state for it"
+                        ),
+                    }
+                });
+                let parts: Vec<String> = unnamed
+                    .chain(unretired)
+                    .chain(undrained)
+                    .chain(unlost)
+                    .collect();
                 write!(
                     f,
                     "refused by the retirement rule: {}; every later directory keeps a retired host retired",
@@ -180,12 +242,31 @@ impl fmt::Display for Refused {
                 "refused: `--prior` compares the candidate with a kept copy and `--uncompared` with nothing, so \
                  the two exclude each other",
             ),
-            Self::Prior { configured, prior } => write!(
+            Self::Base(unbased) => write!(f, "{unbased}"),
+            Self::Unkept {
+                compared,
+                fails,
+                unkept,
+            } => {
+                let parts: Vec<String> = unkept.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "refused: under `--uncompared` a candidate keeps every host and every shard that directory file \
+                     {} lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and \
+                     changes only what the file's error names; {}; the error reads: {fails}",
+                    compared.display(),
+                    parts.join("; ")
+                )
+            }
+            Self::Version {
+                configured,
+                stood,
+                version,
+            } => write!(
                 f,
-                "refused: `--prior` stands for a configured file that the loop refuses, and directory file {} \
-                 passes its checks and follows {}; compare with the configured file and give no `--prior`",
-                configured.display(),
-                prior.display()
+                "refused: it has version {version}, and a repair takes a version above {stood}, the version of \
+                 directory file {}, which it replaces",
+                configured.display()
             ),
             Self::PriorDigest { prior, read, asked } => write!(
                 f,
@@ -213,9 +294,13 @@ pub(crate) fn unread(error: FileError) -> Unread {
     Unread::File(DirectoryError::File(error))
 }
 
-pub fn read(path: &Path, zone: Zone) -> Result<Keyed, Unread> {
-    let bytes = file::read(path, directory::LIMIT, Access::Private).map_err(unread)?;
-    keyed(&bytes, zone)
+/// A successful file read yields `Some(sha256_hex(&bytes))` even when the directory's checks fail. A file read
+/// error yields `None`.
+pub fn read(path: &Path, zone: Zone) -> (Option<String>, Result<Keyed, Unread>) {
+    match file::read(path, directory::LIMIT, Access::Private) {
+        Ok(bytes) => (Some(sha256_hex(&bytes)), keyed(&bytes, zone)),
+        Err(error) => (None, Err(unread(error))),
+    }
 }
 
 pub(crate) enum Held {
@@ -312,10 +397,18 @@ pub(crate) fn place(target: &Target) -> Result<Place, Refused> {
     Ok(place)
 }
 
-pub(crate) fn prior(words: &Words) -> Result<Option<(PathBuf, Held)>, Refused> {
+pub(crate) fn prior(
+    target: &Target,
+    words: &Words,
+    standing: &Held,
+    now_us: u64,
+) -> Result<Option<(PathBuf, Held)>, Refused> {
     let Some(Prior { path, sha256 }) = &words.prior else {
         return Ok(None);
     };
+    if words.uncompared {
+        return Err(Refused::Pair);
+    }
     let held = match file::read(path, directory::LIMIT, Access::Private) {
         Ok(bytes) => {
             let read = sha256_hex(&bytes);
@@ -326,6 +419,18 @@ pub(crate) fn prior(words: &Words) -> Result<Option<(PathBuf, Held)>, Refused> {
                     asked: sha256.clone(),
                 });
             }
+            let stands = match standing {
+                Held::Bytes(bytes) => Some(sha256_hex(bytes)),
+                Held::Absent | Held::Failed(_) => None,
+            };
+            let named = Named {
+                prior: path,
+                sha256: &read,
+                stands: stands.as_deref(),
+            };
+            let unbased = |unbased| Refused::Base(Box::new(unbased));
+            let document = base::read(target).map_err(unbased)?;
+            document.takes(&named, target, now_us).map_err(unbased)?;
             Held::Bytes(bytes)
         }
         Err(error) => Held::Failed(error),
@@ -333,10 +438,16 @@ pub(crate) fn prior(words: &Words) -> Result<Option<(PathBuf, Held)>, Refused> {
     Ok(Some((path.clone(), held)))
 }
 
-fn followed(next: &Keyed, held: &Keyed, compared: &Path) -> Result<Change, Refused> {
+fn followed(next: &Keyed, held: &Keyed, compared: &Path, lost: &[Host]) -> Result<Change, Refused> {
     match next.0.follows(&held.0) {
         Ok(Follows::Repeats) => Ok(Change::Repeats(next.0.version())),
-        Ok(Follows::Succeeds) => Ok(Change::Succeeds(change::phrases(next, held))),
+        Ok(Follows::Succeeds) => {
+            let mut phrases = change::phrases(next, held);
+            let lost = lost.iter().filter_map(|host| next.0.host(*host));
+            let at = phrases.len().saturating_sub(1);
+            phrases.splice(at..at, lost.map(change::lost));
+            Ok(Change::Succeeds(phrases))
+        }
         Err(refusal) => Err(Refused::Succession(compared.to_owned(), refusal)),
     }
 }
@@ -354,13 +465,24 @@ pub(crate) fn judge(
     let zone = target.zone;
     let next = keyed(candidate, zone).map_err(Refused::Candidate)?;
     let configured = target.directory.clone();
-    let standing = match standing {
-        Held::Absent => None,
-        Held::Bytes(bytes) => Some(keyed(&bytes, zone)),
-        Held::Failed(error) => Some(Err(unread(error))),
+    let (standing, stood, rows) = match standing {
+        Held::Absent => (None, None, None),
+        Held::Bytes(bytes) => match keyed(&bytes, zone) {
+            Ok(held) => {
+                let stood = held.0.version();
+                (Some(Ok(held)), Some(stood), None)
+            }
+            Err(error) => {
+                let rows = directory::rows(&bytes);
+                let stood = rows.as_ref().map(|rows| rows.version);
+                (Some(Err(error)), stood, rows)
+            }
+        },
+        Held::Failed(error) => (Some(Err(unread(error))), None, None),
     };
+    let repair = prior.is_some() || words.uncompared;
     let (compared, change, held) = match (prior, standing) {
-        (Some((path, read)), standing) => {
+        (Some((path, read)), _) => {
             let kept = match read {
                 Held::Bytes(bytes) => keyed(&bytes, zone),
                 Held::Failed(error) => Err(unread(error)),
@@ -370,15 +492,7 @@ pub(crate) fn judge(
                 Ok(kept) => kept,
                 Err(error) => return Err(Refused::Uncompared(path, error)),
             };
-            if let Some(Ok(current)) = &standing
-                && current.0.follows(&kept.0).is_ok()
-            {
-                return Err(Refused::Prior {
-                    configured,
-                    prior: path,
-                });
-            }
-            let change = followed(&next, &kept, &path)?;
+            let change = followed(&next, &kept, &path, &words.lost)?;
             (path, change, Some(kept))
         }
         (None, Some(Ok(_)) | None) if words.uncompared => {
@@ -386,20 +500,51 @@ pub(crate) fn judge(
         }
         (None, None) => (configured, Change::First(change::listing(&next)), None),
         (None, Some(Err(error))) if words.uncompared => {
-            let (fails, listing) = (error.to_string(), change::listing(&next));
+            let fails = error.to_string();
+            if let Some(rows) = &rows {
+                let named = match &error {
+                    Unread::File(DirectoryError::Refused(refusal)) => directory::named(refusal),
+                    Unread::File(_) | Unread::Zone { .. } => None,
+                };
+                let unkept = change::unkept(&next, rows, named);
+                if !unkept.is_empty() {
+                    return Err(Refused::Unkept {
+                        compared: configured,
+                        fails,
+                        unkept,
+                    });
+                }
+            }
+            let listing = change::listing(&next);
             (configured, Change::Uncompared { fails, listing }, None)
         }
         (None, Some(Err(error))) => return Err(Refused::Uncompared(configured, error)),
         (None, Some(Ok(held))) => {
-            let change = followed(&next, &held, &configured)?;
+            let change = followed(&next, &held, &configured, &words.lost)?;
             (configured, change, Some(held))
         }
     };
+    if let (true, Some(stood)) = (repair, stood)
+        && next.0.version() <= stood
+    {
+        return Err(Refused::Version {
+            configured: target.directory.clone(),
+            stood,
+            version: next.0.version(),
+        });
+    }
     let started = matches!(change, Change::First(_) | Change::Uncompared { .. });
     if started && !target.capped && next.0.shards().is_empty() {
         return Err(Refused::Start);
     }
+    let outside = match (&change, &held) {
+        (Change::Succeeds(_), Some(held)) => change::outside(&next, held),
+        _ => Vec::new(),
+    };
     let retired = change::retired(&next, held.as_ref());
+    let undrained = held
+        .as_ref()
+        .map_or_else(Vec::new, |held| change::undrained(&retired, held));
     let apart = |from: &[Host], other: &[Host]| -> Vec<Host> {
         let lacking = from.iter().filter(|host| !other.contains(host));
         lacking.copied().collect()
@@ -408,13 +553,31 @@ pub(crate) fn judge(
         apart(&retired, &words.retire),
         apart(&words.retire, &retired),
     );
-    if !(unnamed.is_empty() && unretired.is_empty()) {
-        return Err(Refused::Retire { unnamed, unretired });
+    let (undrained, unlost) = (
+        apart(&undrained, &words.lost),
+        apart(&words.lost, &undrained),
+    );
+    let cause = |host: &Host| match &held {
+        _ if !retired.contains(host) => Unlost::Unretired,
+        Some(_) => Unlost::Drained,
+        None => Unlost::Uncompared,
+    };
+    let unlost: Vec<(Host, Unlost)> = unlost.iter().map(|host| (*host, cause(host))).collect();
+    if !(unnamed.is_empty() && unretired.is_empty() && undrained.is_empty() && unlost.is_empty()) {
+        return Err(Refused::Retire {
+            unnamed,
+            unretired,
+            undrained,
+            unlost,
+        });
     }
     let digest = sha256_hex(candidate);
     Ok(Checked {
+        zone,
         compared,
+        disks: next.0.disks().len(),
         change,
+        outside,
         digest,
     })
 }
@@ -424,7 +587,8 @@ pub fn check(config: &Path, candidate: &Path, words: &Words) -> Result<Checked, 
     let read = file::read(candidate, directory::LIMIT, Access::Private);
     let bytes = read.map_err(|error| Refused::Candidate(unread(error)))?;
     let standing = place(&target)?.standing();
-    judge(&target, &bytes, standing, prior(words)?, words)
+    let prior = prior(&target, words, &standing, crate::run::wall_us())?;
+    judge(&target, &bytes, standing, prior, words)
 }
 
 #[cfg(test)]

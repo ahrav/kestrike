@@ -3,7 +3,7 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{NotSole, Pair, Registrant, Report, ReservationType};
 use crate::failover::evidence_tests::{bounds, entry, pair, report};
 use crate::failover::flip::flipped;
-use crate::failover::poll::{Holder, Reads, Verdict, fresh, owner_listing, poll, spare};
+use crate::failover::poll::{Holder, Reads, Verdict, fresh, owner_listing, poll, resumed, spare};
 use crate::failover::records::{
     AttachmentEvent, CreationSource, ERA, EventKind, Host, Layout, LayoutRefusal, Lineage,
     Modification, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -62,7 +62,7 @@ pub(crate) fn volume(state: VolumeState, host: Host) -> VolumeRecord {
             era: ERA,
             instance: None,
         }],
-        shard: None,
+        shard: Some(shard()),
     }
 }
 
@@ -665,6 +665,7 @@ fn volume_record_contradictions_retire_each_role() {
                     host,
                     pair: pair(at, 1, u32::from(at)),
                     attach: u32::from(at) - 1,
+                    limits: None,
                 })
                 .collect();
         }
@@ -867,6 +868,56 @@ fn a_check_outside_its_role_or_tenure_requests_nothing() {
             "{shard:?}"
         );
     }
+}
+
+#[test]
+fn resumed_continues_only_past_attempt_zero_for_the_named_owner_of_the_active_volume() {
+    let holder = owner();
+    let clean = volume(VolumeState::Active, holder.host);
+    let own = listed(&[holder.instance.as_str()]);
+    let bumped = ShardRecord {
+        attempts: 1,
+        ..record()
+    };
+    let judged = |shard: &ShardRecord, listed: Option<&[String]>| {
+        let reads = Reads {
+            shard: Some(shard),
+            volume: Some(&clean),
+            listed,
+            peers: &[],
+        };
+        resumed(&holder, &reads)
+    };
+    assert_eq!(judged(&bumped, Some(&own)), Verdict::Continue);
+    let deposing = [
+        ("E = 0", record()),
+        (
+            "another owner",
+            ShardRecord {
+                owner: Host::new(crate::storage::store_tests::SPARE).unwrap(),
+                ..bumped
+            },
+        ),
+        (
+            "another active volume",
+            ShardRecord {
+                active: record().spare.unwrap().0,
+                spare: None,
+                ..bumped
+            },
+        ),
+    ];
+    for (name, shard) in deposing {
+        assert_eq!(judged(&shard, Some(&own)), Verdict::Deposed, "{name}");
+    }
+    assert_eq!(judged(&bumped, None), Verdict::Unobserved);
+    let unread = Reads {
+        shard: None,
+        volume: Some(&clean),
+        listed: Some(&own),
+        peers: &[],
+    };
+    assert_eq!(resumed(&holder, &unread), Verdict::Unobserved);
 }
 
 #[test]
@@ -1277,7 +1328,12 @@ pub(crate) fn enrolled(record: &VolumeRecord, pairs: &[(Host, Pair, u32)]) -> Vo
     VolumeRecord {
         pairs: pairs
             .iter()
-            .map(|&(host, pair, attach)| RecordedPair { host, pair, attach })
+            .map(|&(host, pair, attach)| RecordedPair {
+                host,
+                pair,
+                attach,
+                limits: None,
+            })
             .collect(),
         ..record.clone()
     }
@@ -1779,6 +1835,7 @@ fn a_transient_third_attachment_keeps_the_owner_serving() {
         host: Host::new(second_standby().get() + 1).unwrap(),
         pair: pair(4, 1, 4),
         attach: 3,
+        limits: None,
     });
     assert_eq!(
         owner_verdict(Some(&four), &listing, &entries),
@@ -2446,6 +2503,7 @@ fn an_owner_whose_own_entry_ended_withdraws_with_no_request() {
         host: owner().host,
         pair: own_pair(),
         attach: 0,
+        limits: None,
     }];
     ended.events[0].kind = EventKind::Ended;
     assert_eq!(unbound_verdict(&ended, &[OWN], &alone), Verdict::Withdraw);
@@ -2476,6 +2534,7 @@ fn a_record_with_removed_entries_passes_the_owners_poll() {
         host: owner().host,
         pair: own_pair(),
         attach: 5,
+        limits: None,
     }];
     assert!(!removed.uncompacted());
     assert_eq!(unbound_verdict(&removed, &[OWN], &alone), Verdict::Continue);
@@ -2574,6 +2633,7 @@ fn the_owners_events_rule_follows_its_target_with_or_without_the_shard_read() {
         host: owner().host,
         pair: own_pair(),
         attach,
+        limits: None,
     };
     let mut ended = volume(VolumeState::Active, owner().host);
     ended.pairs = vec![own_at(0)];
@@ -2623,6 +2683,7 @@ fn an_ended_owner_still_retires_on_an_earlier_trigger() {
         host: owner().host,
         pair: own_pair(),
         attach: 0,
+        limits: None,
     }];
     ended.events[0].kind = EventKind::Ended;
     let live = enrolled(
@@ -2684,6 +2745,7 @@ fn with_ended_standby_and_second() -> VolumeRecord {
         host: second_standby(),
         pair: second_pair(),
         attach: at,
+        limits: None,
     });
     record
 }
@@ -2779,6 +2841,7 @@ fn an_own_pair_pinning_an_earlier_attach_withdraws_beside_a_later_live_one() {
             host: owner().host,
             pair: own_pair(),
             attach: at,
+            limits: None,
         }];
         assert!(!record.ended(owner().host), "{earlier:?}");
         assert_eq!(
@@ -2808,6 +2871,7 @@ fn a_detach_after_an_ended_own_entry_still_withdraws() {
             host: owner().host,
             pair: own_pair(),
             attach: 0,
+            limits: None,
         }];
         record.events[0].kind = EventKind::Ended;
         record.push(later, owner().host, ERA);
@@ -2844,6 +2908,7 @@ fn a_second_host_id_under_a_recorded_key_is_unknown() {
         host: standby_host(),
         pair: legacy,
         attach: at,
+        limits: None,
     });
     assert_eq!(
         <VolumeRecord as Record>::decode(&Record::encode(&record)),
@@ -2934,6 +2999,7 @@ fn a_dropped_own_pair_withdraws_beside_a_later_live_attach() {
             host: owner().host,
             pair: enrolled,
             attach: at,
+            limits: None,
         }];
         for shard in [Some(&shard), None] {
             assert_eq!(
@@ -2947,6 +3013,7 @@ fn a_dropped_own_pair_withdraws_beside_a_later_live_attach() {
             host: owner().host,
             pair: own_pair(),
             attach: at,
+            limits: None,
         }];
         assert_eq!(
             unbound_poll(Some(&shard), Some(&record), target, &[OWN], &alone),
@@ -2981,6 +3048,7 @@ fn an_over_bound_report_with_an_ended_key_holder_retires_on_excess() {
         host: third,
         pair: pair(4, 1, at + 1),
         attach: at,
+        limits: None,
     });
     let listing = listed(&[OWN, STANDBY, SECOND]);
     let shard = serving();
@@ -3702,6 +3770,7 @@ fn an_unrecorded_own_pair_is_judged_by_its_admission_entry() {
             ..standby_pair()
         },
         attach: at,
+        limits: None,
     }];
     let mut shed = gone.clone();
     shed.events.remove(0);
@@ -3791,6 +3860,7 @@ fn a_recorded_own_pair_is_judged_by_its_admission_entry() {
             host: owner().host,
             pair: own_pair(),
             attach,
+            limits: None,
         }];
     };
     for earlier in [EventKind::Ended, EventKind::Gone] {
@@ -3837,11 +3907,6 @@ fn a_recorded_own_pair_is_judged_by_its_admission_entry() {
     );
 }
 
-/// HOLD-UNDER-NAMED-SHARD at the owner's poll, the fresh check and the spare check, each over a full observation
-/// that continues. The volume record changed in the name alone, to another shard's, retires the role with
-/// `Trigger::VolumeState` at the tenure the shard record holds: the active volume for the owner's poll and the fresh
-/// check, the spare for the spare check. The same record with no shard named, as a shard's first volume has it, and
-/// with the shard record's own shard named continues.
 #[test]
 fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_and_the_spare() {
     let (holder, standby) = (owner(), standby());
@@ -3875,9 +3940,10 @@ fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_a
             listed: Some(&own_spare),
             peers: &[],
         };
-        let judged = |of: &Holder, role, target| match named == Some(another) {
-            true => retired(of, role, target, Trigger::VolumeState),
-            false => Verdict::Continue,
+        let judged = |of: &Holder, role, target| match named {
+            None => Verdict::Deposed,
+            Some(named) if named == another => retired(of, role, target, Trigger::VolumeState),
+            Some(_) => Verdict::Continue,
         };
         assert_eq!(
             polled(&holder, target, Ok(()), &full),
@@ -3893,6 +3959,81 @@ fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_a
             spare(&standby, &spare_reads),
             judged(&standby, Role::Spare, at_zero),
             "the spare check, naming {named:?}"
+        );
+    }
+}
+
+#[test]
+fn a_volume_record_that_names_no_shard_is_a_deposition_ahead_of_the_listing_and_the_report() {
+    let (holder, standby) = (owner(), standby());
+    let serving = serving();
+    let (target, at_zero) = (Target::of(&serving), Target::of(&record()));
+    let own = listed(&[holder.instance.as_str()]);
+    let foreign = listed(&[holder.instance.as_str(), FOREIGN]);
+    let foreign_spare = listed(&[standby.instance.as_str(), FOREIGN]);
+    let attachment = || Trigger::Attachment(Mismatch::Foreign(FOREIGN.to_owned()));
+    for named in [None, Some(shard())] {
+        let active = VolumeRecord {
+            shard: named,
+            ..volume(VolumeState::Active, holder.host)
+        };
+        let spare_record = VolumeRecord {
+            shard: named,
+            ..idle()
+        };
+        let listing = Reads {
+            shard: Some(&serving),
+            volume: Some(&active),
+            listed: Some(&foreign),
+            peers: &[],
+        };
+        let unread = Reads {
+            shard: None,
+            ..listing
+        };
+        let reported = Reads {
+            listed: Some(&own),
+            ..listing
+        };
+        let fresh_reads = Reads {
+            shard: Some(&record()),
+            ..listing
+        };
+        let spare_reads = Reads {
+            shard: Some(&record()),
+            volume: Some(&spare_record),
+            listed: Some(&foreign_spare),
+            peers: &[],
+        };
+        let judged = |of: &Holder, role, target, trigger| match named {
+            None => Verdict::Deposed,
+            Some(_) => retired(of, role, target, trigger),
+        };
+        assert_eq!(
+            polled(&holder, target, Ok(()), &listing),
+            judged(&holder, Role::Active, target, attachment()),
+            "the owner's poll over a foreign attachment, naming {named:?}"
+        );
+        assert_eq!(
+            polled(&holder, target, Ok(()), &unread),
+            judged(&holder, Role::Active, target, attachment()),
+            "the owner's poll with no shard read, naming {named:?}"
+        );
+        let foreign_holder = Trigger::Report(NotSole::ForeignHolder);
+        assert_eq!(
+            polled(&holder, target, Err(NotSole::ForeignHolder), &reported),
+            judged(&holder, Role::Active, target, foreign_holder),
+            "the owner's poll over a foreign holder's Report, naming {named:?}"
+        );
+        assert_eq!(
+            fresh(&holder, &fresh_reads),
+            judged(&holder, Role::Active, at_zero, attachment()),
+            "the fresh check over a foreign attachment, naming {named:?}"
+        );
+        assert_eq!(
+            spare(&standby, &spare_reads),
+            judged(&standby, Role::Spare, at_zero, attachment()),
+            "the spare check over a foreign attachment, naming {named:?}"
         );
     }
 }

@@ -94,6 +94,8 @@ use super::{
     LoadLimits, Storage, finish_test_capture, guarded_load,
 };
 
+use crate::replay_trace;
+
 const FIXTURES: [(&str, &str); 4] = [
     (
         "reuse",
@@ -119,19 +121,13 @@ const STEPS: [(&str, usize); 4] = [
     ("overflow", 10),
     ("visited", 11),
 ];
-/// The alternatives of the model's `step`, as its declaration writes them; a choice is an alternative's name.
-const CHOICES: [&str; 9] = [
-    "bind(slot,unit)",
-    "publish(slot)",
-    "start",
-    "remove(slot)",
-    "release(slot)",
-    "scan",
-    "complete",
-    "crash",
-    "load",
-];
 const MODEL: &[u8] = include_bytes!("../../../../quint/capture.qnt");
+/// The model's `step`, whose nine choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet slot = SLOTS.oneOf()
+    nondet unit = UNITS.oneOf()
+    any {bind(slot,unit),publish(slot),start,remove(slot),release(slot),scan,complete,crash,load}
+  }";
 /// The model's `SLOTS`, `UNITS` and `CAP`.
 const SLOTS: usize = 3;
 const UNITS: usize = 4;
@@ -239,15 +235,15 @@ fn var<'v>(state: &'v Value, name: &str) -> &'v Value {
     &state[format!("captureCase::capture::{name}")]
 }
 
-/// The trace with its ITF values plain, once its record names this model's digest and a step for each state
-/// behind the first.
-fn parsed(json: &str) -> Result<Value, String> {
+/// The trace with its ITF values plain, once its record under `key` of `#meta` names the digest of `model` and a
+/// step for each state behind the first.
+pub(super) fn parsed(json: &str, key: &str, model: &[u8]) -> Result<Value, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|_| "fixture json")?;
-    let digest: String = Sha256::digest(MODEL)
+    let digest: String = Sha256::digest(model)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let record = &trace["#meta"]["capture"];
+    let record = &trace["#meta"][key];
     if record["model_sha256"] != digest {
         return Err("fixture model digest".into());
     }
@@ -256,7 +252,7 @@ fn parsed(json: &str) -> Result<Value, String> {
     if record["steps"].as_u64() != Some(recipe as u64) || states != recipe + 1 {
         return Err("fixture steps".into());
     }
-    plain(&mut trace);
+    plain(&mut trace)?;
     Ok(trace)
 }
 
@@ -365,6 +361,8 @@ impl<'s> Replay<'s> {
             slot_count: descriptor.slot_count,
             n_max: SLOTS,
             record_chunk_len: self.storage.record.chunk_len(),
+            extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+            tails: false,
         }
     }
 
@@ -442,7 +440,8 @@ impl<'s> Replay<'s> {
                     return Err("complete submitted a unit of a released pass".into());
                 }
                 let saved = storage.capture_saved(counter);
-                self.saved = saved.map_err(|error| format!("complete {error:?}"))?;
+                let saved = saved.map_err(|error| format!("complete {error:?}"))?;
+                self.saved = saved.into_iter().collect();
                 finish_test_capture(storage, counter)
                     .map_err(|error| format!("finish {error:?}"))?;
                 self.checkpoint = (self.emitted.iter().chain(&self.saved).cloned()).collect();
@@ -490,7 +489,10 @@ impl<'s> Replay<'s> {
         // What each resident slot's tables hold of its entry, read as a scan or a removal reads it.
         let stored: Vec<Option<CaptureEntry>> = (0..SLOTS)
             .map(|slot| match pool.gate_state(slot).0 {
-                SlotState::Resident => pool.capture_entry(&mut tables, slot).ok(),
+                SlotState::Resident => {
+                    let entry = pool.capture_entry(&mut tables, slot).ok();
+                    entry.map(|(entry, _)| entry)
+                }
                 _ => None,
             })
             .collect();
@@ -654,9 +656,10 @@ impl Kept {
 }
 
 /// Replays `json` under `driver` and returns the choice of the model's `step` each of its steps took, or the
-/// first disagreement with the index of its state.
+/// first disagreement with the index of its state. A trace whose text or record is refused, and a storage of another
+/// shape, give an error with no index.
 fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
-    let trace = parsed(json)?;
+    let trace = parsed(json, "capture", MODEL)?;
     let states = trace["states"].as_array().unwrap();
     let at = |i: usize| move |error: String| format!("state {i}: {error}");
     let storage = storage(SLOTS, &index_config(&[SLOTS], (1, 1), 2));
@@ -717,27 +720,13 @@ fn committed_capture_traces_replay() {
         .flat_map(|(_, taken)| taken)
         .copied()
         .collect();
-    // The model declares `step` as this text, whose alternatives are `CHOICES`, and the traces take each of
-    // them by its name.
-    let model = std::str::from_utf8(MODEL).unwrap();
-    let declared = format!(
-        concat!(
-            "  action step = {{\n",
-            "    nondet slot = SLOTS.oneOf()\n",
-            "    nondet unit = UNITS.oneOf()\n",
-            "    any {{{}}}\n",
-            "  }}\n",
-        ),
-        CHOICES.join(",")
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
-    assert!(
-        model.contains(&declared),
-        "the model's step chooses among other actions than the replay drives"
-    );
-    let choices = CHOICES.map(|alternative| alternative.split('(').next().unwrap());
     assert_eq!(
         taken,
-        BTreeSet::from(choices),
+        replay_trace::choices(STEP),
         "the traces take each choice of the model's step"
     );
     let steps: usize = steps.iter().map(|(_, steps)| steps).sum();
@@ -760,12 +749,19 @@ fn st(trace: &mut Value, i: usize) -> &mut Value {
     &mut trace["states"][i]["captureCase::capture::st"]
 }
 
-fn int(value: i64) -> Value {
+pub(super) fn int(value: i64) -> Value {
     serde_json::json!({ "#bigint": value.to_string() })
 }
 
-fn empty() -> Value {
+pub(super) fn empty() -> Value {
     serde_json::json!({ "#set": [] })
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_a_capture_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// A driver that makes no call for a `scan` or for a `release` disagrees at the first state that step

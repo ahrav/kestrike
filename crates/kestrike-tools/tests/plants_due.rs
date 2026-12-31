@@ -36,7 +36,7 @@ fn tool() -> &'static str {
 
 fn forwarded() -> String {
     format!(
-        "[ \"$1\" = plants-due ] && exec '{}' \"$(dirname \"$0\")/..\" \"$@\"\n",
+        "case \"$1\" in plants-due | lane-read | lane-supervise) exec '{}' \"$(dirname \"$0\")/..\" \"$@\" ;; esac\n",
         tool()
     )
 }
@@ -1414,6 +1414,25 @@ fn the_change_is_read_from_the_merge_base_and_origin_main_is_the_default_base() 
     let (code, out, err) = checkout.lane(&["absent"]);
     let refused = "plants-due: absent names no commit\n";
     assert_eq!((code, out.as_str(), err.as_str()), (Some(2), "", refused));
+}
+
+#[test]
+fn a_copy_below_another_repository_names_no_due_plant() {
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    fs::rename(checkout.path(".git"), checkout.scratch.join(".git")).expect("the repository moves");
+    let done = Command::new(tool())
+        .arg(&checkout.root)
+        .args(["plants-due", "HEAD"])
+        .arg(pinned_cargo())
+        .current_dir(&checkout.root)
+        .env_clear()
+        .envs(checkout.env.iter().cloned())
+        .env_remove("GIT_CEILING_DIRECTORIES")
+        .output()
+        .expect("the tool starts");
+    let err = String::from_utf8_lossy(&done.stderr);
+    assert_eq!((done.status.code(), &done.stdout[..]), (Some(1), &b""[..]));
+    assert!(err.contains("Not a git repository"), "{err}");
 }
 
 #[test]

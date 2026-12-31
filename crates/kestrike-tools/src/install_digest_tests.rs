@@ -39,7 +39,9 @@ const FUNCTIONS: [(&str, usize); 5] = [
 ];
 
 /// The rows that carry the function's own value as `rust`, each a stated difference.
-const OWN_VALUES: [(&str, &str); 18] = [
+const OWN_VALUES: [(&str, &str); 20] = [
+    ("install_digest", "a directory that may not be listed"),
+    ("install_digest", "a root that may not be listed"),
     (
         "install_digest",
         "a root spelled with a trailing /. over a directory that may not be searched",
@@ -599,6 +601,14 @@ fn each_recorded_tree_digests_as_the_script_digests_it() {
                     row.name()
                 );
             }
+            (
+                Recorded::Raises {
+                    errno: Some(errno),
+                    words,
+                    ..
+                },
+                Err(DigestError::Walk { root, error }),
+            ) => blamed(row, tree.root(), &root, &error, errno, &words),
             (Recorded::Raises { class, .. }, Err(DigestError::NameNotUtf8 { path }))
                 if class == "UnicodeEncodeError" =>
             {
@@ -668,6 +678,8 @@ fn the_document_holds_the_rows_of_the_five_functions_and_no_other() {
     assert_eq!(
         differing,
         [
+            "a directory that may not be listed",
+            "a root that may not be listed",
             "a name outside UTF-8",
             "a link target outside UTF-8",
             "a socket",

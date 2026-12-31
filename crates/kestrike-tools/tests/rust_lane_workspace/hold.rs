@@ -160,6 +160,14 @@ fn the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_no
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
+    let (records, names): (Vec<_>, Vec<_>) = names
+        .into_iter()
+        .partition(|name| name.ends_with(".outcomes"));
+    let programs: Vec<_> = records
+        .iter()
+        .map(|name| name.split('.').next().unwrap())
+        .collect();
+    assert_eq!(programs, ["kestrike-0123abcd", "sim_worker-4567"]);
     let mut expected = vec!["exit.txt", "peak-rss.txt", "run.txt", "unheld.txt"];
     expected.extend(LISTINGS);
     expected.extend(EARLIER.map(|path| path.split('/').next().unwrap()));

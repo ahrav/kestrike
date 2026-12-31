@@ -441,16 +441,7 @@ pub fn loaded_llvm(binary: &Path, named: &Text, environ: &Environ) -> Result<Pat
 
 /// `tree` is the SHA-256, in hex, over one line for each regular file under `root`, links to one
 /// included, whose path below `root` holds no component named `target`: the path below `root`, a NUL
-/// byte, the file's SHA-256 in hex, and a line feed. The lines stand in the order of the paths'
-/// components, the order of Python's sort of `pathlib` paths. A directory reached through a link below
-/// `root`, and a subdirectory whose listing is refused permission, add no line.
-///
-/// # Errors
-///
-/// `tree` returns [`Error::Os`] for a failed lookup or read and for a listing that fails for a reason
-/// other than a refused permission, [`Error::Runtime`] for directories nested past
-/// [`crate::genmc::WALK_DEPTH`], and [`Error::Value`] when an included file's path relative to `root`
-/// contains invalid UTF-8.
+/// byte, the file's SHA-256 in hex, and a line feed.
 pub fn tree(root: &Path) -> Result<String, Error> {
     let mut files: Vec<(Vec<Text>, PathBuf)> = Vec::new();
     for path in walk(root).map_err(lookup_error)? {
@@ -551,13 +542,6 @@ pub fn pin_lines(record: &Value) -> Result<Vec<Text>, Error> {
     Ok(lines)
 }
 
-/// `patches` maps each `.patch` entry name in `directory` to the SHA-256 digest of its bytes. If
-/// `is_directory` returns `false` or listing `directory` yields `PermissionDenied`, `patches` returns an
-/// empty object.
-///
-/// # Errors
-///
-/// `patches` returns [`Error::Os`] for another failed lookup, listing or read.
 fn patches(directory: &Path) -> Result<Value, Error> {
     let mut found = Object::new();
     if !is_directory(directory)? {
@@ -568,11 +552,7 @@ fn patches(directory: &Path) -> Result<Value, Error> {
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<io::Result<Vec<OsString>>>()
     });
-    let mut names = match listed {
-        Ok(names) => names,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Vec::new(),
-        Err(error) => return Err(Error::Os(error)),
-    };
+    let mut names = listed.map_err(Error::Os)?;
     names.retain(|name| name.as_bytes().ends_with(b".patch"));
     names.sort_by_cached_key(|name| Text::from_os(name));
     let mut block = vec![0; BLOCK];

@@ -49,7 +49,10 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/lane_probe/command.rs", "probe"),
     ("src/tools/suite_with_selection/calls.rs", "cargo"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
-    ("src/verify_receipts/command.rs", "git_revision"),
+    // `started` starts `pkg-config` through the standard library's own start, in an emptied
+    // environment that holds the caller's `PATH` and the two search path variables, so the
+    // standard library searches that `PATH` for the bare program name.
+    ("src/tools/native_install/reader.rs", "started"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
     ("src/chaos_harness/judging.rs", "started"),
@@ -124,9 +127,16 @@ const MAKERS: &[(&str, &str)] = &[
     ),
     // `launch` builds an `/usr/bin/env` command for the executable named by `--fio`.
     ("src/tools/measure_judge.rs", "launch"),
+    ("src/tools/measure_host/run/command.rs", "listed"),
+    ("src/tools/measure_raw/disk/spdk.rs", "bind_once"),
+    ("src/tools/measure_raw/disk/spdk.rs", "release"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),
     ("src/tools/measure_trace/linux/trace.rs", "traced"),
+    (
+        "src/tools/no_python/tree.rs",
+        "a_refused_copy_of_a_line_of_the_second_read_is_the_cause_of_a_commit_s_lists",
+    ),
     ("src/verify_receipts/starts.rs", "run"),
 ];
 
@@ -206,9 +216,8 @@ const SESSION: &str = "session";
 
 fn barred(t: &[Token], at: usize) -> bool {
     let method = punct(ahead(t, at), '.') || punct(ahead(t, at), ':');
-    let named =
-        ident(t.get(at), SESSION) || method && BARRED.iter().any(|name| ident(t.get(at), name));
-    named && argued(t, at)
+    let named = |names: &[&str]| names.iter().any(|name| ident(t.get(at), name));
+    (named(&[SESSION, "closed_above_2"]) || method && named(&BARRED)) && argued(t, at)
 }
 
 /// `functions` gives each function of `t` as its name and the range of its tokens, from its `fn`
@@ -399,6 +408,7 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
         "Err(CommandExt::r#exec(git))",
         "process::session(git); Ok(())",
         "session(git); Ok(())",
+        "closed_above_2(git); Ok(())",
     ] {
         let text = format!("fn started() {{ git::spawned(&e, \"git\", |git| {{ {inside} }}); }}");
         assert_eq!(

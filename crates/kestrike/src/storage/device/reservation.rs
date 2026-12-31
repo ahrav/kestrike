@@ -1,11 +1,8 @@
 //! Typed reservation operations, validated owner bounds and bounded extended Report decoding.
 
-use crate::failover::bounds::Bounds;
-use crate::failover::evidence::{
-    Census, Holding, NotSole, Pair, Registrant, Report, ReservationType,
-};
-use crate::failover::identity::{Exhid, IdentityError, Key};
-use crate::failover::records::{Registration, VolumeRecord};
+use super::bounds::Bounds;
+use super::evidence::{Census, Holding, NotSole, Pair, Registrant, Report, ReservationType};
+use super::key::{Exhid, IdentityError, Key};
 
 /// Validated owner inputs. Deadlines use the owner's clock unit; command drain requires independent evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +78,9 @@ impl ReservationLimits {
         self.registrants == bounds.registrant_max()
             && self.report_timeout == bounds.report_deadline()
     }
+    pub fn reported_by(self, driver: Option<Self>) -> bool {
+        driver == Some(self)
+    }
 }
 
 /// The reservation operations the cache issues, each over Exclusive Access (type 2) where a type applies. The type
@@ -94,6 +94,10 @@ impl ReservationLimits {
 /// shows registered and not holding, resolved by `EndedPreempt::resolve` (ENDED-PREEMPT). While the own pair holds,
 /// no form names another holder's key. The ended form names neither the own key nor a key that a recorded pair of a
 /// live attach carries; the lineage form names a recorded superseded holder, on a live attach or an ended entry.
+///
+/// The cache's one other reservation command is the unregister of a soak that ends clean, and it has no variant here:
+/// the soak's release takes a `Register` of the run's own key as the request to unregister that key and sends it
+/// through `SpdkDisk::unregister_own`.
 ///
 /// ```compile_fail,E0559
 /// use kestrike::storage::ReservationCommand;
@@ -164,7 +168,8 @@ impl ReservationLimits {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReservationCommand {
-    /// Register with action 0, CPTPL unchanged.
+    /// Register with action 0, CPTPL unchanged. The soak's release takes one of the run's own key as the request to
+    /// unregister that key, which `SpdkDisk::unregister_own` sends as a Register with action 1.
     Register { new: Key },
     /// Extended Report, eligible from submission ordinal `not_before`.
     Report { not_before: u64 },
@@ -349,7 +354,7 @@ pub enum EndedRefusal {
     /// enrolled or not, or for a number at or past `next`.
     Live,
     /// A registrant under the target key is neither a recorded pair of an ended entry nor a pair the volume record
-    /// classes [`Registration::Ended`].
+    /// classes `Registration::Ended`.
     Unknown,
 }
 
@@ -363,19 +368,31 @@ fn holds_alone(report: &Report<'_>, bounds: &Bounds, own: Pair) -> Option<Census
         .then_some(census)
 }
 
+/// What an engine's own records say of the key an [`EndedPreempt`] names, read after the Report. An implementation
+/// speaks of its records alone: the device layer holds the key to the Report itself.
+pub(crate) trait EndedRecords {
+    /// Whether the records give `key` to an attach that is not ended, or can give it to a later one, whatever pair a
+    /// Report lists under it.
+    fn unended(&self, key: Key) -> bool;
+
+    /// Whether the records tie `registrant`, a pair under a key that [`unended`](Self::unended) denies, to an ended
+    /// attach.
+    fn ended(&self, registrant: &Pair) -> bool;
+}
+
 impl EndedPreempt {
     /// The preempt of `ended` by `own` when `report` shows `own` as the sole holder of a type-2 reservation with one
     /// own record, as [`SelfPreempt::from_report`] requires, so no other registrant holds, `ended` is another key,
-    /// and `ended` passes [`EndedPreempt::target`] against `volume`, a volume record read after the Report. The value
-    /// never names the holder's key, the own key or a key that a recorded pair of a live attach carries
-    /// (EndedPreemptSparesLiveAttach).
+    /// and `ended` passes [`EndedPreempt::target`] against `records`, which the caller read after the Report. The
+    /// value never names the holder's key, the own key, a key the Report does not list or a key that the records give
+    /// to an attach that is not ended (EndedPreemptSparesLiveAttach).
     ///
     /// # Errors
     ///
     /// The first [`EndedRefusal`] in variant order.
     pub(crate) fn resolve(
         report: &Report<'_>,
-        volume: &VolumeRecord,
+        records: &impl EndedRecords,
         ended: Key,
         own: Pair,
         bounds: &Bounds,
@@ -385,23 +402,21 @@ impl EndedPreempt {
         if ended == own.key {
             return Err(EndedRefusal::Own);
         }
-        Self::target(report, volume, ended)?;
+        Self::target(report, records, ended)?;
         Ok(Self { own, ended })
     }
 
     /// ENDED-PREEMPT's target test, which [`EndedPreempt::resolve`] and `poll::reclaim` share: no registrant of
-    /// `report` under `ended` holds, some registrant carries it, no recorded pair of `volume` that pins no ended
-    /// entry carries it ([`VolumeRecord::carries_unended`]), KEY-PER-ATTACH gives it to no live attach and to no
-    /// number at or past `next` ([`VolumeRecord::derives_unended`]), and `volume` ties every registrant under it to an ended
-    /// entry: a recorded pair of an ended entry or a pair it classes [`Registration::Ended`]. The refusals keep
-    /// variant order whatever the order of the Report's entries.
+    /// `report` under `ended` holds, some registrant carries it, `records` give it to no attach that is not ended, and
+    /// they tie every registrant under it to an ended one. The refusals keep variant order whatever the order of the
+    /// Report's entries.
     ///
     /// # Errors
     ///
     /// `NotSoleHolder`, `Unregistered`, `Live` or `Unknown`, the first in variant order.
     pub(crate) fn target(
         report: &Report<'_>,
-        volume: &VolumeRecord,
+        records: &impl EndedRecords,
         ended: Key,
     ) -> Result<(), EndedRefusal> {
         let under = || {
@@ -416,11 +431,10 @@ impl EndedPreempt {
         if under().next().is_none() {
             return Err(EndedRefusal::Unregistered);
         }
-        if volume.carries_unended(ended) || volume.derives_unended(ended) {
+        if records.unended(ended) {
             return Err(EndedRefusal::Live);
         }
-        // With no unended recorded pair under `ended`, a registrant the record holds pins an ended entry.
-        if under().any(|entry| volume.registrant(&entry.pair) == Registration::Unknown) {
+        if under().any(|entry| !records.ended(&entry.pair)) {
             return Err(EndedRefusal::Unknown);
         }
         Ok(())

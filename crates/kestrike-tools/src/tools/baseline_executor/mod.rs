@@ -6,21 +6,25 @@
 //! The recipe of the kind, in the measurement cell's directory, states what the tool holds and what
 //! it leaves to its caller.
 //!
+//! Three of its modules serve the tool `start-form-overlays` as well, which compiles each overlay
+//! of its table and publishes nothing: the lay (`overlay`), the children's environment with
+//! its refusals (`environment`) and the hook that ends a build with the tool (`compiled`).
+//!
 //! The tool exits 0 behind that line, 1 behind one line `baseline-executor: ` and a refusal on
 //! standard error, 2 behind its usage line, and 120 where a standard stream takes no line.
 
 pub const NAME: &str = "baseline-executor";
 
 #[cfg(target_os = "linux")]
-mod compiled;
+pub(crate) mod compiled;
 #[cfg(target_os = "linux")]
-mod environment;
+pub(crate) mod environment;
 #[cfg(target_os = "linux")]
 mod executor;
 #[cfg(target_os = "linux")]
 mod kind;
 #[cfg(target_os = "linux")]
-mod overlay;
+pub(crate) mod overlay;
 #[cfg(target_os = "linux")]
 mod published;
 #[cfg(target_os = "linux")]
@@ -59,6 +63,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         tree,
         into,
         caller: &caller,
+        image: std::ffi::OsStr::new("/proc/self/exe"),
     };
     match executor::built(&run, &mut Unbuffered(io::stderr().as_fd())) {
         Ok(line) => emit(io::stdout().as_fd(), &format!("{line}\n")).map_or(120, |()| 0),

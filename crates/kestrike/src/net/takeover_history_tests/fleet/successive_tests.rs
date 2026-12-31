@@ -131,6 +131,14 @@ fn exchanged(report: &mut Report, a: u32, b: u32) {
     retotal(report);
 }
 
+/// `unpublished` removes all Publish evidence for `shard` and restores the preceding checkpoint in each affected
+/// history version.
+fn unpublished(report: &mut Report, shard: u32) {
+    for tenure in hosts::publishers(report, shard) {
+        hosts::carried(report, shard, tenure, None);
+    }
+}
+
 /// One read of a record, as an altered report adds it to an incarnation's requests.
 fn foreign_read() -> crate::storage::store::sim::Sent {
     crate::storage::store::sim::Sent {
@@ -284,7 +292,16 @@ pub(super) fn isolated_on(root: u64) {
         (Some(Cause::RecordedHolder), false),
         "{first:?}"
     );
-    assert_eq!(first.sent_on(Key::Shard(shard)), (1, 0), "{first:?}");
+    let volume_reads: u64 = (first.requests.iter())
+        .filter(|(key, _)| matches!(key, Key::Volume(_)))
+        .map(|(_, sent)| sent.0)
+        .sum();
+    assert_eq!(
+        (first.sent_on(Key::Shard(shard)), volume_reads),
+        ((2, 0), 1),
+        "the one view over the offer meets the volume record at the version of its successor's enrollment, so it \
+         reads the shard record beside the volume record and once more: {first:?}"
+    );
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(
             (of.published, of.acknowledged, of.changed()),
@@ -321,7 +338,10 @@ pub(super) fn isolated_on(root: u64) {
 /// successor's takeover wrote: the authority withdraws on `NewerFence`, the duties end `Exit::Deposed`, and they
 /// acknowledge nothing.
 pub(super) fn stale_view_on(root: u64) {
-    let report = passing(&Config::successive(root, Cell::StaleView));
+    let config = Config::successive(root, Cell::StaleView);
+    let ran = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(judged(&ran), None, "root {root}");
+    let report = passing(&config);
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
     let deposed = &report.degraded.successive.deposed;
     let shards: Vec<u32> = deposed.iter().map(|of| of.shard).collect();
@@ -337,7 +357,8 @@ pub(super) fn stale_view_on(root: u64) {
         // The store's history of that page ends at the deposed tenure's fence and then its successor's: the
         // coverage write of the offer committed no version.
         let own = super::degraded::fence_of(of.tenure);
-        assert_eq!(page_fences(&report, of.shard)[2..], [own, fence][..]);
+        let history = page_fences(&report, of.shard);
+        assert!(history.ends_with(&[own, fence]), "{history:?}: {of:?}");
         assert_eq!(
             of.withdrawal,
             Some(Cause::NewerFence { page: 0, fence }),
@@ -398,7 +419,8 @@ pub(super) fn dropped_fence_on(root: u64) {
         // successor's fence, both under the deposed tenure's session.
         let own = super::degraded::fence_of(of.tenure);
         let fence = super::degraded::fence_of(successor_of(&report, of.shard));
-        assert_eq!(page_fences(&report, of.shard)[3..], [fence, own, own][..]);
+        let history = page_fences(&report, of.shard);
+        assert!(history.ends_with(&[fence, own, own]), "{history:?}: {of:?}");
     }
     assert_eq!(judged(&report), Some(oracles::SUCCESSIVE_DEPOSED_ACK));
 }
@@ -686,7 +708,9 @@ fn stale_view_of(isolated: &Report) -> Report {
             version: first.map(|first| stored[first]),
             closed: (next.g, next.a),
             roll_due: false,
-            fenced: false,
+            fenced: None,
+            withdrawal: of.withdrawal,
+            lapse_verified: false,
         };
         let exit = crate::host::Exit::Deposed;
         (report.duties.exits).push((of.shard, of.tenure, exit, records));
@@ -1245,9 +1269,11 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         let mut activated =
             (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
         let (_, tenure, _, _) = activated.nth(1).expect("s0's second activation");
+        let returned = *tenure;
         let was = super::degraded::fence_of(*tenure);
         tenure.a += 2;
         let fence = super::degraded::fence_of(*tenure);
+        hosts::carried(r, shard, returned, None);
         r.degraded.successive.deposed[0].withdrawal = Some(Cause::NewerFence { page: 0, fence });
         for of in pages_of(r, 0).iter_mut().flatten() {
             if *of == was {
@@ -1406,10 +1432,12 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
             panic!("the takeover's tenure");
         };
         let was = super::degraded::fence_of(*tenure);
+        let written = *tenure;
         *tenure = raised;
         let mut activated =
             (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
         activated.nth(1).expect("s0's second activation").1 = raised;
+        hosts::carried(r, shard, written, None);
         let fence = super::degraded::fence_of(raised);
         r.degraded.successive.deposed[0].withdrawal = Some(Cause::NewerFence { page: 0, fence });
         for of in pages_of(r, 0).iter_mut().flatten() {
@@ -1671,7 +1699,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let mut script = super::successive::script(Cell::Returning);
     script[1].heal = Some(super::degraded::FAULT_ROUNDS);
     let config = Config::successive(1, Cell::Returning);
-    let stopped = super::host_tests::scripted_with(&config, script, false);
+    let stopped = super::host_tests::scripted(&config, script);
     assert_eq!(oracles::successive_verdict(&stopped), None);
     assert_eq!(judged(&stopped), Some(oracles::UNSCRIPTED));
     let all = of_shard(&stopped);
@@ -2095,7 +2123,10 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         let shard = crate::net::ownership::Shard::new(SHARD).expect("s2");
         let mut activations = r.evidence.activations.iter_mut();
         let last = activations.rfind(|(of, ..)| *of == shard);
-        last.expect("H0's second activation").1.a += 2;
+        let last = &mut last.expect("H0's second activation").1;
+        let returned = *last;
+        last.a += 2;
+        let raised = *last;
         let recovered = r.shards[hosts::TAKEN].recoveries.last_mut();
         recovered.expect("H0's second recovery").tenure.a += 2;
         let bumped = s2(r).last().expect("H0's bump").attempts;
@@ -2105,6 +2136,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         {
             version.attempts += 1;
         }
+        hosts::carried(r, SHARD, returned, Some(raised));
     };
     let mut unbumped = returning.clone();
     unread(&mut unbumped);
@@ -2221,6 +2253,12 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     assert_eq!(judged(&third), None);
     assert_eq!(
         missing(&third, &|r| {
+            let on_h5 = |(of, _, host, _): &&Activation| of.get() == SHARD && host.get() == H5;
+            let activated = r.evidence.activations.iter().filter(on_h5);
+            let gone: Vec<Tenure> = activated.map(|(_, tenure, ..)| *tenure).collect();
+            for tenure in gone {
+                hosts::carried(r, SHARD, tenure, None);
+            }
             r.evidence
                 .activations
                 .retain(|(of, _, host, _)| of.get() != SHARD || host.get() != H5);
@@ -2956,6 +2994,8 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         let activations = &mut unactivated.evidence.activations;
         activations.retain(|(of, tenure, _, _)| !(of.get() == at && Some(*tenure) == returned));
         assert_eq!(activations.len() + 1, isolated.evidence.activations.len());
+        let publisher = returned.expect("the takeover's tenure");
+        hosts::carried(&mut unactivated, at, publisher, None);
         assert!(refused(&unactivated), "shard {at}");
         assert!(
             unreached(&unactivated, hosts::DEPOSED_OFFERED),
@@ -2980,6 +3020,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
                 tenure.g = other.get();
             }
         }
+        hosts::carried(&mut unrecorded, at, returned, None);
         assert!(refused(&unrecorded), "shard {at}");
     }
     // s2's boot activation removed, its boot recovery kept: the seeded boot tenure activated once.
@@ -3995,6 +4036,19 @@ fn each_successive_cell_has_its_own_identity_and_name() {
     assert_ne!(earlier.identity, returning.identity());
     let stopped = replay(&returning, &earlier).unwrap_err();
     assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    for tag in [
+        b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail"
+            .as_slice(),
+        b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+    ] {
+        let earlier = Recording {
+            identity: returning.identity_tagged(tag),
+            tape: vec![0xff; 3],
+        };
+        assert_ne!(earlier.identity, returning.identity());
+        let stopped = replay(&returning, &earlier).unwrap_err();
+        assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    }
     // A recording of the stale-view cell under the tag `fleet-v59-witnesses`, whose deposed log holds no count of the
     // owner's Reports around the offer, is refused by its identity before its tape is read, an unreadable tape
     // included.
@@ -4078,9 +4132,16 @@ pub(super) fn successive_controls_on(root: u64) {
             .expect("a successive cell");
         assert_eq!(judged(&report), Some(rule), "{} {plant:?}", cell.name());
         // The returning cell's competing write names a waiting standby's host owner, and that wait's period ends
-        // `Rerun(RoleChanged)` with no handoff: the host scenario's outcome fails by the wait-exit rule.
+        // `Rerun(RoleChanged)` with no handoff: the host scenario's outcome fails by the wait-exit rule. The write
+        // also replaces the checkpoint that the winner named at its open, so the case takes the shard's Publishes out
+        // first.
         if (cell, plant) == (Cell::Returning, Plant::DoubleWinner) {
-            let outcome = hosts::expected(&report);
+            let shard = hosts::TAKEN as u32 + 1;
+            let mut unnamed = report.clone();
+            for tenure in hosts::publishers(&report, shard) {
+                hosts::carried(&mut unnamed, shard, tenure, None);
+            }
+            let outcome = hosts::expected(&unnamed);
             assert_eq!(outcome.rule(), Some(hosts::WAIT_EXIT), "{outcome:?}");
         }
         if plant == Plant::StaleDeviceEffect {
@@ -4311,6 +4372,8 @@ fn other_generation(r: &mut Report) {
 /// later versions and its reply one attempt lower and s0's second activation at the boot tenure.
 fn from_the_seeded_count(r: &mut Report) {
     let (shard, boot) = (s0(r), r.degraded.successive.deposed[0].tenure);
+    let successor = successor_of(r, shard);
+    hosts::carried(r, shard, successor, Some(boot));
     for version in s0_record(r).iter_mut().skip(1) {
         version.attempts -= 1;
     }
@@ -4420,6 +4483,8 @@ fn a_deposed_tenure_below_its_boot_or_a_successor_no_recorded_takeover_returned_
     };
     let activated_above = |r: &mut Report| {
         let shard = s0(r);
+        let returned = successor_of(r, shard);
+        hosts::carried(r, shard, returned, None);
         let activated = r.evidence.activations.iter_mut();
         let mut activated = activated.filter(|(at, ..)| at.get() == shard);
         activated.nth(1).expect("s0's second activation").1.a += 2;
@@ -4643,8 +4708,10 @@ fn restandbyed(
         .expect("the bump's version");
     let standby = first.standby.map(Host::get);
     let other = (H0 + 1..=H5).find(|&host| host != first.owner.get() && Some(host) != standby);
+    let last = records.last().expect("a version");
     let later = ShardRecord {
         standby: Host::new(other.expect("another host")),
+        checkpoint: last.checkpoint,
         ..first
     };
     assert_eq!(Target::of(&later), target);
@@ -4883,6 +4950,7 @@ fn a_returning_reply_of_a_version_before_the_bumps_write_reads_its_witness_unrun
                 })
                 .map(|(at, _)| at)
                 .collect();
+            unpublished(r, SHARD);
             let (earlier, version) = prewritten(r, SHARD, bumped);
             let rows = &mut r.evidence.shard_versions;
             let row = rows.iter().position(|(of, _)| of.get() == SHARD);
@@ -5075,6 +5143,11 @@ fn a_successive_report_of_two_shards_and_two_rows_is_failed_behind_witnesses_tha
         let mut small = passing(&Config::successive(1, cell));
         small.config.shape.shards = 2;
         small.shards.truncate(2);
+        let histories = small.evidence.histories.iter();
+        let cut: Vec<u32> = histories.map(|(shard, _)| shard.get()).collect();
+        for shard in cut.into_iter().filter(|&shard| shard > 2) {
+            unpublished(&mut small, shard);
+        }
         let mut tiny = small.clone();
         let shape = &mut tiny.config.shape;
         (shape.zones, shape.partitions, shape.hosts) = (1, 3, 4);

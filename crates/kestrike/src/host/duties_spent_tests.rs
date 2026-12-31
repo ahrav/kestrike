@@ -4,15 +4,15 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
 
 use super::capture_tests::{GetRun, capture_duties_under, policy_every, replaced, shard_record};
-use super::tests::{Filling, TEST_VIEW_US as VIEW_US, fill_step, periods, records};
+use super::tests::{TEST_VIEW_US as VIEW_US, periods, records};
 use super::{Duties, Open};
 use crate::failover::report::Observed;
 use crate::host::fallback::{Fallback, Held};
 use crate::host::incarnation::Fell;
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
-use crate::host::recover_tests::own_holds;
-use crate::host::serve::loop_tests::staged_over;
+use crate::host::recover_tests::{Identity, own_holds};
+use crate::host::serve::loop_tests::{staged_over, staged_unsettled_as};
 use crate::host::serve::tests::warm_volume_at;
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
@@ -23,9 +23,9 @@ use crate::storage::page_coverage::{Entry, Interval};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Client, Key, Refusal, StoreError};
 use crate::storage::store_tests::shard;
-use crate::storage::warm_sim::{block_unit, invalidation_of, object_key, storage};
+use crate::storage::warm_sim::{block_unit, invalidation_of, object_key};
 use crate::storage::{
-    CacheVersion, FillPublishError, IO_UNIT, InvalidateError, LSN_LIMIT, Readiness, WorkBudget,
+    CacheVersion, FillReserveError, IO_UNIT, InvalidateError, LSN_LIMIT, Readiness, WorkBudget,
 };
 
 /// The record names a checkpoint of objects 1 to 4 and one suffix `[LSN_LIMIT, LSN_LIMIT + 1)` certified to its end,
@@ -86,7 +86,7 @@ pub(super) struct Spent {
     pub(super) open: Open,
     pub(super) observed: Observed,
     pub(super) entry_spent: Option<bool>,
-    pub(super) fill: Option<Result<(), FillPublishError>>,
+    pub(super) fill: Option<Result<(), FillReserveError>>,
     pub(super) invalidate: Option<Result<(), InvalidateError>>,
     pub(super) absent: Option<Result<(), InvalidateError>>,
     pub(super) direct: Option<Result<(), InvalidateError>>,
@@ -141,7 +141,7 @@ fn duties_on<'w>(
 ) -> super::capture_tests::CaptureDuties<'w> {
     if capture {
         let duties = capture_duties_under(stage, policy_every(1_000_000));
-        return duties.rolling(super::roll_tests::deadline());
+        return duties.rolling(super::roll_tests::deadline(), 0);
     }
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let gates = (
@@ -216,7 +216,6 @@ fn spent_tenure_as(
         let (resident, gone) = (object_key(probes.resident), object_key(probes.absent));
         let (mutated, got, ended) = (Cell::new(false), Cell::new(false), Cell::new(false));
         let (wired, acknowledged) = (Cell::new(None::<bool>), Cell::new(false));
-        let mut filling: Filling<'_> = None;
         let (mut fill, mut invalidate, mut absent, mut entry_spent) = (None, None, None, None);
         let mut direct = None;
         let (mut held, mut pre, mut covered) = (0, None, None);
@@ -287,7 +286,15 @@ fn spent_tenure_as(
                     return exit;
                 };
                 if fill.is_none() {
-                    fill = fill_step(owner, storage, &mut filling, probes.absent);
+                    let key = object_key(probes.absent);
+                    let asked = crate::storage::owner_fixture::reserve_at(
+                        storage,
+                        &key,
+                        CacheVersion(0),
+                        4,
+                        40,
+                    );
+                    fill = Some(asked.map(drop));
                 } else if invalidate.is_none() {
                     let mut budget = WorkBudget::new(1 << 20);
                     let refused = owner.invalidate(&resident, 4, &mut budget);
@@ -385,7 +392,11 @@ fn assert_refuses_behind_the_stop(
         Some(Err(InvalidateError::History)),
         "{case}: the absent key, direct"
     );
-    assert_eq!(spent.fill, Some(Err(FillPublishError::History)), "{case}");
+    assert_eq!(
+        spent.fill,
+        Some(Err(FillReserveError::Bootstrapping)),
+        "{case}"
+    );
     assert_eq!(
         spent.invalidate,
         Some(Err(InvalidateError::History)),
@@ -495,7 +506,7 @@ fn a_hole_in_a_certified_block_of_a_record_with_one_lsn_left_drops_the_checkpoin
     assert_eq!(
         last.map(|suffix| (suffix.certified, suffix.end)),
         Some((LSN_LIMIT, LSN_LIMIT)),
-        "premise: the chain ends at the last LSN, which a successor's suffix still takes"
+        "premise: the chain ends at the last LSN, so the record leaves one LSN and is not spent"
     );
     flip_block(&media, LSN_LIMIT - 1);
     let settled = restart_settled((&store, &own_holds(), &media));
@@ -519,6 +530,14 @@ fn a_hole_in_a_certified_block_of_a_record_with_one_lsn_left_drops_the_checkpoin
     };
     assert_eq!(shard_record(&store), cleared);
     assert_eq!(
+        (
+            crate::storage::checkpoint::suffix_start(&before),
+            crate::storage::checkpoint::suffix_start(&cleared)
+        ),
+        (LSN_LIMIT, 0),
+        "the clear keeps no reserved end: the next suffix starts at LSN 0, where it started at the last LSN"
+    );
+    assert_eq!(
         settled.handed, None,
         "a committed clear hands no status over"
     );
@@ -533,61 +552,25 @@ struct SettledRestart {
     handed: Option<crate::host::link::Status>,
 }
 
-/// The restart uses `store`'s record, `media`, and reservation table `registry`, and hands the bring-up that ended
-/// short of `Live` to [`settle`](crate::host::incarnation::settle) with the checkpoint the tenure's warm source
-/// names. It panics if the bring-up reaches `Live`.
+/// The owner's restart over `store`'s record, `media` and the reservation table `registry`, settled where its bring-up
+/// ended short of `Live`. It panics if the bring-up reaches `Live`.
 fn restart_settled(
     (store, registry, media): (&Shared, &crate::storage::gate_fixture::Control, &Media),
 ) -> SettledRestart {
-    use crate::host::serve::tests::{Wire, attachment, endpoint, inline, restarted, turns, unread};
-    use crate::storage::gate_fixture::{Ticking, arena_with};
-    let (arena, clock) = (arena_with(16, 9), Ticking::default());
-    let (tenure, control) = restarted((store, registry, media), &arena, &clock);
-    let given = tenure.warm().map(crate::storage::WarmSource::named);
-    let (volume, wire, link) = (storage(1), Wire::new(), crate::host::link::Link::default());
-    let receive = wire.pool();
-    let mut budget = crate::storage::EngineBudget::new(1 << 26);
-    let mut ticks = turns(&control);
-    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
-    let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
-    let gate = HostGate::qualified();
-    let settled = inline(|| {
-        let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
-        let brought = crate::host::serve::bring_up(
-            &gate,
-            tenure,
-            attached,
-            ended,
-            &mut budget,
-            None,
-            &mut ticks,
-            unread(&link),
-        );
-        let Err(unbrought) = brought else {
+    let link = crate::host::link::Link::default();
+    let over = ((store.clone(), media.clone()), registry.clone());
+    staged_unsettled_as(Identity::owner(), over, &link, |staged| {
+        let Err(shorted) = staged else {
             panic!("the bring-up reached Live");
         };
-        let handing = (&link.status, std::num::NonZeroU32::MIN);
-        let bounded = (&mut ticks, u64::MAX);
-        crate::host::incarnation::settle(
-            &gate,
-            unbrought,
-            &mut client,
-            given,
-            &mut status,
-            handing,
-            bounded,
-        )
-    });
-    assert!(
-        matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
-        "the settlement releases the custody down to its driver"
-    );
-    SettledRestart {
-        exit: settled.exit,
-        cause: settled.cause.to_string(),
-        fallback: settled.fallback,
-        handed: link.status.take(),
-    }
+        let settled = shorted.settled(&link, store);
+        SettledRestart {
+            exit: settled.exit,
+            cause: settled.cause.to_string(),
+            fallback: settled.fallback,
+            handed: link.status.take(),
+        }
+    })
 }
 
 /// The certified end and the reserved end of the record's last suffix.
@@ -1070,8 +1053,10 @@ fn ended_behind_the_last_lsn(trigger: super::roll_tests::Trigger, left: u64, see
     let alone = crate::failover::fresh::tests::registrant(own, 1, true);
     let registry = crate::host::fencer_tests::shared_table(vec![alone]);
     let mut held = warm_objects();
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let (mut choices, mut reached) = (Choices::of(seed), Reached::default());
     super::roll_tests::reset();
+    super::step_tests::CYCLE_PERIOD_ONLY.with(|periodic| periodic.set(true));
     let cycled = crate::host::serve::tests::inline(|| {
         run_cycle_as(
             (
@@ -1083,6 +1068,7 @@ fn ended_behind_the_last_lsn(trigger: super::roll_tests::Trigger, left: u64, see
             Some(trigger),
         )
     });
+    super::step_tests::CYCLE_PERIOD_ONLY.with(|periodic| periodic.set(false));
     let (volume, _, _) = cycled.unwrap_or_else(|failure| panic!("{trigger:?}: {failure}"));
     let ended = shard_record(&volume.0);
     let kind = super::roll_tests::started_kind();
@@ -1186,7 +1172,7 @@ struct Behind {
     writes: usize,
     /// The FILL of object 9 and the INVALIDATE of object 1, each tried once [`SETTLED`] view periods passed behind
     /// the stop.
-    fill: Option<Result<(), FillPublishError>>,
+    fill: Option<Result<(), FillReserveError>>,
     invalidate: Option<Result<(), InvalidateError>>,
     /// The INVALIDATE of object 9, an absent key that the mutation latch alone refuses, tried beside that of object
     /// 1.
@@ -1222,14 +1208,13 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
     staged_over(spent_volume(), |mut stage| {
         let cap = super::roll_tests::deadline();
         let duties = capture_duties_under(&stage, policy_every(time_ceiling_ns));
-        let mut duties = duties.rolling(cap).requesting(key(), cap);
+        let mut duties = duties.rolling(cap, 0).requesting(key(), cap);
         let (store, storage) = (stage.store.clone(), stage.storage);
         super::roll_tests::reset();
         drop(bindings());
         let stopped = Cell::new(None::<(u64, usize)>);
         let gets = RefCell::new(GetRun::new(&[1, 2]));
         let (mutated, got, ended) = (Cell::new(false), Cell::new(false), Cell::new(false));
-        let mut filling: Filling<'_> = None;
         let (mut fill, mut invalidate, mut at_stop) = (None, None, None);
         let (mut absent, mut absent_at_resume) = (None, None);
         let mut resumed_ahead = None;
@@ -1276,7 +1261,15 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
                 }
                 resumed_ahead.get_or_insert_with(super::roll_tests::resumed_reason);
                 if fill.is_none() {
-                    fill = fill_step(owner, storage, &mut filling, 9);
+                    let key = object_key(9);
+                    let asked = crate::storage::owner_fixture::reserve_at(
+                        storage,
+                        &key,
+                        CacheVersion(0),
+                        4,
+                        40,
+                    );
+                    fill = Some(asked.map(drop));
                 } else if invalidate.is_none() {
                     let mut budget = WorkBudget::new(1 << 20);
                     let refused = owner.invalidate(&object_key(1), 4, &mut budget);
@@ -1330,7 +1323,11 @@ fn assert_stands_stopped(behind: &Behind, case: &str) {
         behind.records[1], behind.records[0],
         "{case}: the shard record stands as the stop left it"
     );
-    assert_eq!(behind.fill, Some(Err(FillPublishError::History)), "{case}");
+    assert_eq!(
+        behind.fill,
+        Some(Err(FillReserveError::Bootstrapping)),
+        "{case}"
+    );
     assert_eq!(
         behind.invalidate,
         Some(Err(InvalidateError::History)),

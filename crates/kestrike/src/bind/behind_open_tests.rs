@@ -8,15 +8,17 @@ use std::io;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use super::authority_tests::{hold_files, hold_path, owner_records, owner_setup};
+use super::authority_tests::{
+    hold_files, hold_path, owner_records, owner_setup, unwritten, unwritten_by,
+};
 use super::behind_open::{BehindOpen, STAND_IN_READ};
-use super::binder::{BindError, BindRequest, EniRequest, mappings_path};
-use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, untouched};
-use super::fixture::{ENI, ENI_BDF, FakeMetadata, Fixture};
+use super::binder::{BindError, mappings_path};
+use super::binder_tests::{new_binder, observed, request, untouched};
+use super::fixture::{ENI_BDF, FakeMetadata, Fixture, owner_dir, record_at};
 use super::held_directory::HeldDirectory;
 use super::mappings::{MAPPINGS_BYTES, MAPPINGS_NAME, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
-use crate::failover::admission::AdmissionError;
+use crate::failover::admission::{AdmissionError, IoCause, LocalEntry, LocalStep};
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::restart::Local;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
@@ -26,7 +28,7 @@ type Ask = (&'static str, String, bool);
 
 /// Dropping `StandIn` clears the calling thread's stand-in reader.
 #[must_use]
-struct StandIn {
+pub(super) struct StandIn {
     asked: Rc<RefCell<Vec<Ask>>>,
     thread: PhantomData<*const ()>,
 }
@@ -34,7 +36,7 @@ struct StandIn {
 impl StandIn {
     /// `nth` counts from zero among this thread's reads of `operation` through the object displayed as
     /// `opened`. The stand-in returns `Some(libc::ENOENT)` for that read and `None` for every other call.
-    fn not_found(operation: &'static str, opened: &str, nth: usize) -> Self {
+    pub(super) fn not_found(operation: &'static str, opened: &str, nth: usize) -> Self {
         assert!(
             STAND_IN_READ.with_borrow(Option::is_none),
             "a thread holds one stand-in reader at a time"
@@ -58,7 +60,7 @@ impl StandIn {
         }
     }
 
-    fn asked_of(&self, opened: &str) -> Vec<(&'static str, bool)> {
+    pub(super) fn asked_of(&self, opened: &str) -> Vec<(&'static str, bool)> {
         let asked = self.asked.borrow();
         let of = asked.iter().filter(|(_, object, _)| object == opened);
         of.map(|(operation, _, failed)| (*operation, *failed))
@@ -94,7 +96,7 @@ fn behind(operation: &'static str, opened: &str) -> Cause {
 
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(
-        &super::fixture::temp_base(),
+        &super::fixture::disk_temp_base(),
         &format!("behind-{name}"),
         0o700,
     )
@@ -230,17 +232,7 @@ fn bind_eni_beside(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
-    binder.bind(&BindRequest {
-        device: None,
-        eni: Some(EniRequest {
-            id: ENI,
-            peers: &PEERS,
-            metadata: &metadata,
-        }),
-        posture: ALLOWLISTED,
-        wc: &manifest,
-        others,
-    })
+    binder.bind(&request(false, true, &metadata, &manifest, others))
 }
 
 #[test]
@@ -311,10 +303,10 @@ fn a_bind_refuses_where_a_read_of_another_owner_s_record_answers_not_found_behin
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
         let other = fixture.root.join("owner-2");
-        fs::create_dir_all(&other).unwrap();
+        owner_dir(&other).unwrap();
         let record = mappings_path(&other);
         if stands {
-            fs::write(&record, "format=4\n").unwrap();
+            record_at(&record, "format=4\n").unwrap();
         }
         let acted = Rc::new(std::cell::Cell::new(0_usize));
         let ahead = phase.map(|phase| {
@@ -323,7 +315,7 @@ fn a_bind_refuses_where_a_read_of_another_owner_s_record_answers_not_found_behin
                 counted.set(counted.get() + 1);
                 let changed = match stands {
                     true => fs::remove_file(&name),
-                    false => fs::write(&name, "format=4\n"),
+                    false => record_at(&name, "format=4\n"),
                 };
                 changed.unwrap();
             })
@@ -418,7 +410,11 @@ fn a_hold_whose_probe_answers_not_found_behind_its_open_neither_reads_as_absent_
         (held, released, stands),
         (
             Err(Local::Unreadable),
-            Err(AdmissionError::DurableWrite),
+            Err(unwritten_by(
+                LocalEntry::Unconfirmed,
+                LocalStep::Removal,
+                IoCause::Kind(io::ErrorKind::Other)
+            )),
             (1, true, Ok(true))
         ),
         "(the hold's read, its release, (hold files, the hold keeps its bytes, the read with no stand-in))"
@@ -470,7 +466,11 @@ fn a_release_whose_second_probe_answers_not_found_behind_its_open_writes_no_stan
     assert_eq!(
         (released, write_back, stands),
         (
-            Err(AdmissionError::DurableWrite),
+            Err(unwritten(
+                LocalEntry::Unconfirmed,
+                LocalStep::Removal,
+                libc::EIO
+            )),
             Some(vec![RecordStep::Create]),
             (Some(planted.to_vec()), 1)
         ),

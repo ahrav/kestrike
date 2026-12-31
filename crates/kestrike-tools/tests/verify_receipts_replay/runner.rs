@@ -643,6 +643,24 @@ fn member_planted(root: &Path, holder: &Object, name: &str, what: &str) -> Resul
     }
 }
 
+/// The revision that every recorded evidence directory's receipt names.
+const RAN_AT: &str = "0123456789abcdef0123456789abcdef01234567\n";
+
+fn committed_runs(work: &Path, row: &Object) -> std::io::Result<()> {
+    let Some(Value::Object(files)) = row.get("work") else {
+        return Ok(());
+    };
+    for (path, _) in files.iter() {
+        let named = path.to_str().and_then(|path| path.rsplit_once('/'));
+        if let Some((evidence, name)) = named
+            && !name.is_empty()
+        {
+            fs::write(work.join(evidence).join("commit.txt"), RAN_AT)?;
+        }
+    }
+    Ok(())
+}
+
 /// `ran` writes the document's checkout with the row's `files` over it, the row's `work` beside
 /// it, and runs the row's `args` through the seam under the row's `env`, `PATH` as [`SEARCH`]
 /// and the row's `results` as `RESULTS`. A row with a `base` member first commits the checkout
@@ -675,6 +693,7 @@ fn ran(
     member_planted(&places.top, row, "files", name)?;
     manifests(&places.top).map_err(|error| format!("{name}: {error}"))?;
     member_planted(&places.work, row, "work", name)?;
+    committed_runs(&places.work, row).map_err(|error| format!("{name}: {error}"))?;
     let (held, before) = (snapshot(&places.top), snapshot(&places.work));
     let mut environ: Vec<(OsString, OsString)> = vec![("PATH".into(), SEARCH.into())];
     if let Some(env) = row.get("env") {

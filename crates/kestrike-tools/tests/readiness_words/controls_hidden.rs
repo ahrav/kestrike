@@ -326,6 +326,9 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
     ] {
         refused(&tree, name, text, MARK, line, form);
     }
+    let anchor = tree.document("anchor.md");
+    let anchor = anchor.expect_err("the reader refuses the closed anchor");
+    assert!(anchor.contains("the closed anchor `<a id>`"), "{anchor}");
     tree.write("underlined.md", b"a [\n=\n](s) bad s ok\n");
     failed_on(
         "underlined.md",

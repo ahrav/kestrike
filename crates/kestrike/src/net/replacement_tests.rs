@@ -17,7 +17,8 @@ use super::frame::{Kind, Status, parse};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, TxRelease, network};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, client, collect, drive, hold_next_read, key, open, payload, pool, start,
+    OWNER, PRINCIPALS, RECEIPT_TURNS, client, collect, drive, hold_next_read, key, open, payload,
+    pool, start,
 };
 use super::put_tests::{cancel, error, request, scene_with, send_all, upload_at};
 use super::reserve_tests::audited;
@@ -37,7 +38,7 @@ fn a_successor_is_served_while_the_replaced_requests_fragment_read_and_reference
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 41, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 41, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -183,6 +184,16 @@ fn a_successor_is_served_while_the_replaced_requests_fragment_read_and_reference
         dropped,
         "the stale DATA ended at the session layer"
     );
+    // The owner completes the successor's request when it polls the successor's final ACK.
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        RECEIPT_TURNS,
+        |_| false,
+    );
     assert_eq!(
         owner.census().draining,
         2,
@@ -310,7 +321,7 @@ fn a_replaced_peer_at_its_put_cap_reads_inside_its_reserve_while_its_old_put_dra
         scene_with(OWNER, &PRINCIPALS, |mut scene| {
             let reached = audited(&mut scene, OWNER);
             let object = payload(2 * FRAGMENT_LEN as usize, 71);
-            let (at, serial) = upload_at(&mut scene, request(3, 1), &object, 60_000);
+            let (at, serial) = upload_at(&mut scene, request(0, 1), &object, 60_000);
             let writes = send_all(&mut scene, at, serial, &object, 0..2);
             for &token in &writes {
                 scene.control.hold(token);
@@ -333,16 +344,16 @@ fn a_replaced_peer_at_its_put_cap_reads_inside_its_reserve_while_its_old_put_dra
             // A refused BEGIN settles its generation of the slot in the new session.
             let mut again = at;
             if begins_while_held {
-                let begin = scene.frame(1, Kind::PutBegin, request(2, 50), 6, |_| {});
+                let begin = scene.frame(1, Kind::PutBegin, request(1, 50), 6, |_| {});
                 assert_eq!(error(&scene.one(1, &begin)), Some(Status::RequestPressure));
-                let same_key = scene.frame(0, Kind::PutBegin, request(2, 1), 5, |_| {});
+                let same_key = scene.frame(0, Kind::PutBegin, request(1, 1), 5, |_| {});
                 assert_eq!(error(&scene.one(0, &same_key)), Some(Status::InProgress));
                 let same_slot = scene.frame(1, Kind::PutBegin, at, 5, |_| {});
                 assert_eq!(
                     error(&scene.one(1, &same_slot)),
                     Some(Status::RequestPressure)
                 );
-                again = request(3, 2);
+                again = request(0, 2);
                 assert_eq!(
                     scene.owner.put_occupancy().live,
                     1,
@@ -367,7 +378,7 @@ fn a_replaced_peer_at_its_put_cap_reads_inside_its_reserve_while_its_old_put_dra
             let begun = scene.begin(1, again, 5);
             let header = scene.frame(1, Kind::PutCancel, again, 5, cancel(begun));
             assert_eq!(error(&scene.one(1, &header)), Some(Status::Cancelled));
-            scene.begin(1, request(2, 51), 6);
+            scene.begin(1, request(1, 51), 6);
             let seen = reached.get();
             assert!(seen.peer_put_cap && seen.full_share, "{seen:?}");
         });

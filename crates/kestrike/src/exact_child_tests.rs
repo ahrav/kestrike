@@ -364,9 +364,25 @@ fn ignores_sigchld() -> bool {
 }
 
 /// On a report mismatch, `stalling` calls `finish` before panicking so
-/// `Drop` runs after the wait attempt.
+/// `Drop` runs after the wait attempt. Its caller reads `until` ahead of the
+/// spawn: a control child runs one case, so no other membership lives in its
+/// process and the spawn waits for none.
 fn stalling(scenario: &str, until: Instant) -> ExactChild {
-    let mut child = control(scenario);
+    reporting(control(scenario), until)
+}
+
+/// A `stall` child of a case that runs beside other cases. Its spawn waits
+/// until no fixture or test membership of the process lives, which is the
+/// other cases' time, so `DEADLINE` bounds the child's two reports from the
+/// spawn's return.
+fn stall_child() -> ExactChild {
+    let child = control("stall");
+    reporting(child, Instant::now() + DEADLINE)
+}
+
+/// Holds `child` to the two reports of a stalling child by `until`, with the
+/// mismatch that `stalling` states.
+fn reporting(mut child: ExactChild, until: Instant) -> ExactChild {
     let reports = [child.next_report(until), child.next_report(until)];
     if reports != [Some(entered(CONTROL)), Some("stalling".into())] {
         let end = panic::catch_unwind(AssertUnwindSafe(|| child.finish(until)))
@@ -546,13 +562,15 @@ fn signals_under_filters() {
 ///
 /// The `filtered` control child checks that a kill, a deadline, and a drop
 /// each send one signal through the descriptor.
+///
+/// Each leg's bound is read behind its spawn's return, so it spans that
+/// child's own start and reports and no wait for another case's membership.
 #[test]
 fn each_kill_counts_one_signal_and_a_returned_status_ends_them() {
-    let until = Instant::now() + DEADLINE;
-    let (ended, own_end) = attempts(|| control("pass").finish(until));
-    let (killed, kill) = attempts(|| stalling("stall", until).kill());
-    let (stalled, deadline) = attempts(|| stalling("stall", until).finish(Instant::now() + STALL));
-    let (started, dropped) = attempts(|| drop(stalling("stall", until)));
+    let (ended, own_end) = attempts(|| control("pass").finish(Instant::now() + DEADLINE));
+    let (killed, kill) = attempts(|| stall_child().kill());
+    let (stalled, deadline) = attempts(|| stall_child().finish(Instant::now() + STALL));
+    let (started, dropped) = attempts(|| drop(stall_child()));
     started.expect("a stall child starts and is dropped");
     assert!(matches!(ended, Ok(Outcome::Completed { .. })), "{ended:?}");
     assert!(
@@ -646,19 +664,130 @@ fn a_test_that_declares_another_id_panics_before_it_spawns() {
     assert!(message.contains("declares another ID"), "{message}");
 }
 
-#[test]
-fn child_only_panics_in_the_test_process_and_returns_in_a_case_s_child() {
-    let id =
-        "exact_child_tests::child_only_panics_in_the_test_process_and_returns_in_a_case_s_child";
-    let refused = panic::catch_unwind(exact_child::child_only).err();
-    let message = refused.as_ref().map(|refused| panic_text(&**refused));
-    if exact_child::is_child(id) {
-        assert_eq!(message, None);
-    } else {
-        let message = message.expect("the call panics in a process with no marker");
-        assert!(message.contains("belongs in a one-case child"), "{message}");
+const PROBE: &str = "KESTRIKE_EXACT_CHILD_PROBE";
+
+/// Starts test `id` of this executable with [`PROBE`] set to `standing`. `unmarked` runs the spawner's one-case
+/// command line under `env -u EXACT_CHILD`. In `marked`, the marker names `id` and the arguments select `id`
+/// alone. In `beside`, a shell appends [`CONTROL`] to that command line, so the arguments select two cases;
+/// [`CONTROL`] returns at once there because the marker names `id`.
+fn probe(id: &str, standing: &str) -> ExactChild {
+    let env = [(PROBE, OsStr::new(standing))];
+    let started = match standing {
+        "unmarked" => ExactChild::spawn_under("env", &["-u", "EXACT_CHILD"], id, &env),
+        "marked" => ExactChild::spawn(id, &env),
+        "beside" => ExactChild::spawn_under("sh", &["-c", r#"exec "$@" "$0""#, CONTROL], id, &env),
+        other => panic!("no probe stands as {other}"),
+    };
+    started.unwrap_or_else(|error| panic!("start the {standing} probe: {error}"))
+}
+
+/// `probed` assigns `(1, 0)` to `Completed` and parses the passed and failed counts from the summary line of
+/// `Failed` stdout. It preserves report order. Every other outcome, and a `Failed` with no summary line, is
+/// `None`.
+fn probed(outcome: &Outcome) -> Option<((u32, u32), Vec<String>)> {
+    let (status, stdout) = match outcome {
+        Outcome::Completed { reports } => return Some(((1, 0), reports.clone())),
+        Outcome::Failed { status, stdout, .. } => (status, stdout),
+        _ => return None,
+    };
+    let counts: (u32, u32) = stdout.iter().find_map(|line| {
+        let (_, counts) = line.strip_prefix("test result: ")?.split_once(". ")?;
+        let (passed, rest) = counts.split_once(" passed; ")?;
+        let (failed, _) = rest.split_once(" failed; ")?;
+        Some((passed.parse().ok()?, failed.parse().ok()?))
+    })?;
+    if counts == (1, 0) || status.success() != (counts.1 == 0) {
+        return None;
     }
-    exact_child::run(id, DEADLINE, || {});
+    let reports = stdout
+        .iter()
+        .filter_map(|line| line.split_once("exact child: "))
+        .map(|(_, report)| report.to_owned());
+    Some((counts, reports.collect()))
+}
+
+#[test]
+fn probed_takes_a_one_case_pass_from_a_completed_outcome_alone() {
+    use std::os::unix::process::ExitStatusExt;
+    let failed = |code: i32, summary: &str| Outcome::Failed {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: vec![format!("test result: {summary}")],
+        stderr: Vec::new(),
+    };
+    let rest = "0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+    let one = format!("ok. 1 passed; 0 failed; {rest}");
+    let two = format!("ok. 2 passed; 0 failed; {rest}");
+    let mixed = format!("FAILED. 1 passed; 1 failed; {rest}");
+    let read = [
+        (1, &one, None),
+        (0, &one, None),
+        (101, &two, None),
+        (0, &mixed, None),
+        (0, &two, Some(((2, 0), Vec::new()))),
+        (101, &mixed, Some(((1, 1), Vec::new()))),
+    ];
+    for (code, summary, expected) in read {
+        assert_eq!(
+            probed(&failed(code, summary)),
+            expected,
+            "{code}: {summary}"
+        );
+    }
+}
+
+#[test]
+fn child_only_returns_in_a_marked_process_of_one_case_and_panics_in_every_other() {
+    const ID: &str = "exact_child_tests::child_only_returns_in_a_marked_process_of_one_case_and_panics_in_every_other";
+    if std::env::var_os(PROBE).is_some() {
+        let refused = panic::catch_unwind(exact_child::child_only).err();
+        let answer = match refused.as_ref().map(|refused| panic_text(&**refused)) {
+            None => "returned",
+            Some(text) if text.contains("belongs in a one-case child") => "refused",
+            Some(_) => "panicked with another text",
+        };
+        let marker = exact_child::is_child(ID);
+        exact_child::report(&format!("marker {marker} child_only {answer}"));
+        return;
+    }
+    let stated = [
+        ("unmarked", false, 1, "refused"),
+        ("marked", true, 1, "returned"),
+        ("beside", true, 2, "refused"),
+    ];
+    for (standing, marker, cases, answer) in stated {
+        let outcome = probe(ID, standing).finish(Instant::now() + DEADLINE);
+        let report = format!("marker {marker} child_only {answer}");
+        assert_eq!(
+            probed(&outcome),
+            Some(((cases, 0), vec![report])),
+            "{standing}: {outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn run_enters_its_body_in_a_marked_process_of_one_case_and_in_none_of_two() {
+    const ID: &str =
+        "exact_child_tests::run_enters_its_body_in_a_marked_process_of_one_case_and_in_none_of_two";
+    const BODY: &str = "the body ran";
+    if std::env::var_os(PROBE).is_some() {
+        exact_child::run(ID, DEADLINE, || exact_child::report(BODY));
+        return;
+    }
+    let alone = probe(ID, "marked").finish(Instant::now() + DEADLINE);
+    assert_eq!(
+        probed(&alone),
+        Some(((1, 0), vec![entered(ID), BODY.to_owned()])),
+        "{alone:?}"
+    );
+    let (beside, stderr) = probe(ID, "beside").finish_observed(Instant::now() + DEADLINE);
+    assert_eq!(
+        probed(&beside),
+        Some(((1, 1), vec![entered(ID)])),
+        "{beside:?}"
+    );
+    let refusal = |line: &String| line.contains("belongs in a one-case child");
+    assert!(stderr.iter().any(refusal), "{beside:?}");
 }
 
 #[test]
@@ -769,7 +898,7 @@ fn released_reads_a_running_child_as_held_and_any_other_entry_or_none_as_release
         released(std::process::id()),
         "this process's entry names another parent"
     );
-    let child = stalling("stall", Instant::now() + DEADLINE);
+    let child = stall_child();
     let pid = child.id();
     let held = !released(pid);
     let outcome = child.kill();

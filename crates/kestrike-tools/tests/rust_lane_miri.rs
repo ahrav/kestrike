@@ -235,8 +235,18 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     command.env("STUB_ENV", lane.path("cargo-env.txt"));
     command.env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"));
     configure_corpus(&lane, &mut command, &corpus, false, &run);
+    fs::create_dir_all(lane.path("evidence")).expect("the evidence of an earlier run");
+    for name in ["controls.txt", "control-1.txt", "control-12.txt"] {
+        fs::write(lane.path("evidence").join(name), "an earlier run's\n").expect(name);
+    }
     let got = lane.run(command);
     assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(
+        control_logs(&lane),
+        0,
+        "a run that ends ahead of its controls"
+    );
+    assert!(!lane.path("evidence/controls.txt").exists());
     let dump = lane.read("cargo-env-dump.txt");
     let cleared = [
         "CARGO_RESOLVER_LOCKFILE_PATH=",
@@ -765,7 +775,7 @@ fn a_miri_lane_started_under_noclobber_keeps_it_behind_the_survivor_check() {
     );
 }
 
-const GUARDED: [(&str, &[&str]); 12] = [
+const GUARDED: [(&str, &[&str]); 13] = [
     ("miri", &["miri"]),
     ("summary miri", &["summary", "miri"]),
     ("sweep", &["sweep"]),
@@ -778,6 +788,7 @@ const GUARDED: [(&str, &[&str]); 12] = [
     ("summary", &["summary"]),
     ("summary", &["summary", "work\nspace"]),
     ("toolchains", &["toolchains"]),
+    ("herdtools", &["herdtools"]),
 ];
 
 #[test]
@@ -1340,6 +1351,14 @@ fn refusal(id: &str, exit: &str) -> String {
     }
 }
 
+fn control_logs(lane: &Lane) -> usize {
+    let listed = fs::read_dir(lane.path("evidence")).expect("the evidence lists");
+    let names = listed.map(|entry| entry.expect("an entry").file_name());
+    names
+        .filter(|name| name.to_string_lossy().starts_with("control-"))
+        .count()
+}
+
 #[test]
 fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
     let corpus = Corpus::load("miri");
@@ -1437,6 +1456,7 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
             })
             .collect();
         assert_eq!(lane.read("evidence/controls.txt"), rows);
+        assert_eq!(control_logs(&lane), ran.len(), "an earlier row's log stays");
         if let Some(index) = refused_at {
             let failure = lane.read("evidence/failure.txt");
             assert!(failure.contains(&refusal(&ran[index].0, exit)), "{failure}");
@@ -1461,6 +1481,9 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
     }
 }
 
+/// Each of the fifteen starts of the stand-in stands under the lane's own limit on the wall clock,
+/// which must not pass: the stand-in answers or refuses at once, and the limit stops a call that
+/// no arm of the stand-in answers, which loops until a signal ends it.
 #[test]
 fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argument_list() {
     let lane = Lane::new();
@@ -1511,7 +1534,7 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
             .args(&words)
             .env("STUB_CONTROL_DIR", lane.path("control-output"))
             .env("STUB_CONTROL_EXIT", "7");
-        let got = lane.run_within(command, std::time::Duration::from_secs(10));
+        let got = lane.run(command);
         assert_eq!((got.code, got.stdout.as_str()), reply, "{words:?}: {got:?}");
     }
     let tail = ["--", "--exact", id, "--test-threads=1"];
@@ -1529,7 +1552,7 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
             .args(tail)
             .env("STUB_CONTROL_DIR", lane.path("control-output"))
             .env("STUB_CONTROL_EXIT", "7");
-        let got = lane.run_within(command, std::time::Duration::from_secs(10));
+        let got = lane.run(command);
         assert_eq!(
             (got.code, got.stdout.as_str()),
             (Some(97), ""),
@@ -1552,7 +1575,7 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
         .args(unmiried)
         .env("STUB_CONTROL_DIR", lane.path("control-output"))
         .env("STUB_CONTROL_EXIT", "7");
-    let got = lane.run_within(command, std::time::Duration::from_secs(10));
+    let got = lane.run(command);
     assert_eq!((got.code, got.stdout.as_str()), (Some(97), ""), "{got:?}");
     let mut command = lane.command(lane.bin().join("cargo"));
     command
@@ -1561,7 +1584,7 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
         .args(tail)
         .env("STUB_CONTROL_DIR", lane.path("control-output"))
         .env("STUB_CONTROL_EXIT", "7");
-    let got = lane.run_within(command, std::time::Duration::from_secs(10));
+    let got = lane.run(command);
     assert_eq!((got.code, got.stdout.as_str()), (Some(97), ""), "{got:?}");
 }
 

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fallback-decision-equals-its-reference-predicate-verified-a-failed-read-keeps-the-volume",
+  "kind": "contract-change",
+  "changed": "The invariant of the record fallback-decision-equals-its-reference-predicate-verified named two unread counts at zero as the condition on what a load left unread. The clause now says as well that the account names no failed read. The proof's reference draws that field and the cause of a later stored format, and keeps the volume for both.",
+  "property_action": {
+    "action": "none",
+    "reason": "decide in crates/kestrike/src/host/fallback.rs refuses a drop where the account names a failed read, and keeps a volume of a later format, since the change that added the field and the cause. The proof's harness named neither, so it did not compile and proved nothing on that tree. The clause states what the code does; no production line changes."
+  }
+}

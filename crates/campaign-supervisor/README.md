@@ -572,12 +572,15 @@ acknowledgment arrives.
 
 The three ordering controls run the `cluster-broad` shape with no minima.
 Each watches the first upload (version 0) of the run's hot key and the GETs
-of that key, through results the client sessions return: I(c), client c's
-session accepts a GET of the key; R(c), client c's session returns the
-outcome of a GET of the key; P, client 0's session reports version 0
-published. The plant changes the last byte of one complete read of version
+of that key, through what the clients' drivers take and what the turns
+collect from them: I(c), client c's driver takes a GET of the key, which
+numbers it whether or not an engine has admitted it yet; R(c), a read turn
+collects the terminal of a GET of the key by client c, behind the turn of
+the driver that wrote it; P, an outcome turn collects client 0's upload of
+version 0 as published. The plant changes the last byte of one complete read of version
 0, and the same turn's check fails it. At every depth the changed read is
-decided after P; a read decided before P is never changed. That order is
+decided after P; a read decided before P is never changed, where a read is
+decided at its collection. That order is
 common to the three controls and the depth column leaves it out:
 
 | Control | Premise: every order holds | Plant | Rule | Depth | n | k |
@@ -601,14 +604,16 @@ included. Link draws and the turn controller's clock rule decide when a
 read or the publication report becomes ready. A GET accepted before P
 completes with version 0 when the owner serves its read after the
 publication, as when the links delay the read past it. In one probe of these three controls, roots 1 to 300 of each
-at generator version 4 and the default counts, the plant acted in 14, 5
-and 3 runs, and each of those runs was caught under the rule.
+at generator version 5 and the default counts, the plant acted in 44, 22
+and 13 runs, and each of those runs was caught under the rule; at
+generator version 4 it acted in 14, 5 and 3 runs, and each of those was
+caught under the rule as well.
 
 One order of the cache code was observed in no run of this controller: a
 read of version 0 that completes before P. Earlier plants, whose premise
 was that order and which this tree does not hold, acted in 0 of 300
-`cluster-broad` roots and in 0 of 60,000 runs at the same generator
-version and counts. That is a measurement over those roots, not a proof
+`cluster-broad` roots and in 0 of 60,000 runs at generator version 4
+and the same counts. That is a measurement over those roots, not a proof
 that no selection reaches the order. The reason offered is the clock
 rule: the clock moves only when nothing is runnable, and the collection
 of an upload's outcome is runnable from the client poll that took the

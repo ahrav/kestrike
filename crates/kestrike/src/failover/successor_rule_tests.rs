@@ -92,6 +92,7 @@ fn recorded(host_id: u64, tag: u8, attach: u32) -> RecordedPair {
             key: Key::decode((3 << 32) | 7).expect("premise: a key of epoch 3 and incarnation 7"),
         },
         attach,
+        limits: None,
     }
 }
 
@@ -409,8 +410,8 @@ fn a_shard_record_successor_moves_its_checkpoint_only_strictly_later() {
     assert!(found.is_empty(), "SUCCESSOR-RULES, checkpoint: {found:#?}");
 }
 
-/// The ancestry drops only the leading suffixes that end at or below the new cut; a kept suffix keeps its session,
-/// start and end and only raises its certified end; only the last kept suffix of the current session extends; an
+/// The ancestry drops only the leading suffixes that end at or below the new cut; a kept suffix keeps its session
+/// and end and only raises its certified end; only the last kept suffix of the current session extends; an
 /// appended suffix is of the current session and lies after every prior suffix, continues a dropped suffix of that
 /// session from its end, or starts at or after the prior cut when the prior record holds no suffix.
 #[test]
@@ -421,7 +422,7 @@ fn a_shard_record_successor_keeps_and_appends_its_ancestry_by_the_rule() {
         ..prior
     };
     let (old, own) = (suffix(8, 90, 140, 140), suffix(10, 140, 150, 160));
-    let table: [Row<ShardRecord>; 11] = [
+    let table: [Row<ShardRecord>; 19] = [
         (
             "a kept suffix dropped while it ends above the cut",
             with(&[old]),
@@ -485,12 +486,84 @@ fn a_shard_record_successor_keeps_and_appends_its_ancestry_by_the_rule() {
             },
             Err(SuccessorRule::Ancestry),
         ),
+        (
+            "a later cut inside the last suffix, of the current session, which starts at that cut",
+            ShardRecord {
+                checkpoint: Some(named(10, 10)),
+                cut: 145,
+                ..with(&[suffix(10, 145, 150, 160)])
+            },
+            Ok(()),
+        ),
+        (
+            "a later cut at the last suffix's certified end, where the suffix starts",
+            ShardRecord {
+                checkpoint: Some(named(10, 10)),
+                cut: 150,
+                ..with(&[suffix(10, 150, 150, 160)])
+            },
+            Ok(()),
+        ),
+        (
+            "a later cut inside the last suffix, which starts at that cut and extends its end",
+            ShardRecord {
+                checkpoint: Some(named(10, 10)),
+                cut: 150,
+                ..with(&[suffix(10, 150, 150, 170)])
+            },
+            Ok(()),
+        ),
+        (
+            "a later cut inside the last suffix, which starts at that cut above its certified end",
+            ShardRecord {
+                checkpoint: Some(named(10, 10)),
+                cut: 155,
+                ..with(&[suffix(10, 155, 150, 160)])
+            },
+            Err(SuccessorRule::Ancestry),
+        ),
+        (
+            "a later cut inside the last suffix, which starts between its old start and that cut",
+            ShardRecord {
+                checkpoint: Some(named(10, 10)),
+                cut: 150,
+                ..with(&[suffix(10, 145, 150, 160)])
+            },
+            Err(SuccessorRule::Ancestry),
+        ),
+        (
+            "a later cut inside the last suffix, which starts above that cut",
+            ShardRecord {
+                checkpoint: Some(named(10, 10)),
+                cut: 150,
+                ..with(&[suffix(10, 151, 151, 160)])
+            },
+            Err(SuccessorRule::Ancestry),
+        ),
+        (
+            "a later cut inside the last suffix, which starts below its old start",
+            ShardRecord {
+                checkpoint: Some(named(10, 10)),
+                cut: 150,
+                ..with(&[suffix(10, 139, 150, 160)])
+            },
+            Err(SuccessorRule::Ancestry),
+        ),
+        (
+            "a later cut inside a kept suffix that is not the last, which starts at that cut",
+            ShardRecord {
+                checkpoint: Some(named(10, 10)),
+                cut: 120,
+                ..with(&[suffix(8, 120, 140, 140), own])
+            },
+            Err(SuccessorRule::Ancestry),
+        ),
     ];
     let mut found = disagreements(&prior, &table);
 
     // A record whose current tenure has recorded no suffix yet: the one suffix is the predecessor's.
     let before = with(&[old]);
-    let appended: [Row<ShardRecord>; 3] = [
+    let appended: [Row<ShardRecord>; 4] = [
         (
             "a suffix of the current session appended at the prior end",
             with(&[old, suffix(10, 140, 140, 150)]),
@@ -506,8 +579,44 @@ fn a_shard_record_successor_keeps_and_appends_its_ancestry_by_the_rule() {
             with(&[old, suffix(8, 140, 140, 150)]),
             Err(SuccessorRule::Ancestry),
         ),
+        (
+            "a later cut inside the predecessor's suffix, which starts at that cut",
+            ShardRecord {
+                checkpoint: Some(named(10, 10)),
+                cut: 120,
+                ..with(&[suffix(8, 120, 140, 140)])
+            },
+            Err(SuccessorRule::Ancestry),
+        ),
     ];
     found.extend(disagreements(&before, &appended));
+
+    // A record whose cut already lies inside its last suffix, which kept its start: the cut does not move.
+    let inside = ShardRecord {
+        checkpoint: Some(named(10, 10)),
+        cut: 150,
+        ..with(&[own])
+    };
+    let unmoved: [Row<ShardRecord>; 2] = [
+        (
+            "an unmoved cut inside the last suffix, which starts at that cut",
+            ShardRecord {
+                ancestry: chain(&[suffix(10, 150, 150, 160)]),
+                ..inside
+            },
+            Err(SuccessorRule::Ancestry),
+        ),
+        (
+            "a later capture at an unmoved cut inside the last suffix, which starts at that cut",
+            ShardRecord {
+                checkpoint: Some(named(10, 11)),
+                ancestry: chain(&[suffix(10, 150, 150, 160)]),
+                ..inside
+            },
+            Err(SuccessorRule::Ancestry),
+        ),
+    ];
+    found.extend(disagreements(&inside, &unmoved));
 
     // A record that holds no suffix: the first one starts at or after the prior cut, 100.
     let bare = with(&[]);
@@ -743,6 +852,7 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
                                 .expect("premise: a key of epoch 3 and incarnation 8"),
                         },
                         attach: 4,
+                        limits: None,
                     },
                 ],
                 ..prior.clone()
@@ -772,6 +882,7 @@ fn a_volume_record_successor_obeys_each_rule_and_names_the_first() {
                                 .expect("premise: a key of epoch 3 and incarnation 8"),
                         },
                         attach: 4,
+                        limits: None,
                     },
                 ],
                 ..prior.clone()
@@ -994,6 +1105,7 @@ fn a_coverage_page_successor_never_lowers_its_fence_or_clears_saturation() {
         fence: session(10),
         saturated: false,
         entries: vec![1, 2, 3],
+        ..CoveragePage::default()
     };
     let saturated = CoveragePage {
         saturated: true,
@@ -1172,4 +1284,133 @@ fn a_changed_name_over_a_named_shard_record_is_of_an_activated_session_of_its_ge
         ),
     ];
     assert_eq!(disagreements(&odd, &table), Vec::<String>::new());
+}
+
+#[test]
+fn a_volume_record_successor_changes_the_limits_of_one_live_pair_alone_and_clears_none() {
+    use core::num::NonZeroU64;
+
+    use super::records::StatedLimits;
+    use crate::storage::device::BlockWrite;
+    let small = StatedLimits {
+        slots: NonZeroU64::new(64).expect("premise: a nonzero slot count"),
+        payload_units: NonZeroU64::new(4096).expect("premise: nonzero payload units"),
+        reserve_units: NonZeroU64::new(1).expect("premise: nonzero reserve units"),
+        chunk_len: NonZeroU32::new(65536).expect("premise: a nonzero chunk length"),
+        encoding: BlockWrite::Sealed,
+        largest_units: NonZeroU32::new(17).expect("premise: nonzero largest units"),
+        admitted: true,
+    };
+    let large = StatedLimits {
+        largest_units: NonZeroU32::new(62).expect("premise: nonzero largest units"),
+        ..small
+    };
+    let second = RecordedPair {
+        host: host(9),
+        pair: Pair {
+            exhid: Exhid::new([0xE2; 16]).expect("premise: a nonzero host identifier"),
+            key: Key::decode((3 << 32) | 8).expect("premise: a key of epoch 3 and incarnation 8"),
+        },
+        attach: 4,
+        limits: None,
+    };
+    let two = |limits: [Option<StatedLimits>; 2], fourth: EventKind| VolumeRecord {
+        next: 5,
+        events: vec![
+            event(2, EventKind::Force, 9),
+            event(3, EventKind::Attach, 12),
+            event(4, fourth, 9),
+        ],
+        pairs: vec![
+            RecordedPair {
+                limits: limits[0],
+                ..recorded(12, 0xE1, 3)
+            },
+            RecordedPair {
+                limits: limits[1],
+                ..second
+            },
+        ],
+        ..volume()
+    };
+    let (live, ended) = (EventKind::Attach, EventKind::Ended);
+    let renamed = {
+        let mut next = two([Some(large), None], live);
+        next.pairs[0].pair.exhid =
+            Exhid::new([0xE3; 16]).expect("premise: a nonzero host identifier");
+        next
+    };
+    let alone = {
+        let mut next = two([Some(large), None], ended);
+        next.pairs.truncate(1);
+        next
+    };
+    let raised = VolumeRecord {
+        fence: session(12),
+        ..two([Some(large), None], live)
+    };
+    for (what, prior, next, expected) in [
+        (
+            "the limits kept",
+            two([Some(small), None], live),
+            two([Some(small), None], live),
+            Ok(()),
+        ),
+        (
+            "one pair's limits lowered",
+            two([Some(large), None], live),
+            two([Some(small), None], live),
+            Ok(()),
+        ),
+        (
+            "one pair's limits raised",
+            two([Some(small), None], live),
+            two([Some(large), None], live),
+            Ok(()),
+        ),
+        (
+            "one pair's first statement",
+            two([None, None], live),
+            two([Some(small), None], live),
+            Ok(()),
+        ),
+        (
+            "a statement cleared",
+            two([Some(small), None], live),
+            two([None, None], live),
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            "two pairs' limits changed in one write",
+            two([Some(small), Some(small)], live),
+            two([Some(large), Some(large)], live),
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            "the limits of a pair that pins an ended entry",
+            two([None, Some(small)], ended),
+            two([None, Some(large)], ended),
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            "limits changed with the pair's EXHID",
+            two([Some(small), None], live),
+            renamed,
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            "limits changed beside an ended pair's drop",
+            two([Some(small), None], ended),
+            alone,
+            Err(SuccessorRule::Pairs),
+        ),
+        (
+            "one pair's limits changed under a raised fence",
+            two([Some(small), None], live),
+            raised,
+            Ok(()),
+        ),
+    ] {
+        assert_eq!(next.succeeds(&prior), expected, "{what}");
+    }
 }

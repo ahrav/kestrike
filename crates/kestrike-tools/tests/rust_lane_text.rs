@@ -273,7 +273,7 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
                 .captures(&lane_script)
                 .unwrap_or_else(|| panic!("job {job}: {LANE_SCRIPT} defines no function {step}"));
             let calls = find_all(
-                &format!(r"(?m)^{SPACE}*(?:step {WORD}+ )?deadline{SPACE}+({NONSPACE}+)"),
+                &format!(r"(?m)^{SPACE}*(?:step {NONSPACE}+ )?deadline{SPACE}+({NONSPACE}+)"),
                 body_of.get(1).expect("group 1 matched").as_str(),
             );
             let minute = compiled(&format!(r#"\A"\$\{{({WORD}+)\}}m"\z"#));
@@ -743,7 +743,10 @@ fn the_workspace_measure_step_checks_and_then_lints_the_measure_binary_under_one
             "check --locked -p kestrike",
         ),
         ("\n  step measure ", "\n  step measured "),
-        ("bash --posix -c ", "bash -c "),
+        (
+            "step measure deadline 2m bash --posix -c ",
+            "step measure deadline 2m bash -c ",
+        ),
         ("'\\unset -f cargo &&\n    \"$@\" check", "'\"$@\" check"),
     ] {
         assert_eq!(
@@ -1406,7 +1409,13 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
     );
     assert_eq!(
         named,
-        ["build", "build-net", "build-failover", "build-storage"]
+        [
+            "build",
+            "build-net",
+            "build-failover",
+            "build-storage",
+            "build-cell"
+        ]
     );
     let measured = document("verification/asan/measurement.json");
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
@@ -1490,6 +1499,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build-tools-library",
             "build",
             "census",
+            "campaign-perf",
             "contract",
             "lab-clippy",
             "lab-test",
@@ -1501,6 +1511,31 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "lab-refused-empty",
         ]
     );
+    let perf = concat!(
+        "\n  peak_bound\n",
+        "  step campaign-perf deadline Nm env -u CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG -u CARGO_PROFILE_DEV_CODEGEN_UNITS -u CARGO_INCREMENTAL bash --posix -c '\\unset -f cargo &&\n",
+        "    \"$@\" clippy --locked --manifest-path campaign-perf/bench/Cargo.toml --all-targets -- -D warnings &&\n",
+        "    \"$@\" test --locked --manifest-path campaign-perf/bench/Cargo.toml &&\n",
+        "    \"$@\" clippy --locked --manifest-path campaign-perf/bench/check/Cargo.toml --all-targets -- -D warnings &&\n",
+        "    \"$@\" test --locked --manifest-path campaign-perf/bench/check/Cargo.toml' bash \\\n",
+        "    \"${STABLE_CARGO[@]}\"\n",
+    );
+    assert!(
+        compiled(r"deadline \d+m")
+            .replace_all(lane, "deadline Nm")
+            .contains(perf),
+        "the step campaign-perf changed: {lane}"
+    );
+    for exported in find_all(r"(?m)^  export ([^\n]*)$", lane) {
+        for name in find_all(r"\b(CARGO_(?:PROFILE_[A-Z_]+|INCREMENTAL))=", exported) {
+            let profile =
+                ["CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_DEBUG"].contains(&name);
+            assert!(
+                profile || perf.contains(&format!(" -u {name} ")),
+                "the lane exports {name}, which the check's build refuses, and the step campaign-perf leaves it set"
+            );
+        }
+    }
     let recorded = |name| {
         format!(
             r#"  step {name} deadline \d+m env PEAK_RSS_RECORD="\$EVIDENCE/{name}-peak\.txt" "\$\{{built\[@\]\}}" "#
@@ -1603,7 +1638,9 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     );
     let listings = calls * kinds[0].split(' ').count();
     seconds.extend(std::iter::repeat_n(int(&listed[0][1]), listings));
-    assert!(compiled(r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ").is_match(lane));
+    let judged =
+        r#"judge \d+m --cfg ordinary --outcomes "\$EVIDENCE"\n(?:  #[^\n]*\n)*  step census "#;
+    assert!(compiled(judged).is_match(lane));
     let (_, contract) = lane
         .split_once("  step contract ")
         .expect("workspace runs the contract step");
@@ -1751,7 +1788,8 @@ fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab
     let comment = lane.replace("\n  # ", " ");
     let suite = matched(r"the suite took (\d+),(\d+) s:", &comment);
     let suite = int(&format!("{}{}", &suite[1], &suite[2]));
-    let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
+    let judged = r#"\n  judge (\d+)m --cfg ordinary --outcomes "\$EVIDENCE"\n"#;
+    let watchdog = int(&matched(judged, lane)[1]);
     let [.., build] = behind_the_suite();
     let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
     for (name, took, minutes, hundredths) in [
@@ -1791,10 +1829,16 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// and progress off and the
 /// step's own directory as Cargo's target directory and as its build directory, and names the owner binary's
 /// package with `-p`; the flags deny warnings and carry `lse` on
-/// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
+/// aarch64; the test command selects the binaries, so the step runs no doctest. The step's directory is the
+/// run's: the lane makes it with `mktemp -d` under the checkout's `target`, behind a trap on the shell's exit
+/// that removes it, and the two lines the lane prints ahead of the step name that directory. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases and, behind them, of the cases of its word `run`, each file's in its
-/// order: a case of either file that the list lacks fails here. The script's text holds the cfg's name once, in
+/// functions of three files of the owner binary, each file's in its order: its lab cases (`lab_tests.rs`);
+/// the cases of its word `run` (`run/tests.rs`); and, from `supervise_tests.rs`, the cases of its words
+/// `supervise`, `status` and `launch` and, behind them, of the exercise's four words, `start`, `kill`,
+/// `supervised-restart` and `stop`, and, behind those, of its word `page`. A case of one of the three files
+/// that the list lacks fails here.
+/// The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -1840,13 +1884,16 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         "\"--cfg kestrike_lab -D warnings\"\n",
         "  [ \"$(uname -m)\" != aarch64 ] || lab_flags+=\" -C target-feature=+lse\"\n",
         "  lab_marker=\"KESTRIKE_LAB_SETTER=workspace-lane\"\n",
-        "  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\"\n",
-        "    CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
+        "  unset -v LAB_DIR\n",
+        "  trap '[ -z \"${LAB_DIR-}\" ] || rm -rf \"$LAB_DIR\"' EXIT\n",
+        "  LAB_DIR=$(mktemp -d \"$PWD/target/lab.XXXXXX\") || fail \"mktemp could not make the lab step's directory under target\"\n",
+        "  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR=\"$LAB_DIR\"\n",
+        "    CARGO_BUILD_BUILD_DIR=\"$LAB_DIR\" \"${STABLE_CARGO[@]}\")\n",
         "  lab=(env -u CARGO_ENCODED_RUSTFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
-        "  echo \"lab: $lab_marker and RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  echo \"lab: $lab_marker and RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $LAB_DIR\"\n",
         "  lab_rustdoc=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\"\n",
         "    RUSTDOCFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
-        "  echo \"lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\\\"$lab_flags\\\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  echo \"lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\\\"$lab_flags\\\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $LAB_DIR\"\n",
         "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
         "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
         "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
@@ -1877,6 +1924,8 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     let declared: Vec<String> = [
         ("lab_tests", "lab_tests.rs"),
         ("run::tests", "run/tests.rs"),
+        ("run::ranges::tests", "run/ranges/tests.rs"),
+        ("supervise_tests", "supervise_tests.rs"),
     ]
     .into_iter()
     .flat_map(|(module, file)| {
@@ -1923,7 +1972,11 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     );
 }
 
-/// The lane case of the lab guard stands behind the lab step and ends the lane's commands. It builds the owner
+/// The lane case of the lab guard stands behind the lab step and ends the lane's commands under the lab cfg.
+/// Behind its last probe the lane appends one line to `lab-test.txt`, which says that each of the lane's lab
+/// commands returned 0, where the log's name
+/// holds a regular file and no link, and fails where it cannot; `unheld_kept` alone stands behind that write.
+/// The lane case builds the owner
 /// binary under the step's environment, through `step` under `noclobber` behind a removal of the log's name, and
 /// has Cargo start it under that environment through a target runner
 /// that empties the program's environment, with no argument, and requires exit status 2 and the lab line as the
@@ -1942,12 +1995,22 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
 /// inside the guard's item.
 /// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
-/// `answered` with the process's words, ahead of the default build's two statements, and the literal below
-/// holds `main` whole. `answered`, which answers the three lab words `init`, `reset` and `run`, opens with the
+/// `answered` with the process's words, ahead of the default build's statements, and the literal below
+/// holds `main` whole, so a default build's `main` reads no argument, calls no `answered` and names no item of
+/// the kernel crate: under the negation of the lab cfg it sets the three signals a write can be answered with
+/// ignored through the C library and returns status 2 where one cannot be set, and it then writes the refusal
+/// and returns status 2. `answered`, which
+/// answers the lab words, opens with the
 /// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
 /// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
 /// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
-/// fails here, and so does one that writes the line ahead of the signals' setting.
+/// fails here, and so does one that writes the line ahead of the signals' setting. Behind that write the
+/// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
+/// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
+/// whose other arm calls the lab module's `invoked`, and behind it the
+/// `invoked` of the module `run`, then of the module `supervise` and then of the module `exercise`, and
+/// behind the match the lab build's own
+/// refusal line with the lab module's status for a refused command line, where no arm answers.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -1975,6 +2038,9 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "  rm -f -- \"$EVIDENCE/lab-refused-empty.txt\" 2> /dev/null || true\n",
         "  step lab-refused-empty deadline Nm bash scripts/tool.sh lane-probe 101 error \"error[E0080]: evaluation panicked: $lab_guard\" env -u CARGO_ENCODED_RUSTFLAGS \"${lab_marker%%=*}=\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
         "  set +o noclobber\n",
+        "  [ -f \"$EVIDENCE/lab-test.txt\" ] && [ ! -L \"$EVIDENCE/lab-test.txt\" ] \\\n",
+        "    && printf '%s\\n' 'lab commands ended: every command returned 0' >> \"$EVIDENCE/lab-test.txt\" \\\n",
+        "    || fail \"the lane could not write the end of its lab commands into lab-test.txt in the evidence\"\n",
         "  unheld_kept",
     );
     let unlimited = |text: &str| {
@@ -1983,6 +2049,10 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
             .into_owned()
     };
     assert_eq!(unlimited(case), commands);
+    // The line the lane writes is the one that the cases on the receipt's credit end a whole log with, and
+    // the lane's function holds it once.
+    let end = format!("printf '%s\\n' '{}' >> ", crate::mount_cases::END);
+    assert_eq!(lane.matches(&end).count(), 1, "{end}");
     let named = |text: &str| {
         text.replace("$lab_cfg", "kestrike_lab")
             .replace("${lab_marker%%=*}", "KESTRIKE_LAB_SETTER")
@@ -2001,6 +2071,25 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "    let _ = std::io::stderr()\n",
         "        .lock()\n",
         "        .write_all(format!(\"{LAB}{}\\n\", lab::pair(kestrike::native::PATCHES)).as_bytes());\n",
+        "    if let Err(error) = signals {\n",
+        "        let line = format!(\"kestrike-owner: the write signals: {error}\");\n",
+        "        let _ = writeln!(std::io::stderr().lock(), \"{line}\");\n",
+        "        return Some(lab::FAILED);\n",
+        "    }\n",
+        "    let answer = match words.first().and_then(|word| word.to_str()) {\n",
+        "        Some(\"format-set\") => lab::format_set(words.iter().skip(1).cloned(), || {\n",
+        "            kestrike::failover::rollout::print::word(\"kestrike-owner\")\n",
+        "        }),\n",
+        "        _ => lab::invoked(words)\n",
+        "            .or_else(|| run::invoked(words))\n",
+        "            .or_else(|| supervise::invoked(words))\n",
+        "            .or_else(|| exercise::invoked(words)),\n",
+        "    };\n",
+        "    Some(answer.unwrap_or_else(|| {\n",
+        "        let _ = writeln!(std::io::stderr().lock(), \"{UNANSWERED}\");\n",
+        "        lab::REFUSED\n",
+        "    }))\n",
+        "}\n",
     );
     assert!(main.contains(first), "{main}");
     let whole = concat!(
@@ -2008,6 +2097,14 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "    #[cfg(kestrike_lab)]\n",
         "    if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {\n",
         "        return ExitCode::from(status);\n",
+        "    }\n",
+        "    #[cfg(not(kestrike_lab))]\n",
+        "    for signal in [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU] {\n",
+        "        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition of\n",
+        "        // `signal` alone.\n",
+        "        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {\n",
+        "            return ExitCode::from(2);\n",
+        "        }\n",
         "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
         "    ExitCode::from(2)\n",

@@ -10,6 +10,7 @@ use serde::de::IgnoredAny;
 use serde_json::json;
 
 use super::super::cell::owner::OpenRecord;
+use super::super::cell::shape::Record;
 use super::super::cell::state;
 use super::given::Given;
 use super::requests::Row;
@@ -50,7 +51,7 @@ fn standing(dir: &Path, name: &str) -> io::Result<Option<(u64, u64)>> {
 ///
 /// The entry that stood ahead of the publication stays: the publication's rename alone replaces it, so the publication failed ahead of its rename and installed nothing. Any other entry is removed only where it is the publication's file, through the cell's [`state::remove_read`]. That opens the entry once, takes it aside while the name still holds the opened file, and unlinks it at the name aside only where the file's bytes, read through that one descriptor ahead of the move and behind it, are `line`; it moves every other file back. So a file that another writer renamed to the name stays, and so does an entry that takes the name while the removal runs. Where no entry stands at the name, or the entry there is another writer's and stays, `rolled_back` syncs the directory once and hands on the sync's error. It unlinks nothing by the record's name.
 ///
-/// The publication's file is known by its bytes. The cell's publication hands out no descriptor of the file it wrote where it fails behind its rename, so a file of the line's own bytes that another writer renamed to the name behind that rename is taken for the publication's.
+/// The publication's file is known by its bytes. [`published`] calls the cell's [`state::publish`], which drops the file it wrote, so the rollback knows the publication's file by its bytes alone, and a file of the line's own bytes that another writer renamed to the name behind the publication's rename is taken for the publication's.
 fn rolled_back(
     dir: &Path,
     name: &str,
@@ -97,7 +98,7 @@ pub(super) fn published(dir: &Path, name: &str, line: &str) -> Result<(), String
     })
 }
 
-/// The record's line. `open` is the record of the open ahead of the counted work, `lines` the `BATCH` and the `WORK` line as printed, and `shipped_tick` whether the storage's install run is the cell's shipped one. The record's member `workload` holds the kind word and the SHA-256 that `given` read of the workload file whose sizes the run took.
+/// The record's line. `open` is the record of the open ahead of the counted work, `lines` the `BATCH` and the `WORK` line as printed, and `shipped_tick` whether the storage's install run is the cell's shipped one. The record's member `workload` holds the kind word and the SHA-256 that `given` read of the workload file whose sizes the run took. Its member `shape` states the shape of `given`, which is the shape the frame hands every attach of the run: for a shape record the run named, the record's values and the SHA-256 of its file, and for the harness's default its six values with no digest, so a reader compares two records by their values and need not know the default.
 pub(super) fn line(
     given: &Given,
     open: &OpenRecord,
@@ -106,6 +107,8 @@ pub(super) fn line(
 ) -> String {
     let opened = open.json();
     let batch = &given.batch;
+    let named = batch.shape.record.as_ref().map(Record::json);
+    let shape = named.unwrap_or_else(|| json!(batch.shape.values()));
     let record = json!({
         "row": batch.row.word(),
         "seed": batch.pattern.seed,
@@ -119,6 +122,7 @@ pub(super) fn line(
         "work": lines.1,
         "shipped_tick": shipped_tick,
         "workload": {"kind": given.kind, "sha256": given.workload_sha256},
+        "shape": shape,
     });
     format!("{record}\n")
 }

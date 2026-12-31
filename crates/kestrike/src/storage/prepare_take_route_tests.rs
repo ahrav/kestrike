@@ -22,10 +22,10 @@
 use std::cell::Cell;
 
 use super::allocation::AllocationId;
-use super::batch_tests::{key, publish, ready};
 use super::budget::WorkBudget;
 use super::lookup::LookupError;
 use super::prepare::{Preparation, PreparedLookup, SLOTS};
+use super::prepare_tests::{key, publish, ready};
 use super::publish_tests::RETRIES;
 use super::register::Registration;
 use super::test_platform::TestPlatform;

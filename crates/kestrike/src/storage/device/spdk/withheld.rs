@@ -25,15 +25,15 @@
 //!   entry with no mark, and a function that shows another mark or none, are refused ahead of every probe,
 //!   reset and connect. The caller's stage takes that claim, with the look at the PCI pair, ahead of the
 //!   environment's initialization, which is given the recorded address, and the attach connects under the same
-//!   device lock: a refused claim keeps the environment's stage from the device as well. The mappings file's format holds no mark and no host reads one, so an entry read from the
-//!   file is refused on every host: the withheld attach connects once a bind records the mark, and what a mark
-//!   is and what proves it across a hot replacement is that bind's to settle. In order: the function is reset where the library opens
+//!   device lock: a refused claim keeps the environment's stage from the device as well. Mappings format 5 records a mark for each bound
+//!   function. The bound claim requires that mark and rejects every format 4 entry. In order: the function is reset where the library opens
 //!   it through VFIO, ahead of the library's initialization; a controller the library finds enabled is disabled
 //!   and enabled again, which ends that controller's outstanding commands and deletes its I/O queues; the
 //!   library sends the admin commands of its own initialization, which in the pinned release are the
 //!   Identifies, the Asynchronous Event Configuration with its outstanding event requests, the Number of
 //!   Queues, and Keep Alive where the controller asks for it; no case of this tree pins that list; and the
-//!   driver creates its one I/O queue pair. Both host identifiers are zero in
+//!   driver requests `AttachShape::queue_pairs(kind)` I/O queue pairs and keeps those it is granted, one at the
+//!   least. Both host identifiers are zero in
 //!   the connect's options, so SPDK sends no Set Features Host Identifier, and the controller holds the
 //!   identifier its reset left until the install. Ahead of the install the driver sends no reservation command,
 //!   a Report included, no read or write, and no command that formats, sanitizes or manages a namespace. It
@@ -43,7 +43,7 @@
 //! - PENDING-REFUSES: until the install, the attached driver refuses every read and every write `NotVerified`,
 //!   refuses every reservation command `NotVerified` ahead of the native layer, since it holds no pair, and
 //!   `Disk::admit_medium` leaves its medium withheld whatever pair the gate value names. The handle exposes none
-//!   of them: it offers the acceptance record, the stage's check, the two installs and the stop.
+//!   of them: it offers the acceptance record, the stage's check, the admission, the installs and the stop.
 //! - CHECK-RECORDS-RANGE: [`Pending::check`] records the page-verified range of the registration that leased
 //!   the controller, for the reservation gate, and nothing else: no data range, no pair and no admission.
 //! - INSTALL-ONCE: an install consumes the handle. It forms its authority through the admission the standing
@@ -68,8 +68,8 @@
 //! - INSTALL-KEEPS-WITHHELD: an installed driver still refuses reads and writes until a gate pass for its own
 //!   pair (`Disk::admit_medium`), as an attach under an authority does. A refused install hands the driver back
 //!   with no authority, no pair and the medium withheld.
-//! - HAND-BACK: an end of the stage holds the controller as a [`Handed`]: the handle of a connect that never
-//!   ran, the driver a connect took, or a fencer's table that still owns a command. [`Handed::stop`] quiesces
+//! - HAND-BACK: an end of the stage holds the controller as a [`Handed`]: the handle that no connect
+//!   took, the driver a connect took, or a fencer's table that still owns a command. [`Handed::stop`] quiesces
 //!   it to `Stopped` within its patience and takes the stop proof; [`Stopped::detach`] takes the proof of the
 //!   registration's undo. A stop that stays unproven parks nothing and returns what it held ([`Unproven`]):
 //!   the caller keeps it, and the buffers of an outstanding table with it, for the process's life, since the
@@ -81,15 +81,21 @@
 
 use std::time::{Duration, Instant};
 
-use super::connect::{ConnectError, Connected, StopUnproven, Unready, proven};
+use super::connect::{
+    ConnectError, Connected, FreshAdmission, SingleConnected, StopUnproven, Unready, admitted_over,
+    compared, proven,
+};
 use super::disk::{BoundClaim, InstallRefusal, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::native::{Native, Spdk};
 use crate::bind::{AttachAuthority, Host, Mappings, Metadata, NvmeBinding, OwnerLock};
+use crate::failover::admission::AdmissionError;
 use crate::failover::record::LocalRecord;
+use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DeviceStopped, Unregistered};
+use crate::storage::device::disk::Disk;
 use crate::storage::device::{
-    CommandTable, DeviceAcceptance, QuiesceProgress, ReservationLimits, SubmitRefusal,
+    CommandTable, DeviceAcceptance, Exclusion, QuiesceProgress, ReservationLimits, SubmitRefusal,
 };
 
 /// A controller the withheld attach connected: no authority, no pair, the medium withheld (WITHHELD,
@@ -132,8 +138,8 @@ impl<'l, N: Native> Pending<'l, N> {
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
     /// reservations, both ahead of every native call; then the refusals of the standing attach's connect for an
     /// inspection, in its order, among them `Authority(AdmissionError::Binding)` for a claim of another address. A
-    /// refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
-    /// `registration`, as [`SpdkAttachError`] describes.
+    /// refusal whose rollback leaves the stop unproven or the detach refused keeps the controller attached, with
+    /// its lease counted on `registration`, as [`SpdkAttachError`] describes.
     pub(crate) fn attach(
         host: &Host,
         lock: &'l OwnerLock,
@@ -157,6 +163,22 @@ impl<'l, N: Native> Pending<'l, N> {
     /// The acceptance record the attach formed.
     pub fn acceptance(&self) -> &DeviceAcceptance {
         self.disk.acceptance()
+    }
+
+    /// `queues` returns `((requested, granted), (requested, kept))`: the queue-pair counts, then the queue
+    /// depths of the attach's configuration and of the driver's geometry.
+    pub fn queues(&self) -> ((u32, u32), (u32, u32)) {
+        let queue = Disk::attach_facts(&self.disk).and_then(|facts| facts.identify.queue());
+        let granted = queue.map_or(0, |queue| queue.pairs);
+        let kept = Disk::geometry(&self.disk).queue_depth;
+        (
+            (self.config.queue_pairs, granted),
+            (self.config.queue_depth, kept),
+        )
+    }
+
+    pub fn part_grant(&self) -> Option<((u32, u32), u32)> {
+        Disk::attach_facts(&self.disk).and_then(|facts| facts.part_grant())
     }
 
     /// The stage's check over the verified registration (CHECK-RECORDS-RANGE).
@@ -193,13 +215,33 @@ impl<'l, N: Native> Pending<'l, N> {
         registration: &ArenaRegistration<'_>,
         record: LocalRecord,
     ) -> Connected<SpdkDisk<'l, N>> {
+        self.restarted(registration, record, None)
+    }
+
+    pub fn install_single_restart(
+        self,
+        registration: &ArenaRegistration<'_>,
+        (record, reach, built): (LocalRecord, Reach, &NvmeBinding),
+    ) -> SingleConnected<SpdkDisk<'l, N>> {
+        compared(self.restarted(registration, record, Some((reach, built))))
+    }
+
+    fn restarted(
+        self,
+        registration: &ArenaRegistration<'_>,
+        record: LocalRecord,
+        single: Option<(Reach, &NvmeBinding)>,
+    ) -> Connected<SpdkDisk<'l, N>> {
         let (host, lock) = (self.host.clone(), self.lock);
-        self.install(registration, || {
+        let form = single.map_or(Exclusion::Reservations, |(reach, _)| {
+            Exclusion::SingleReach(reach)
+        });
+        self.install(registration, form, || {
             if lock.local().ok().as_ref() != Some(&record) {
-                let stored = crate::failover::admission::AdmissionError::Record;
+                let stored = AdmissionError::Record;
                 return Err(SpdkAttachError::Authority(stored));
             }
-            super::disk::restart_authority(&host, lock, record, None)
+            super::disk::restart_authority(&host, lock, record, single)
         })
     }
 
@@ -221,9 +263,36 @@ impl<'l, N: Native> Pending<'l, N> {
         registration: &ArenaRegistration<'_>,
     ) -> Connected<SpdkDisk<'l, N>> {
         let (host, lock, entry) = (self.host.clone(), self.lock, self.entry.clone());
-        self.install(registration, || {
-            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true)
+        self.install(registration, Exclusion::Reservations, || {
+            let rule = super::disk::Rule::Serving;
+            super::disk::fresh_authority(&host, lock, metadata, Some(&entry), true, rule)
         })
+    }
+
+    pub fn admit(
+        &self,
+        metadata: &dyn Metadata,
+        reach: Reach,
+    ) -> Result<FreshAdmission, SpdkAttachError> {
+        answered(|| {
+            let config = (self.config, reach);
+            admitted_over(&self.host, self.lock, metadata, config, Some(&self.entry))
+        })
+    }
+
+    pub fn install_single_fresh(
+        self,
+        metadata: &dyn Metadata,
+        registration: &ArenaRegistration<'_>,
+        (admission, reach): (FreshAdmission, Reach),
+    ) -> SingleConnected<SpdkDisk<'l, N>> {
+        let (host, lock, entry) = (self.host.clone(), self.lock, self.entry.clone());
+        compared(
+            self.install(registration, Exclusion::SingleReach(reach), || {
+                let admitted = (admission.opened().0, reach);
+                super::disk::single_authority(&host, lock, metadata, admitted, Some(&entry))
+            }),
+        )
     }
 
     /// The one install: forms the authority through `admitted`, the standing admission of the caller's path, and
@@ -237,6 +306,7 @@ impl<'l, N: Native> Pending<'l, N> {
     fn install(
         self,
         registration: &ArenaRegistration<'_>,
+        form: Exclusion,
         admitted: impl FnOnce() -> Result<AttachAuthority, SpdkAttachError>,
     ) -> Connected<SpdkDisk<'l, N>> {
         let Self {
@@ -246,17 +316,20 @@ impl<'l, N: Native> Pending<'l, N> {
             entry,
             config,
         } = self;
-        let unanswered = crate::failover::admission::AdmissionError::Instance;
-        let admitted = crate::storage::contain(admitted)
-            .unwrap_or(Err(SpdkAttachError::Authority(unanswered)));
-        let authority = match admitted {
+        let authority = match answered(admitted) {
             Ok(authority) => authority,
             Err(refused) => {
                 let unready = Unready::Install(refused);
                 return Err(ConnectError::Unready(Box::new(disk), unready));
             }
         };
-        match disk.install(&host, lock, registration, (&entry, config), authority) {
+        match disk.install(
+            &host,
+            lock,
+            registration,
+            (&entry, config),
+            (authority, form),
+        ) {
             Ok(pair) => Ok((disk, pair)),
             Err(InstallRefusal::Controller) => Err(ConnectError::Controller(Box::new(disk))),
             Err(InstallRefusal::Unready(unready)) => {
@@ -272,11 +345,18 @@ impl<'l, N: Native> Pending<'l, N> {
     }
 }
 
+fn answered<T>(
+    admitted: impl FnOnce() -> Result<T, SpdkAttachError>,
+) -> Result<T, SpdkAttachError> {
+    let unanswered = SpdkAttachError::Authority(AdmissionError::Instance);
+    crate::storage::contain(admitted).unwrap_or(Err(unanswered))
+}
+
 /// What an end of the owner's stage holds of its controller, for the stage's stop (HAND-BACK).
 #[must_use = "a controller that was handed back ends through its stop"]
 pub enum Handed<'a, 'l, N: Native = Spdk> {
-    /// The connect never ran: the sequence refused ahead of its first device call, the role waits, or the
-    /// process was asked to stop.
+    /// No connect took the handle: the sequence refused ahead of its first device call, the role waits, the
+    /// process was asked to stop, or the connect ended ahead of its take of the handle.
     Pending(Pending<'l, N>),
     /// The driver a connect took: an installed one that a sequence, a volume or a teardown gave back with every
     /// command ended, or the one a refused install handed back.
@@ -420,8 +500,7 @@ impl<N: Native> Stopped<'_, N> {
 /// registration and ahead of its records, and holds the handle until the sequence's connect installs an authority
 /// on it or the stage's stop ends it. `claim` is the bound claim of the inventory's device entry, which the stage
 /// takes ahead of the environment's initialization, at its claim of the bring-up ([`BoundClaim::acquire`]). The
-/// mappings file's format holds no mark of the bound instance, so that claim is refused for every entry read from
-/// the file, and no stage reaches this attach on such an entry: where continuity with the bound instance is not
+/// bound claim requires the instance mark recorded at bind time and rejects every format 4 entry: where continuity with the bound instance is not
 /// shown, the attach ahead of the tenure's admission is not made.
 ///
 /// # Errors
@@ -429,8 +508,8 @@ impl<N: Native> Stopped<'_, N> {
 /// `Identity(IdentityPart::Record)` for an inventory that records no device entry, and
 /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
 /// reservations, both ahead of every native call; then the refusals of an inspection's connect, in its order. A
-/// refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
-/// `registration`, as [`SpdkAttachError`] describes.
+/// refusal whose rollback leaves the stop unproven or the detach refused keeps the controller attached, with
+/// its lease counted on `registration`, as [`SpdkAttachError`] describes.
 #[cfg(kestrike_lab)]
 pub fn lab_withheld_attach<'l>(
     host: &Host,

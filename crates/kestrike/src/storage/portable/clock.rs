@@ -70,7 +70,7 @@ pub enum Untrusted {
     Suspended,
     /// Every attempt failed and no consistent snapshot was ever read.
     NoSnapshot,
-    /// The snapshot was written before the provider's first bracket: no writer update was observed since construction.
+    /// The snapshot shows no write at or after the provider's floor: its `as_of` is earlier than the floor, or it is the snapshot that a reading last found ahead of the clock.
     NoWriterUpdate,
     /// Every suspend bracket was wider than the provider's validated limit, or a clock read failed.
     UnboundedBracket,
@@ -100,6 +100,29 @@ impl Reading {
             earliest: 0,
             latest: 0,
             trust: Trust::Untrusted(cause),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartReading {
+    pub sample: Option<u64>,
+    pub reading: Reading,
+    pub waits: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderShape {
+    pub scale: ClockScale,
+    /// `bytes` measures the size of the concrete [`PhysicalClock`] value behind the trait object.
+    pub bytes: usize,
+}
+
+impl ProviderShape {
+    pub fn of(clock: &dyn PhysicalClock) -> Self {
+        Self {
+            scale: clock.scale(),
+            bytes: size_of_val(clock),
         }
     }
 }

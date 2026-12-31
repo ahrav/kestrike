@@ -5,12 +5,15 @@ use super::super::test_platform::TestPlatform;
 use super::lifecycle_tests::{dones, step};
 use super::volume_tests::TestVolume;
 use super::volume_tests::{
-    CHUNK, Record, SESSION, TICK, arena_with_read_len, arena_with_reads, attach, last_submitted,
-    place, queue_full, record, storage_reading_ahead, storage_reading_ahead_by,
+    CHUNK, Record, SESSION, TICK, arena_with_read_len, arena_with_reads, attach, attach_shaped,
+    device_granting, last_submitted, place, queue_full, record, storage_edited,
+    storage_reading_ahead, storage_reading_ahead_by, storage_shared_reading_ahead,
 };
 use super::{Grant, ReadEvent, ReadOp, ReadStatus};
 use crate::sim::round::{catch_up, turn_until};
 use crate::storage::device::sim::{Fault, SimControl};
+use crate::storage::record::RecordConfig;
+use crate::storage::{AttachShape, EXTENT_PAYLOAD, IO_UNIT};
 
 /// Ticks once at `now` and returns the chunk ranges delivered, in order, dropping each chunk.
 fn chunk_ranges(
@@ -114,6 +117,71 @@ fn granted_reads_stream_two_commands_at_a_time_in_payload_order() {
     assert_eq!(status, ReadStatus::Complete);
     assert_eq!(bytes, placed.payload);
     assert_eq!(most, 2, "two commands outstanding at once");
+}
+
+/// `places_through_a_read` returns the minimum observed count of unlent places and the count at `ReadStatus::Complete`. It attempts two grants per nonterminal tick.
+fn places_through_a_read(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    body: u32,
+) -> (usize, usize) {
+    let placed = record(0, 0, body, SESSION, 1);
+    place(volume.storage(), control, &placed);
+    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    let (mut bytes, mut fewest) = (Vec::new(), volume.places.len());
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..64 {
+        step(volume, control, 0, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { chunk, .. } => bytes.extend_from_slice(chunk.bytes()),
+                ReadEvent::Done { status, .. } => {
+                    assert_eq!(status, ReadStatus::Complete);
+                    assert_eq!(bytes, placed.payload);
+                    return (fewest, volume.places.len());
+                }
+            }
+        }
+        let _ = volume.grant_read(op);
+        let _ = volume.grant_read(op);
+        fewest = fewest.min(volume.places.len());
+    }
+    panic!("no Done\n{}", control.describe());
+}
+
+#[test]
+fn a_read_with_a_command_ahead_borrows_one_of_the_volume_s_places_until_it_ends_and_a_read_of_one_command_none()
+ {
+    let storage = storage_reading_ahead(2);
+    let arena = arena_with_read_len(2 * CHUNK);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    assert_eq!(volume.places.len(), 2, "one for each read operation");
+    // Three reads borrowing from two places must reuse a returned place.
+    for _ in 0..3 {
+        assert_eq!(
+            places_through_a_read(&mut volume, &control, 5 * CHUNK),
+            (1, 2)
+        );
+    }
+    assert_eq!(places_through_a_read(&mut volume, &control, CHUNK), (2, 2));
+}
+
+#[test]
+fn a_volume_that_reads_no_command_ahead_keeps_no_places_and_a_read_s_record_fits_eight_cache_lines()
+{
+    let storage = super::volume_tests::storage_shared(2, 2);
+    let arena = arena_with_read_len(2 * CHUNK);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    assert_eq!(
+        places_through_a_read(&mut volume, &control, 5 * CHUNK),
+        (0, 0)
+    );
+    let bytes = size_of::<super::read::ReadRecord<'_>>();
+    assert!(
+        bytes <= 8 * 64,
+        "a read's record holds {bytes} bytes: seven lines for the owner's road, and an eighth for the tickets \
+         of the checking thread's jobs in its stage, its commands ahead and the bytes it keeps behind its end"
+    );
 }
 
 /// A grant whose command ahead the device queue refused as full keeps the grant in the waiting set, and the next tick with room submits that command ahead while the current command is still outstanding.
@@ -583,7 +651,7 @@ fn kept(volume: &TestVolume<'_, '_>, op: ReadOp) -> bool {
     volume
         .reads
         .get(op.slot, op.generation)
-        .is_some_and(|record| record.granted)
+        .is_some_and(|record| record.granted())
 }
 
 /// Whether a command remains for the read `op` to submit.
@@ -748,14 +816,18 @@ fn a_sweeping_tick_retries_a_command_ahead_the_queue_refused_as_full() {
 /// Bound, from `poll_storage`'s doc ("an operation whose deadline is at or below it ends `TimedOut` before it verifies or submits"): the tick submits no command ahead for the expired read, and the next tick ends it `TimedOut`.
 #[test]
 fn a_sweep_stopped_for_output_room_submits_no_command_ahead_past_its_deadline() {
-    let storage = storage_reading_ahead(2);
-    let arena = arena_with_read_len(2 * CHUNK);
+    let storage = storage_shared_reading_ahead(2, 3);
+    let arena = arena_with_reads(3, 2 * CHUNK);
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let placed = record(0, 0, 5 * CHUNK, SESSION, 1);
     place(&storage, &control, &placed);
     let op = volume.read_raw(&placed.read, 50).expect("admitted");
     let current = last_submitted(&control);
     control.hold(current);
+    // A tick between the two starts: a second read of several commands that starts in the first one's turn leaves its first command to the tick.
+    let mut out = Vec::with_capacity(16);
+    volume.poll_storage(0, &mut out);
+    assert!(out.is_empty(), "premise: the first command is held");
     let timing = record(100, 0, 5 * CHUNK, SESSION, 2);
     place(&storage, &control, &timing);
     let timed = volume.read_raw(&timing.read, 50).expect("admitted");
@@ -826,4 +898,211 @@ fn a_sweep_stopped_for_output_room_submits_no_next_command_past_its_deadline() {
     let mut out = Vec::with_capacity(16);
     step(&mut volume, &control, 50, &mut out);
     assert_eq!(dones(&mut out), [(op, ReadStatus::TimedOut)]);
+}
+
+/// The read commands of the largest body on a fast `ebs` volume: seven of 32,768 bytes and one of 25,088, each in a
+/// buffer of 65,536.
+const EIGHT: usize = 8;
+/// Twice the turns that eight commands take at a tick of one each.
+const TURNS: usize = 16;
+const PART: u32 = 32_768;
+const BODY: u32 = 253_888;
+/// 108 fixed bytes and a table of 32 windows, which the first command carries ahead of the body.
+const HEADER: u64 = 108 + 4 * 32;
+
+/// Reads `placed` with its eight commands out at once, breaks the command at `place` by `fault`, and returns what the
+/// caller saw. With `alone` the broken command ends while the other seven are out, and nothing may reach the caller
+/// by then; the others end behind it, the oldest first.
+fn eight_commands_with_one_broken(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    placed: &Record,
+    broken: Option<(usize, Fault, bool)>,
+) -> Vec<Seen> {
+    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    let mut held = vec![last_submitted(control)];
+    control.hold(held[0]);
+    while volume.grant_read(op) == Ok(Grant::Added) {
+        held.push(last_submitted(control));
+        control.hold(held[held.len() - 1]);
+    }
+    let lens: Vec<u32> = control.held().iter().map(|command| command.len).collect();
+    let table = volume.table_report();
+    assert_eq!(
+        held.len(),
+        EIGHT,
+        "premise: eight commands of one read: {lens:?} {table:?}"
+    );
+    let (mut out, mut trace) = (Vec::with_capacity(16), Vec::new());
+    if let Some((place, fault, alone)) = broken {
+        control.fault(held[place - 1], fault);
+        if alone {
+            control.release(held.remove(place - 1));
+            for _ in 0..4 {
+                step(volume, control, 0, &mut out);
+            }
+            let pending = volume.table_report().pending;
+            assert_eq!(pending, EIGHT as u32 - 1, "premise: it ended alone");
+            assert!(out.is_empty(), "nothing leaves ahead of the first command");
+        }
+    }
+    for token in held {
+        control.release(token);
+    }
+    for _ in 0..TURNS {
+        step(volume, control, 0, &mut out);
+        record_events(&mut out, &mut trace);
+    }
+    trace
+}
+
+/// The bytes that reached the caller in order from the body's first, and the one outcome behind them.
+fn bytes_then_one_end(trace: &[Seen]) -> (Vec<u8>, ReadStatus) {
+    let Some((&Seen::Done(_, status), chunks)) = trace.split_last() else {
+        panic!("the trace ends with a Done: {trace:?}");
+    };
+    let mut bytes = Vec::new();
+    for chunk in chunks {
+        let Seen::Chunk(range, chunk) = chunk else {
+            panic!("one Done alone");
+        };
+        hand_off(range, chunk, &mut bytes);
+    }
+    (bytes, status)
+}
+
+/// A hit of the largest body leaves in eight commands, and one of them breaks: the drive refuses it, moves too few
+/// bytes, or gives bytes that fail their check, at the first, the fourth and the eighth place, and at the fourth while
+/// the other seven are out. The caller holds the bytes ahead of the broken command whole and in order and none behind
+/// it, one outcome names the break, every buffer comes back, and a second hit reads the object whole.
+///
+/// A read that passed over the broken command, or that ended with the bytes of a later one, fails a row.
+#[test]
+fn a_hit_of_eight_commands_ends_at_its_broken_one_with_the_bytes_ahead_and_a_second_hit_reads_whole()
+ {
+    let shape = AttachShape {
+        table_depth: 24,
+        ..AttachShape::EBS
+    };
+    let refused = Fault::Status(DeviceStatus::Kernel(-5));
+    let faults = [
+        (refused, false),
+        (Fault::Short { units: 3 }, false),
+        (Fault::CorruptSuccess, false),
+        (refused, true),
+        (Fault::Short { units: 3 }, true),
+        (Fault::CorruptSuccess, true),
+    ];
+    for (fault, alone) in faults {
+        for place_of in [1, 4, 8] {
+            if alone && place_of != 4 {
+                continue;
+            }
+            let row = format!("{fault:?} at place {place_of}, alone: {alone}");
+            let storage = storage_edited(
+                256 * IO_UNIT,
+                (2, 16, EIGHT as u8 - 1),
+                RecordConfig { chunk_len: CHUNK },
+                EXTENT_PAYLOAD as usize - 128,
+                |_| {},
+            );
+            let storage = storage.expect("valid");
+            let arena = arena_with_reads(9, 2 * PART);
+            let device = device_granting(&shape, 262_144);
+            let (mut volume, control) =
+                attach_shaped(&storage, &arena, &shape, device).expect("attaches");
+            let placed = record(0, 0, BODY, SESSION, 1);
+            assert_eq!(placed.layout.header_bytes() as u64, HEADER, "premise");
+            place(&storage, &control, &placed);
+            let broken = Some((place_of, fault, alone));
+            let trace = eight_commands_with_one_broken(&mut volume, &control, &placed, broken);
+            let (bytes, status) = bytes_then_one_end(&trace);
+            let ahead = (place_of as u64 - 1) * u64::from(PART);
+            let ahead = ahead.saturating_sub(HEADER) as usize;
+            assert_eq!(bytes.len(), ahead, "{row}: the bytes ahead of it alone");
+            assert!(
+                bytes == placed.payload[..ahead],
+                "{row}: whole and in order"
+            );
+            let first = 4 * (place_of as u32 - 1);
+            let named = match (fault, place_of) {
+                (Fault::Short { .. }, _) => status == ReadStatus::Short,
+                (Fault::CorruptSuccess, 1) => matches!(status, ReadStatus::HeaderMismatch(_)),
+                (Fault::CorruptSuccess, _) => status == ReadStatus::ChunkMismatch { index: first },
+                _ => status == ReadStatus::DeviceError,
+            };
+            assert!(named, "{row}: {status:?}");
+            assert_eq!(arena.report(PoolKind::ReadResponse).free, 9, "{row}");
+            let again = eight_commands_with_one_broken(&mut volume, &control, &placed, None);
+            let (bytes, status) = bytes_then_one_end(&again);
+            assert_eq!(status, ReadStatus::Complete, "{row}: a second hit");
+            assert!(bytes == placed.payload, "{row}: a second hit reads whole");
+        }
+    }
+}
+
+/// The bytes of each read command of a body of `len` bytes, over buffers of 65,536 bytes: with every grant at the first
+/// command, or with one grant behind each command's end, where the record's verified header plans it.
+fn read_commands(len: u32, behind: bool) -> Vec<u32> {
+    let storage = storage_edited(
+        256 * IO_UNIT,
+        (2, 16, EIGHT as u8 - 1),
+        RecordConfig { chunk_len: CHUNK },
+        EXTENT_PAYLOAD as usize - 128,
+        |_| {},
+    );
+    let storage = storage.expect("valid");
+    let shape = AttachShape {
+        table_depth: 24,
+        ..AttachShape::EBS
+    };
+    let arena = arena_with_reads(9, 2 * PART);
+    let device = device_granting(&shape, 262_144);
+    let (mut volume, control) = attach_shaped(&storage, &arena, &shape, device).expect("attaches");
+    let placed = record(0, 0, len, SESSION, 1);
+    place(&storage, &control, &placed);
+    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    let newest = |control: &SimControl| control.held().last().expect("a command").len;
+    let (mut lens, mut out, mut trace) = (vec![newest(&control)], Vec::with_capacity(16), vec![]);
+    while !matches!(trace.last(), Some(Seen::Done(..))) {
+        if behind {
+            step(&mut volume, &control, 0, &mut out);
+            record_events(&mut out, &mut trace);
+        }
+        match volume.grant_read(op) {
+            Ok(Grant::Added) => lens.push(newest(&control)),
+            _ if behind => {}
+            _ => {
+                step(&mut volume, &control, 0, &mut out);
+                record_events(&mut out, &mut trace);
+            }
+        }
+    }
+    let (bytes, status) = bytes_then_one_end(&trace);
+    assert_eq!(status, ReadStatus::Complete, "{len} bytes");
+    assert!(bytes == placed.payload, "{len} bytes read whole");
+    lens
+}
+
+/// A record that ends in its fourth buffer of 65,536 bytes leaves in commands of 32,768, and every shorter one fills its
+/// buffers. The last body of three commands ends at byte 196,608 with its header of 208 bytes, and one byte more takes
+/// a fourth buffer. A cut that the verified header changed gives a read commands of two lengths.
+#[test]
+fn a_record_that_reaches_its_fourth_buffer_leaves_in_halves_and_each_read_keeps_one_cut_to_its_end()
+{
+    let halves = |last: u32, count: usize| [vec![PART; count], vec![last]].concat();
+    let rows = [
+        (32_768, vec![33_280]),
+        (65_536, vec![65_536, 512]),
+        (131_072, vec![65_536, 65_536, 512]),
+        (196_400, vec![65_536; 3]),
+        (196_401, halves(512, 6)),
+        (BODY, halves(25_088, 7)),
+    ];
+    for (len, expected) in rows {
+        for behind in [false, true] {
+            let sent = read_commands(len, behind);
+            assert_eq!(sent, expected, "{len} bytes, grants behind: {behind}");
+        }
+    }
 }

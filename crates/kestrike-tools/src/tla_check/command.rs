@@ -10,7 +10,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt}
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::documents::emitted;
+use super::documents::{STREAM_FAILED, emitted};
 use super::run::{
     Java, LIMITS, Paths, at, check_interrupt, normalized, progress, read_limited, run_with,
     sole_entry, string, strings, write_created,
@@ -89,20 +89,41 @@ enum Unselected {
 fn jar(values: &Values, environ: &Environ) -> Result<PathBuf, Unselected> {
     let absent =
         || Unselected::Usage("provide --jar or TLA_TOOLS_JAR pointing to tla2tools.jar".to_owned());
-    let jar = values
+    let named = values
         .get("--jar")
         .or_else(|| environ::get(environ, "TLA_TOOLS_JAR").map(OsString::as_os_str))
-        .map(pure)
         .ok_or_else(absent)?;
+    class_path_entry(named)?.ok_or_else(absent)
+}
+
+fn class_path_entry(named: &OsStr) -> Result<Option<PathBuf>, Unselected> {
+    let jar = pure(named);
     match crate::ownership::is_file(&jar) {
         Ok(true) => {}
-        Ok(false) => return Err(absent()),
+        Ok(false) => return Ok(None),
         Err(error) => return Err(Unselected::Lookup(error.into())),
     }
     let resolved =
         crate::paths::resolve(&jar).map_err(|error| Unselected::Lookup(at(&jar)(error)))?;
     sole_entry(&resolved).map_err(|refusal| Unselected::Usage(refusal.to_string()))?;
-    Ok(resolved)
+    Ok(Some(resolved))
+}
+
+/// `environment_jar` returns the resolved path of the jar that `TLA_TOOLS_JAR` names in `environ`.
+///
+/// # Errors
+///
+/// `environment_jar` returns the reason as text when `environ` lacks `TLA_TOOLS_JAR`, when the
+/// variable fails to name a regular file, when file lookup or path resolution fails, or when
+/// `sole_entry` rejects the resolved path.
+pub(crate) fn environment_jar(environ: &Environ) -> Result<PathBuf, String> {
+    let absent = || "TLA_TOOLS_JAR names no tla2tools.jar".to_owned();
+    let named = environ::get(environ, "TLA_TOOLS_JAR").ok_or_else(absent)?;
+    match class_path_entry(named) {
+        Ok(found) => found.ok_or_else(absent),
+        Err(Unselected::Usage(reason)) => Err(reason),
+        Err(Unselected::Lookup(failure)) => Err(failure.to_string()),
+    }
 }
 
 fn pure(path: &OsStr) -> PathBuf {
@@ -648,7 +669,7 @@ fn answer(
     };
     match ran {
         Ok(()) => 0,
-        Err(RunFailure::Stream(_)) => 120,
+        Err(RunFailure::Stream(_)) => STREAM_FAILED,
         Err(RunFailure::Interrupted(signal)) => {
             let _ = emitted(
                 err,
@@ -657,7 +678,13 @@ fn answer(
             );
             signal_exit(signal)
         }
-        Err(error) => emitted(err, format!("tla-check: {error}\n").as_bytes(), 1),
+        Err(error) => {
+            let code = match error {
+                RunFailure::Expired(_) => 124,
+                _ => 1,
+            };
+            emitted(err, format!("tla-check: {error}\n").as_bytes(), code)
+        }
     }
 }
 

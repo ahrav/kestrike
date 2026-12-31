@@ -14,7 +14,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +24,7 @@ use super::corpus::{self, Case, DIFFERENCES, Entry, Verdict};
 use super::hold::landlock_refusal;
 use super::scratch;
 use crate::launcher;
+use crate::row_support::on_threads;
 use crate::rust_lane::tool::{homes, host};
 use crate::weaken_orderings::top;
 
@@ -301,7 +301,6 @@ pub(super) fn outcome(case: &Case) -> Object {
         .args(case.words.iter().map(|word| at(word)))
         .current_dir(&dir)
         .env_clear();
-    // The launcher's build takes the entries of `launcher::kept`.
     command
         .envs(launcher::kept(&["PATH"], std::env::vars_os()))
         .envs(homes())
@@ -342,33 +341,7 @@ pub(super) fn outcome(case: &Case) -> Object {
 }
 
 pub(super) fn outcomes(cases: &[Case]) -> Vec<Object> {
-    let next = AtomicUsize::new(0);
-    let mut slots: Vec<Option<Object>> = vec![None; cases.len()];
-    thread::scope(|scope| {
-        let workers: Vec<_> = (0..WORKERS)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let at = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(case) = cases.get(at) else {
-                            break done;
-                        };
-                        done.push((at, outcome(case)));
-                    }
-                })
-            })
-            .collect();
-        for worker in workers {
-            for (at, held) in worker.join().expect("a replay worker ends") {
-                slots[at] = Some(held);
-            }
-        }
-    });
-    slots
-        .into_iter()
-        .map(|slot| slot.expect("each case ran"))
-        .collect()
+    on_threads(WORKERS, cases, outcome)
 }
 
 pub(super) fn path_of(file: &str) -> PathBuf {

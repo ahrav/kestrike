@@ -195,6 +195,9 @@ fn made(name: &str) -> Made {
     path.push(":/usr/bin:/bin");
     environ::set(&mut environ, "PATH", path);
     environ::set(&mut environ, "TMPDIR", "/nonexistent-scratch".into());
+    let jar = standins.0.join("tla2tools.jar");
+    fs::write(&jar, "").unwrap();
+    environ::set(&mut environ, "TLA_TOOLS_JAR", jar.into());
     if row.get("path") == Some(&Value::Bool(false)) {
         environ::remove(&mut environ, "PATH");
     }
@@ -217,7 +220,12 @@ fn made(name: &str) -> Made {
         _ => None,
     };
     let mask = masker(&output.0, &standins.0, source.parent().unwrap(), port);
-    let tree = directory.exists().then(|| listed_tree(&directory));
+    let mut tree = directory.exists().then(|| listed_tree(&directory));
+    if case.fields().temporal.is_some() {
+        let tree = tree.as_mut().expect("the case's directory");
+        assert_eq!(tree[..2], ["bin/", "bin/java"], "{name}");
+        tree.drain(..2);
+    }
     let mut files = BTreeMap::new();
     for entry in tree.iter().flatten().filter(|entry| !entry.ends_with('/')) {
         let path = directory.join(entry);
@@ -226,6 +234,14 @@ fn made(name: &str) -> Made {
             let started = b"argv: test --locked -p";
             assert!(bytes.windows(started.len()).any(|w| w == started), "{name}");
             bytes = replaced(&bytes, started, b"argv: test -p");
+        }
+        if entry == "quint.log" && case.fields().temporal.is_some() {
+            let own = format!("path: <output>/{wanted}/bin\n");
+            assert!(
+                bytes.windows(own.len()).any(|w| w == own.as_bytes()),
+                "{name}"
+            );
+            bytes = replaced(&bytes, own.as_bytes(), b"path: <standins>/bin\n");
         }
         let mode = fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o7777;
         files.insert(entry.clone(), (bytes, mode));
@@ -830,7 +846,7 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let (mark, staged) = (shell_word(&args), shell_word(args.with_extension("new")));
     let quint =
         format!("#!/bin/sh\necho \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n");
-    let case = listed("progress");
+    let case = listed("safety");
     let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             // The signal follows the stand-in's mark. The wait for the mark spans the stand-in's
@@ -868,8 +884,8 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
         "the run returned {span:?} behind the record"
     );
     assert_eq!(ran.end, End::Stopped(143));
-    assert_eq!(ran.lines, "RUN  progress\n");
-    let directory = ran.output.0.join("progress");
+    assert_eq!(ran.lines, "RUN  safety\n");
+    let directory = ran.output.0.join("safety");
     assert!(directory.join("quint.log").exists());
     let words = fs::read_to_string(&args).unwrap();
     let endpoint = words
@@ -877,6 +893,17 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
         .find_map(|word| word.strip_prefix("127.0.0.1:"));
     let port: u16 = endpoint.unwrap().trim().parse().unwrap();
     assert_ne!(port, 0);
+}
+
+#[test]
+fn an_interrupt_of_a_running_case_ends_it_with_130() {
+    let interrupt = Interrupt::new();
+    let case = typecheck("interrupted", None);
+    let quint = "#!/bin/sh\nexec sleep 3600\n";
+    let ran = own_behind(&case, quint, 3600, &interrupt, &|_| {
+        interrupt.record(libc::SIGINT);
+    });
+    assert_eq!(ran.end, End::Stopped(130));
 }
 
 #[test]
@@ -926,6 +953,16 @@ fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("linked/_apalache-out");
     let sentence = format!("{}: is a symbolic link", path.display());
+    assert_eq!(ran.end, End::Failed(sentence));
+}
+
+#[test]
+fn an_input_that_the_command_removes_is_a_failure_with_its_path() {
+    let case = typecheck("removed", None);
+    let quint = "#!/bin/sh\nrm session.qnt\n";
+    let ran = own(&case, quint, 600, &Interrupt::new());
+    let path = ran.output.0.join("removed/session.qnt");
+    let sentence = format!("{}: No such file or directory (os error 2)", path.display());
     assert_eq!(ran.end, End::Failed(sentence));
 }
 
@@ -1001,4 +1038,32 @@ fn a_caller_s_force_color_reaches_no_quint_command_of_the_runner() {
         let log = fs::read(ran.output.0.join(name).join("quint.log")).unwrap();
         assert!(!log.is_empty() && !log.contains(&0x1b), "{name}");
     }
+}
+
+/// The runner's own record of the suffix replay, which `results.json` keeps, states what each trace ran under and the
+/// steps driven of it. A runner that writes the case's constants there, whose limit is 4, fails here: `uncertifiedCap`
+/// ran under 2.
+#[test]
+fn the_suffix_replay_s_result_states_each_trace_s_bounds_in_the_place_of_the_case_s_constants() {
+    let bin = Scratch::new("quint-cargo");
+    let report = "core replay: traces=40 actions=308 agreement=all\ntest result: ok. 1 passed;";
+    script(
+        &bin.0.join("cargo"),
+        &format!("#!/bin/sh\necho '{report}'\n"),
+    );
+    let mut path = bin.0.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let inherited = std::env::vars_os().filter(|(name, _)| name != "PATH");
+    let environ: Environ = inherited.chain([("PATH".into(), path)]).collect();
+    let replay = listed("suffix-replay");
+    let ran = own_under(&replay, SLEEPER, 600, &Interrupt::new(), environ);
+    let End::Passed(result) = &ran.end else {
+        panic!("{:?}", ran.end)
+    };
+    let result = object(result);
+    assert_eq!(result.get("constants"), None);
+    let bounds = object(result.get("trace_bounds").unwrap());
+    let own = json::line_sorted(bounds.get("uncertifiedCap").unwrap());
+    assert_eq!(own, r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 9}"#);
 }

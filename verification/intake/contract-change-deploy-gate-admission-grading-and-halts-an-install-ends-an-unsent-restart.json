@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-an-install-ends-an-unsent-restart",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one passage, behind the clause on an action abandoned on the tick that admitted it, and the record gains nine tests. Gate::start answered a Start or a Rollback of another release id Busy beside every unverified restart of another release. A hold first read on the tick behind an admission withholds that restart's first copy for as long as it stands, so a Rollback sent under the hold read Busy until the restart was abandoned. The gate now ends, as it installs such a command, each restart whose unsent mark stands (Admitted::ends_unsent), and answers Busy for every other action as before. The new passage opens \"a Start or a Rollback that installs another release id ends, as it installs, each restart of another release\" and ends \"ends no restart\". Eight of the nine cases fail on the earlier code. The ninth, a_rollback_under_a_hold_set_behind_a_copy_waits_for_the_restart_s_evidence, passes on both and is the control: a restart with a copy attempted keeps the Rollback Busy until its evidence is read.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states what ends an admitted action and what a Start or a Rollback reads beside one. Its new passage names the one restart that an install ends with no evidence, each way a gate comes to hold a restart, and which of them keep the unsent mark."
+  }
+}

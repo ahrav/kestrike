@@ -1,17 +1,17 @@
 diff --git a/crates/kestrike/src/storage/volume/warm.rs b/crates/kestrike/src/storage/volume/warm.rs
-index c21c3507b9..ad9a6d02c3 100644
+index 02f9e90359..8093f28708 100644
 --- a/crates/kestrike/src/storage/volume/warm.rs
 +++ b/crates/kestrike/src/storage/volume/warm.rs
-@@ -136,7 +136,7 @@ use super::super::recovery::delta_replay::{SuffixReport, lsns};
- use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
- use super::super::reserve::{RestoreRefusal, Restored};
- use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
+@@ -148,7 +148,7 @@ use super::super::tables::{
+     ByReading, Folded, Lane, Links, Ordered, PARTS, PoolAccess, Walk, lane_len, release_extent,
+ };
+ use super::super::tail_page::{ReadPlaces, TailPlaces, TailUnits, adopt_tail_unit, tail_len};
 -use super::super::{CacheVersion, MetadataOutcome};
 +use super::super::MetadataOutcome;
  use super::attach::Volume;
  use super::helpers::{Charge, Job, Output, Panicked};
- use super::metadata::{Command, Phase, Target};
-@@ -528,14 +528,6 @@ pub(super) fn convert(job: Convert) -> Converted {
+ use super::loaded_ends::LoadedEnds;
+@@ -666,15 +666,6 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                  true => Ok(u32::MAX - 1),
                  false => deadline,
              };
@@ -21,8 +21,9 @@ index c21c3507b9..ad9a6d02c3 100644
 -                .excludes(&named.key, CacheVersion(named.version))
 -            {
 -                out.omitted += 1;
+-                out.left.extend_from_slice(extents);
 -                continue;
 -            }
              if deadline == Err(Withheld::Expired) {
                  out.expired += 1;
-                 continue;
+                 out.left.extend_from_slice(extents);

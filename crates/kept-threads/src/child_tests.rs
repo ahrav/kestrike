@@ -5011,6 +5011,129 @@ fn a_finish_whose_waits_behind_an_accepted_kill_write_nothing_keeps_its_child() 
     });
 }
 
+/// A released control child that has ended and that no wait has reaped,
+/// its ID, and a listener on its process descriptor with the count of the
+/// waits it saw. The listener answers the first `waitid` through the
+/// descriptor as a wait that found the child running, with 0 and the
+/// signal number 0 in its record, answers the second with `second`, and
+/// lets every later call through the descriptor run: a wait made ahead of
+/// the child's end, with the supervising thread held behind it. The child
+/// starts held, so it still runs at its start's own first wait, whose
+/// status a finish would else return with no call.
+fn ended_behind_a_wait_that_found_it_running(
+    id: &str,
+    second: libc::seccomp_notif_resp,
+) -> (ExactChild, u32, Attended, Arc<AtomicUsize>) {
+    let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))])
+        .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+    drop(HELD.take().expect("the start made the child's pipe"));
+    let (pid, number) = (child.id(), descriptor(&child).as_raw_fd());
+    exits(pid);
+    let waits = Arc::new(AtomicUsize::new(0));
+    let waited = Arc::clone(&waits);
+    let attended = attending(
+        id,
+        listener(&mut on_the_descriptor(number)),
+        move |notice| {
+            if libc::c_long::from(notice.data.nr) != libc::SYS_waitid {
+                return Ok(continued());
+            }
+            Ok(match waited.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    let signal = notice.data.args[2] as usize as *mut libc::c_int;
+                    // SAFETY: the filter reports a `waitid`, whose third
+                    // argument addresses a `siginfo_t` that begins with its
+                    // signal number. The call is the case's thread's, which
+                    // stays in it until the answer, and the record lives in
+                    // that thread's frame through the call.
+                    unsafe { signal.write(0) };
+                    value(0)
+                }
+                1 => second,
+                _ => continued(),
+            })
+        },
+    );
+    (child, pid, attended, waits)
+}
+
+/// `finish` gives a child up at its deadline only behind one more wait,
+/// and takes the status that wait finds: a child that ended ahead of its
+/// deadline, while the supervising thread was held between a wait and the
+/// reading of the clock, is credited. The child here has ended, the
+/// listener answers the finish's first wait as a child that still runs,
+/// and the deadline is the instant of the call, so the reading behind that
+/// wait finds it reached. The finish credits the child behind two waits,
+/// sends no signal and leaves no process. A finish that killed at the
+/// passed deadline with no further wait reports this child as stalled, and
+/// so does one that makes the further wait and drops its status. A stall
+/// of this thread ahead of the finish's second wait only moves the reading
+/// further behind the deadline, so the case rests on no schedule up to
+/// that wait; behind it the credit needs the child's lines inside the
+/// drain's bound, as each credited case of this module does.
+#[test]
+fn a_child_that_ended_ahead_of_its_deadline_is_credited_behind_a_wait_that_found_it_running() {
+    let id = "child::tests::a_child_that_ended_ahead_of_its_deadline_is_credited_behind_a_wait_that_found_it_running";
+    run(id, DEADLINE, || {
+        let (child, pid, attended, waits) =
+            ended_behind_a_wait_that_found_it_running(id, continued());
+        let sent = signals_sent();
+        let outcome = child.finish(Instant::now());
+        assert!(credited(CONTROL, &outcome), "{outcome:?}");
+        assert_eq!(
+            signals_sent(),
+            sent,
+            "the finish sent a signal to a child that had ended"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            waits.load(Ordering::SeqCst),
+            2,
+            "the finish's waits: the one answered as a child that runs, and the one behind the passed deadline"
+        );
+        assert_eq!(state_of(pid), None, "the finish left child {pid} unreaped");
+    });
+}
+
+/// `finish` takes the error of the wait it makes behind a deadline that
+/// has passed as it takes each other wait's: it panics with that error,
+/// sends the child no signal and keeps the child, which a later sweep
+/// reaps. The child and the listener are those of the case above, and the
+/// listener answers the finish's second wait, the one behind the passed
+/// deadline, with `EIO`. A finish that killed at the passed deadline with
+/// no further wait sends its signal and returns an outcome with no panic,
+/// and so does one that makes the further wait and drops its error.
+#[test]
+fn a_finish_whose_wait_behind_a_passed_deadline_fails_panics_with_its_error_and_sends_no_signal() {
+    let id = "child::tests::a_finish_whose_wait_behind_a_passed_deadline_fails_panics_with_its_error_and_sends_no_signal";
+    run(id, DEADLINE, || {
+        let (child, pid, attended, waits) =
+            ended_behind_a_wait_that_found_it_running(id, failure(libc::EIO));
+        let sent = signals_sent();
+        let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            child.finish(Instant::now())
+        }));
+        let told = finished
+            .err()
+            .and_then(|payload| payload.downcast_ref::<String>().cloned());
+        let eio = io::Error::from_raw_os_error(libc::EIO);
+        assert_eq!(told, Some(format!("wait for child {pid}: {eio}")));
+        assert_eq!(signals_sent(), sent, "the failed finish sent a signal");
+        assert_eq!(
+            (unreaped(), waits.load(Ordering::SeqCst)),
+            (1, 2),
+            "the finish dropped the child whose wait failed, or made another count of waits than two"
+        );
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later sweep leaves child {pid}"
+        );
+    });
+}
+
 /// `Cleanup` selects the call that ends a case's supervisor.
 enum Cleanup {
     Finish,
@@ -7020,12 +7143,13 @@ fn a_marked_process_selects_one_case_by_its_own_arguments() {
         "--test-threads=1",
         "--nocapture"
     ]));
-    let refused: [&[&str]; 9] = [
+    let refused: [&[&str]; 10] = [
         &[],
         &["a::case"],
         &["--exact", "a::case"],
         &["a::case", "--test-threads=1"],
         &["--exact", "--test-threads=1"],
+        &["--exact", "--ignored", "--test-threads=1"],
         &["--exact", "a::case", "b::case", "--test-threads=1"],
         &["--exact", "a::case", "--test-threads=2"],
         &["--exact", "a::case", "--test-threads=1", "--skip", "b"],

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-every-capture-writes-the-eviction-hand-and-the-read-marks",
+  "kind": "contract-change",
+  "changed": "The invariant of the record warm-load-turns-the-eviction-list-by-its-writer-session, in its first two clauses and its owner clauses, with its transition, its tests and its reference. Before, the record held the load of a slot of checkpoint unit version 3: the decode, the install and the fold; no capture stated a hand or wrote a mark, and its owner cases were the two that pass with no written mark. Now a capture sets in unit 0 the bit that states the hand, writes the hand's slot and session as zero, and writes each member's read mark into bit 0 of byte 74 of the member's first row: WRITTEN_VERSION of crates/kestrike/src/storage/recovery/checkpoint.rs is MARKED_VERSION, the host has the cut state its marks (Cut::state_marks), and the pass's start reads no table under the pool gate, which the case a_pass_starts_while_another_holder_keeps_the_pool_gate of storage::recovery::capture_tests holds. The owner cases an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures and an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set return to the record with the clause they hold, and the clause of the owner under power cuts states the marks of its open's checkpoint again.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "warm-load-turns-the-eviction-list-by-its-writer-session",
+    "reason": "A load restores the marks that a capture wrote, so the property reaches an owner only once its captures write them. No load of this build takes a start from a stated hand, and the build before this one, which reads version 3 and writes version 2, takes one only under the capturing session, so a slot and a session of zero give that build no stale start behind a rollback and no code computes a value that no reader uses. The figures of the record's reference are those of a tree whose captures write the marks, which this build is."
+  }
+}

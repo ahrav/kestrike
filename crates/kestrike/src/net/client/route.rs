@@ -555,7 +555,7 @@ impl ShardRoutes {
     ///    the route stays Bound to a tenure that drops its requests until a higher tenure arrives.
     ///
     /// Ordering every case but the same-session form of case 4 needs the outstanding query the frame answers or a
-    /// terminal withdrawal the owner sends; the client sends no query.
+    /// terminal withdrawal the owner sends.
     pub(crate) fn reply(&self, body: &OwnershipBody<'_>, receiver: Receiver) -> Option<bool> {
         let Some(responder) = body.responder else {
             return Some(false);

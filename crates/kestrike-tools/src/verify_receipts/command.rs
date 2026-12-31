@@ -8,13 +8,13 @@ use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::admit::{Checkout, INVENTORY, crashed, quint_blocks};
 use super::checker::{Checker, CheckerJudges, checker_inputs, derive_checker_receipt};
+use super::contract::{confined, git_ended};
 use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
 use super::evidence::read_committed;
 use super::fault::Fault;
@@ -24,34 +24,95 @@ use super::records::{MALFORMED, absent, failing, keyed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::{ID_CHARS, receipt_shape_gap};
-use super::shared::{Crash, READ_LIMIT, cut, dict_of, line_cut, read_json, same_json, spelled};
+use super::shared::{
+    Crash, Link, READ_LIMIT, cut, dict_of, line_cut, open_nowait, read_json, same_json, spelled,
+};
 use super::starts::{REJUDGE, Starts};
-use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
+use super::unheld::{
+    LAB_CASES, LANE_SCRIPT, MOUNT_CASE, case_lines, listed_cases, passed_once, repeated,
+};
 use super::values::said;
 use super::workspace::bound_bytes;
 use crate::args::Values;
 use crate::classes::compiled;
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Text, Value};
+use crate::plants::files::strerror;
 use crate::text::text;
 use crate::{hit_gate, python};
 
-const UNHELD: &str = "unheld.txt";
+/// An end line: the line the lane appends to a log of listed cases behind the last of the
+/// commands the line speaks for, which stands there only where each of them returned 0.
+struct End {
+    /// How an end line opens, whatever it says of the commands.
+    opening: &'static str,
+    /// The line the lane writes.
+    line: &'static str,
+    /// Where the lane writes the line, in a gap of the log.
+    written: &'static str,
+}
+
+/// A list of cases of the lane script with the evidence file that holds the output of the
+/// cases' run, and the words by which a gap names the two.
+struct Listed {
+    /// The script's variable that lists the cases.
+    list: &'static str,
+    /// The evidence file that holds the output of the cases' run.
+    log: &'static str,
+    /// What a script with no declaration of the list lacks, in the gap of such a script.
+    undeclared: &'static str,
+    /// Where the lane runs the cases, in a gap of the log.
+    place: &'static str,
+    /// The end line of the log, where the lane writes one.
+    end: Option<End>,
+}
+
+/// The cases that mount, which the lane runs outside the hold.
+const MOUNTED: Listed = Listed {
+    list: MOUNT_CASE,
+    log: "unheld.txt",
+    undeclared: "the case",
+    place: "outside the hold",
+    end: None,
+};
+
+/// The owner binary's lab cases, which the lane runs in its lab step. Behind the last of its lab
+/// commands, the lane case's probe `lab-refused-empty`, the lane appends to the log that each of
+/// them returned 0.
+const LAB: Listed = Listed {
+    list: LAB_CASES,
+    log: "lab-test.txt",
+    undeclared: "the cases",
+    place: "in the lab step",
+    end: Some(End {
+        opening: "lab commands ended",
+        line: "lab commands ended: every command returned 0",
+        written: "behind the last of its lab commands",
+    }),
+};
 
 const MALFORMED_LISTED: usize = 100;
 
+/// The words, behind the log's name, by which [`listed_gap`] opens the gap of a log whose bytes
+/// it cannot read: the evidence holds no bytes of a digest the receipt names for the log, or
+/// the bound bytes are no UTF-8.
+pub(super) const UNREAD_RUN: &str = " cannot be read for the run of ";
+
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
-static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
-static TREE_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$"));
+static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)\r?$"));
+static TREE_MIB: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)\r?$"));
 static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]*)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
 static LISTED: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^[ \t\n]*(?:'[^'\r]+'(?:[ \t\n]+'[^'\r]+')*[ \t\n]*)?$"));
-const SETTINGS: [&str; 4] = [
+const SETTINGS: [&str; 6] = [
     "CONTRACT_CASE",
+    "LAB_CASES",
     "LIBRARY_PEAK_MIB",
     "LIBRARY_TREE_PEAK_MIB",
+    "MOUNT_CASE",
     "UNIT_TEST_PROCESSES",
 ];
 
@@ -59,12 +120,15 @@ fn assigned(script: &str, name: &str) -> usize {
     let assigns = |line: &str, at: usize| {
         let part = |c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric();
         let behind = &line[at + name.len()..];
-        let element = behind.starts_with('[')
-            && !behind.starts_with("[@]")
-            && !behind.starts_with("[*]")
-            && (behind.contains("]=") || behind.contains("]+="));
-        let whole = behind.starts_with('=') || behind.starts_with("+=");
-        !line[..at].ends_with(part) && (element || whole)
+        let writes = |tail: &str| tail.starts_with('=') || tail.starts_with("+=");
+        let listed = behind
+            .strip_prefix("[@]")
+            .or_else(|| behind.strip_prefix("[*]"));
+        let element = match listed {
+            Some(tail) => writes(tail),
+            None => behind.starts_with('[') && (behind.contains("]=") || behind.contains("]+=")),
+        };
+        !line[..at].ends_with(part) && (element || writes(behind))
     };
     script
         .lines()
@@ -141,36 +205,59 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         peak_mib,
         tree_mib,
         processes,
-        script: crate::text::newlines(read),
+        script: read,
     })
 }
 
-/// `unheld_gap` returns `None` when `inputs` binds `unheld.txt` in `evidence` and the file's
-/// lines that match the selection judge's `STARTED` are, in any order, one `test <case> ... ok`
-/// for each case of `MOUNT_CASE` in `script` and no other line. A gap identifies why the
-/// evidence fails to establish those passes outside the hold: a case's line that is absent, that
-/// stands twice or that states another outcome, and a line of a case the declaration does not
-/// list.
-fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Text>, Fault> {
-    let Some(cases) = mount_cases(script) else {
-        return Ok(Some(Text::from(
-            "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of",
+/// `listed_gap` returns `None` when `inputs` binds the log of `listed` in `evidence`, the
+/// file's lines that match the selection judge's `STARTED` are, in any order, one
+/// `test <case> ... ok` for each case of the list of `listed` in `script` and no other line, and,
+/// where `listed` holds an end line, the one line of the file that opens as an end line does is
+/// that line and the file's last, with one line feed behind it. A gap
+/// identifies why the evidence fails to establish those passes where the lane runs the cases: a
+/// script that declares no such list or lists a case twice, a log that the receipt does not bind
+/// or that is no UTF-8, a case's line that is absent, that stands twice or that states another
+/// outcome, a line of a case the declaration does not list, and, behind the cases' lines, an end
+/// line that is absent, that stands twice, that says another thing of the commands or that
+/// another line follows.
+fn listed_gap(
+    listed: &Listed,
+    script: &str,
+    evidence: &Path,
+    inputs: &Value,
+) -> Result<Option<Text>, Fault> {
+    let (list, log, place) = (listed.list, listed.log, listed.place);
+    let Some(cases) = listed_cases(script, list) else {
+        return Ok(Some(text!(
+            "scripts/rust-lane.sh names no ",
+            list,
+            ", ",
+            listed.undeclared,
+            " ",
+            log,
+            " holds the run of"
         )));
     };
     if let Some(case) = repeated(&cases) {
         return Ok(Some(text!(
             "scripts/rust-lane.sh lists ",
             case,
-            " twice in MOUNT_CASE, the cases unheld.txt holds the run of"
+            " twice in ",
+            list,
+            ", the cases ",
+            log,
+            " holds the run of"
         )));
     }
     let named = cases.join(" and of ");
-    let Some(data) = bound_bytes(evidence, inputs, UNHELD)? else {
+    let Some(data) = bound_bytes(evidence, inputs, log)? else {
         return Ok(Some(text!(
-            UNHELD,
-            " cannot be read for the run of ",
+            log,
+            UNREAD_RUN,
             named.as_str(),
-            " outside the hold: the evidence holds no bytes of a digest the receipt names for it"
+            " ",
+            place,
+            ": the evidence holds no bytes of a digest the receipt names for it"
         )));
     };
     let text = match String::from_utf8(data) {
@@ -178,29 +265,56 @@ fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Te
         Err(error) => {
             let reason = decoded(error.as_bytes(), error.utf8_error());
             return Ok(Some(text!(
-                UNHELD,
-                " cannot be read for the run of ",
+                log,
+                UNREAD_RUN,
                 named.as_str(),
-                " outside the hold: ",
+                " ",
+                place,
+                ": ",
                 reason
             )));
         }
     };
     let found: Vec<&str> = case_lines(&text).collect();
-    if found.len() == cases.len() && cases.iter().all(|case| passed_once(&text, case)) {
+    if found.len() != cases.len() || !cases.iter().all(|case| passed_once(&text, case)) {
+        let lines = found
+            .into_iter()
+            .map(|line| Value::String(Text::from(line)))
+            .collect();
+        return Ok(Some(text!(
+            log,
+            " holds the case lines ",
+            python::repr_3_9(&Value::Array(lines)),
+            ", not the one passing run of ",
+            named.as_str(),
+            " ",
+            place
+        )));
+    }
+    let Some(end) = &listed.end else {
+        return Ok(None);
+    };
+    let ends: Vec<&str> = (text.split('\n'))
+        .filter(|line| line.starts_with(end.opening))
+        .collect();
+    let last = text
+        .strip_suffix('\n')
+        .and_then(|held| held.rsplit('\n').next());
+    if ends == [end.line] && last == Some(end.line) {
         return Ok(None);
     }
-    let lines = found
+    let lines = ends
         .into_iter()
         .map(|line| Value::String(Text::from(line)))
         .collect();
     Ok(Some(text!(
-        UNHELD,
-        " holds the case lines ",
+        log,
+        " holds the end lines ",
         python::repr_3_9(&Value::Array(lines)),
-        ", not the one passing run of ",
-        named.as_str(),
-        " outside the hold"
+        ", not the one line ",
+        python::repr_3_9(&Value::String(Text::from(end.line))),
+        " as its last, which the lane writes ",
+        end.written
     )))
 }
 
@@ -281,56 +395,82 @@ fn with_ci(derived: &Value, imported: &Value) -> Value {
     Value::Object(joined)
 }
 
-fn git_revision(top: &Path) -> Result<Text, Fault> {
-    let crash = |reason: String| Fault::new("Crash", format!("git rev-parse failed: {reason}"));
-    let run = Command::new("git")
-        .arg("-C")
-        .arg(top)
-        .args(["rev-parse", "HEAD"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| crash(error.to_string()))?;
+fn git_revision(top: &Path, environ: &Environ) -> Result<Text, Fault> {
+    let environ = confined(top, environ)?;
+    let run = git_ended(top, &environ, &["rev-parse", "HEAD"].map(OsStr::new))?;
     if !run.status.success() {
         let code = python::returncode(run.status);
-        return Err(crash(format!(
-            "Command '['git', '-C', {}, 'rev-parse', 'HEAD']' returned non-zero exit status {code}.",
-            python::repr_3_9(&Value::String(Text::from_os(top.as_os_str())))
-        )));
+        return Err(Fault::new(
+            "Crash",
+            format!(
+                "git rev-parse failed: Command '['git', '-C', {}, 'rev-parse', 'HEAD']' returned non-zero exit status {code}.",
+                python::repr_3_9(&Value::String(Text::from_os(top.as_os_str())))
+            ),
+        ));
     }
     Ok(Text::from(String::from_utf8_lossy(&run.stdout).trim()))
 }
 
 /// `imported` rejects a symbolic link at `path`. For other paths, `imported` reads the receipt
-/// through [`hit_gate::read_file`] and parses the bytes as UTF-8 JSON.
+/// once through [`unlinked`], parses the bytes as UTF-8 JSON, and returns the parsed
+/// receipt with the SHA-256 of those bytes.
 ///
 /// # Errors
 ///
 /// `imported` returns the crash `unreadable <path>: <reason>` if metadata lookup, UTF-8
 /// decoding or JSON parsing fails, and where the parser's allocator refuses a reservation,
-/// with the reason `<count> more bytes do not fit in memory`. A symbolic link or a
-/// [`hit_gate::read_file`] refusal produces a `Refusal` fault.
-fn imported(path: &OsStr) -> Result<Value, Fault> {
+/// with the reason `<count> more bytes do not fit in memory`, as a crash of
+/// [`Crash::no_room`]. A symbolic link or a refusal of [`unlinked`] produces a `Refusal` fault.
+fn imported(path: &OsStr) -> Result<(Value, String), Fault> {
     let shown = Text::from_os(path);
-    let unreadable =
-        |reason: String| Fault::from(Crash::new(text!("unreadable ", shown, ": ", reason)));
+    let sentence = |reason: String| text!("unreadable ", shown, ": ", reason);
+    let unreadable = |reason: String| Fault::from(Crash::new(sentence(reason)));
     let status = std::fs::symlink_metadata(path)
         .map_err(|error| unreadable(super::shared::system(&error, Some(&shown.repr()))))?;
     if status.file_type().is_symlink() {
-        return Err(Fault::new(
-            "Refusal",
-            text!("the imported receipt ", shown.repr(), " is a symbolic link"),
-        ));
+        return Err(linked(path));
     }
-    let bytes = hit_gate::read_file(
-        Path::new(path),
-        hit_gate::Form::Text,
-        &Text::from("the imported receipt"),
-        None,
-    )
-    .map_err(refusal)?;
+    let bytes = unlinked(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(decoded(&bytes, error)))?;
-    let parsed = json::try_parse(text).map_err(|unfit| unreadable(unfit.to_string()))?;
-    parsed.map_err(|error| unreadable(error.to_string()))
+    let parsed = json::try_parse(text)
+        .map_err(|unfit| Fault::from(Crash::no_room(sentence(unfit.to_string()))))?;
+    let parsed = parsed.map_err(|error| unreadable(error.to_string()))?;
+    Ok((parsed, python::hexdigest(&bytes)))
+}
+
+/// What [`imported`] reads, as its refusals name it.
+const IMPORTED: &str = "the imported receipt";
+
+fn linked(path: &OsStr) -> Fault {
+    let shown = Text::from_os(path).repr();
+    Fault::new(
+        "Refusal",
+        text!(IMPORTED, " ", shown, " is a symbolic link"),
+    )
+}
+
+/// `unlinked` is the bytes of the file at `path`, read by [`hit_gate::read_open`] from the one
+/// open that takes no symbolic link at the path's last component, so a link that is put there
+/// behind a look at the entry is refused as well. A link at a directory above it is followed.
+///
+/// # Errors
+///
+/// The refusal of a symbolic link, of a file that cannot be opened, and each of
+/// [`hit_gate::read_open`].
+fn unlinked(path: &OsStr) -> Result<Vec<u8>, Fault> {
+    let file = open_nowait(Path::new(path), Link::Refused);
+    let file = file.map_err(|error| match error.raw_os_error() {
+        Some(libc::ELOOP) => linked(path),
+        _ => {
+            let (shown, why) = (Text::from_os(path).repr(), strerror(&error));
+            Fault::new(
+                "Refusal",
+                text!(IMPORTED, " ", shown, " is unreadable: ", why),
+            )
+        }
+    })?;
+    let (path, form, what) = (Path::new(path), hit_gate::Form::Text, Text::from(IMPORTED));
+    hit_gate::read_open(file, path, form, &what, None).map_err(refusal)
 }
 
 type Asked = (String, Text, Option<Text>, PathBuf, Option<OsString>, bool);
@@ -357,6 +497,10 @@ pub(super) struct Judged {
     pub records: Vec<Value>,
     pub refusals: Vec<Refused>,
     pub receipt: Value,
+    /// The SHA-256 of the receipt file that the judgment imported, of the bytes it parsed,
+    /// whatever the judgment then held against that receipt, and `None` where it was given no
+    /// receipt to import.
+    pub imported_sha256: Option<String>,
     /// The names the lane's run passed, each list under the target that reported it, as the
     /// receipt derived from the evidence beside an imported one reads them. The receipt
     /// itself lists the names under no target. Empty where the judgment derived no such
@@ -376,7 +520,9 @@ pub(super) struct Judged {
 ///    refusals for the job `barriers`.
 /// 5. Otherwise it credits the records through [`credited`] over the receipt. Where the credit of
 ///    an imported receipt that differs from the derived one faults with a class other than
-///    `Refusal`, it credits the derived receipt in its place.
+///    `Refusal`, it credits the derived receipt in its place. A fault of
+///    [`Fault::found_no_room`] is no such fault: it says nothing of the imported receipt, so
+///    `judged` returns it and credits nothing in its place.
 pub(super) fn judged(
     checkout: &Checkout<'_>,
     lane: (&str, &Text, Option<&Text>, &Path, Option<&OsStr>, bool),
@@ -406,9 +552,11 @@ pub(super) fn judged(
     let mut scanned = Vec::new();
     let mut fallback = None;
     let mut passed = Passed::new();
+    let mut imported_sha256 = None;
     let receipt = match receipt_path {
         Some(path) => {
-            let mut receipt = imported(path)?;
+            let (mut receipt, digest) = imported(path)?;
+            imported_sha256 = Some(digest);
             if let Some(gap) = receipt_shape_gap(&receipt) {
                 imported_refusals.push(unbound(text!(
                     "the imported receipt has no receipt's shape: ",
@@ -497,6 +645,7 @@ pub(super) fn judged(
             records: Vec::new(),
             refusals: Vec::new(),
             receipt,
+            imported_sha256,
             passed,
         });
     }
@@ -525,14 +674,16 @@ pub(super) fn judged(
         records,
         refusals: all,
         receipt,
+        imported_sha256,
         passed,
     })
 }
 
-/// `lane_fault` holds for the fault classes under which a judgment of an imported receipt
-/// falls back to the derived receipt; the caller propagates a `Refusal` unchanged.
+/// `lane_fault` holds for the faults under which a judgment of an imported receipt falls back
+/// to the derived receipt; the caller propagates a `Refusal` and a fault of
+/// [`Fault::found_no_room`] unchanged.
 fn lane_fault(fault: &Fault) -> bool {
-    fault.class() != "Refusal"
+    fault.class() != "Refusal" && !fault.found_no_room()
 }
 
 /// `credited` names the lane's committed inputs, its evidence files, its selection cfg and the
@@ -568,17 +719,23 @@ fn credited(
     }
     let evidence_files = lane_evidence(raw, run.job, &profile_files)?;
     let bounds = (word == "workspace").then(|| bounds(top)).transpose()?;
-    let (processes, gap): (Vec<&OsStr>, _);
+    let (processes, unheld, lab): (Vec<&OsStr>, _, _);
     let workspace = match &bounds {
         Some(bounds) => {
             processes = bounds.processes.iter().map(OsString::as_os_str).collect();
-            gap = |evidence: &Path, inputs: &Value| unheld_gap(&bounds.script, evidence, inputs);
+            unheld = |evidence: &Path, inputs: &Value| {
+                listed_gap(&MOUNTED, &bounds.script, evidence, inputs)
+            };
+            lab = |evidence: &Path, inputs: &Value| {
+                listed_gap(&LAB, &bounds.script, evidence, inputs)
+            };
             Some(Workspace {
                 contract_case: &bounds.contract_case,
                 processes: &processes,
                 peak_mib: &bounds.peak_mib,
                 tree_mib: bounds.tree_mib.as_ref(),
-                unheld_gap: &gap,
+                unheld_gap: &unheld,
+                lab_gap: &lab,
             })
         }
         None => None,
@@ -756,7 +913,7 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
             .filter(|revision| !revision.is_empty())
         {
             Some(revision) => Text::from_os(revision),
-            None => git_revision(top)?,
+            None => git_revision(top, environ)?,
         };
         if read_only && !(command == "credit" && receipt.is_some()) {
             return Ok(Err(
@@ -946,3 +1103,7 @@ pub fn child(top: &Path, args: &[OsString], out: &mut dyn std::io::Write) -> u8 
 #[cfg(test)]
 #[path = "command_tests.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "commit_tests.rs"]
+mod commit_tests;

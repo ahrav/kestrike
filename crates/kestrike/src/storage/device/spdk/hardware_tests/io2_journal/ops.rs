@@ -268,11 +268,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                 | FillReserveError::RetiredPressure
                 | FillReserveError::LeaseLimit,
             ) => Some(Outcome::Refused),
+            // A storage-level fill is not asked whether the suffix log can take its record, so neither history
+            // cause reaches this reservation; either one reads as an error, as every cause below does.
+            Err(FillReserveError::HistoryUnready | FillReserveError::HistoryFull) => {
+                Some(Outcome::Error)
+            }
             Err(_) => Some(Outcome::Error),
         }
     }
 
-    /// Publishes each fill whose record is whole. A publication the log refuses, like one the index or a gate refuses, reads `Refused`.
+    /// Publishes each fill whose record is whole. A publication the log refuses, like one the index or a gate refuses, reads `Refused`. Removing a fill preserves the relative order of the remaining fills.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let mut at = 0;
         while at < self.fills.len() {
@@ -283,7 +288,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
             }
             let Filling {
                 id, fill, bytes, ..
-            } = self.fills.swap_remove(at);
+            } = self.fills.remove(at);
             self.staged -= bytes.len();
             drop(bytes);
             self.departed = true;
@@ -300,7 +305,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                     FillPublishError::IndexFull
                     | FillPublishError::Contended
                     | FillPublishError::BudgetExhausted
-                    | FillPublishError::History,
+                    | FillPublishError::History(_),
                 ) => ended.push((id, Outcome::Refused)),
                 Err(_) => ended.push((id, Outcome::Error)),
             }
@@ -389,13 +394,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         self.events = events;
     }
 
-    /// The first half of a settle: delivers the reads' events, publishes each fill whose record is whole, and runs the storage's reclamation, certification and service. A fill it published waits for [`Self::acknowledged`].
+    /// The first half of a settle, in the order of the cell's: sends and publishes the fills, runs the storage's reclamation, certification and service, and then delivers the reads' events and grants their next chunks. A fill it published waits for [`Self::acknowledged`].
     pub(super) fn published(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        self.deliver(ended);
         self.advance(ended);
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
+        self.deliver(ended);
     }
 
     /// The second half of a settle: ends the published fills with the outcome that `settled` gives for the volume and for the log's state at one try of the capture mutex. It leaves them for the next settle where that try does not take the mutex or the storage is no longer live, and where `settled` holds them for the journal cell.
@@ -416,19 +421,23 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
 }
 
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
+    let Class { metadata, body } = reading.class;
+    let length = reading.class.staged();
+    if !reading.matched || reading.seen > length {
+        return Outcome::Mismatched;
+    }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
     };
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
-    let Class { metadata, body } = reading.class;
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
-    let whole = reading.matched && split && reading.seen == metadata + body;
+    let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {
-        Outcome::Error
+        Outcome::Mismatched
     }
 }
 

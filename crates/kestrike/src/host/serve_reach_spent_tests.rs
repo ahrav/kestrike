@@ -22,21 +22,21 @@ use crate::storage::page_coverage::Interval;
 use crate::storage::store_tests::client;
 use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
-    CacheVersion, EngineBudget, FillPublishError, FormatId, InvalidateError, Labeled, Readiness,
+    CacheVersion, EngineBudget, FillReserveError, FormatId, InvalidateError, Labeled, Readiness,
     WorkBudget,
 };
 
 #[derive(Debug, PartialEq, Eq)]
-struct Seen {
+pub(super) struct Seen {
     readiness: Readiness,
     residents: usize,
-    format: Option<FormatId>,
+    pub(super) format: Option<FormatId>,
     opens: Vec<Result<bool, WriteRefused>>,
     stopped: bool,
     spent: bool,
     rolls: (Option<bool>, Option<bool>, Option<bool>),
     entry_spent: Option<bool>,
-    fill: Option<Result<(), FillPublishError>>,
+    fill: Option<Result<(), FillReserveError>>,
     invalidate: Option<Result<(), InvalidateError>>,
     /// The `invalidate_interval` result for object 9, a key outside the warm load's residents.
     absent: Option<Result<(), InvalidateError>>,
@@ -61,7 +61,7 @@ fn commits(world: &World) -> usize {
 /// The owner reaches `Live` after a restart over `world`. With `serving` enabled, serving duties run beside the
 /// owner's turns, and the run tries four operations after the open stops: a FILL of object 9, an INVALIDATE of object
 /// 1, and an INVALIDATE of object 9 through both `invalidate_interval` and the wire.
-fn spent_incarnation(world: &World, serving: bool) -> Seen {
+pub(super) fn spent_incarnation(world: &World, serving: bool) -> Seen {
     let arena = arena_with(16, 9);
     let (tenure, control) = if serving {
         let media = world.media.as_ref().expect("a warm world");
@@ -89,7 +89,7 @@ fn spent_incarnation(world: &World, serving: bool) -> Seen {
     let client_wire = Wire::new();
     let client_pool = client_wire.pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let nonce = |nonce: &mut [u8; 16]| {
         nonce[0] = 2;
         Ok(())
@@ -164,7 +164,7 @@ fn spent_incarnation(world: &World, serving: bool) -> Seen {
         let bounds = crate::host::lane::tests::bounds();
         let periods = crate::host::duties::tests::periods();
         let mut duties = Duties::new(gates, lane, records, None, bounds, periods);
-        let (mut stopped_at, mut at_stop, mut filling) = (None, 0, None);
+        let (mut stopped_at, mut at_stop) = (None, 0);
         let mut sent: Option<(u8, RequestId, Vec<u8>)> = None;
         getter.session(at.get());
         for step in 0..8_000 {
@@ -207,20 +207,8 @@ fn spent_incarnation(world: &World, serving: bool) -> Seen {
             };
             let mut work = WorkBudget::new(1 << 20);
             if seen.fill.is_none() {
-                if filling.is_none() {
-                    let fill = reserve_at(&storage, &object_key(9), CacheVersion(0), 4, 40);
-                    filling = Some((fill.expect("a FILL reserves while the log is closed"), 0));
-                }
-                let payload = crate::host::serve::tests::content(9, 9);
-                let (fill, taken) = filling.as_mut().expect("a FILL in flight");
-                if !owner.fill_progress(fill).is_ready() {
-                    let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-                    if let Ok(more) = owner.receive_fill(fill, &payload[*taken..], &mut io) {
-                        *taken += more;
-                    }
-                } else if let Some((fill, _)) = filling.take() {
-                    seen.fill = Some(owner.publish_fill(fill, u64::MAX, 2, &mut work).map(drop));
-                }
+                let asked = reserve_at(&storage, &object_key(9), CacheVersion(0), 4, 40);
+                seen.fill = Some(asked.map(drop));
             } else if seen.invalidate.is_none() {
                 let refused = owner.invalidate(&object_key(1), 4, &mut work);
                 seen.invalidate = Some(refused.map(drop));
@@ -306,7 +294,11 @@ fn an_instance_reach_restart_behind_a_spent_sequence_opens_warm_stops_its_open_a
             Some(Err(InvalidateError::History)),
             "{case}: object 9, direct"
         );
-        assert_eq!(seen.fill, Some(Err(FillPublishError::History)), "{case}");
+        assert_eq!(
+            seen.fill,
+            Some(Err(FillReserveError::Bootstrapping)),
+            "{case}"
+        );
         assert_eq!(
             seen.invalidate,
             Some(Err(InvalidateError::History)),

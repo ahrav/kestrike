@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-sealed-block-tear-is-answered-foreign-root-landing",
+  "kind": "contract-change",
+  "changed": "The invariant of sealed-block-tear-is-answered gains one limit, and no sentence it held changes: a garbage landing that verifies as a whole root of another version or layout cannot be told from a real root of that kind, and a cold attach refuses it with no write. The limit stands behind the one on a sector that holds bytes of no write of this encoding, which speaks of the block of this encoding alone. No code, test, rule text or model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "sealed-block-tear-is-answered",
+    "reason": "The record's rule for a sealed area reads a root of another version or layout by its crc: one whose crc fails is a torn landing and reads root-invalid, and one whose crc checks keeps its refusal with no write. A landing whose garbage gives a block with the root magic, the role, another version or layout and a crc that checks meets the second half of that rule, so the attach refuses over a device that holds no such root. The record now states that residual as a limit."
+  }
+}

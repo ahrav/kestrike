@@ -330,6 +330,7 @@ fn the_install_of_another_release_id_keeps_an_omitted_member_and_its_baseline() 
 #[test]
 fn an_accepted_removal_stands_through_an_install_decided_later_in_its_tick() {
     let renewed = |release: Release| Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -452,7 +453,7 @@ fn a_retired_host_s_held_entry_refuses_a_removal_until_a_fresh_report_reads_its_
 /// entry of the shard. A gate built anew holds no name and accepts on the same view, and the first gate accepts
 /// once a fresh report reads the volume retired.
 #[test]
-fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
+pub(super) fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
     let (mut gate, mut world, _) = held_by_shard_5();
     world.unreported.push(shard(5));
     world.unlisted.push(shard(5));
@@ -505,8 +506,8 @@ fn a_removal_queued_ahead_of_a_reopen_is_refused_on_the_new_gate_s_first_tick() 
 }
 
 #[test]
-fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_names_the_gate_keeps()
-{
+pub(super) fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_names_the_gate_keeps()
+ {
     let (mut gate, mut world, _) = held_by_shard_5();
     world.unreported.push(shard(5));
     world.unlisted.push(shard(5));
@@ -548,7 +549,7 @@ fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_na
 /// accepts the removal of shard 5, whose own volume a fresh report reads retired. One name more has no place, and
 /// the gate refuses the removal: the name it could not keep may be one of shard 5's.
 #[test]
-fn a_gate_whose_names_passed_their_bound_refuses_a_removal() {
+pub(super) fn a_gate_whose_names_passed_their_bound_refuses_a_removal() {
     let refused = Decision::Refused(Reason::Inventory);
     for (names, expected) in [(MAX_HOSTS, Decision::Accepted), (MAX_HOSTS + 1, refused)] {
         let mut world = naming(names);
@@ -628,7 +629,7 @@ fn a_member_taken_over_by_another_host_of_its_color_is_complete_by_its_restart_t
     let (halted, _) = run(&mut gate, &mut world, first.admitted, 1);
     assert_eq!(halted, [TAKEOVER]);
     world.later(20);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     let (reads, order) = run(&mut gate, &mut world, resumed.admitted.clone(), 16);
     let restarted = [admitted_pairs(&resumed), order].concat();
@@ -768,6 +769,7 @@ fn a_renewed_authorization_keeps_the_wave_s_membership() {
     let (reads, _) = run(&mut gate, &mut world, moved.admitted, 4);
     assert_eq!(reads.last(), Some(&MOVED));
     let renewal = Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,
@@ -854,7 +856,7 @@ fn a_removal_on_a_refused_tick_makes_room_under_the_bound() {
     assert_eq!(marked(&gate).count(), MAX_SLOTS + 1);
     let last = extra[MAX_SLOTS].get();
     gone(&mut world, last);
-    let commands = vec![removal(&world, last), Command::Resume];
+    let commands = vec![removal(&world, last), resumption()];
     world.later(20);
     let removed = tick(&mut gate, &mut world, commands);
     let refused = Decision::Refused(Reason::Inventory);
@@ -942,7 +944,7 @@ fn a_refused_tick_delivers_no_action() {
 /// entries leave the reports before the next tick. The refused tick read the volume's name, so the listing's row
 /// of that volume, which shows host 1 attached, holds the delivery of host 1's restart on the ticks behind it.
 #[test]
-fn a_refused_tick_keeps_the_names_its_view_gives() {
+pub(super) fn a_refused_tick_keeps_the_names_its_view_gives() {
     let (mut gate, mut world, extra) = crowded();
     let id = gate.unreleased().next().unwrap().id;
     apart(&mut world, 5);
@@ -1026,6 +1028,20 @@ fn a_rebuilt_gate_keeps_its_own_record_through_a_failed_and_a_repeated_rebuild()
     let mut gate = Gate::new(bounds());
     gate.rebuild([], [], Handover::owning(kept.clone()), world.now_us)
         .unwrap();
+    let twice = [
+        (host(3), MoveId::new([1; 16])),
+        (host(3), MoveId::new([2; 16])),
+    ];
+    assert_eq!(
+        gate.rebuild([], twice, Handover::owning([other]), world.now_us),
+        Err(RebuildError::Move(host(3))),
+        "a rebuild whose moves name host 3 under two identities fails"
+    );
+    assert_eq!(
+        gate.kept().collect::<Vec<_>>(),
+        kept,
+        "the failed rebuild leaves the owner and the mark of the gate's own record"
+    );
     gate.rebuild([], [], Handover::owning([other]), world.now_us)
         .unwrap();
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
@@ -1052,6 +1068,7 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
             generation: record.generation,
             attempts: record.attempts,
             marked: true,
+            taken: None,
         }
     };
     let rows = || (100..100 + MAX_KEPT as u32).map(row);
@@ -1170,4 +1187,68 @@ fn a_reopened_gate_takes_the_installed_wave_s_owed_members() {
         let (reads, _) = run(&mut gate, &mut world, first.admitted, 12);
         assert_eq!(reads.last(), Some(&read), "recovered {recovered}");
     }
+}
+
+#[test]
+fn a_removal_reads_busy_while_the_view_lists_its_shard_beside_an_action_in_the_flight() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    let busy = Decision::Refused(Reason::Busy);
+    let unknown = Decision::Refused(Reason::Unknown);
+    let stale = Command::Removed {
+        shard: shard(1),
+        directory: world.directory + 1,
+    };
+    let both = vec![removal(&world, 1), removal(&world, 2), stale];
+    world.later(20);
+    let unreleased = tick(&mut gate, &mut world, both.clone());
+    assert_eq!(unreleased.decisions, [busy, unknown, busy]);
+    world.later(20);
+    let abandon = Command::Abandon { id: action.id };
+    tick(&mut gate, &mut world, vec![abandon]);
+    for _ in 0..2 {
+        world.later(20);
+        let held = tick(&mut gate, &mut world, both.clone());
+        assert_eq!(held.decisions, [busy, unknown, busy]);
+        assert_eq!(held.abandoned, [action]);
+    }
+    super::abandoned::cancel_resumed(&mut world, &action);
+    world.later(20);
+    let ended = tick(&mut gate, &mut world, both);
+    assert_eq!(ended.decisions, [unknown, unknown, unknown]);
+    assert_eq!(ended.abandoned, []);
+}
+
+#[test]
+fn a_wave_of_the_other_shards_goes_on_behind_an_omitted_shard_whose_abandoned_action_stands() {
+    let mut world = World::new();
+    world.put(shard_record(5, 1, Some(3)));
+    let mut gate = super::rules::gate_with(2, 2);
+    let canary = tick(&mut gate, &mut world, vec![super::rules::only_color_a(1)]).admitted;
+    assert_eq!(super::rules::pairs(&canary), [(1, 1)]);
+    world.later(20);
+    let command = handoff(&world, 2, 7);
+    let abandoned = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    assert_eq!((abandoned.host, abandoned.shard.0), (host(2), shard(2)));
+    world.later(20);
+    let abandon = Command::Abandon { id: abandoned.id };
+    let held = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(held.decisions, [Decision::Accepted]);
+    assert_eq!(held.abandoned, [abandoned]);
+    world.records.remove(&shard(2));
+    world.entries.remove(&shard(2));
+    world.directory += 1;
+    world.later(20);
+    let command = removal(&world, 2);
+    let removed = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(removed.decisions, [Decision::Accepted]);
+    let (reads, order) = run(&mut gate, &mut world, canary, 4);
+    assert_eq!(order, [(1, 5)], "the wave admits behind the omitted shard");
+    assert_eq!(reads.last(), Some(&DONE));
+    let flight = gate.flight(&world.observation());
+    assert_eq!((flight.hosts, flight.transfers), (vec![host(2)], 1));
+    let last = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(last.abandoned, [abandoned]);
 }

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-shares-fit-holds-a-result-that-follows-its-grants",
+  "kind": "contract-change",
+  "changed": "The clause SHARES-FIT of the invariant of attach-shape-follows-the-kind-held-to-the-grant claims less. It said that in every result of AttachShape::derive the shares sum to the table, the table is at most the driver's queue and the Report bound and no member stands under today's, and that a bound under today's table is refused. AttachShape::derive returns the kind's shape of today where its row does not follow its grants, as the invariant states: with no rate stated on ebs, for hdd under a transfer below 262,144 bytes, and for nvme and hdd on a device with Reports that states no rate and under a host that grants no bytes. Such a result holds the table of today's shape whatever queue the driver keeps, and the rule computes no bound for it. The clause now holds for a result that follows its grants, and says of a result of today's shape that the serving gate's table check holds the queue: AttachShape::admit_derived ends with check_geometry over the returned shape's table and refuses a driver that keeps fewer commands as ShapeRefusal::Table. No code changes, and the record's cases stand as they are. storage::device::shape_tests::over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_below_today holds the sums, the queue and the bound for each result that follows its grants, and compares the result of hdd under a lesser transfer and that of a device with Reports that states no rate with today's, member for member. host::gate::tests::a_device_whose_queue_grants_fewer_commands_than_the_table_is_refused_before_the_attach holds the gate's refusal of a queue of 15 under the table of 16. The clause states no bound for a result of today's shape: the bound is computed from a stated rate, and Plan::starting refuses every stated rate, as the invariant states.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

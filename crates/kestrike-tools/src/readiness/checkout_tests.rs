@@ -14,7 +14,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use super::{checkout_commit, listed, modified_files, stored_bytes};
+use super::{Look, checkout_commit, stored_bytes};
 use crate::environ::{Environ, set};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
@@ -88,6 +88,29 @@ fn tree(label: &str, names: &[&[u8]]) -> Scratch {
     tracked_tree(&scratch.0);
     commit(&scratch.0, "the tree's one commit");
     scratch
+}
+
+#[test]
+fn a_copy_below_another_repository_has_no_commit_and_no_list_of_modified_files() {
+    let repository = Scratch::new("readiness-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    write(&copy, b"tracked", b"edited\n");
+    let opening = "the checkout's commit cannot be read: git rev-parse HEAD exited 128: ";
+    let (kind, sentence) = refused(checkout_commit(&copy, &environ()));
+    assert_eq!(kind, Kind::Refused);
+    assert!(sentence.starts_with(opening), "{sentence}");
+    let opening = "the checkout's state cannot be read: git status exited 128: ";
+    let (kind, sentence) = refused(read(&copy));
+    assert_eq!(kind, Kind::Refused);
+    assert!(sentence.starts_with(opening), "{sentence}");
+}
+
+fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refusal> {
+    super::modified_files(root, environ).map(|modified| modified.names)
+}
+
+fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Vec<Text>, Refusal> {
+    super::listed(root, environ, look).map(|modified| modified.names)
 }
 
 fn read(root: &Path) -> Result<Vec<Text>, Refusal> {
@@ -1250,11 +1273,38 @@ fn the_outputs_split_at_their_line_ends_and_entries() {
         ),
     ] {
         let scratch = Scratch::new("checkout-lines status ");
+        for present in [&b"skipped"[..], b"both"] {
+            write(&scratch.0, present, b"in the work tree\n");
+        }
         holds(
             name,
             modified_files(&scratch.0, &stand_in(&scratch, status, listing)),
         );
     }
+}
+
+#[test]
+fn a_sparse_clone_gives_the_count_of_the_files_it_leaves_out_and_names_a_present_one() {
+    let sparse = Scratch::new("checkout-sparse");
+    fs::create_dir(sparse.0.join("closed")).expect("the directory is made");
+    for name in ["kept.txt", "marked.txt", "closed/one.txt", "closed/two.txt"] {
+        write(&sparse.0, name.as_bytes(), b"committed\n");
+    }
+    tracked_tree(&sparse.0);
+    commit(&sparse.0, "the tree's one commit");
+    let rules = ["sparse-checkout", "set", "--no-cone", "/*", "!/closed/"];
+    git(&sparse.0, &rules);
+    assert!(!sparse.0.join("closed/one.txt").exists());
+    let modified = || super::modified_files(&sparse.0, &environ()).expect("the clone is read");
+    assert_eq!((modified().names, modified().left_out), (vec![], 2));
+    git(
+        &sparse.0,
+        &["update-index", "--skip-worktree", "marked.txt"],
+    );
+    write(&sparse.0, b"marked.txt", b"edited\n");
+    fs::remove_file(sparse.0.join("kept.txt")).expect("the file is removed");
+    let named = ["kept.txt", "marked.txt"].map(Text::from).to_vec();
+    assert_eq!((modified().names, modified().left_out), (named, 2));
 }
 
 fn scripts(root: &Path) {

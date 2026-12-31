@@ -2,14 +2,17 @@
 //! [`RecoveryStatus::recovery`] into the entry's recovery part. The host composition marks each recovery attempt's
 //! start and end on it: [`recover`](crate::host::recover::recover) for the restart or fresh sequence it runs and
 //! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
+//! [`begin`](crate::host::incarnation::begin) marks its own refusals over a single-reach record: the kind is the
+//! role's sequence, which `begin` refused before it ran.
 
 use super::{
     Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
 };
+use crate::failover::evidence::Pair;
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
-use crate::storage::store::{Refusal, StoreError};
+use crate::storage::store::{Refusal, StoreError, Version};
 use crate::storage::{LoadCause, LoadRefusal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +35,18 @@ pub struct RecoveryStatus {
     /// The cold-fallback record, and whether [`RecoveryStatus::acknowledge`] took an owner's entry that reports it.
     fell_back: Option<(FellBack, bool)>,
     dropped: Option<Target>,
+    refusals: u32,
+    /// The waiting host's enrolled pair and the process's shard write-back stage for that pair.
+    barrier: Option<(Pair, Barrier)>,
+}
+
+/// A waiting process tracks its shard write-back for its host's enrolled pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Barrier {
+    Unread,
+    Owed(Version),
+    Settled,
+    Refused,
 }
 
 /// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
@@ -50,6 +65,7 @@ struct Attempt {
     /// [`RecoveryStatus::start_takeover`] records the nominated `(g, owner, E)` here, and [`RecoveryStatus::start`] records
     /// `None` for every kind.
     target: Option<Target>,
+    connect_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +81,42 @@ impl RecoveryStatus {
         last: None,
         fell_back: None,
         dropped: None,
+        refusals: 0,
+        barrier: None,
     };
+
+    pub fn barrier(&self, pair: Pair) -> Barrier {
+        match self.barrier {
+            Some((held, stage)) if held == pair => stage,
+            _ => Barrier::Unread,
+        }
+    }
+
+    /// After `settle`, `barrier(pair)` returns `stage`, and `barrier` returns `Barrier::Unread` for every other pair.
+    ///
+    /// ```compile_fail,E0624
+    /// use kestrike::failover::evidence::Pair;
+    /// use kestrike::failover::report::{Barrier, RecoveryStatus};
+    ///
+    /// fn settle(status: &mut RecoveryStatus, pair: Pair) {
+    ///     status.settle(pair, Barrier::Settled);
+    /// }
+    /// ```
+    pub(crate) fn settle(&mut self, pair: Pair, stage: Barrier) {
+        self.barrier = Some((pair, stage));
+    }
+
+    pub fn checked(&mut self, refused: bool) -> u32 {
+        self.refusals = match refused {
+            true => self.refusals.saturating_add(1),
+            false => 0,
+        };
+        self.refusals
+    }
+
+    pub fn refusals(&self) -> u32 {
+        self.refusals
+    }
 
     /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
     /// record once [`RecoveryStatus::acknowledge`] took an entry that reports the record.
@@ -89,7 +140,21 @@ impl RecoveryStatus {
             started_us: now_us,
             outcome: Outcome::Running,
             target,
+            connect_us: None,
         });
+    }
+
+    /// `connected` records `waited_us` on the running attempt; `start` and `start_takeover` clear it.
+    pub fn connected(&mut self, waited_us: u64) {
+        if let Some(attempt) = self.last.as_mut()
+            && attempt.outcome == Outcome::Running
+        {
+            attempt.connect_us = Some(waited_us);
+        }
+    }
+
+    pub fn connect_us(&self) -> Option<u64> {
+        self.last.and_then(|attempt| attempt.connect_us)
     }
 
     /// `takeover` returns the `Recovery` value for `now_us` and the recorded target while the last attempt is a
@@ -113,6 +178,14 @@ impl RecoveryStatus {
             attempt.outcome == Outcome::Running && attempt.kind == RecoveryKind::Restart
         }) {
             attempt.kind = RecoveryKind::Lineage;
+        }
+    }
+
+    pub(crate) fn unresumed(&mut self) {
+        if let Some(attempt) = self.last.as_mut().filter(|attempt| {
+            attempt.outcome == Outcome::Running && attempt.kind == RecoveryKind::Fresh
+        }) {
+            attempt.kind = RecoveryKind::Restart;
         }
     }
 
@@ -313,6 +386,7 @@ fn single_reach_check(
         C::Records(error) => (R::Records, Some(error)),
         C::Deposed => (R::Deposed, None),
         C::Reach(_) | C::PastLimit(_) => (R::Records, None),
+        C::Window(_) => (R::Window, None),
         C::Fresh => (R::Fresh, None),
         C::Restart => (R::Restart, None),
         C::Volume(_) | C::AttachPending => (R::Volume, None),
@@ -324,9 +398,8 @@ fn single_reach_check(
         C::Superseded => (R::Superseded, None),
         C::Persist(_) => (R::Persist, None),
         C::EnrollWrite(error) => (R::EnrollWrite, Some(error)),
-        C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => {
-            (R::Driver, None)
-        }
+        C::Driver(driver) => (driver_check(*driver), None),
+        C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => (R::Driver, None),
         C::Ready(_) | C::Mint => (R::Ready, None),
         C::Bump(error) => (R::Bump, Some(error)),
         C::Confirm(error) | C::Reread(error) => (R::Confirm, Some(error)),
@@ -362,6 +435,7 @@ fn withdraw_store(withdraw: &Withdraw) -> Option<&StoreError> {
         Withdraw::Store(error) => Some(error),
         Withdraw::NewerFence { .. }
         | Withdraw::Malformed { .. }
+        | Withdraw::Placement { .. }
         | Withdraw::NoPage { .. }
         | Withdraw::Unpaired => None,
     }
@@ -371,6 +445,18 @@ fn fence_store(refused: &FenceRefused) -> Option<&StoreError> {
     match refused {
         FenceRefused::Fence(withdraw) => withdraw_store(withdraw),
         FenceRefused::Fencing(_) | FenceRefused::Unresolved { .. } => None,
+    }
+}
+
+/// The label of a driver condition, in every sequence: an attach that refused for the recorded size reads a label
+/// of its own, which tells it from the address, lock, binding and stale-record conditions that read `Driver` and
+/// from a failed ready wait.
+fn driver_check(driver: restart::Driver) -> RecoveryCheck {
+    match driver {
+        restart::Driver::GeometryMismatch => RecoveryCheck::GeometryMismatch,
+        restart::Driver::LiveQueues
+        | restart::Driver::KernelBinding
+        | restart::Driver::StaleRecord => RecoveryCheck::Driver,
     }
 }
 
@@ -392,7 +478,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::SuffixOnly => (R::SuffixOnly, None),
         C::Named => (R::Named, None),
         C::Local(_) => (R::Local, None),
-        C::Driver(_) => (R::Driver, None),
+        C::Driver(driver) => (driver_check(*driver), None),
         C::Ready(_) => (R::Ready, None),
         C::HostId(_) => (R::HostId, None),
         C::FirstReport(_) => (R::FirstReport, None),
@@ -403,6 +489,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::SecondReport(_) => (R::SecondReport, None),
         C::NotSole(_) => (R::NotSole, None),
         C::Coverage(refused) => (R::Coverage, fence_store(refused)),
+        C::Confirm(error) => (R::Confirm, Some(error)),
     }
 }
 
@@ -413,14 +500,14 @@ fn takeover_check(check: &takeover::Check) -> (RecoveryCheck, Option<&StoreError
         C::Records(error) => (R::Records, Some(error)),
         C::Stale => (R::Stale, None),
         C::Restart => (R::Restart, None),
-        C::PastLimit(_) => (R::Records, None),
+        C::PastLimit(_) | C::Unvetted(_) => (R::Records, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::Volume(_) => (R::Volume, None),
         C::Predecessor => (R::Predecessor, None),
         C::Unfenced => (R::Unfenced, None),
         C::Local(_) => (R::Local, None),
         C::TakeOver(error) => (R::TakeOver, Some(error)),
-        C::Driver(_) => (R::Driver, None),
+        C::Driver(driver) => (driver_check(*driver), None),
         C::Ready(_) => (R::Ready, None),
         C::HostId(_) => (R::HostId, None),
         C::FirstReport(_) => (R::FirstReport, None),

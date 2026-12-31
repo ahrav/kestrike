@@ -1,6 +1,6 @@
 //! The two line handoffs of a run: the one in front of standard output, which takes the incarnation's open
-//! line, and the one in front of standard error, which takes its recovery line, its clock line and the run's
-//! own last lines.
+//! line, and the one in front of standard error, which takes its recovery line, its clock line, the line of
+//! its connect's wait, the lines of each reset log its port's driver writes and the run's own last lines.
 //!
 //! The incarnation function writes on the owner's thread and returns nothing of a writer's answer, so each
 //! descriptor stands behind a handoff that takes a line whole or refuses it without a wait, and the run reads
@@ -23,23 +23,27 @@ use std::os::fd::AsFd;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use kestrike::host::duties::{NamedVersion, PassEnd};
 use kestrike::native::{Handoff, Tally};
+use kestrike::storage::RunBounds;
 
 use super::exits::End;
 
-/// Lines a handoff holds at a time. An incarnation offers one open line, one recovery line and one clock
-/// line, and a run a few lines of its own.
+/// Lines a handoff holds at a time. An incarnation offers one open line, one recovery line, one clock
+/// line and one line of its connect's wait, each recovery of its port the lines of its driver's reset log,
+/// and a run a few lines of its own.
 const LINES: usize = 16;
 /// The longest line a handoff takes, in bytes: a pipe takes a line of this length whole or not at all.
 const LINE_BYTES: usize = 4096;
 /// How long a run's end waits for the two drain threads to write what they hold.
-const DRAIN: Duration = Duration::from_secs(2);
+pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 
 /// The two handoffs of one run.
 pub(crate) struct Lines {
-    /// In front of standard output: the open lines.
+    /// The standard-output handoff takes the open lines and the checkpoint lines.
     pub(crate) out: Handoff,
-    /// In front of standard error: the recovery line, the clock line and the run's own lines.
+    /// In front of standard error: the recovery line, the clock line, the line of the connect's wait, the
+    /// port's reset logs and the run's own lines.
     pub(crate) err: Handoff,
     /// How long the run's end waits for each of the two drain threads to write what it holds: [`DRAIN`] of
     /// every run of the process's own.
@@ -55,10 +59,12 @@ impl Lines {
     pub(crate) fn over(
         out: impl Write + Send + 'static,
         err: impl Write + Send + 'static,
+        writers: usize,
     ) -> io::Result<Self> {
+        let lines = LINES.saturating_mul(writers);
         Ok(Self {
-            out: Handoff::over(out, "owner-open-lines", LINES, LINE_BYTES)?,
-            err: Handoff::over(err, "owner-lines", LINES, LINE_BYTES)?,
+            out: Handoff::over(out, "owner-open-lines", lines, LINE_BYTES)?,
+            err: Handoff::over(err, "owner-lines", lines, LINE_BYTES)?,
             drain: DRAIN,
         })
     }
@@ -72,10 +78,10 @@ impl Lines {
     /// # Errors
     ///
     /// The error of a descriptor that could not be duplicated, or of a drain thread that could not start.
-    pub(crate) fn standard() -> io::Result<Self> {
+    pub(crate) fn standard(writers: usize) -> io::Result<Self> {
         let out = io::stdout().as_fd().try_clone_to_owned()?;
         let err = io::stderr().as_fd().try_clone_to_owned()?;
-        Self::over(File::from(out), File::from(err))
+        Self::over(File::from(out), File::from(err), writers)
     }
 
     /// Offers `line` to the handoff in front of standard error as one of the run's own lines. A line the
@@ -142,8 +148,127 @@ pub(crate) fn kept_panic() -> Option<&'static str> {
 }
 
 /// Offers `line` to `err`, the handoff in front of standard error, as one of the run's own lines.
-fn said(mut err: &Handoff, line: impl std::fmt::Display) {
+pub(super) fn said(mut err: &Handoff, line: impl std::fmt::Display) {
     let _ = err.write(format!("kestrike-owner: run: {line}\n").as_bytes());
+}
+
+/// Offers `line` to `out` as one of the run's own lines and returns whether `out` took it.
+pub(crate) fn offered(mut out: &Handoff, line: impl std::fmt::Display) -> bool {
+    let line = format!("kestrike-owner: run: {line}\n");
+    out.write(line.as_bytes()).is_ok()
+}
+
+/// The line of what an owner runs its volume under: the bounds read from that volume, the threads that check
+/// bodies beside the owner's own, and the two rates its configuration states of the volume, `unstated` for one it
+/// leaves out. An owner of a volume with no stated rate runs a small table, and this line shows it.
+pub(crate) struct Under {
+    pub(crate) bounds: RunBounds,
+    pub(crate) checks: usize,
+    pub(crate) operations: Option<u64>,
+    pub(crate) bytes: Option<u64>,
+}
+
+impl std::fmt::Display for Under {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let stated =
+            |rate: Option<u64>| rate.map_or("unstated".to_owned(), |rate| rate.to_string());
+        write!(
+            f,
+            "shape={} body_check_threads={} volume_iops={} volume_bytes_per_sec={}",
+            self.bounds,
+            self.checks,
+            stated(self.operations),
+            stated(self.bytes)
+        )
+    }
+}
+
+/// What a tenure counted over its serving, for the one line behind its end. A record of a measured run takes
+/// from it how often the owner read its records, how old its latest read grew, and which device reads and
+/// fills no client can count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Counted {
+    /// The views of the shard and volume records that the duties submitted.
+    pub(crate) views: u64,
+    /// The greatest age, on the serving clock, of the latest view that named the tenure, from its submission.
+    pub(crate) view_age_us: Option<u64>,
+    /// The counts that the owner's shutdown read, `None` where it did not shut down.
+    pub(crate) last: Option<Last>,
+}
+
+/// What the volume counted over the whole tenure, behind its last publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Last {
+    /// The reads the owner sends on its own behind a short GET.
+    pub(crate) following_reads: u64,
+    /// The read commands that took a record's last bytes from the engine's memory.
+    pub(crate) kept_reads: u64,
+    /// The published fills that the physical clock gave no durable deadline.
+    pub(crate) undated_fills: u64,
+    /// The times a PUT waited for the journal's room, ahead of its payload or ahead of its publication.
+    pub(crate) journal_waits: u64,
+    pub(crate) page_waits: u64,
+}
+
+pub(crate) fn kept_places((places, slots): (usize, usize), every: u64) -> String {
+    let least = match places < slots {
+        true => format!(", and an engine_bytes of {every} holds them for each"),
+        false => String::new(),
+    };
+    format!(
+        "the engine budget holds the last bytes of a record for {places} of the storage's {slots} slots{least}"
+    )
+}
+
+impl Counted {
+    /// Takes the count of views that stands and keeps the greatest age.
+    pub(crate) fn take(&mut self, views: u64, view_age_us: Option<u64>) {
+        self.views = views;
+        self.view_age_us = self.view_age_us.max(view_age_us);
+    }
+}
+
+impl std::fmt::Display for Counted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let said = |count: Option<u64>| count.map_or("none".to_owned(), |count| count.to_string());
+        let last = |count: fn(Last) -> u64| said(self.last.map(count));
+        write!(
+            f,
+            "tenure: views={} view_age_most_us={} following_reads={} kept_reads={} undated_fills={} journal_waits={} page_waits={}",
+            self.views,
+            said(self.view_age_us),
+            last(|last| last.following_reads),
+            last(|last| last.kept_reads),
+            last(|last| last.undated_fills),
+            last(|last| last.journal_waits),
+            last(|last| last.page_waits)
+        )
+    }
+}
+
+/// If `out.write` fails, `told` stays unchanged, so a later call with the same `named` and `told` retries the line.
+pub(crate) fn tell(out: &Handoff, told: &mut Option<NamedVersion>, named: Option<NamedVersion>) {
+    let changed = |named: &NamedVersion| told.is_none_or(|told| !told.covers(named));
+    if let Some(named) = named.filter(changed)
+        && offered(out, named)
+    {
+        *told = Some(named);
+    }
+}
+
+/// Offers each of `ends` that ended behind the pass `told` as one of the run's own lines, once. `told` is the `capture`
+/// of the last one offered.
+pub(crate) fn tell_passes(
+    err: &Handoff,
+    told: &mut Option<u32>,
+    ends: impl IntoIterator<Item = PassEnd>,
+) {
+    for end in ends {
+        if told.is_none_or(|told| told < end.capture) {
+            *told = Some(end.capture);
+            said(err, end);
+        }
+    }
 }
 
 /// The end of a run that ended `end` and whose handoffs counted `tallies` at its end: the one rule for the

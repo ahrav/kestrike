@@ -8,7 +8,8 @@
 //! [`ExactChild::spawn_under_through`] runs under a wrapper program and also passes
 //! `--include-ignored`, so it runs an ignored case. The parent owns the
 //! child from spawn to reap: [`ExactChild::finish`] waits up to a deadline
-//! and attempts to kill and reap a child still running at it. Dropping an
+//! and attempts to kill and reap a child that one more wait, made behind
+//! the deadline's passing, finds still running. Dropping an
 //! unsettled [`ExactChild`] attempts to kill and reap the child, including
 //! during panic unwinding. Credit comes only from a child that exits after
 //! completing its one test, and the parent's own test result is the
@@ -210,8 +211,9 @@ fn keep(launched: Launched) {
 }
 
 /// Runs `body` as test `id` in a fresh child and panics unless that child
-/// completes exactly one passing test, after entering `body`, before
-/// `deadline` passes. The deadline starts once the child has spawned.
+/// completes exactly one passing test, after entering `body`, by the last
+/// wait of [`ExactChild::finish`]. The deadline starts once the child has
+/// spawned.
 ///
 /// `id` is the calling test's own libtest ID, which libtest also gives the
 /// test's thread as its name. Inside the child, where the marker names
@@ -274,7 +276,6 @@ fn enters_through(start: Start, id: &str, deadline: Duration) -> bool {
     false
 }
 
-/// Whether the marker names `id`, which holds only in that case's child.
 pub fn is_child(id: &str) -> bool {
     std::env::var_os(MARKER).is_some_and(|marker| marker == id)
 }
@@ -329,7 +330,7 @@ pub enum Outcome {
         stdout: Vec<String>,
         stderr: Vec<String>,
     },
-    /// A signal ended it before the deadline.
+    /// A signal ended it, as a wait of the supervisor found.
     Crashed {
         signal: i32,
         stdout: Vec<String>,
@@ -553,8 +554,14 @@ impl ExactChild {
     }
 
     /// Waits until `deadline` for the child to exit and classifies its end.
-    /// The supervisor attempts to kill and reap a child still running at the
-    /// deadline. Where its waits behind the `SIGKILL`, accepted or refused,
+    /// Where a reading of the clock finds `deadline` reached, `finish` makes
+    /// one more wait, at once and with no pause, and takes what it finds:
+    /// the child's status, the wait's error, or a child still running,
+    /// which the supervisor attempts to kill and reap. The supervising
+    /// thread can be held between a wait and that reading until the
+    /// deadline has passed, and a child that ended in the hold can have
+    /// ended inside its deadline. Where the supervisor's waits behind the
+    /// `SIGKILL`, accepted or refused,
     /// end at [`GRACE`] or fail with the child unreaped, `finish`
     /// returns [`Outcome::Unreaped`]. If `paused`
     /// fails before `deadline`, the supervisor immediately attempts
@@ -564,22 +571,37 @@ impl ExactChild {
     ///
     /// # Panics
     ///
-    /// If polling the child's exit status fails. On that error `finish`
+    /// If polling the child's exit status fails, in the wait behind the
+    /// deadline's passing as in each wait ahead of it. On that error `finish`
     /// settles the supervisor before panicking, and the panic message names
     /// the child's ID.
     pub fn finish(self, deadline: Instant) -> Outcome {
         self.finish_observed(deadline).0
     }
 
+    /// Waits for the child and classifies its end as [`finish`](Self::finish)
+    /// does, and returns the lines of its standard error beside the outcome.
     /// The returned stderr includes diagnostics when the outcome is `Outcome::Completed`.
+    ///
+    /// # Panics
+    ///
+    /// As [`finish`](Self::finish).
     pub fn finish_observed(mut self, deadline: Instant) -> (Outcome, Vec<String>) {
+        // Whether the wait at hand stands behind a reading that found the deadline reached.
+        let mut passed = false;
         loop {
             match self.child().try_wait() {
                 Ok(Some(status)) => {
                     self.settled = true;
                     return self.exited(status);
                 }
-                Ok(None) if Instant::now() < deadline && paused(Duration::from_millis(10)) => {}
+                Ok(None) if !passed && Instant::now() >= deadline => {
+                    // The wait ahead of this reading can stand ahead of the deadline, and the child's
+                    // end between the two: one more wait follows at once, and only a child that wait
+                    // finds running is killed.
+                    passed = true;
+                }
+                Ok(None) if !passed && paused(Duration::from_millis(10)) => {}
                 Ok(None) => {
                     let reaped = self.kill_and_reap();
                     if !reaped {

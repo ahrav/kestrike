@@ -102,6 +102,9 @@ pub(super) fn sessions(role: Role, nonce: [u8; 16], peers: u16) -> Sessions {
 /// The header of a bootstrap frame `step` from `principal` under key epoch 1.
 pub(super) fn bootstrap_header(step: &Bootstrap, principal: u32) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: step.kind,
         principal,
         key_epoch: 1,
@@ -142,9 +145,7 @@ pub(super) fn sealed(
         .unwrap();
     let tag = ring.tag(peer, &input).unwrap();
     seal(&mut out, tag);
-    let mut datagram = out.to_vec();
-    datagram.extend_from_slice(body);
-    datagram
+    ring.datagram(peer, (ENDPOINT, direction), &out, body)
 }
 
 /// For reverse-direction DATA and PUT DATA tests, `zero_digest_sealed` uses sixteen zero bytes as the body digest in `MacInput` and preserves `body` in the datagram.
@@ -164,9 +165,7 @@ fn zero_digest_sealed(
     };
     let tag = ring.tag(PeerId(0), &input).unwrap();
     seal(&mut out, tag);
-    let mut datagram = out.to_vec();
-    datagram.extend_from_slice(body);
-    datagram
+    ring.datagram(PeerId(0), (ENDPOINT, direction), &out, body)
 }
 
 /// Bootstrap step `step` from [`CLIENT`] carrying its [`bootstrap_body`](super::frame_tests::bootstrap_body), tagged
@@ -202,6 +201,9 @@ pub(super) fn authenticate<'f, 'b>(
 /// A GET header in session `epoch` at `sequence`.
 pub(super) fn get(epoch: u64, sequence: u64, client_nonce: [u8; 16]) -> Header {
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::Get,
         principal: CLIENT,
         key_epoch: 1,
@@ -453,7 +455,7 @@ fn a_digest_frame_tagged_or_authenticated_alone_ends_in_one_pass() {
         let put = put_datagram(&client_ring, len, 2, false);
         assert_eq!(
             put[176..192],
-            super::tag_reference::put_data_tag(&KEY, ENDPOINT, &put[..176], &put[192..]),
+            super::tag_reference::put_data_tag(&KEY, ENDPOINT, &put[..176], &put[208..]),
             "the PUT DATA frame of {len} bytes carries the reference tag"
         );
         let mut digest = [0; 16];
@@ -461,7 +463,7 @@ fn a_digest_frame_tagged_or_authenticated_alone_ends_in_one_pass() {
             .mac_input(
                 PeerId(0),
                 put.first_chunk().unwrap(),
-                [&put[HEADER_LEN..], &[]],
+                [&put[HEADER_LEN + 16..], &[]],
                 (ENDPOINT, Direction::ClientToOwner),
                 &mut digest,
             )
@@ -489,8 +491,8 @@ fn a_digest_frame_tagged_or_authenticated_alone_ends_in_one_pass() {
         let hinted = hints();
         assert_eq!(
             counted(&verifying),
-            ends,
-            "a PUT DATA frame of {len} bytes authenticated alone"
+            ends.map(|passes| 2 * passes),
+            "a PUT DATA frame of {len} bytes authenticated alone: its tag and its header tag"
         );
         assert_eq!(hints() - hinted, 0, "the digest read its body");
     }
@@ -1669,7 +1671,10 @@ fn the_replay_window_accepts_reordering_and_drops_stale_and_duplicates() {
         )
     };
     let bits = Sessions::words(CAPS.window) as u64 * 64;
-    assert_eq!(bits, 128, "a 32-fragment window rounds up to two words");
+    assert_eq!(
+        bits, 1_088,
+        "32 fragments and 1,024 frames round up to 17 words"
+    );
     for sequence in [3, 1, 2, 10, 5] {
         assert!(admit(&mut owner, sequence).is_ok(), "{sequence}");
     }
@@ -2050,6 +2055,42 @@ fn tagging_authentication_and_admission_allocate_nothing() {
         owner.admit(&frame).unwrap();
     }
     assert_eq!(crate::instrument::allocations(), allocations);
+}
+
+/// AN OWNER WHOSE KEY FILE LOADS AT ONE EPOCH: a ring that starts again with new bytes at the epoch the old ring held, as an owner started from a new key file does. A client's frame under the old key fails its tag check there. The client's ring refuses the new key at that epoch and keeps the old one: no replacement keeps its ring's epoch. Moved to the next epoch by one replacement, its frames are refused for their epoch by the owner's ring, and a fresh ring at the owner's epoch with the new key is verified. The case makes no second replacement, so it says nothing of a ring brought back to that epoch by two.
+#[test]
+fn a_new_key_at_the_ring_s_own_epoch_is_met_by_a_fresh_ring_and_by_no_replacement_at_that_epoch() {
+    let ring = |key: &[u8; 32]| {
+        let entries = [KeyEntry {
+            principal: CLIENT,
+            key,
+        }];
+        KeyRing::load(&[CLIENT], &entries, 1, &mut EngineBudget::new(1 << 20)).unwrap()
+    };
+    let (owner, mut client) = (ring(&FRESH_KEY), ring(&KEY));
+    let verdict = |client: &KeyRing, key_epoch| {
+        let header = Header {
+            key_epoch,
+            ..bootstrap_header(&client_ring_hello(), CLIENT)
+        };
+        let sent = Direction::ClientToOwner;
+        let frame = sealed(client, PeerId(0), &header, &CAPS.body(), sent);
+        authenticate(&owner, &parsed(&frame), PeerId(0), sent).map(|_| ())
+    };
+    assert_eq!(verdict(&client, 1), Err(AuthError::Tag), "the old key");
+    let fresh = [KeyEntry {
+        principal: CLIENT,
+        key: &FRESH_KEY,
+    }];
+    let own = Err(KeyError::SameEpoch { epoch: 1 });
+    assert_eq!(client.replace(&fresh, 1), own);
+    assert_eq!(client.epoch(), 1);
+    let kept = verdict(&client, 1);
+    assert_eq!(kept, Err(AuthError::Tag), "the refusal kept the old key");
+    assert_eq!(client.replace(&fresh, 2), Ok(()));
+    let ahead = Err(AuthError::KeyEpoch { found: 2 });
+    assert_eq!(verdict(&client, 2), ahead, "the new key at the next epoch");
+    assert_eq!(verdict(&ring(&FRESH_KEY), 1), Ok(()), "a fresh ring");
 }
 
 /// A pair of tags equals the two tags computed alone, across kinds, peers and memo states, and is `None` for a peer outside the ring; a pair of authentications gives each frame the result it gets alone: both verified, or one failing its principal, key epoch or tag, or from a peer outside the ring; pairing allocates nothing.
@@ -3129,7 +3170,7 @@ fn only_an_authenticated_data_frame_replaces_the_kept_data_key() {
         (&forged_frame, Some(AuthError::Tag), first),
         (&replacing_frame, None, next),
     ] {
-        for call in 0..5 {
+        for call in 0..6 {
             assert!(authenticate(&client_ring, &honest_frame, peer, client).is_ok());
             assert_eq!(client_ring.kept_session(peer), Some(first));
             let honest = (&honest_frame, peer);
@@ -3153,11 +3194,17 @@ fn only_an_authenticated_data_frame_replaces_the_kept_data_key() {
                         client_ring.authenticate_group([(offered, peer), honest], ENDPOINT, client);
                     (a.err(), b.is_ok())
                 }
-                _ => {
+                4 => {
                     let [a, b] =
                         client_ring.authenticate_group([honest, (offered, peer)], ENDPOINT, client);
                     (b.err(), a.is_ok())
                 }
+                _ => (
+                    client_ring
+                        .authenticate_with_crc(offered, peer, ENDPOINT, client, None)
+                        .err(),
+                    true,
+                ),
             };
             assert_eq!(
                 (offered_error, honest_passed),
@@ -3359,7 +3406,7 @@ fn the_replay_window_matches_a_set_model() {
     }
 }
 
-/// [`Sessions::admit`] agrees with the set model for two sessions of one owner table, admitted in interleaved order. Each history is mostly the next sequence, which `admit` records in the newest entry's word, and crosses 64-entry blocks and laps of the 128-entry bitmap; the rest are gaps, older and repeated sequences, jumps past the window and sequence 0. A sequence recorded in the other peer's words would break that peer's model, and the report counts exactly the model's refusals.
+/// [`Sessions::admit`] agrees with the set model for two sessions of one owner table, admitted in interleaved order. Each history is mostly the next sequence, which `admit` records in the newest entry's word, and crosses 64-entry blocks and laps of the bitmap; the rest are gaps, older and repeated sequences, jumps past the window and sequence 0. A sequence recorded in the other peer's words would break that peer's model, and the report counts exactly the model's refusals.
 #[test]
 fn admission_matches_the_set_model_for_two_sessions_of_one_table() {
     let (owner_ring, client_ring) = rings();
@@ -3427,6 +3474,7 @@ fn admission_matches_the_set_model_for_two_sessions_of_one_table() {
             1 => 0,
             2..6 => *newest + 2 + rng.below(3 * 64),
             6..12 => newest.saturating_sub(rng.below(size + 8)),
+            12..16 => newest.saturating_sub(rng.below(64)),
             _ => *newest + 1,
         };
         let expected = set_verdict(seen, *newest, size, sequence);
@@ -3825,7 +3873,6 @@ pub(super) fn session_header(
                 header.grant,
                 header.remaining_ms,
             ) = (1, 3, 0, 0);
-            header.index = u32::from(kind == Kind::Complete);
             header.datagram_len = if kind == Kind::Data { 8192 } else { 0 };
             if kind == Kind::Ack {
                 header.grant = 4;
@@ -3857,15 +3904,7 @@ fn memo_slots_keep_tags_exact_across_kinds_peers_and_sessions() {
         .collect();
     let ring = KeyRing::load(&peers, &entries, 1, &mut EngineBudget::new(1 << 20)).unwrap();
     let body = [0xA5u8; 8192];
-    let kinds = [
-        Kind::Get,
-        Kind::Start,
-        Kind::Data,
-        Kind::Ack,
-        Kind::Complete,
-        Kind::Error,
-        Kind::Cancel,
-    ];
+    let kinds = [Kind::Get, Kind::Data, Kind::Ack, Kind::Error, Kind::Cancel];
     let mut draws = Draws(0x2545_F491_4F6C_DD1D);
     for round in 0..400u64 {
         let peer = draws.below(3) as usize;
@@ -4525,13 +4564,7 @@ fn header_only_batches_tag_as_the_hmac_of_each_input() {
         );
         assert_eq!(tags, expected[..count], "{count} GET headers");
     }
-    let kinds = [
-        Kind::Get,
-        Kind::Ack,
-        Kind::Complete,
-        Kind::Cancel,
-        Kind::Get,
-    ];
+    let kinds = [Kind::Get, Kind::Ack, Kind::Error, Kind::Cancel, Kind::Get];
     let mixed: Vec<[u8; HEADER_LEN]> = kinds
         .iter()
         .zip(1..)
@@ -4763,7 +4796,7 @@ fn offered(words: usize, history: &[u64], fresh_at_jumps: bool) -> Offered {
     counts
 }
 
-/// For windows of 2, 3 and 65 words, one history climbs from small
+/// For windows of 17, 18 and 80 words, one history climbs from small
 /// sequences to `u64::MAX` through `u64::MAX - size`, `u64::MAX - 64` and
 /// `u64::MAX - 1`, with jumps past the window, reordered fresh sequences,
 /// duplicates and sequence 0. Every verdict matches the set model, and a
@@ -4778,13 +4811,13 @@ fn offered(words: usize, history: &[u64], fresh_at_jumps: bool) -> Offered {
 /// such jump.
 #[test]
 fn ib_replay_window_maximum_terminal_history_matches_the_set_model() {
-    // `Sessions::words` gives every validated window 2 to 65 words.
+    // `Sessions::words` gives every validated window 17 to 80 words.
     assert_eq!(
         [1, 128, 4096].map(Sessions::words),
-        [2, 3, 65],
+        [17, 18, 80],
         "the ends and an interior point of the bitmap sizes"
     );
-    for words in [2usize, 3, 65] {
+    for words in [17usize, 18, 80] {
         let size = words as u64 * 64;
         let top = u64::MAX;
         let history = [
@@ -5145,7 +5178,7 @@ fn a_group_of_one_frame_runs_the_one_chain_kernel() {
     );
 }
 
-/// Every GET DATA reply carries a 16-byte digest body. On aarch64 with `sha2`, the DATA frame and a header-only START or COMPLETE share three two-chain steps in either order: the first middle header block, the last inner block and the outer block.
+/// Every GET DATA reply carries a 16-byte digest body. On aarch64 with `sha2`, the DATA frame and a header-only ERROR share three two-chain steps in either order: the first middle header block, the last inner block and the outer block.
 #[test]
 fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
     use crate::isa_witness::{Kernel, runs};
@@ -5156,8 +5189,7 @@ fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
         out
     };
     let data = encoded(&data_of(OWNER_NONCE), &[0x6B; 20]);
-    let start = encoded(&session_header(Kind::Start, OWNER_NONCE, 3, 2), &[]);
-    let complete = encoded(&session_header(Kind::Complete, OWNER_NONCE, 3, 3), &[]);
+    let error = encoded(&session_header(Kind::Error, OWNER_NONCE, 3, 2), &[]);
     let digest = [0xD1u8; 16];
     let data_input = MacInput {
         endpoint: ENDPOINT,
@@ -5168,13 +5200,10 @@ fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
     let header_only = |out: &'static [u8; HEADER_LEN]| {
         mac_input_for(out, [&[], &[]], ENDPOINT, Direction::OwnerToClient).unwrap()
     };
-    let start = header_only(Box::leak(Box::new(start)));
-    let complete = header_only(Box::leak(Box::new(complete)));
+    let error = header_only(Box::leak(Box::new(error)));
     for (first, second, case) in [
-        (&data_input, &start, "DATA then START"),
-        (&start, &data_input, "START then DATA"),
-        (&data_input, &complete, "DATA then COMPLETE"),
-        (&complete, &data_input, "COMPLETE then DATA"),
+        (&data_input, &error, "DATA then ERROR"),
+        (&error, &data_input, "ERROR then DATA"),
     ] {
         let expected = [hand_tag(&KEY, first), hand_tag(&KEY, second)];
         assert_eq!(
@@ -5540,7 +5569,7 @@ fn group_and_pair_tagging_and_verification_allocate_nothing() {
     assert!(verified.iter().all(Result::is_ok) && ra.is_ok() && rb.is_ok());
 }
 
-/// Each version 4 vector carries the reference tag. For READY, DATA, and ownership vectors, single and grouped authentication both return `AuthError::Tag` after a one-byte body change that preserves parseability.
+/// Each version 5 vector carries the reference tag. For READY, DATA, and ownership vectors, single and grouped authentication both return `AuthError::Tag` after a one-byte body change that preserves parseability.
 #[test]
 fn v4_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group_paths() {
     for (name, bytes) in super::frame::tests::vectors() {
@@ -5579,6 +5608,9 @@ fn v4_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group
                     .is_ok(),
                 "{name}"
             );
+            if frame.raw_body().is_empty() {
+                continue;
+            }
             let mut changed = bytes.clone();
             changed[HEADER_LEN] ^= 1;
             let altered = parsed(&changed);
@@ -5657,7 +5689,7 @@ fn frames_of_another_version_refuse_at_parse_before_either_session_table() {
     let to_owner = Direction::ClientToOwner;
     let to_client = Direction::OwnerToClient;
     let refused = |ring: &KeyRing, bytes: &[u8], direction: Direction| {
-        for version in [2, 3, 5] {
+        for version in [2, 3, 4] {
             let recast = super::frame_tests::recast_to_version(
                 ring,
                 PeerId(0),
@@ -5922,9 +5954,9 @@ fn admit_newest_takes_only_the_newest_frame_and_a_client_admits_wrong_owner_alon
 fn v4_tags_cover_the_version_and_interval_fields() {
     let mut budget = EngineBudget::new(1 << 20);
     for (name, flips) in [
-        ("v4-invalidate", &[79, 111][..]),
-        ("v4-invalidated", &[79, 111][..]),
-        ("v4-put-begin-versioned", &[111][..]),
+        ("v5-invalidate", &[79, 111][..]),
+        ("v5-invalidated", &[79, 111][..]),
+        ("v5-put-begin-versioned", &[111][..]),
     ] {
         let bytes = super::frame::tests::vector(name);
         let frame = parsed(&bytes);
@@ -6255,4 +6287,39 @@ fn a_peer_retired_by_epoch_exhaustion_stays_retired_through_a_rekey() {
         "the retired peer's state stands"
     );
     assert_eq!(owner.active(PeerId(0)), None);
+}
+
+/// `admit` returns `Retired` for a retired peer before checking the active session, so `report().mismatched` stays unchanged.
+#[test]
+fn a_session_frame_of_a_retired_peer_is_refused_retired_and_counts_no_mismatch() {
+    let pair = rings();
+    let (owner_ring, client_ring) = &pair;
+    let mut owner = sessions(Role::Owner, OWNER_NONCE, 2);
+    let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
+    let epoch = handshake(&mut owner, &mut client, &pair);
+    let error = |sequence| Header {
+        kind: Kind::Error,
+        status: 1,
+        metadata_len: 0,
+        body_len: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..get(epoch, sequence, CLIENT_NONCE)
+    };
+    let admit = |client: &mut Sessions, header: &Header| {
+        let bytes = sealed(owner_ring, PeerId(0), header, &[], Direction::OwnerToClient);
+        let frame = parsed(&bytes);
+        let frame = authenticate(client_ring, &frame, PeerId(0), Direction::OwnerToClient).unwrap();
+        client.admit(&frame).map(|_| ())
+    };
+    assert_eq!(admit(&mut client, &error(1)), Ok(()), "the control");
+    client.set_counters(PeerId(0), 0, u64::MAX);
+    assert_eq!(
+        client.hello(PeerId(0)).err(),
+        Some(SessionReject::Exhausted)
+    );
+    assert_eq!(client.report().retired_peers, 1);
+    let mismatched = client.report().mismatched;
+    assert_eq!(admit(&mut client, &error(2)), Err(SessionReject::Retired));
+    assert_eq!(client.report().mismatched, mismatched);
 }

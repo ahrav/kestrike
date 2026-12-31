@@ -237,7 +237,7 @@ fn u3_judge(world: &mut Mixed<'_, '_, '_>, now: u64, late_first: bool) -> u64 {
     }
     let verdict = check(&rows.finish());
     if let Some((_, rule)) = verdict.violated() {
-        return fail(world, Obligation::History, rule);
+        return fail(world, Obligation::History, cataloged(rule));
     }
     if !verdict.satisfies(&[Obligation::History]) {
         world.first.record(Failure::Unsuccessful(
@@ -444,7 +444,7 @@ mod tests {
     use super::super::super::super::bundle::{admit, failure_code, traced};
     use super::super::super::super::replay::{Replayed, replay};
     use super::super::super::tests::manifest;
-    use super::{Expect, UNKNOWNS};
+    use super::{Expect, UNKNOWNS, cataloged};
 
     /// The roots the seeded test pins: a small one and two drawn from the
     /// 64-bit range.
@@ -548,7 +548,10 @@ mod tests {
                     ran_at(name, root),
                     (
                         Outcome::Violation,
-                        Some(failure_code(&Failure::Violation(obligation, rule))),
+                        Some(failure_code(&Failure::Violation(
+                            obligation,
+                            cataloged(rule)
+                        ))),
                         true
                     ),
                     "{name} at {root}"

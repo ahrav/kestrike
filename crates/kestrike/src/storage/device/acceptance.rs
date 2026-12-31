@@ -34,18 +34,17 @@
 //!   [`DeviceAcceptance::block_write`] returns `Sealed`. On `ebs` S2 reads
 //!   its table mechanism for every derived unit, and the volume's attach
 //!   refuses a unit below the layout's transfer unit.
+//! - On `nvme` and `hdd`, S2 reads [`SupplyRefusal::BelowRootSpan`] when the
+//!   namespace's capacity is below [`ROOT_SPAN`] bytes, and
+//!   [`DeviceAcceptance::unsupplied`] then returns `true`.
 //! - On `nvme` and `hdd` of a single-reach identity, S3's mechanism is
 //!   [`Mechanism::SingleReach`], which reads
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
 //!   namespace's Identify data is set. Every build selects
 //!   [`Mechanism::LabelAtOpen`] for S4 of a single-reach `nvme` identity.
-//!   S4 selects [`Mechanism::LabelAtOpen`] for a single-reach `hdd`
-//!   identity when the calling thread holds an [`Assumption`] for `hdd`.
-//!   Without an `hdd` assumption, the mechanism table leaves S4 of `hdd`
-//!   unsupplied, and the slot reads [`SupplyRefusal::NoMechanism`].
-//! - In crate tests, [`serves_kind`] accepts a single-reach pair exactly
-//!   when [`attaches_kind`] returns `true` and the calling thread holds an
-//!   [`Assumption`] for the kind.
+//! - In crate tests or builds with both the `measure` feature and `kestrike_lab`,
+//!   [`serves_kind`] accepts a single-reach pair exactly when [`attaches_kind`]
+//!   returns `true` and the calling thread holds an [`Assumption`] for the kind.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -66,16 +65,16 @@ use super::identify::{
     ReadShare,
 };
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
+use super::reach::Reach;
 use super::torn_write::TornWriteFields;
 use super::{SpdkAttachError, recorded_identity};
 
 use crate::bind::{
-    DeviceKind, MappingsError, NvmeBinding, SERIAL_MAX, SerialRule, format_pci, identity_row,
-    is_volume_id,
+    DeviceKind, InstanceMark, MappingsError, NvmeBinding, SERIAL_MAX, SerialRule, format_pci,
+    identity_row, is_volume_id,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::identity::{MAX_VOLUME_LEN, is_volume};
-use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
 use crate::storage::volume::Coded;
 
@@ -171,9 +170,18 @@ pub enum SupplyRefusal {
     /// S3's mechanism is [`Mechanism::SingleReach`] and the mapped namespace's NMIC bit 0 is set: the namespace may
     /// be attached to two or more controllers.
     SharedNamespace,
+    BelowRootSpan {
+        capacity: u64,
+        least: u64,
+    },
     /// The persistence profile's derivation refused.
     Derive(DeriveRefusal),
 }
+
+/// The atomic-supply capacity threshold allows for two `WIDER_READ`-byte reads.
+pub(crate) const ROOT_SPAN: u64 = 2 * crate::storage::recovery::WIDER_READ as u64;
+
+const _: () = assert!(ROOT_SPAN == 524_288);
 
 /// A slot's verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,7 +329,7 @@ fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
                 Some(Mechanism::IdentifyAtomicUnit),
                 ownership,
                 LossState::of(reach)
-                    .filter(|_| labelled(kind))
+                    .filter(|_| labelled(kind, pci))
                     .map(|_| Mechanism::LabelAtOpen),
             ]
         }
@@ -339,10 +347,11 @@ impl LossState {
     }
 }
 
-/// For `hdd`, S4 requires the calling thread to hold an [`Assumption`] for `hdd` to select
-/// [`Mechanism::LabelAtOpen`].
-fn labelled(kind: DeviceKind) -> bool {
-    kind == DeviceKind::Nvme || assumed(kind)
+/// For `hdd` on a PCI pair other than the EBS controller's, S4 requires the calling thread to hold an
+/// [`Assumption`] for `hdd` to select [`Mechanism::LabelAtOpen`].
+fn labelled(kind: DeviceKind, pci: (u16, u16)) -> bool {
+    let st1 = kind == DeviceKind::Hdd && pci == crate::bind::ControllerIdentity::EBS.pci;
+    kind == DeviceKind::Nvme || st1 || assumed(kind)
 }
 
 #[cfg(any(test, feature = "measure"))]
@@ -401,6 +410,8 @@ pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
 }
 
 /// [`Assumption::Label`] selects `kind` for S4's label at open on a single-reach identity, on the calling thread.
+/// In crate tests or builds with both the `measure` feature and `kestrike_lab`, while the calling thread holds this
+/// selection, [`serves_kind`] accepts a single-reach pair for `kind` exactly when [`attaches_kind`] accepts the pair.
 #[cfg(any(test, feature = "measure"))]
 #[must_use]
 pub(crate) fn assume_label(kind: DeviceKind) -> Assumed {
@@ -483,35 +494,55 @@ const fn below_unit(kind: DeviceKind) -> Option<Mechanism> {
     }
 }
 
+pub(crate) const fn kind_block_write(kind: DeviceKind) -> Option<BlockWrite> {
+    match below_unit(kind) {
+        None => Some(BlockWrite::Atomic),
+        Some(_) => None,
+    }
+}
+
 pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))
 }
 
-/// Outside the crate's tests `serves_kind` returns `false` for every single-reach pair, including a pair for
-/// which [`attaches_kind`] returns `true`. In crate tests, `serves_kind` accepts a single-reach pair exactly
-/// when [`attaches_kind`] returns `true` and the calling thread holds an [`Assumption`] for `kind`.
+/// In crate tests or builds with both the `measure` feature and `kestrike_lab`, `serves_kind` accepts a single-reach pair exactly when [`attaches_kind`] returns `true` and the calling thread holds an [`Assumption`] for `kind`.
+/// Every other build refuses every single-reach pair.
 pub(crate) fn serves_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     let shared = crate::bind::identity_reach(kind, pci) == Reach::Shared;
     attaches_kind(kind, pci) && (shared || serving_selected(kind))
 }
 
-#[cfg(test)]
-fn serving_selected(kind: DeviceKind) -> bool {
+/// In crate tests or builds with both the `measure` feature and `kestrike_lab`, `serving_selected` returns `true` exactly when the calling thread holds an [`Assumption`] for `kind`. In every other build, `serving_selected` returns `false`.
+#[cfg(any(test, all(feature = "measure", kestrike_lab)))]
+pub(super) fn serving_selected(kind: DeviceKind) -> bool {
     assumed(kind)
 }
 
-#[cfg(not(test))]
-const fn serving_selected(_: DeviceKind) -> bool {
+#[cfg(not(any(test, all(feature = "measure", kestrike_lab))))]
+pub(super) const fn serving_selected(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, all(feature = "measure", kestrike_lab))))]
 const _: () = assert!(
     !serving_selected(DeviceKind::Ebs)
         && !serving_selected(DeviceKind::Nvme)
         && !serving_selected(DeviceKind::Hdd),
-    "only the crate's tests select a single-reach kind that a serving admission accepts"
+    "only the crate's tests and a lab build of the measuring program select a single-reach kind that a serving admission accepts"
 );
+
+/// `soaks_kind` governs admission of a single-reach pair to bound soak runs.
+pub(crate) fn soaks_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
+    let reach = crate::bind::identity_reach(kind, pci);
+    let ruled = match kind {
+        DeviceKind::Nvme => reach == Reach::Instance,
+        DeviceKind::Hdd => {
+            pci == crate::bind::ControllerIdentity::EBS.pci && reach == Reach::Attached
+        }
+        DeviceKind::Ebs => false,
+    };
+    ruled && attaches_kind(kind, pci)
+}
 
 /// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.
 fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
@@ -548,6 +579,23 @@ pub(crate) fn facts_hold(
         && shared_namespace(namespace) == shared_namespace(raw.namespace())
         && TornWriteFields::of_page(namespace, facts) == TornWriteFields::decode(raw, facts)
         && namespace[rescap] == raw.namespace()[rescap]
+}
+
+/// `facts_hold_grown` compares the namespace's NGUID and EUI64 beside the facts of [`facts_hold`], and passes every value of NSZE.
+pub(crate) fn facts_hold_grown(
+    accepted: &IdentifySnapshot,
+    controller: &[u8; IDENTIFY_LEN],
+    namespace: &[u8; IDENTIFY_LEN],
+) -> bool {
+    use std::mem::offset_of;
+    let kept = accepted.raw().namespace();
+    let size = offset_of!(spdk_sys::spdk_nvme_ns_data, nsze);
+    let size = size..size + 8;
+    let identity = offset_of!(spdk_sys::spdk_nvme_ns_data, nguid);
+    let identity = identity..identity + 24;
+    let mut page = *namespace;
+    page[size.clone()].copy_from_slice(&kept[size]);
+    namespace[identity.clone()] == kept[identity] && facts_hold(accepted, controller, &page)
 }
 
 fn observe<T>(
@@ -641,9 +689,11 @@ impl DeviceAcceptance {
             let unit_bytes = profile
                 .unit()
                 .saturating_mul(u64::from(profile.sector_size()));
-            below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES)
+            unit_of!(kind).filter(|_| unit_bytes < UNIT_BYTES)
         });
         let refusal = derived.err();
+        let capacity = identity.capacity;
+        let short = below_unit(kind).is_some() && capacity < ROOT_SPAN;
         let shared_namespace = shared_namespace(facts.identify.raw().namespace());
         let verdict = |supply: Supply| {
             let assumed_supply = unjudged(kind) && supply != Supply::Ownership;
@@ -653,10 +703,14 @@ impl DeviceAcceptance {
             });
             match mechanism {
                 None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
-                Some(Mechanism::SingleReach) if shared_namespace => {
+                Some(Mechanism::SingleReach) if shared!(kind, shared_namespace) => {
                     SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
                 }
                 Some(mechanism) if assumed_supply => SupplyVerdict::Accepted(mechanism),
+                Some(_) if supply == Supply::Atomic && short => {
+                    let least = ROOT_SPAN;
+                    SupplyVerdict::Refused(SupplyRefusal::BelowRootSpan { capacity, least })
+                }
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };
@@ -746,19 +800,20 @@ impl DeviceAcceptance {
         }
     }
 
+    /// The read share of the kind's row of the attach shape's rule.
     pub fn read_share(&self) -> ReadShare {
-        match self.kind {
-            DeviceKind::Ebs => ReadShare::Lent,
-            DeviceKind::Nvme | DeviceKind::Hdd => ReadShare::Kept,
-        }
+        super::shape::AttachShape::facts(self.kind).read_share
     }
 
-    /// Whether some slot reads [`SupplyRefusal::NoMechanism`] or [`SupplyRefusal::SharedNamespace`].
     pub fn unsupplied(&self) -> bool {
         self.verdicts().iter().any(|verdict| {
             matches!(
                 verdict,
-                SupplyVerdict::Refused(SupplyRefusal::NoMechanism | SupplyRefusal::SharedNamespace)
+                SupplyVerdict::Refused(
+                    SupplyRefusal::NoMechanism
+                        | SupplyRefusal::SharedNamespace
+                        | SupplyRefusal::BelowRootSpan { .. }
+                )
             )
         })
     }
@@ -793,8 +848,13 @@ impl DeviceAcceptance {
 
 pub(crate) fn hdd_on_ebs(facts: &AttachFacts) -> bool {
     let model = crate::bind::ControllerIdentity::EBS.model;
-    facts.read_share == ReadShare::Kept
+    facts.kind == DeviceKind::Hdd
+        && facts.read_share == ReadShare::Kept
         && (facts.identify.decoded()).is_ok_and(|identify| identify.model == model)
+}
+
+pub(crate) fn one_queue(facts: &AttachFacts) -> bool {
+    facts.kind == DeviceKind::Hdd && !hdd_on_ebs(facts)
 }
 
 /// `instance` and `boot` identify the mappings file the attach read.
@@ -892,7 +952,7 @@ impl fmt::Display for Word<'_> {
 
 /// A mappings entry whose serial and volume fit a device line.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Named<'r>(&'r NvmeBinding);
+pub(crate) struct Named<'r>(&'r NvmeBinding, Option<InstanceMark>);
 
 impl<'r> Named<'r> {
     /// # Errors
@@ -912,7 +972,15 @@ impl<'r> Named<'r> {
         if !(1..=SERIAL_MAX).contains(&device.serial.len()) {
             return Err(MappingsError::Format("nvme.serial"));
         }
-        Ok(Self(device))
+        Ok(Self(device, None))
+    }
+
+    pub(crate) fn marked(self, mark: Option<InstanceMark>) -> Self {
+        Self(self.0, mark)
+    }
+
+    pub(crate) fn mark(self) -> Option<InstanceMark> {
+        self.1
     }
 
     pub(crate) fn entry(self) -> &'r NvmeBinding {
@@ -1079,6 +1147,79 @@ impl fmt::Display for LossReading {
                     "reading=label-at-open state={state} limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open"
                 )
             }
+        }
+    }
+}
+
+#[cfg(not(test))]
+macro_rules! unit_of {
+    ($kind:expr) => {
+        below_unit($kind)
+    };
+}
+
+#[cfg(test)]
+macro_rules! unit_of {
+    ($kind:expr) => {
+        match plant::broken($kind, plant::Break::UnitSwapped) {
+            true => below_unit($kind).xor(Some(Mechanism::Sealed)),
+            false => below_unit($kind),
+        }
+    };
+}
+
+#[cfg(not(test))]
+macro_rules! shared {
+    ($kind:expr, $shared:expr) => {
+        $shared
+    };
+}
+
+#[cfg(test)]
+macro_rules! shared {
+    ($kind:expr, $shared:expr) => {
+        $shared && !plant::broken($kind, plant::Break::SharingUnread)
+    };
+}
+
+use {shared, unit_of};
+
+#[cfg(test)]
+pub(crate) mod plant {
+    use std::cell::Cell;
+
+    use crate::bind::DeviceKind;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Break {
+        /// S2 takes the sealed mechanism for a unit below `UNIT_BYTES` bytes on `ebs`, and the table's
+        /// mechanism on `nvme` and `hdd`.
+        UnitSwapped,
+        /// S3 of a single-reach row reads its mechanism with NMIC bit 0 set.
+        SharingUnread,
+    }
+
+    thread_local! {
+        static BROKEN: Cell<Option<(DeviceKind, Break)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn broken(kind: DeviceKind, fault: Break) -> bool {
+        BROKEN.get() == Some((kind, fault))
+    }
+
+    /// Dropping `Planted` clears the break on the thread that runs `drop`.
+    pub(crate) struct Planted(());
+
+    /// `arm` sets the calling thread's break to `(kind, fault)`.
+    #[must_use]
+    pub(crate) fn arm(kind: DeviceKind, fault: Break) -> Planted {
+        BROKEN.set(Some((kind, fault)));
+        Planted(())
+    }
+
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            BROKEN.set(None);
         }
     }
 }

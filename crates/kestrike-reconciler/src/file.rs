@@ -76,6 +76,10 @@ pub enum Access {
 
 /// The calling thread's effective user, the owner of `/proc/thread-self`.
 pub(crate) fn user() -> io::Result<u32> {
+    #[cfg(test)]
+    if let Some(user) = tests::AS_USER.get() {
+        return Ok(user);
+    }
     Ok(std::fs::metadata("/proc/thread-self")?.uid())
 }
 
@@ -328,6 +332,34 @@ pub(crate) fn regular(path: &Path) -> io::Result<File> {
     reopened(&pin)
 }
 
+/// An `O_PATH` descriptor of the regular file that the absolute `path` names, the pin of a read through
+/// `/proc/thread-self/fd`. The last name is opened as it stands, a symbolic link there unfollowed, and the
+/// file's type is read on the pin, so the open runs no device's open and waits at no FIFO. A symbolic link
+/// above the last name is followed, as the kernel resolves a path. The open applies no rule of trust: it reads
+/// neither the file's owner nor its mode, so it is no open of an input file ([`read`]).
+///
+/// # Errors
+///
+/// The words of [`FileError::Relative`] for a relative path, the error of the open, as for a path with no
+/// entry, `a symbolic link` for a link at the last name, and the words of [`FileError::NotRegular`] for an
+/// entry of any other type.
+pub(crate) fn named(path: &Path) -> io::Result<File> {
+    if !path.is_absolute() {
+        return Err(io::Error::other(FileError::Relative.to_string()));
+    }
+    let spelled = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let pin = opened(None, &spelled, libc::O_NOFOLLOW)?;
+    let meta = pin.metadata()?;
+    if meta.is_symlink() {
+        return Err(io::Error::other("a symbolic link"));
+    }
+    if !meta.is_file() {
+        return Err(io::Error::other(FileError::NotRegular.to_string()));
+    }
+    Ok(pin)
+}
+
 /// The bytes of the regular file at the absolute `path`, at most `limit` of them, under the rule `access` names.
 ///
 /// # Errors
@@ -414,6 +446,9 @@ const QUOTING: [(&str, &str); 2] = [
     ("invalid type: ", "a value of the wrong type"),
 ];
 
+/// The journal splits lines at line feeds and splits lines that exceed `LineMax` across entries.
+const NAMED_MAX: usize = 4096;
+
 /// The text of a parse error of an input file, with no value of the file in it. serde's text for a syntax error
 /// quotes nothing, and its text for a missing or repeated field names a field of the schema. Its text for an
 /// unknown field quotes the name the file gives the field: `names` keeps that text, and without it the error
@@ -425,7 +460,8 @@ pub(crate) fn shape(error: &serde_json::Error, names: bool) -> String {
     let opens = |prefix: &str| text.starts_with(prefix);
     let unknown = opens("unknown field `");
     let schema = opens("missing field `") || opens("duplicate field `");
-    if !error.is_data() || schema || (unknown && names) {
+    let named = unknown && names && text.len() <= NAMED_MAX && !text.chars().any(char::is_control);
+    if !error.is_data() || schema || named {
         return text;
     }
     let quoting = QUOTING.iter().find(|(prefix, _)| opens(prefix));
@@ -470,4 +506,4 @@ pub fn key(text: &str) -> Option<[u8; 32]> {
 
 #[cfg(test)]
 #[path = "file_tests.rs"]
-mod tests;
+pub(crate) mod tests;

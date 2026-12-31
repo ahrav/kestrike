@@ -19,6 +19,7 @@ pub struct Account {
     pub outcome: MetadataOutcome,
     pub cause: Option<LoadCause>,
     pub unread_units: u32,
+    pub failed_read: bool,
     pub unread_blocks: u64,
     pub authority: State,
     pub identity: bool,
@@ -49,7 +50,7 @@ pub fn decide(account: &Account) -> Verdict {
     let caused = account.cause.is_some_and(LoadCause::droppable);
     #[cfg(test)]
     let caused = caused || planted() == Some(Plant::ReadsVariant);
-    let unread = account.unread_units != 0 || account.unread_blocks != 0;
+    let unread = account.unread_units != 0 || account.failed_read || account.unread_blocks != 0;
     #[cfg(test)]
     let unread = unread && planted() != Some(Plant::IgnoresUnread);
     let root = account.cold_root;
@@ -137,7 +138,7 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// [`Exit::Held`] at the owner's tenure, and a stored read that names a checkpoint under the owner's shard, active
 /// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. A
 /// drop whose `Client::drop_checkpoint` call returns `Ok` or `Err(StoreError::Log)` records the refusal, the cause
-/// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a refused load and
+/// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a load's refusal and
 /// its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and
 /// `Err(StoreError::Log)` reports that the client's log write failed after that adoption.
 ///
@@ -270,6 +271,7 @@ where
         outcome: owner.volume_metadata_outcome(),
         cause: warm.cause,
         unread_units: warm.unread_units,
+        failed_read: warm.failed_reads.any,
         unread_blocks: warm.suffix_missed,
         authority: owner.authority_state(),
         identity: identity(record, owner.volume_format_id()),
@@ -336,9 +338,10 @@ where
                 .and_then(|refused| client.drop_checkpoint(read, owner.tenure(), refused));
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.
             if matches!(dropped, Ok(_) | Err(StoreError::Log)) {
+                let refusal = owner.refused_load().and_then(|load| load.refusal);
                 let cause = owner.recovery_report().warm.cause;
-                if let Some((load, cause)) = owner.refused_load().zip(cause) {
-                    recovery.fell_back(load.refusal, cause, target);
+                if let Some((refusal, cause)) = refusal.zip(cause) {
+                    recovery.fell_back(refusal, cause, target);
                 }
             }
             match dropped {

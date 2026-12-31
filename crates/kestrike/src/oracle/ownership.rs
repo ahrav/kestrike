@@ -9,7 +9,8 @@
 //! (the last accepted count reported when the first later tenure fenced) and
 //! the accepted count at withdrawal. The harness asserts that a tenure it keeps
 //! stepping holds no waiting command at the fence, so its last reported count
-//! equals its device's count then. The one exception is the takeover history
+//! equals its device's count then. Among the histories this monitor judges, the
+//! one exception is the takeover history
 //! `deposed_commands`: its deposed tenure holds one write that it submitted
 //! ahead of the fence and the device has not executed, so its last reported
 //! count is one below its device's count then, and the monitor reads that write
@@ -284,9 +285,9 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
                 }
                 let after = |floor: u64| succeeded.iter().any(|&ordinal| ordinal >= floor);
                 if fence.floor.is_some_and(after) {
-                    first.get_or_insert(violation(O1));
+                    first.get_or_insert(violation(rule!(O1)));
                 } else if fence.withdrawn.is_some_and(|count| *accepted > count) {
-                    first.get_or_insert(violation(O2));
+                    first.get_or_insert(violation(rule!(O2)));
                 }
                 fence.accepted = *accepted;
             }
@@ -302,7 +303,7 @@ pub(crate) fn judge(steps: &[Step]) -> Result<(), Verdict> {
                 };
                 fence.recovered |= recovered && cut.is_some();
                 if !recovered {
-                    first.get_or_insert(violation(O3));
+                    first.get_or_insert(violation(rule!(O3)));
                 }
             }
             Step::Dropped { tenure, cut, cause } => {

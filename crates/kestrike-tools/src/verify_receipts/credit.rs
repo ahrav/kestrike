@@ -18,12 +18,14 @@ use super::envelope::{
     ARCHIVE_ROWS, Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
     qualification_gaps, shown,
 };
-use super::evidence::{opened, read_once};
+use super::evidence::{opened, read_or_none};
 use super::fault::Fault;
+use super::lane_end::end_gap;
 use super::peak::{peak_gap, run_gap};
+use super::receipt::recorded_commit;
 use super::shared::{QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
 use super::values::{items, key, member, members, said};
-use super::workspace::{contract_passed, raw_gaps};
+use super::workspace::{bound_bytes, contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
 use crate::qualified_envelope::{Domain, archive_rows_gap};
 use crate::text::text;
@@ -34,6 +36,13 @@ const QUINT_JOIN: [&str; 3] = ["report.json", "pins.txt", "quint-shards.json"];
 
 const UNBOUND_CONSOLE: &str = "run.txt is missing or differs from the digest the receipt binds";
 const UNREAD_BOUNDS: &str = "the workspace lane is credited with no bounds of scripts/rust-lane.sh";
+/// The words, ahead of the name, of the refusal of a required name for which a receipt's
+/// `inputs` hold no digest.
+pub(super) const UNBOUND_DIGEST: &str = "the receipt binds no digest for ";
+/// The words, behind the contract case's name, of the refusal of a completed workspace
+/// receipt that binds no `contract.txt` with a passing line of that case.
+pub(super) const NO_CONTRACT_LINE: &str =
+    " has no passing line in the contract.txt the receipt binds";
 
 /// `CheckerAnswers` supplies a checker judge's answers to [`credit`]. Each method returns a
 /// [`Fault`] where the judge refuses or a source it needs cannot be read, and `credit` returns
@@ -52,10 +61,11 @@ pub trait CheckerAnswers {
     ) -> Result<Vec<Value>, Fault>;
 }
 
-/// `UnheldGap` returns why the bytes of the workspace lane's `unheld.txt` that the receipt's
-/// `inputs` bind in the evidence directory do not show the mounting case's one passing run
-/// outside the hold, or `None` where they do.
-pub type UnheldGap<'a> = &'a dyn Fn(&Path, &Value) -> Result<Option<Text>, Fault>;
+/// `CasesGap` returns why the bytes of one of the workspace lane's two outputs of listed cases
+/// that the receipt's `inputs` bind in the evidence directory do not show the one passing run of
+/// each case of the output's list and, for the lab step's output, the lane's end line behind those
+/// runs, or `None` where they do.
+pub type CasesGap<'a> = &'a dyn Fn(&Path, &Value) -> Result<Option<Text>, Fault>;
 
 /// The workspace lane's bounds, as the lane script declares them.
 #[derive(Clone, Copy)]
@@ -68,7 +78,11 @@ pub struct Workspace<'a> {
     pub peak_mib: &'a Integer,
     /// `tree_mib` bounds a library test process's tree in MiB.
     pub tree_mib: Option<&'a Integer>,
-    pub unheld_gap: UnheldGap<'a>,
+    /// The gap of `unheld.txt`, the run of the cases that mount outside the hold.
+    pub unheld_gap: CasesGap<'a>,
+    /// The gap of `lab-test.txt`, the run of the owner binary's lab cases in the lab step with
+    /// the line behind it by which the lane says that each of its lab commands returned 0.
+    pub lab_gap: CasesGap<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -259,13 +273,16 @@ pub fn blocked_lines(withheld: &Object) -> Result<Vec<Text>, Fault> {
     Ok(lines)
 }
 
-/// `bound` returns `Some(bytes)` when `read_once` reads a regular file at `name` below `holder`
-/// within [`READ_LIMIT`] and the SHA-256 hex digest of the bytes is the text `digest`. Otherwise,
-/// `bound` returns `None`, including when a component of `name` is a symbolic link.
-fn bound(holder: &Path, name: &OsStr, digest: &Value) -> Option<Vec<u8>> {
-    read_once(holder, name, READ_LIMIT)
-        .ok()
-        .filter(|bytes| is_text(digest, &python::hexdigest(bytes)))
+/// `bound` returns `Some(bytes)` when `read_or_none` reads a regular file at `name` below
+/// `holder` within [`READ_LIMIT`] and the SHA-256 hex digest of the bytes is the text `digest`.
+/// Otherwise, `bound` returns `None`, including when a component of `name` is a symbolic link.
+///
+/// # Errors
+///
+/// `bound` returns the fault of `read_or_none` for a read buffer that finds no room.
+fn bound(holder: &Path, name: &OsStr, digest: &Value) -> Result<Option<Vec<u8>>, Fault> {
+    let read = read_or_none(holder, name, READ_LIMIT)?;
+    Ok(read.filter(|bytes| is_text(digest, &python::hexdigest(bytes))))
 }
 
 /// `Read` is the outcome of [`input_refusals`] for an evidence file that a later rule judges.
@@ -292,13 +309,18 @@ struct Judged {
 /// holds a `/` and is neither a committed name nor a required one. A committed name and a name
 /// with a `/` stand below the lane's `top`, and every other name in its evidence directory. A
 /// name with a symbolic link at one of its components is refused as a file that differs.
+///
+/// # Errors
+///
+/// `input_refusals` returns the fault of [`bound`]: a file whose read buffer finds no room is
+/// refused under no code.
 fn input_refusals(
     lane: &Lane<'_>,
     inputs: &Object,
     required: &[&Text],
     console: bool,
     refusals: &mut Refusals,
-) -> Judged {
+) -> Result<Judged, Fault> {
     let mut judged = Judged {
         pins: Read::Unnamed,
         console: Read::Unnamed,
@@ -306,10 +328,7 @@ fn input_refusals(
     };
     for name in required {
         if inputs.get_text(name).is_none() {
-            refusals.refuse(
-                "unbound-input",
-                text!("the receipt binds no digest for ", name),
-            );
+            refusals.refuse("unbound-input", text!(UNBOUND_DIGEST, name));
         }
     }
     for (name, digest) in inputs.iter() {
@@ -335,7 +354,10 @@ fn input_refusals(
         } else {
             lane.evidence
         };
-        let read = name.to_os().and_then(|name| bound(holder, &name, digest));
+        let read = match name.to_os() {
+            Some(name) => bound(holder, &name, digest)?,
+            None => None,
+        };
         if read.is_none() {
             refusals.refuse(
                 "unbound-input",
@@ -352,7 +374,7 @@ fn input_refusals(
             *kept = read.map_or(Read::Refused, Read::Bound);
         }
     }
-    judged
+    Ok(judged)
 }
 
 const COMPLETIONS: [Completion; 8] = [
@@ -633,7 +655,9 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///    receipt, its evidence files. A Quint receipt that binds `quint-shards.json` binds
 ///    [`QUINT_JOIN`] in their place.
 /// 4. For a receipt that neither completed nor met a violation, its completion's code with the
-///    receipt's `detail`; else the refusals of `selection_refusals`.
+///    receipt's `detail`; else the refusals of `selection_refusals`. If those rules add no
+///    refusal to a completed receipt, `tool-failure` for the gap of [`end_gap`]. A completed
+///    Loom receipt triggers a `tool-failure` refusal if it binds a nonempty `loom-env.txt`.
 /// 5. `raw-failed` for a Python-truthy `failed`, `missing-provenance` by `provenance_gap`, and
 ///    `zero-executions` for a Python-falsy `executions`.
 /// 6. For a completed workspace receipt, `missing-result` for a contract case with no passing
@@ -642,11 +666,12 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///    domain, the refusals of [`qualification_gaps`]; for the Miri lane, `missing-result` for
 ///    each gap of [`control_gaps`] against the inventory's `miri.controls`.
 /// 8. For a completed workspace receipt, `missing-result` for the gap of
-///    `lane.workspace.unheld_gap`.
+///    `lane.workspace.unheld_gap` and then for the gap of `lane.workspace.lab_gap`.
 /// 9. The refusals of `record_refusals` for each record.
 ///
-/// `credit` refuses an input as changed if `read_once` cannot read its file within
-/// [`READ_LIMIT`].
+/// `credit` refuses an input as changed if `read_or_none` cannot read its file within
+/// [`READ_LIMIT`]; a read buffer that finds no room is that reader's fault and refuses no
+/// input.
 ///
 /// The caller keeps every other writer out of the trees of `lane.evidence` and `lane.top` during
 /// the call. `credit` reads each bound input, and [`qualification_gaps`] the install record, by
@@ -721,15 +746,37 @@ pub fn credit<'a>(
     let inputs = bound_inputs(held)?;
     let bound = members(&inputs)?;
     let join: Vec<Text> = QUINT_JOIN.into_iter().map(Text::from).collect();
-    let files = match job == "quint" && bound.get(QUINT_JOIN[2]).is_some() {
+    let joined = job == "quint" && bound.get(QUINT_JOIN[2]).is_some();
+    let files = match joined {
         true => join.as_slice(),
         false => lane.evidence_files,
     };
     let files = if completed { files } else { &[] };
     let required: Vec<&Text> = lane.committed.iter().chain(files).collect();
-    let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals);
+    let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals)?;
     if completed || violation {
+        if job != "quint"
+            && let Err(why) = recorded_commit(lane.evidence, lane.revision.as_bytes())?
+        {
+            let reason = text!("the lane run is held to no commit it ran on: ", why);
+            refusals.refuse("unbound-revision", reason);
+        }
+        let ahead = refusals.0.len();
         selection_refusals(lane, receipt, completed, &mut refusals)?;
+        if completed
+            && refusals.0.len() == ahead
+            && let Some(reason) = end_gap(job, joined, lane.evidence)?
+        {
+            refusals.refuse("tool-failure", reason);
+        }
+        if completed
+            && job == "loom"
+            && bound_bytes(lane.evidence, &inputs, "loom-env.txt")?
+                .is_some_and(|kept| !kept.is_empty())
+        {
+            let reason = "loom-env.txt holds a LOOM_ variable that the lane's environment kept";
+            refusals.refuse("tool-failure", reason);
+        }
     } else {
         let detail = held.get("detail").filter(|detail| python::truthy(detail));
         let reason = detail
@@ -759,7 +806,7 @@ pub fn credit<'a>(
         let reason = text!(
             "the protocol contract case ",
             contract_case,
-            " has no passing line in the contract.txt the receipt binds"
+            NO_CONTRACT_LINE
         );
         refusals.refuse("missing-result", reason);
     }
@@ -803,10 +850,12 @@ pub fn credit<'a>(
             refusals.refuse("missing-result", reason);
         }
     }
-    if let Some(bounds) = workspace
-        && let Some(reason) = (bounds.unheld_gap)(lane.evidence, &inputs)?
-    {
-        refusals.refuse("missing-result", reason);
+    if let Some(bounds) = workspace {
+        for gap in [bounds.unheld_gap, bounds.lab_gap] {
+            if let Some(reason) = gap(lane.evidence, &inputs)? {
+                refusals.refuse("missing-result", reason);
+            }
+        }
     }
     for record in &records {
         record_refusals(record, held, &executed, violation, &mut refusals)?;

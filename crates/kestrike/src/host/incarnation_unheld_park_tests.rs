@@ -2,24 +2,29 @@ use super::*;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::reconcile::Reconciler;
 use crate::failover::report::{
-    RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome, VolumeEntry,
+    RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome, StoreClass,
+    VolumeEntry,
 };
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::host::Inbound;
 use crate::storage::store::sim::AsReconciler;
 
-struct Turned {
-    at: u64,
-    took: Vec<Status>,
-    report: Vec<u8>,
-    healthy: bool,
+pub(crate) struct Turned {
+    pub(super) at: u64,
+    pub(super) took: Vec<Status>,
+    pub(super) report: Vec<u8>,
+    pub(super) healthy: bool,
 }
 
-type Turns = Rc<RefCell<Vec<Turned>>>;
+pub(crate) type Turns = Rc<RefCell<Vec<Turned>>>;
 
 /// Each callback invocation advances the clock by `STATUS_US` and runs `own`'s agent with `link.status.take()`
 /// and the latest shard record from `store`.
-fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + use<>, Turns) {
+pub(crate) fn watched(
+    own: Host,
+    store: &Shared,
+    link: &'static Link,
+) -> (impl FnMut() + use<>, Turns) {
     let peer = if own == c_host() {
         inputs().holder().host
     } else {
@@ -34,7 +39,7 @@ fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + us
         let took: Vec<Status> = link.status.take().into_iter().collect();
         let synced = Synced {
             records: &[shard_now(&store)],
-            placement: &placement,
+            directory: &directory(1, &placement),
         };
         let inputs = Turn {
             statuses: &took,
@@ -59,7 +64,7 @@ fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + us
     (turn, turns)
 }
 
-fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
+pub(crate) fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
     let shard = inputs().shard();
     let mut reader = Reader::default();
     (turns.borrow().iter())
@@ -71,8 +76,9 @@ fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
         .collect()
 }
 
-/// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
-fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
+/// Each firing of a catalog row over the turns' reports, in the catalog's order of rows: the row, its severity
+/// and the turn it fired at (numbered from 1).
+pub(crate) fn firings(turns: &Turns) -> Vec<(String, &'static str, u64)> {
     use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
     let mut reader = Reader::default();
     let records: Vec<Input> = (turns.borrow().iter())
@@ -87,23 +93,45 @@ fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
         .collect();
     let catalog = catalog();
     let rows = catalog["rows"].as_array().expect("the catalog's rows");
+    (rows.iter())
+        .flat_map(|row| evaluate(row, &records, Deltas::ResetAware))
+        .map(|alarm| (alarm.row, alarm.severity, alarm.at_us / STATUS_US))
+        .collect()
+}
+
+/// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
+pub(crate) fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
     let mut fired = BTreeMap::new();
-    for alarm in (rows.iter()).flat_map(|row| evaluate(row, &records, Deltas::ResetAware)) {
-        let first = fired.entry(alarm.row).or_insert((alarm.severity, u64::MAX));
-        first.1 = first.1.min(alarm.at_us / STATUS_US);
+    for (row, severity, turn) in firings(turns) {
+        let first = fired.entry(row).or_insert((severity, u64::MAX));
+        first.1 = first.1.min(turn);
     }
     fired
 }
 
 /// `unheld_parked` defines the expected status independently of the builder under test.
 pub(super) fn unheld_parked(holder: &Holder, run: Run) -> Status {
+    let unheld = (RecoveryKind::Restart, RecoveryCheck::Unheld);
+    let mut status = refused_parked(holder, run, unheld, (RecoveryNext::Hold, None));
+    if let Some(entry) = &mut status.entry {
+        entry.recovery.attempts = Some(2);
+    }
+    status
+}
+
+pub(super) fn refused_parked(
+    holder: &Holder,
+    run: Run,
+    (kind, check): (RecoveryKind, RecoveryCheck),
+    (next, store): (RecoveryNext, Option<StoreClass>),
+) -> Status {
     let shard = inputs().shard();
     let recovery = Part {
-        kind: Some(RecoveryKind::Restart),
+        kind: Some(kind),
         outcome: Some(RecoveryOutcome::Refused),
-        check: Some(RecoveryCheck::Unheld),
-        next: Some(RecoveryNext::Hold),
-        store: None,
+        check: Some(check),
+        next: Some(next),
+        store,
         attempts: Some(1),
         age_us: None,
     };
@@ -117,6 +145,11 @@ pub(super) fn unheld_parked(holder: &Holder, run: Run) -> Status {
         ended: Some(Label::Refused),
         ..Status::idle(shard, holder.volume, run, Phase::Parked)
     }
+}
+
+pub(super) fn reach_parked(holder: &Holder, run: Run, kind: RecoveryKind) -> Status {
+    let records = (kind, RecoveryCheck::Records);
+    refused_parked(holder, run, records, (RecoveryNext::Stop, None))
 }
 
 #[test]
@@ -235,6 +268,10 @@ enum Publishes {
     StartingAlone,
     EntrylessParked(Label),
     UnheldParked,
+    ReachParked,
+    /// The parked status of a fresh acquisition's request to retire, which carries the request's entry and its
+    /// target.
+    RequestParked,
 }
 
 fn names_another_shard(store: &Shared) {
@@ -317,7 +354,7 @@ fn single_reach() -> World {
     world
 }
 
-fn unrecorded_registrant() -> World {
+pub(super) fn unrecorded_registrant() -> World {
     let mut world = World::warm(false);
     let unrecorded = vec![registrant(own(), 1, true), registrant(foreign(), 2, false)];
     world.registry = shared_table(unrecorded);
@@ -347,8 +384,9 @@ type ParkRow = (
 );
 
 #[test]
-fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_its_refusal() {
-    use Publishes::{EntrylessParked, StartingAlone, UnheldParked};
+fn only_a_restart_with_no_holder_and_a_refusal_of_single_reach_park_on_a_status_that_carries_the_refusal()
+ {
+    use Publishes::{EntrylessParked, ReachParked, RequestParked, StartingAlone, UnheldParked};
     let plain: Customize = |_, drive| drive;
     let refused_connect: Customize = |_, drive| Drive {
         refused: Some(SpdkAttachError::Connect),
@@ -388,7 +426,7 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             single_reach,
             plain,
             "SingleReach(Reach(",
-            StartingAlone,
+            ReachParked,
         ),
         (
             "an unrecorded registrant",
@@ -423,7 +461,7 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             World::fresh,
             refused_connect,
             "Retire(",
-            EntrylessParked(Label::Retire),
+            RequestParked,
         ),
     ];
     let (shard, holder) = (inputs().shard(), *inputs().holder());
@@ -454,6 +492,8 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             StartingAlone => vec![vec![starting], vec![], vec![], vec![]],
             EntrylessParked(label) => vec![vec![entryless(label)]; 4],
             UnheldParked => vec![vec![unheld_parked(&holder, run(2))]; 4],
+            ReachParked => vec![vec![reach_parked(&holder, run(2), RecoveryKind::Restart)]; 4],
+            RequestParked => vec![vec![refused_connect_request(&world.store)]; 4],
         };
         let took: Vec<Vec<Status>> = (turns.borrow().iter())
             .map(|turn| turn.took.clone())
@@ -465,13 +505,12 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
         let carries = publishes == UnheldParked;
         assert_eq!(checked.iter().any(unheld), carries, "{name}");
         assert_eq!(pages, carries, "{name}: the page fires for this park alone");
-        let asks = |status: &Status| {
-            status.target.is_some() || status.entry.is_some_and(|entry| entry.flip)
-        };
-        assert!(
-            !took.concat().iter().any(asks),
-            "{name}: a flip or a target"
-        );
+        let took = took.concat();
+        let flips = |status: &Status| status.entry.is_some_and(|entry| entry.flip);
+        assert!(!took.iter().any(flips), "{name}: a flip request");
+        let targets = took.iter().filter(|status| status.target.is_some());
+        let requests = if publishes == RequestParked { 4 } else { 0 };
+        assert_eq!(targets.count(), requests, "{name}: a target");
         if !carries {
             continue;
         }
@@ -835,7 +874,8 @@ fn zoned(turns: &Turns, store: &Shared, bounds: ZoneBounds) -> Zoned {
             .cloned();
         let volume = VolumeRecord::decode(&item.unwrap().value).unwrap();
         let waiting = (&standby, inputs().shard(), run(1));
-        let status = crate::host::recover::standing(waiting, (&volume, &shard_now(store)), None);
+        let status =
+            crate::host::recover::standing(waiting, (&volume, &shard_now(store)), None, false);
         let entry = VolumeEntry {
             phase: Some(status.phase),
             ..status.entry.unwrap()

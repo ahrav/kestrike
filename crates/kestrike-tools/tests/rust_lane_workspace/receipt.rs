@@ -5,6 +5,7 @@ use kestrike_tools::json::Value;
 use kestrike_tools::python::hexdigest;
 
 use crate::pre_push_checks::push::top;
+use crate::row_support::each_row;
 use crate::rust_lane::receipt::{credit, items, member, parsed, string};
 use crate::rust_lane::suite::{first, made};
 use crate::rust_lane::{Lane, tool};
@@ -150,10 +151,8 @@ fn the_peak_bound_fails_on_an_empty_list_of_processes_where_the_script_s_list_pa
     }
 }
 
-/// A later write to a read-only name ends the lane, so the value a reader of the script's text
-/// takes from a declaration is the value the lane ran with.
 #[test]
-fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_a_later_write_ends_the_script()
+fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_each_listed_write_ends_the_script()
  {
     let script = lane_script();
     let group = [
@@ -167,6 +166,7 @@ fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_a_late
         ("LIBRARY_TREE_PEAK_MIB", "LIBRARY_TREE_PEAK_MIB\\\n=1"),
         ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[0]=x"),
         ("MOUNT_CASE", "read -r MOUNT_CASE <<< x"),
+        ("LAB_CASES", "LAB_CASES+=(x)"),
     ] {
         let declared = format!("\n{name}=");
         assert_eq!(script.matches(&declared).count(), 1, "{name}");
@@ -180,9 +180,10 @@ fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_a_late
             let other = group
                 .iter()
                 .any(|other| line.starts_with(&format!("{other}=")));
-            open = (open || line.ends_with('(')) && *line != ")";
-            let kept = block.lines().count() == 1 || open || *line == ")";
-            !(kept || other || line.starts_with('#') || line.starts_with("  "))
+            let first = block.lines().count() == 1;
+            open = (open || ((first || other) && line.ends_with('('))) && *line != ")";
+            let kept = first || open || *line == ")";
+            !(kept || other || line.starts_with('#'))
         });
         let locked = locked.unwrap_or_else(|| panic!("{name}: no line behind the declaration"));
         let words: Vec<&str> = locked.split(' ').collect();
@@ -192,7 +193,7 @@ fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_a_late
         );
         let lane = Lane::new();
         let mut bash = lane.command("bash");
-        bash.args([
+        bash.env("LC_ALL", "C").args([
             "-c",
             &format!("set -Eeuo pipefail\n{block}{write}\necho survived\n"),
         ]);
@@ -219,8 +220,8 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         .expect("a count in MiB");
     assert_eq!(
         (mib, tree_mib),
-        (4096, 7168),
-        "the lane script holds a test process to 4096 MiB and its tree's largest process to 7168"
+        (4096, 8192),
+        "the lane script holds a test process to 4096 MiB and its tree's largest process to 8192"
     );
     let tree_at = tree_mib.checked_mul(1024).expect("the bound fits in KiB");
     let at = mib.checked_mul(1024).expect("the bound fits in KiB");
@@ -389,10 +390,10 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         ("bytes that are no UTF-8", Some(invalid), 1),
         ("no file", None, 1),
     ];
-    for (name, data, code) in records {
+    each_row(&records, |&(name, ref data, code)| {
         let lane = Lane::new();
         made(&lane.path("evidence"));
-        if let Some(data) = &data {
+        if let Some(data) = data {
             new_file(&lane.path("evidence/peak-rss.txt"), data);
         }
         new_file(&lane.path("evidence/run.txt"), RAN.as_bytes());
@@ -438,7 +439,7 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
                         .is_some_and(|detail| !detail.is_empty()),
                     "{refusals:?}"
                 );
-                continue;
+                return;
             }
             reason.push_str(&format!(": {said}"));
         }
@@ -447,5 +448,5 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
             if code == 0 { vec![] } else { vec![reason] },
             "{name}"
         );
-    }
+    });
 }

@@ -88,6 +88,7 @@ use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::replay_trace;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
     Client, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Version, Write,
@@ -95,6 +96,24 @@ use crate::storage::store::{
 use crate::storage::store_tests::{client, record};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/standbys.qnt");
+/// The model's `step`, whose ten choices the replay drives.
+const STEP: &str = "  action step = any {beginStep, procStep, faultStep, deliver, hostStep, evidenceStep, attachStep, endStep,
+    tenureStep, flipStep}";
+/// The lines under each action that `step` names, but `deliver`, behind the action's name.
+const WRAPPED: [(&str, &str); 9] = [
+    ("beginStep", "    begin(r, op, s, h)"),
+    ("procStep", "    any {request(r), crash(r)}"),
+    ("faultStep", "    unknown(r, fault)"),
+    ("hostStep", "    any {lose(h), occupy(h)}"),
+    ("evidenceStep", "    any {learn(r, h), suspect(r, h)}"),
+    ("attachStep", "    attachEnds(s, h, completes)"),
+    ("endStep", "    any {endRead(s, h), endWrite(s, h)}"),
+    (
+        "tenureStep",
+        "    any {bump(s), fresh(s), takeover(s), transfer(s)}",
+    ),
+    ("flipStep", "    flip(s, h)"),
+];
 const ST: &str = "standbysCase::standbys::st";
 const EV: &str = "standbysCase::standbys::ev";
 const PROCS: &str = "standbysCase::standbys::procs";
@@ -530,6 +549,10 @@ impl<S: Store> Store for Recording<S> {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 /// A read a driver adds to an attach record: the keys it follows, and the key it reads.
@@ -559,6 +582,10 @@ impl<S: Store> Store for Probing<S> {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -725,6 +752,7 @@ impl Replay<'_> {
                         key: attachment_key(seq).ok_or("key")?,
                     },
                     attach: seq,
+                    limits: None,
                 });
             }
         }
@@ -955,7 +983,7 @@ impl Replay<'_> {
                         target,
                         &report,
                         known,
-                        lost,
+                        |_, _, host| lost(host),
                     );
                     if let Ok(slot) = &reserved {
                         *out.lock().unwrap() = Some(*slot);
@@ -992,7 +1020,14 @@ impl Replay<'_> {
                     }
                 };
                 Op::start(move |proxy| {
-                    match Reconciler::new(open(proxy)).release(&gate(), zone, shard, held, lost) {
+                    match Reconciler::new(open(proxy)).release(
+                        &gate(),
+                        zone,
+                        shard,
+                        held,
+                        |_, _, host| lost(host),
+                        |_, _, _| false,
+                    ) {
                         Ok(true) => "listed".into(),
                         Ok(false) => "unlisted".into(),
                         released => outcome(released),
@@ -1020,6 +1055,7 @@ impl Replay<'_> {
                         instance: instance_of_host(host(h)),
                         unbound: &[],
                         listing: None,
+                        stated: &[],
                     };
                     let store = Probing {
                         store: proxy,
@@ -1490,7 +1526,7 @@ impl Replay<'_> {
         let others = others.filter(|&other| other != host(h) && !held.fenced(other));
         let open: BTreeSet<Host> = others.collect();
         let witness = reconciler
-            .detachable(Zone(ZONES[0]), &tenure, volume, host(h), &[])
+            .detachable(Zone(ZONES[0]), &tenure, volume, host(h), &[], &[])
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
@@ -1507,12 +1543,14 @@ impl Replay<'_> {
                 .release_attach(
                     &StandbyGate::qualified(),
                     &tenure,
+                    tenure.standby,
                     &witness,
                     &listings,
                     Settle {
                         requested: 0,
                         settle: 1,
                     },
+                    &[],
                     &[],
                     || Err(crate::failover::attachments::Unlisted),
                 )
@@ -1892,21 +1930,12 @@ fn committed_standbys_traces_replay_and_reach_every_step_choice() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let model = std::str::from_utf8(MODEL).unwrap();
-    for choice in [
-        "    any {request(r), crash(r)}\n",
-        "    any {lose(h), occupy(h)}\n",
-        "    any {learn(r, h), suspect(r, h)}\n",
-        "    attachEnds(s, h, completes)\n",
-        "    any {endRead(s, h), endWrite(s, h)}\n",
-        "    any {bump(s), fresh(s), takeover(s), transfer(s)}\n",
-        "    flip(s, h)\n",
-        "    unknown(r, fault)\n",
-        "    begin(r, op, s, h)\n",
-        "  action step = any {beginStep, procStep, faultStep, deliver, hostStep, evidenceStep, attachStep, endStep,\n    tenureStep, flipStep}\n",
-    ] {
-        assert!(
-            model.contains(choice),
-            "the model's step chooses among other actions than the replay drives: {choice}"
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
+    for wrapped in WRAPPED {
+        assert_eq!(
+            replay_trace::wrapped_choice(model, wrapped),
+            Ok(()),
+            "{wrapped:?}"
         );
     }
     type Reached = BTreeSet<(&'static str, String, String, String, String)>;
@@ -2153,6 +2182,20 @@ fn generated_standbys_traces_replay() {
         "core replay: traces={} actions={actions} agreement=all",
         FIXTURES.len()
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_a_standbys_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// A text of the model that keeps the lines under an action of `step` in a comment or in another action alone, or
+/// holds them twice, is refused.
+#[test]
+fn negative_control_a_standbys_model_whose_wrapped_choice_is_a_comment_is_refused() {
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
 
 #[test]

@@ -196,7 +196,7 @@ impl Items {
         let (mut text, mut column) = (at + indent, indent);
         let mut gap = indent.saturating_sub(self.open.last().copied().unwrap_or(0));
         let (mut marked, mut opening) = (false, true);
-        while gap <= 3 && bytes.get(text) != Some(&b'\t') {
+        while gap <= 3 {
             let rest = &line[text..];
             let (width, quote) = match item(rest) {
                 _ if rest.starts_with('>') => (1, true),
@@ -477,7 +477,7 @@ fn quotes(line: &str, listed: bool) -> (Vec<usize>, &str) {
     (marks, rest)
 }
 
-fn content(text: &str) -> Option<&str> {
+pub(super) fn content(text: &str) -> Option<&str> {
     let rest = &text[item(text)?..];
     (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim_start_matches([' ', '\t']))
 }
@@ -500,17 +500,29 @@ fn inner(text: &str) -> &str {
 
 pub(super) fn closed(text: &str) -> bool {
     let rest = inner(text);
-    let ruled = |mark: u8| {
-        rest.bytes()
-            .all(|byte| byte == mark || matches!(byte, b' ' | b'\t'))
-    };
+    match rest.bytes().next() {
+        Some(b'#') => headed(rest.as_bytes()),
+        Some(b'*' | b'_') => breaks(rest.as_bytes()),
+        _ => ruled(rest),
+    }
+}
+
+fn ruled(rest: &str) -> bool {
     match rest.bytes().next() {
         None => true,
-        Some(b'#') => headed(rest.as_bytes()),
-        Some(mark @ (b'=' | b'-')) => ruled(mark),
-        Some(b'*' | b'_') => breaks(rest.as_bytes()),
+        Some(mark @ (b'=' | b'-' | b'*' | b'_')) => rest
+            .bytes()
+            .all(|byte| byte == mark || matches!(byte, b' ' | b'\t')),
         Some(_) => false,
     }
+}
+
+/// `settles` returns `true` where `text`, a line behind its indentation, leaves no paragraph open
+/// on a page. Behind its list and quote marks the line is empty, is a heading as [`begins`] reads
+/// one, or starts with `=`, `-`, `*`, or `_` and contains only that mark, spaces, and tabs.
+pub(super) fn settles(text: &str) -> bool {
+    let rest = inner(text);
+    begins(rest) == Some(Begins::Heading) || ruled(rest)
 }
 
 fn continues(text: &str, marks: &[usize], first: &[usize]) -> bool {

@@ -6,7 +6,10 @@
 //! force. [`load`] rejects unknown fields, reads the
 //! directory file and the status key file the configuration names, builds the zone listings over the configured
 //! region, and returns the first failed check, so a [`Service`] exists only for a configuration whose every file
-//! and value passed. The service reads this file and the status key file once, at its start.
+//! and value passed. The service reads this file and the status key file once, at its start. The words that make
+//! reads only, `verdict`, `sealed` and `report`, load the same files through [`load_unguarded`]: a [`Service`]
+//! keeps the writer and the status key, which `sealed` verifies a status under, and the directory file's path,
+//! which `report` reads again for a host's report key, since a `Service` keeps no key of the directory.
 
 use std::fmt;
 use std::num::NonZeroU16;
@@ -17,15 +20,17 @@ use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Controller, Fraction, OwnerBounds, ZoneBounds, ZoneConfig, debt_max_default,
+    ConfigRefusal, Controller, Fraction, OwnerBounds, TICK_US, ZoneBounds, ZoneConfig,
+    debt_max_default,
 };
 use serde::Deserialize;
 
-use crate::directory::{self, DirectoryError, LayoutFile, Object};
+use crate::change::Keyed;
+use crate::directory::{self, DirectoryError, Object};
 use crate::file::{self, Access, FileError};
 use crate::state::{LockedState, StateError};
 
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 pub const LIMIT: u64 = 64 << 10;
 
 /// A validated configuration with the status key it names.
@@ -47,6 +52,9 @@ pub struct Service {
     pub(crate) status_key: StatusKey,
     /// The validated zone configuration; its `directory` is the fleet directory file's path.
     pub(crate) bounds: ZoneBounds,
+    /// The count of shards the fleet directory listed when the service loaded it.
+    pub(crate) shards: u64,
+    pub(crate) capped: bool,
     pub(crate) inputs: [Input; 3],
 }
 
@@ -108,9 +116,9 @@ impl Service {
     }
 
     pub fn opening(&self) -> String {
-        let zone = self.bounds.config().zone.0;
-        let writer = self.writer.get();
-        format!("zone={zone} writer={writer}; {}", self.times())
+        let ZoneConfig { zone, name, .. } = self.bounds.config();
+        let (zone, writer) = (zone.0, self.writer.get());
+        format!("zone={zone} name={name} writer={writer}; {}", self.times())
     }
 
     pub fn times(&self) -> String {
@@ -132,7 +140,6 @@ impl Service {
             attach_window_us,
             zone: _,
             name: _,
-            replacement: _,
             directory: _,
             controller: _,
             fresh_periods: _,
@@ -141,13 +148,14 @@ impl Service {
             loss_ticks: _,
             replacements_inflight_max: _,
             create_attempts_max: _,
-            enroll_inflight_max: _,
-            attach_starts_per_window: _,
+            enroll_inflight_max,
+            attach_starts_per_window,
             host_hold: _,
             standbys_per_host_max: _,
             population_cap: _,
             writes_per_tick: _,
             calls_per_tick: _,
+            unfenced_exit: _,
         } = self.bounds.config();
         let listed = |times: &[(&str, u64)]| {
             let each = times
@@ -176,8 +184,16 @@ impl Service {
             ("silent", self.bounds.silent_us()),
             ("fence", self.bounds.fence_us()),
         ]);
+        // The start window admits its starts at once and again each time it has passed, so the starts it
+        // admits inside the target are its count times the windows that begin inside the target.
+        let windows_inside = standby_target_us.div_ceil(*attach_window_us);
+        let admitted = u64::from(*attach_starts_per_window).saturating_mul(windows_inside);
+        let serves = format!("{} of {}", admitted.min(self.shards), self.shards);
         format!(
-            "times in force, in microseconds and in seconds: {fields}; windows: {windows}; owner, in the owners' \
+            "times in force, in microseconds and in seconds: {fields}; windows: {windows}; limits: \
+             enroll_inflight_max={enroll_inflight_max}, attach_starts_per_window={attach_starts_per_window}, \
+             serves={serves} shards inside standby_target_us; \
+             owner, in the owners' \
              unit: window={}, report_deadline={}, report_period={}, clock_error={}",
             owner.window, owner.report_deadline, owner.report_period, owner.clock_error
         )
@@ -260,7 +276,12 @@ impl fmt::Display for ConfigError {
             Self::File(error) => write!(f, "configuration file: {error}"),
             Self::Syntax(error) => write!(f, "configuration file: {error}"),
             Self::Format(format) => {
-                write!(f, "configuration file: format {format}, expected {FORMAT}")
+                write!(f, "configuration file: format {format}, expected {FORMAT}")?;
+                // Format 1 includes the `replacement` field.
+                match format {
+                    1 => f.write_str(", which states no `replacement`"),
+                    _ => Ok(()),
+                }
             }
             Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
             Self::Directory(path, error) => named(f, "directory file", path, error),
@@ -322,7 +343,7 @@ struct FractionFile {
 
 /// A present optional field: its value decoded as `T`, so an explicit `null` is refused like any other value outside
 /// `T`. An absent field takes `#[serde(default)]`'s `None`.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -351,7 +372,6 @@ macro_rules! config_file {
             directory: PathBuf,
             report_period_us: u64,
             owner: Object<OwnerFile>,
-            replacement: Object<LayoutFile>,
             $(#[serde(default, deserialize_with = "present")] $field: Option<$ty>,)+
             #[serde(default, deserialize_with = "present")]
             host_hold: Option<Object<FractionFile>>,
@@ -363,12 +383,12 @@ macro_rules! config_file {
                     zone: _,
                     name: _,
                     owner: _,
-                    replacement: _,
                     directory: _,
                     controller: _,
                     report_period_us: _,
                     $($field,)+
                     host_hold,
+                    unfenced_exit: _,
                 } = config;
                 $(if let Some(value) = self.$field {
                     *$field = value;
@@ -451,6 +471,7 @@ pub struct Target {
     pub directory: PathBuf,
     pub state: PathBuf,
     pub capped: bool,
+    pub tick_us: u64,
 }
 
 /// `target` can return the configured `directory` path even when that path is unreadable.
@@ -462,12 +483,44 @@ pub struct Target {
 pub fn target(path: &Path) -> Result<Target, ConfigError> {
     let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
     let parsed = parse(&bytes)?;
+    printable("state", &parsed.state)?;
+    printable("directory", &parsed.directory)?;
     Ok(Target {
         zone: Zone(parsed.zone),
         directory: parsed.directory,
         state: parsed.state,
         capped: parsed.population_cap.is_some(),
+        tick_us: parsed.tick_us.unwrap_or(TICK_US),
     })
+}
+
+fn printable(field: &'static str, path: &Path) -> Result<(), ConfigError> {
+    match path.to_string_lossy().chars().any(char::is_control) {
+        true => Err(ConfigError::Value(field)),
+        false => Ok(()),
+    }
+}
+
+/// The directory that `bytes` hold, the bytes of the directory file at `path`, with its keys, for a
+/// configuration of `zone`. The loaders make this check of the directory file they read, and the word `report`
+/// makes it of the file it reads again for a report key, so the listing a key is taken from is one of the
+/// configuration's zone, whichever read gave its bytes.
+///
+/// # Errors
+///
+/// [`ConfigError::Directory`] for bytes that fail a check of a directory file, then
+/// [`ConfigError::DirectoryZone`] for a listing of another zone than `zone`.
+pub(crate) fn listed(path: &Path, bytes: &[u8], zone: Zone) -> Result<Keyed, ConfigError> {
+    let keyed = directory::checked(bytes)
+        .map_err(|error| ConfigError::Directory(path.to_owned(), error))?;
+    if keyed.0.zone() != zone {
+        return Err(ConfigError::DirectoryZone {
+            path: path.to_owned(),
+            config: zone,
+            directory: keyed.0.zone(),
+        });
+    }
+    Ok(keyed)
 }
 
 /// The service the configuration file at `path` describes, for `init` and `run`: each input is opened by one
@@ -477,8 +530,8 @@ pub fn target(path: &Path) -> Result<Target, ConfigError> {
 ///
 /// The first failed check, in order: the file read ([`ConfigError::File`]), the `format` field, read alone
 /// ([`ConfigError::Format`], or [`ConfigError::Syntax`] without one), the JSON shape ([`ConfigError::Syntax`]), the
-/// `region`, `table`, `state` and `writer` values ([`ConfigError::Value`]), the directory file
-/// ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), `ZoneConfig::validate`
+/// `region`, `table`, `state`, `writer`, `directory` and `status_key` values ([`ConfigError::Value`]), the directory
+/// file ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), `ZoneConfig::validate`
 /// ([`ConfigError::Zone`]), the status key file ([`ConfigError::StatusKey`], [`ConfigError::StatusKeyDigits`]),
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
 /// zone name ([`ConfigError::Value`] for `name`).
@@ -488,8 +541,10 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     })
 }
 
-/// [`load`] for a command that opens no state directory, as `verdict` is: each input is opened as the kernel
-/// resolves its path (`file::read`), and the service holds no walk, so [`Service::outside`] refuses it.
+/// [`load`] for a command that locks no state directory and compares no input with one: each input is opened
+/// as the kernel resolves its path (`file::read`), and the service holds no walk, so [`Service::outside`]
+/// refuses it. `verdict` and `report` open no state directory, and `sealed` reads one file of it,
+/// `status.sealed`, by its path.
 ///
 /// # Errors
 ///
@@ -514,21 +569,16 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
     if !parsed.state.is_absolute() {
         return Err(ConfigError::Value("state"));
     }
+    printable("state", &parsed.state)?;
     let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
+    printable("directory", &parsed.directory)?;
+    printable("status_key", &parsed.status_key)?;
     let directory_file: fn(&Path, FileError) -> ConfigError =
         |path, error| ConfigError::Directory(path.to_owned(), DirectoryError::File(error));
     let (bytes, directory_passed) = read(&parsed.directory, directory::LIMIT, Access::Private)
         .map_err(|error| directory_file(&parsed.directory, error))?;
-    let (directory, _) = directory::checked(&bytes)
-        .map_err(|error| ConfigError::Directory(parsed.directory.clone(), error))?;
     let zone = Zone(parsed.zone);
-    if directory.zone() != zone {
-        return Err(ConfigError::DirectoryZone {
-            path: parsed.directory,
-            config: zone,
-            directory: directory.zone(),
-        });
-    }
+    let (directory, _) = listed(&parsed.directory, &bytes, zone)?;
     let Object(o) = &parsed.owner;
     let owner = OwnerBounds {
         registrant_max: o.registrant_max,
@@ -538,13 +588,11 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         report_period: o.report_period,
         clock_error: o.clock_error,
     };
-    let replacement = parsed.replacement.0.layout();
     let mut config = ZoneConfig::defaults(
         zone,
         parsed.name.clone(),
         directory.shards().len(),
         owner,
-        replacement,
         parsed.directory.clone(),
         parsed.report_period_us,
         // The service opens no deploy phase and no deploy controller calls its loop.
@@ -582,6 +630,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
             key_passed,
         ),
     ];
+    let shards = directory.shards().len() as u64;
     let service = Service {
         state: parsed.state,
         dynamodb,
@@ -591,6 +640,8 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         writer,
         status_key,
         bounds,
+        shards,
+        capped: parsed.population_cap.is_some(),
         inputs,
     };
     crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;

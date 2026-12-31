@@ -36,6 +36,40 @@
 
 ::core::include!("mod.rs");
 
+// The worker brings in no test attribute, so a test function of the tree is a
+// standard `#[test]`, which a build without the harness drops, and only
+// `test_module!` reaches the root macros. Each passes its tokens through: the
+// worker compiles every module of the tree, whichever target keeps its tests.
+macro_rules! library_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use library_unit_test;
+
+macro_rules! net_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use net_unit_test;
+
+macro_rules! failover_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use failover_unit_test;
+
+macro_rules! storage_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use storage_unit_test;
+
+macro_rules! cell_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use cell_unit_test;
+
+macro_rules! command_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use command_unit_test;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn main() {
     crate::storage::INLINE_RECOVERY.with(|inline| inline.set(true));
@@ -2257,6 +2291,40 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 .map_err(|error| error.to_string())
         }
 
+        /// `run_abreast` attempts to start one worker per entry in `runs`
+        /// before waiting for any worker, each with a cleared environment and
+        /// standard input connected to the null device. It waits for every
+        /// worker that started and returns the outputs in the order of
+        /// `runs`, or the first spawn or wait error in that order.
+        fn run_abreast(
+            &self,
+            runs: &[Vec<&std::ffi::OsStr>],
+        ) -> Result<Vec<std::process::Output>, String> {
+            use std::process::Stdio;
+            let started: Vec<_> = runs
+                .iter()
+                .map(|args| {
+                    self.command()
+                        .args(args)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                })
+                .collect();
+            let mut outputs = Vec::with_capacity(started.len());
+            let mut failed = None;
+            for child in started {
+                match child.and_then(std::process::Child::wait_with_output) {
+                    Ok(output) => outputs.push(output),
+                    Err(error) => {
+                        failed.get_or_insert(error.to_string());
+                    }
+                }
+            }
+            failed.map_or(Ok(outputs), Err)
+        }
+
         /// Writes manifest `text` to `PROFILE.manifest` and runs it into
         /// `PROFILE.bundle`.
         fn record(&self, profile: &str, text: &str) -> Result<std::process::Output, String> {
@@ -4333,8 +4401,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     /// Fresh worker processes branch and explore recorded histories at turn
     /// and script milestones. c4 records no upload and advances its clock
-    /// once after several turns; h5-put's step 3 returns `STAY` before it
-    /// completes. Each branch forks two suffixes, and every child is
+    /// several times, each time behind further turns; h5-put's step 3
+    /// returns `STAY` before it completes. Each branch forks two suffixes, and every child is
     /// credited: c4 at `turn-0`, at `turn-1` (twice, alike) and at
     /// `script-5`, h5-put at `script-3`, the faulted upload at `turn-0`,
     /// before any upload state, and at `turn-3`, whose upload is not
@@ -4359,14 +4427,15 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         let scratch = Scratch::new("sim-milestones")?;
         let dir = &scratch.dir;
         let executable = own_digest()?;
-        // Root 228 gives the cluster-broad run a second stopped boundary,
-        // where `turn-1` forks (`boundary=2`), and a tree at
-        // `turn-1` in which every leaf reaches its goal.
+        // Root 1 gives the cluster-broad run a second stopped boundary,
+        // where `turn-1` forks (`boundary=2`), and a tree at `turn-1` in
+        // which every leaf reaches its goal. It is the first root from 1
+        // upward that holds both.
         let roots = [
             ("c4", 3),
             ("h5-put", 3),
             ("faulted", 3),
-            ("cluster-broad", 228),
+            ("cluster-broad", 1),
         ];
         for (profile, root) in roots {
             let text = crate::sim::manifest_tests::sample(profile, &executable, &platform())
@@ -4391,7 +4460,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             ("c4", "turn-0", 1, "none", "c4-turn-0", 2),
             ("c4", "turn-1", 2, "none", "c4-turn-1", 2),
             ("c4", "turn-1", 2, "none", "c4-turn-1-again", 2),
-            ("c4", "script-5", 2, "none", "c4-script-5", 2),
+            ("c4", "script-5", 3, "none", "c4-script-5", 2),
             ("h5-put", "script-3", 2, "none", "h5-script-3", 1),
             ("cluster-broad", "turn-1", 2, "none", "cluster-turn-1", 2),
             ("faulted", "turn-0", 1, "none", "faulted-turn-0", 2),
@@ -4420,10 +4489,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         if printed[1] != printed[2] {
             return Err(format!("{} against {}", printed[1], printed[2]));
         }
-        for (profile, name) in [
-            ("c4", "turn-1"),
-            ("c4", "script-5"),
-            ("cluster-broad", "turn-1"),
+        for (profile, name, boundary) in [
+            ("c4", "turn-1", 2),
+            ("c4", "script-5", 3),
+            ("cluster-broad", "turn-1", 2),
         ] {
             let output = format!("explore-{profile}-{name}");
             let (code, text, _) = run(("--explore", profile, name), &[], &output)?;
@@ -4438,7 +4507,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             }
             if code != Some(COUNTS)
                 || !text.contains(&format!(
-                    "\nwitness: {name} holds=true boundary=2 upload=none "
+                    "\nwitness: {name} holds=true boundary={boundary} upload=none "
                 ))
                 || !text.lines().any(|line| line.starts_with("leaf: "))
                 || !credited
@@ -4553,7 +4622,12 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// them replays in a third into a bundle with the same three, and
     /// inspecting it prints the drawn topology and each coverage count its
     /// coverage event recorded, under its name in order, and the unavailable
-    /// dimensions, with no unsuccessful line. A cluster-version-end run
+    /// dimensions, with no unsuccessful line. The same bundle with one draw
+    /// changed does not replay: a fourth process reports that it diverged at
+    /// a semantic record behind the changed draw and no later than the
+    /// record of the turn that the draw selected, the places read from the
+    /// bundle's own records.
+    /// A cluster-version-end run
     /// inspects with cause unsuccessful and names the version counter's end
     /// as its unsuccessful rule.
     fn cluster_bundles_agree() -> Result<(), String> {
@@ -4618,6 +4692,52 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 loaded[0]
             ));
         }
+        // The control: the recorded bundle with one draw changed, the first
+        // selection among several candidates moved to the next candidate.
+        // The places are of the semantic records, which count `Begin` as 0
+        // and which the edited records start behind: the changed selection's
+        // and that of the first turn record behind it, which holds the
+        // candidate that the selection chose.
+        let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
+        let (mut drawn, mut turned) = (0, 0);
+        let changed = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
+            let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());
+            let at = (records.iter())
+                .position(|record| record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1)
+                .expect("a selection among several candidates");
+            let selection = &mut records[at];
+            let value = u64::from_le_bytes(selection[5..13].try_into().unwrap());
+            let next = (value + 1) % bound(&selection[..]);
+            selection[5..13].copy_from_slice(&next.to_le_bytes());
+            let turn = crate::sim::trace::Tag::Turn as u8;
+            let behind = (records[at + 1..].iter())
+                .position(|record| record[0] == turn)
+                .expect("a turn record behind the selection");
+            (drawn, turned) = (at + 1, at + 1 + behind + 1);
+        });
+        create(dir, "changed.bundle", &changed)?;
+        let (changed, output) = (dir.join("changed.bundle"), dir.join("changed.replay"));
+        let diverged = scratch.run(&[
+            "--replay".as_ref(),
+            changed.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ])?;
+        let printed = String::from_utf8_lossy(&diverged.stdout).into_owned();
+        // The replay takes the changed draw as the tape gives it and departs
+        // from the tape where the turn it selects does something else: at a
+        // decision that turn draws, or at the turn's own record.
+        let placed = printed
+            .strip_prefix("replay: diverged at semantic record ")
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(at, _)| at.parse::<usize>().ok())
+            .is_some_and(|at| drawn < at && at <= turned);
+        if diverged.status.code() != Some(DIVERGED) || !placed {
+            return Err(format!(
+                "the cluster bundle with one changed draw, its semantic record {drawn}, whose turn's record is {turned}, replayed {}: {printed}",
+                diverged.status
+            ));
+        }
         let inspected = scratch.run(&[
             "--inspect".as_ref(),
             bundle.as_os_str(),
@@ -4671,79 +4791,106 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// unavailable and the cause of a violating or unsuccessful ending, and
     /// replays to its digest, decision count and terminal in another.
     fn histories_replayed() -> Result<(), String> {
+        // `ABREAST` caps the number of fresh worker processes that run
+        // concurrently during recording or replay.
+        const ABREAST: usize = 4;
         let scratch = Scratch::new("sim-histories")?;
         let dir = &scratch.dir;
         let executable = own_digest()?;
-        let run = |args: &[&std::ffi::OsStr]| scratch.run(args);
-        for history in crate::net::world_tests::histories::every() {
-            let text = crate::sim::manifest_tests::sample(history.name, &executable, &platform());
-            let manifest = dir.join(format!("{}.manifest", history.name));
-            let bundle = dir.join(format!("{}.bundle", history.name));
-            let output = dir.join(format!("{}.replay", history.name));
-            std::fs::write(&manifest, &text).map_err(|e| e.to_string())?;
-            let recorded = run(&[
-                "--manifest".as_ref(),
-                manifest.as_os_str(),
-                "--bundle".as_ref(),
-                bundle.as_os_str(),
-            ])?;
-            if !matches!(recorded.status.code(), Some(COUNTS | COMPLETE)) {
-                return Err(format!("{} recorded {}", history.name, recorded.status));
+        let histories: Vec<_> = crate::net::world_tests::histories::every().collect();
+        // Each chunk records its histories concurrently and then replays
+        // them concurrently; the test checks and reports results in listing
+        // order.
+        for abreast in histories.chunks(ABREAST) {
+            let mut runs = Vec::with_capacity(abreast.len());
+            for history in abreast {
+                let text =
+                    crate::sim::manifest_tests::sample(history.name, &executable, &platform());
+                let [manifest, bundle, output] = ["manifest", "bundle", "replay"]
+                    .map(|kind| dir.join(format!("{}.{kind}", history.name)));
+                std::fs::write(&manifest, &text).map_err(|e| e.to_string())?;
+                runs.push((*history, text, manifest, bundle, output));
             }
-            let bytes = std::fs::read(&bundle).map_err(|e| e.to_string())?;
-            let capacity = Manifest::parse(&text)
-                .map_err(|error| format!("{error:?}"))?
-                .capacity()
-                .records();
-            let loaded =
-                load(&bytes, capacity).map_err(|error| format!("{}: {error:?}", history.name))?;
-            history.ends_as_declared(&loaded)?;
-            // The run's summary names the history, prints its operations and
-            // witnesses unavailable, since its steps record no action, and
-            // names the declared ending of a violating or unsuccessful one
-            // as its cause.
-            let summary = String::from_utf8_lossy(&recorded.stdout).into_owned();
-            let fields = summary_fields(&summary)?;
-            let value = |key: &str| summary_value(&fields, key);
-            let caused = match history.expect {
-                Expect::Violation(obligation, _) => {
-                    value("cause") == Some(&format!("violation, violating {obligation:?}"))
+            let records: Vec<Vec<&std::ffi::OsStr>> = runs
+                .iter()
+                .map(|(_, _, manifest, bundle, _)| {
+                    vec![
+                        "--manifest".as_ref(),
+                        manifest.as_os_str(),
+                        "--bundle".as_ref(),
+                        bundle.as_os_str(),
+                    ]
+                })
+                .collect();
+            let recordings = scratch.run_abreast(&records)?;
+            let mut digests = Vec::with_capacity(runs.len());
+            for ((history, text, _, bundle, _), recorded) in runs.iter().zip(&recordings) {
+                if !matches!(recorded.status.code(), Some(COUNTS | COMPLETE)) {
+                    return Err(format!("{} recorded {}", history.name, recorded.status));
                 }
-                Expect::Unsuccessful(_) => value("cause") == Some("unsuccessful"),
-                Expect::Pass => value("cause").is_none(),
-            };
-            if value("profile") != Some(history.name)
-                || value("operations") != Some("unavailable")
-                || value("witnesses") != Some("unavailable")
-                || !caused
-            {
-                return Err(format!("{} printed {summary}", history.name));
+                let bytes = std::fs::read(bundle).map_err(|e| e.to_string())?;
+                let capacity = Manifest::parse(text)
+                    .map_err(|error| format!("{error:?}"))?
+                    .capacity()
+                    .records();
+                let loaded = load(&bytes, capacity)
+                    .map_err(|error| format!("{}: {error:?}", history.name))?;
+                history.ends_as_declared(&loaded)?;
+                // The run's summary names the history, prints its operations and
+                // witnesses unavailable, since its steps record no action, and
+                // names the declared ending of a violating or unsuccessful one
+                // as its cause.
+                let summary = String::from_utf8_lossy(&recorded.stdout).into_owned();
+                let fields = summary_fields(&summary)?;
+                let value = |key: &str| summary_value(&fields, key);
+                let caused = match history.expect {
+                    Expect::Violation(obligation, _) => {
+                        value("cause") == Some(&format!("violation, violating {obligation:?}"))
+                    }
+                    Expect::Unsuccessful(_) => value("cause") == Some("unsuccessful"),
+                    Expect::Pass => value("cause").is_none(),
+                };
+                if value("profile") != Some(history.name)
+                    || value("operations") != Some("unavailable")
+                    || value("witnesses") != Some("unavailable")
+                    || !caused
+                {
+                    return Err(format!("{} printed {summary}", history.name));
+                }
+                digests.push(hex(&loaded.digest));
             }
-            let replayed = run(&[
-                "--replay".as_ref(),
-                bundle.as_os_str(),
-                "--output".as_ref(),
-                output.as_os_str(),
-            ])?;
-            let printed = String::from_utf8_lossy(&replayed.stdout).into_owned();
-            if replayed.status.code() != Some(REPRODUCED)
-                || !printed.starts_with("replay: reproduced")
-            {
-                return Err(format!(
-                    "{} replayed {}: {printed}",
-                    history.name, replayed.status
-                ));
+            let replays: Vec<Vec<&std::ffi::OsStr>> = runs
+                .iter()
+                .map(|(_, _, _, bundle, output)| {
+                    vec![
+                        "--replay".as_ref(),
+                        bundle.as_os_str(),
+                        "--output".as_ref(),
+                        output.as_os_str(),
+                    ]
+                })
+                .collect();
+            let replayings = scratch.run_abreast(&replays)?;
+            for (((history, ..), digest), replayed) in runs.iter().zip(&digests).zip(&replayings) {
+                let printed = String::from_utf8_lossy(&replayed.stdout).into_owned();
+                if replayed.status.code() != Some(REPRODUCED)
+                    || !printed.starts_with("replay: reproduced")
+                {
+                    return Err(format!(
+                        "{} replayed {}: {printed}",
+                        history.name, replayed.status
+                    ));
+                }
+                let kind = if COHORTS.iter().any(|cohort| cohort.name == history.name) {
+                    "cohort"
+                } else {
+                    "history"
+                };
+                println!(
+                    "{kind}: {} digest {digest} ended as declared and replayed in a fresh process",
+                    history.name
+                );
             }
-            let kind = if COHORTS.iter().any(|cohort| cohort.name == history.name) {
-                "cohort"
-            } else {
-                "history"
-            };
-            println!(
-                "{kind}: {} digest {} ended as declared and replayed in a fresh process",
-                history.name,
-                hex(&loaded.digest)
-            );
         }
         Ok(())
     }

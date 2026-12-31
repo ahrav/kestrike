@@ -213,7 +213,7 @@ use crate::oracle::{
     CutId, Hypothesis, KeyId, MAX_KEYS, NEVER_SERVED, Outcome as Answer, Recorder, Script, Tenure,
     Verdict, check, preserved,
 };
-use crate::storage::checkpoint::tests::open_suffix;
+use crate::storage::checkpoint::tests::open_loaded;
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, publish,
 };
@@ -224,14 +224,15 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key as StoreKey, Read};
 use crate::storage::store_tests::{client, record_under, shard};
 use crate::storage::warm_sim::{
-    FillRefused, LoadClock, fill_beside, forget_drain, forget_join, invalidation_of,
-    refused_unrecorded, suffix_idle, whole_block_records,
+    FillRefused, LoadClock, fill_beside, forget_drain, forget_join, invalidation_of, suffix_idle,
+    whole_block_records,
 };
 use crate::storage::{
     CacheVersion, CaptureEntry, CaptureError, Crc32c, EngineBudget, FillPublishError, IO_UNIT,
     LoadRefusal, LookupError, MetadataOutcome, Session, Storage, UnitDone, finish_test_capture,
 };
 
+use super::super::super::observe::UNCHECKED_RECORD;
 use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
@@ -268,9 +269,10 @@ const BOUNDS: SuffixBounds = SuffixBounds {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     },
     step: 8,
-    margin: 1,
+    margin: 5,
 };
 
 /// The hypothesis the judgment's captured and activate rows cite: the warm
@@ -526,9 +528,14 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
     let records = restart_tests::store(
         ShardRecord {
             generation: target.generation,
+            active: tenure.active(),
             ..restart_tests::shard_record(target.attempts)
         },
-        VolumeRecord { layout, ..with_c() },
+        VolumeRecord {
+            volume: tenure.active(),
+            layout,
+            ..with_c()
+        },
     );
     let mut host = client(&records);
     let read = host
@@ -629,7 +636,7 @@ fn publish_key(world: &mut Mixed<'_, '_, '_>, now: u64, n: u8, witness: &'static
 fn attempt_past_cap(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     match publish_written(world, now, 4) {
         Ok(()) => mark(world, PAST_CAP_ACKED),
-        Err(Some(FillPublishError::History)) => mark(world, PAST_CAP_REFUSED),
+        Err(Some(FillPublishError::History(_))) => mark(world, PAST_CAP_REFUSED),
         Err(_) => premised(world, false, PAST_CAP_REFUSED),
     }
 }
@@ -841,7 +848,9 @@ fn advance_pass(world: &mut Mixed<'_, '_, '_>, now: u64, pass: &mut Pass) -> Adv
             (pass.reading, pass.submitted) = (true, false);
             Advanced::Waiting
         }
-        Some(UnitDone::Read { slot: at, unit: of }) if pass.reading && (at, of) == (slot, unit) => {
+        Some(UnitDone::Read {
+            slot: at, unit: of, ..
+        }) if pass.reading && (at, of) == (slot, unit) => {
             (pass.reading, pass.submitted) = (false, false);
             pass.unit += 1;
             Advanced::Waiting
@@ -924,14 +933,14 @@ fn publish_attempted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 pub(super) fn open_tenure_suffix(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let storage = world.storage();
+    let ends = (world.scene.owner.certified()).expect("the owner's attach committed");
     let warm = warm_state(world);
     let read = warm.read.take().expect("the shard record");
-    let ends: &[(u64, u64)] = &[];
-    let opened = open_suffix(
+    let opened = open_loaded(
         &mut warm.host,
         &mut warm.possible,
         (read, warm.own),
-        (storage, ends),
+        (storage, &ends),
         BOUNDS,
     )
     .0;
@@ -1284,7 +1293,11 @@ struct Between {
 /// gives and an omitted one does not, the tenure's allocator holding key
 /// 2's unit before the fill and after its refusal settled, and whether the
 /// fill changed key 2's first device unit.
-fn relaunched_through(world: &mut Mixed<'_, '_, '_>, now: u64, first_ns: i64) -> u64 {
+fn relaunched_through_a_planted_hand_out(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    first_ns: i64,
+) -> u64 {
     let first = load_clock(world, first_ns, 100 * SECOND_NS + SECOND_NS / 10);
     let second = load_clock(world, -(5 * SECOND_I64 / 10), SUCCESSOR_TICK);
     let (Some(first), Some(second)) = (first, second) else {
@@ -1313,6 +1326,8 @@ fn relaunched_through(world: &mut Mixed<'_, '_, '_>, now: u64, first_ns: i64) ->
             (Some(first), None),
             None,
             |storage, device| {
+                // `Volume::replaced` ends the hold before the fill to simulate a premature hand-out.
+                device.volume.replaced();
                 let (volume, control) = (&mut device.volume, &device.control);
                 let held = !units_free(storage, payload);
                 let tenure = fill_beside(storage, volume, control, &key(2), (&key(3), &UNRECORDED));
@@ -1336,7 +1351,10 @@ fn relaunched_through(world: &mut Mixed<'_, '_, '_>, now: u64, first_ns: i64) ->
         return premised(world, false, FIRST_OPEN);
     };
     mark(world, FIRST_OPEN);
-    let refused = refused_unrecorded(&filled);
+    let refused = matches!(
+        filled,
+        Err(FillRefused::Publish(FillPublishError::History(_)))
+    );
     if between.held {
         mark(world, UNIT_HELD);
     }
@@ -1367,7 +1385,7 @@ fn relaunched_through(world: &mut Mixed<'_, '_, '_>, now: u64, first_ns: i64) ->
 /// deadline falls in the sample's own second, so the load reads key 2
 /// expired and keeps its units held.
 fn relaunch_through_expired(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    relaunched_through(world, now, -(6 * SECOND_I64 / 10))
+    relaunched_through_a_planted_hand_out(world, now, -(6 * SECOND_I64 / 10))
 }
 
 /// A control: the first load reads two seconds past the deadline, where
@@ -1379,7 +1397,7 @@ fn relaunch_through_expired(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// stopped boundary after the second load would fail the restored slot
 /// first, under the observer's record check.
 fn relaunch_through_past(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if relaunched_through(world, now, 2 * SECOND_I64) == 0 {
+    if relaunched_through_a_planted_hand_out(world, now, 2 * SECOND_I64) == 0 {
         return 0;
     }
     if !world.history.marks.contains(&UNIT_REWRITTEN) {
@@ -1399,13 +1417,24 @@ fn relaunch_through_past(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// successor. Otherwise GETs each key the first tenure published from
 /// the successor through client 0, one at a time, and keeps the keys whose GET completed with their
 /// exact bytes and the keys whose GET ended `Missing` with no byte. `misread` judges each decided GET first, and a failure it
-/// reports ends the history through `misread_failed`. Each GET is issued once client 0's earlier requests have left
-/// the owner's table, since its share of two would refuse a third while two
-/// still drain. `look_ready` resumes a pending GET step when client 0 has an
+/// reports ends the history through `misread_failed`.
+/// `look_ready` resumes a pending GET step when client 0 has an
 /// outcome. Waiting longer than `BOUND_US` to issue the next GET, a refused
 /// GET, or a GET that ends other than `Complete` or `Missing` ends the run
 /// Unsuccessful under `LOOKED_UP`.
 pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    looked_up(world, now, issuable)
+}
+
+fn look_up_emptied(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    looked_up(world, now, emptied)
+}
+
+fn looked_up(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    ready: fn(&Mixed<'_, '_, '_>) -> bool,
+) -> u64 {
     if warm_state(world).probed.is_some() {
         return 1;
     }
@@ -1455,13 +1484,12 @@ pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         }
         return mark(world, ALL_SERVED);
     };
-    let census = world.scene.owner.peer_census(PeerId(0));
     let waited = *warm_state(world).waiting.get_or_insert(now);
     if now > waited + BOUND_US {
         return premised(world, false, LOOKED_UP);
     }
     world.history.wake = Some(waited + BOUND_US + 1);
-    if !world.active(0) || census.active + census.draining > 0 {
+    if !ready(world) {
         return STAY;
     }
     let issued = world.scene.clients[0].get(key(n), 0, 1 << 20, now, super::super::WAIT_US);
@@ -1478,16 +1506,32 @@ pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 pub(super) fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    looks_ready(world, now, issuable)
+}
+
+fn look_ready_emptied(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    looks_ready(world, now, emptied)
+}
+
+fn looks_ready(world: &Mixed<'_, '_, '_>, now: u64, ready: fn(&Mixed<'_, '_, '_>) -> bool) -> bool {
     let warm = world.history.warm.as_ref().expect("the warm-load state");
     match warm.looking {
         (_, Some(id)) => world.scene.clients[0].outcome(id).is_some(),
         (at, None) => {
-            let census = world.scene.owner.peer_census(PeerId(0));
-            let drained = world.active(0) && census.active + census.draining == 0;
             let expired = warm.waiting.is_none_or(|waited| now > waited + BOUND_US);
-            at >= warm.published.len() || drained || expired
+            at >= warm.published.len() || ready(world) || expired
         }
     }
+}
+
+fn issuable(world: &Mixed<'_, '_, '_>) -> bool {
+    let census = world.scene.owner.peer_census(PeerId(0));
+    world.active(0) && census.draining == 0 && census.active <= 1
+}
+
+fn emptied(world: &Mixed<'_, '_, '_>) -> bool {
+    let census = world.scene.owner.peer_census(PeerId(0));
+    world.active(0) && census.active + census.draining == 0
 }
 
 /// The client's end of a link, as a link capture's `toward` names it.
@@ -1676,7 +1720,7 @@ pub(super) fn judged(
 ) -> u64 {
     match verdict {
         None => mark(world, KEPT),
-        Some(Some((obligation, rule))) => fail(world, obligation, rule),
+        Some(Some((obligation, rule))) => fail(world, obligation, cataloged(rule)),
         Some(None) => premised(world, false, UNJUDGED),
     }
 }
@@ -2369,6 +2413,12 @@ const WL4_PAST: [Step; 10] = replaced(
     step("judge-rewritten", always, judge_rewritten),
 );
 
+const WL4_PAST_WAITED: [Step; 10] = replaced(
+    WL4_PAST,
+    "look-up",
+    step("look-up-emptied", look_ready_emptied, look_up_emptied),
+);
+
 const WL5_IN_ORDER: [Step; 15] = joined(
     [
         step("arm", always, arm_warm),
@@ -2697,6 +2747,16 @@ const REWRITTEN_PREMISE: &[&str] = &[
     READ_REWRITTEN,
 ];
 
+const RESTORED_PREMISE_WAITED: &[&str] = &[
+    FIRST_OPEN,
+    FILL_REFUSED,
+    UNIT_REWRITTEN,
+    LOADED_OPEN,
+    RESTORED_OVER,
+];
+
+const BYTES: &[Obligation] = &[Obligation::Bytes];
+
 /// The marks the planted tenure's run holds before its judgment: the tenure
 /// acknowledged the fill past the cap and the probe's load refused
 /// `Entries`.
@@ -2735,7 +2795,7 @@ const fn warm_load(
     ))
 }
 
-pub(super) const WARM_LOADS: [History; 19] = [
+pub(super) const WARM_LOADS: [History; 20] = [
     warm_load(
         "wl1-closed-pass-lost",
         &WL1_ATTEMPTED,
@@ -2826,6 +2886,19 @@ pub(super) const WARM_LOADS: [History; 19] = [
         ),
         REWRITTEN_PREMISE,
     ),
+    control(
+        warm(relaunching(
+            history(
+                "wl4-clock-stepped-back-look-up-waited",
+                &WL4_PAST_WAITED,
+                RESTORED_PREMISE_WAITED,
+                BYTES,
+                Expect::Violation(Obligation::Bytes, UNCHECKED_RECORD),
+            ),
+            1,
+        )),
+        RESTORED_PREMISE_WAITED,
+    ),
     warm_load(
         "wl5-burst-held-in-order-served",
         &WL5_IN_ORDER,
@@ -2906,12 +2979,12 @@ pub(crate) mod tests {
     use super::super::tests::{ends_as_it_declares, first_failure, manifest, refuse_next};
     use super::super::{Failure, History, JUDGE, Mixed, Step, always, fill_written, named, step};
     use super::{
-        ADMITTED, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK, UNNAMED,
-        WARM_LOADS, arm_warm, fill_2, pairs, publish_2, warm_load,
+        ADMITTED, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK,
+        UNCHECKED_RECORD, UNNAMED, WARM_LOADS, arm_warm, fill_2, pairs, publish_2, warm_load,
     };
 
     thread_local! {
-        /// The control of the device [`relaunch_keeping_the_tenures_control`] kept from the tenure between two incarnations, with the count of events the device had logged by then.
+        /// The control of the device that [`relaunch_keeping`] kept from the tenure between two incarnations, in the returning step and in the unwinding one, with the count of events the device had logged by then.
         static TENURE: std::cell::RefCell<Option<(crate::storage::owner_fixture::SimControl, u64)>> =
             const { std::cell::RefCell::new(None) };
     }
@@ -3004,7 +3077,10 @@ pub(crate) mod tests {
     /// tenure's body returned or unwound. `loaded_over` owns the arena the
     /// tenure's device attaches over and unmaps it as it ends, ahead of the
     /// next incarnation's attach: its own controls drop the device's
-    /// pending write first, running none.
+    /// pending write first, running none. Each run records no first failure
+    /// and ends as a pass that counts, each required check fired, as its
+    /// history declares, so the control is read behind a relaunch that went
+    /// through and a script that ran to its end.
     #[test]
     fn a_tenures_control_kept_past_its_load_holds_no_pending_command() {
         use super::super::super::super::put_tests::dropped_unrun;
@@ -3047,7 +3123,9 @@ pub(crate) mod tests {
         );
         for history in [&RETURNS, &UNWINDS] {
             TENURE.with(|cell| cell.borrow_mut().take());
-            let _ = ended(history, ROOTS[0]);
+            let (terminal, first) = ended(history, ROOTS[0]);
+            assert_eq!(first, None, "{}: {terminal:?}", history.name);
+            assert!(terminal.counts(), "{}: {terminal:?}", history.name);
             let kept = TENURE.with(|cell| cell.borrow_mut().take());
             let kept = kept.expect("the tenure's load ended Open and its body kept the control");
             dropped_unrun(&kept);
@@ -3233,7 +3311,7 @@ pub(crate) mod tests {
             })
         };
         let refused = || Err(Refused::Input(String::from("no manifest")));
-        let ruled = Some(Failure::Violation(Obligation::History, UNNAMED));
+        let ruled = Some(Failure::Violation(Obligation::History, rule!(UNNAMED)));
         let truncated_rule = format!(
             "recorded the terminal Infrastructure(Truncated) and ended in a violation of History by \
              the rule \"{UNNAMED}\""
@@ -3394,6 +3472,10 @@ pub(crate) mod tests {
             (
                 "wl4-clock-stepped-back-unserved",
                 Expect::Violation(Obligation::Restart, NEVER_SERVED),
+            ),
+            (
+                "wl4-clock-stepped-back-look-up-waited",
+                Expect::Violation(Obligation::Bytes, UNCHECKED_RECORD),
             ),
             (
                 "wl6-next-generation-judged-restored",

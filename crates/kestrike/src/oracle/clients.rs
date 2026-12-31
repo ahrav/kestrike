@@ -42,15 +42,15 @@ pub(crate) fn judge_clients(rows: &[&Row], log: &ActivationLog) -> Result<(), Vi
         };
         let running = highest.get(&client).copied();
         if acceptance.high_water < running {
-            return Err(fail("a client's recorded high-water fell"));
+            return Err(fail(rule!("a client's recorded high-water fell")));
         }
         let mut raised = acceptance.high_water;
         if acceptance.accepted {
             let tag = log.tag(row);
             if Some(tag) < raised {
-                return Err(fail(
-                    "a client accepted a response tagged below its high-water",
-                ));
+                return Err(fail(rule!(
+                    "a client accepted a response tagged below its high-water"
+                )));
             }
             raised = raised.max(Some(tag));
         }

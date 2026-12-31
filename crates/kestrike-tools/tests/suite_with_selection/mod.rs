@@ -1135,6 +1135,8 @@ fn unread(end: &impl AsRawFd) -> usize {
     usize::try_from(held).expect("a count of bytes")
 }
 
+/// `poll` reports `POLLERR` on a pipe's write end once every read end is closed. A child that another test thread
+/// forks holds a copy of the read end until its `execve`.
 fn readerless(end: &impl AsRawFd) -> bool {
     let mut state = libc::pollfd {
         fd: end.as_raw_fd(),
@@ -3867,6 +3869,9 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
 /// error's line. This case reads the tool's text up to the first stream's first line, closes its end of
 /// standard output and lets that stream print its next chunk, which the tool cannot write. The three
 /// streams' calls would run ten minutes more; the processes that were they are gone when the tool ends.
+///
+/// The test waits for `readerless` to return true before releasing the chunk because the tool's write can
+/// succeed while a forked child holds a copy of the read end.
 #[test]
 fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     let case = Case::new();
@@ -5095,11 +5100,40 @@ fn the_runner_s_entry_takes_no_file_under_a_spelling_that_names_a_directory() {
 /// through a redirect of its own shell and writes with that shell's builtins. A shell can change
 /// its signals where it starts a program: dash empties its mask of blocked signals there, and a
 /// signal that stood blocked and pending then ends that shell at its default action.
+///
+/// One `read` takes the whole text ahead of the first pick. A `read` of one line seeks back to that
+/// line's end, and the kernel renders the text again at each seek. The line `SigQ` counts the
+/// signals queued for every process of the user, so where that count loses a digit between two such
+/// reads, the next line comes without its first byte and matches no pattern. A program whose record
+/// holds no byte ends with [`UNREAD`] and writes no text. Under `-p` Bash runs no file that
+/// `BASH_ENV` names, which could start a program ahead of the script.
 fn status_recorder(kept: &str) -> String {
     format!(
-        "#!/bin/sh\nwhile read -r line; do\n  case $line in {kept}) printf '%s\\n' \"$line\";; esac\n\
-         done < /proc/self/status > \"$2\"\nprintf '%s' \"$1\" >&2\n"
+        r#"#!/bin/bash -p
+IFS=$'\n' read -r -d '' -a lines < /proc/self/status
+for line in "${{lines[@]}}"; do
+  case $line in {kept}) printf '%s\n' "$line";; esac
+done > "$2"
+[ -s "$2" ] || exit {UNREAD}
+printf '%s' "$1" >&2
+"#
     )
+}
+
+/// The status of a program of [`status_recorder`] that picked no line of its status.
+const UNREAD: i32 = 9;
+
+/// What [`ran`] gives for `command`, which starts a program of [`status_recorder`] by itself or
+/// through the runner's entry. A program that ended with [`UNREAD`] fails the case here, by the name
+/// of its read and ahead of every comparison of a mask.
+fn recorder_ran(command: Command) -> (ExitStatus, String, String) {
+    let ended = ran(command, "the program did not end");
+    assert_ne!(
+        ended.0.code(),
+        Some(UNREAD),
+        "the program's read of its own /proc/self/status gave its record no line"
+    );
+    ended
 }
 
 /// The runner's entry starts each program's standard error at a line's start: where the stream's
@@ -5152,7 +5186,7 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
             // shares.
             unsafe { command.pre_exec(setup) };
         }
-        let (status, printed, errors) = ran(command, "the program did not end");
+        let (status, printed, errors) = recorder_ran(command);
         let through = ahead.is_some();
         assert_eq!(
             (status.code(), printed.as_str(), errors.as_str()),
@@ -5302,7 +5336,7 @@ fn a_program_started_through_the_entry_gets_a_signal_that_stood_blocked_and_pend
             no_further_process()
         });
     }
-    let (status, printed, errors) = ran(command, "the program did not end");
+    let (status, printed, errors) = recorder_ran(command);
     assert_eq!(
         (status.code(), printed.as_str(), errors.as_str()),
         (Some(0), "", ""),
@@ -5450,7 +5484,7 @@ fn a_program_started_behind_the_entry_s_line_feed_has_sigxfsz_unblocked_as_the_e
             unblock(libc::SIGXFSZ)
         });
     }
-    let (status, printed, errors) = ran(command, "the program did not end");
+    let (status, printed, errors) = recorder_ran(command);
     assert_eq!(
         (status.code(), printed.as_str(), errors.as_str()),
         (Some(0), "", ""),
@@ -5523,7 +5557,7 @@ fn a_program_started_behind_the_entry_s_line_feed_gets_the_whole_mask_the_entry_
                 mask_through_the_kernel(KEPT)
             });
         }
-        let (status, printed, errors) = ran(command, "the program did not end");
+        let (status, printed, errors) = recorder_ran(command);
         assert_eq!(
             (status.code(), printed.as_str(), errors.as_str()),
             (Some(0), "", ""),

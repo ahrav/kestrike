@@ -170,6 +170,7 @@ mod verification {
 
     fn candidate() -> HostReport {
         HostReport {
+            schema: crate::failover::report::SCHEMA,
             writer: WriterId {
                 host: host(),
                 boot: kani::any(),
@@ -195,11 +196,18 @@ mod verification {
                     peers: Members::Unavailable,
                     self_suspect_us: None,
                     nominations: None,
+                    clock: None,
                 },
                 producer_missing: Members::Unavailable,
                 recovery_io: Gauge::Unavailable,
+                instance: None,
+                entries_refused: None,
+                other_version_frames: None,
+                other_version_statuses: None,
+                unstarted_owners: None,
             },
             entries: Vec::new(),
+            second_owners: Vec::new(),
         }
     }
 
@@ -770,6 +778,26 @@ mod verification {
             invalidations: Gauge::Unavailable,
             read_defects: None,
             served: None,
+            ended_exit: None,
+            witness: None,
+            absent_pairs: None,
+            missed: None,
+            evicted: None,
+            reports_late: None,
+            read_errors: None,
+            write_errors: None,
+            read_failed: None,
+            write_failed: None,
+            holds_refused: None,
+            holdings: crate::failover::report::Holdings::UNAVAILABLE,
+            connect_us: None,
+            put_refusals: crate::failover::report::PutRefusals::UNAVAILABLE,
+            fills_waiting: None,
+            store_silent: None,
+            exceeded: None,
+            grown_bytes: None,
+            unanswered: None,
+            get_refusals: crate::failover::report::GetRefusals::UNAVAILABLE,
         }
     }
 

@@ -56,6 +56,10 @@ impl Store for Moved {
             _ => self.0.write(key, write),
         }
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 /// One handoff episode as the host log lists it: the transfer the outgoing owner issued, or why it issued none.
@@ -299,7 +303,15 @@ impl<'c> Fleet<'c> {
         });
         let peers: Vec<Peer> = rows.collect();
         let target = crate::failover::retire::Target::of(record);
-        let witness = steps.deposition(&gate, record.shard, target, standby, record.owner, &peers);
+        let witness = steps.deposition(
+            &gate,
+            record.shard,
+            target,
+            standby,
+            record.owner,
+            &peers,
+            &[],
+        );
         let witness = witness.expect("the fence's witness of the outgoing owner");
         let read = steps.read::<VolumeRecord>(Key::Volume(record.active));
         let read = read.expect("the active volume's record");
@@ -312,7 +324,7 @@ impl<'c> Fleet<'c> {
         let listing: Vec<String> = shown
             .map(|peer| peer.instance.as_str().to_owned())
             .collect();
-        steps.end_deposed(&gate, &witness, lookup, &peers, &listing)
+        steps.end_deposed(&gate, &witness, lookup, &peers, &listing, (&[], &[]))
     }
 
     /// Parks `member`'s process for cell `at` after a restart on `grounds` that ended with the parking exit `exit`.

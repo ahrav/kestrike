@@ -8,10 +8,9 @@
 use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::thread::{self, JoinHandle};
@@ -20,6 +19,7 @@ use crate::environ::{self, Environ};
 use crate::fis_controller::{MAPPINGS_BYTES, fields, fill};
 use crate::fixtures::close;
 use crate::json::{Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths;
 use crate::process::{FIRST_PAUSE, POLL, drain, joined};
 use crate::python::{self, hexdigest};
@@ -71,6 +71,31 @@ impl fmt::Display for MappingsRefusal {
         match self {
             Self::TooLong => write!(f, "is longer than {MAPPINGS_BYTES} bytes"),
             Self::Changed => f.write_str("changed while it was read"),
+        }
+    }
+}
+
+/// What [`mappings_read`] gives of a path whose file it does not refuse.
+#[derive(Debug, PartialEq)]
+pub(crate) enum MappingsRead {
+    /// The facts of the file's bytes, as [`mappings_facts`] states them.
+    Facts(Object),
+    /// No entry stands at the path as `paths::pure_bytes` spells it: the lookup that follows links
+    /// found none, and neither did the lookup of that spelling's own last name. An unlink of the
+    /// file leaves this.
+    Absent,
+    /// Every other read that gives no facts: an empty path, a lookup that fails with another
+    /// error, a link whose target is gone, an entry that is no regular file, and an open, a
+    /// metadata read, a read or a close that fails.
+    Failed,
+}
+
+impl MappingsRead {
+    /// The facts of a read that gave them, and `None` for each other read.
+    pub(crate) fn facts(self) -> Option<Object> {
+        match self {
+            Self::Facts(facts) => Some(facts),
+            Self::Absent | Self::Failed => None,
         }
     }
 }
@@ -128,7 +153,11 @@ pub fn git_revision_until<E>(
     if let Err(error) = admitted {
         return Ok(Err(RevisionError::Start(error)));
     }
-    let started = crate::git::spawned(environ, "git", |command| {
+    let environ = match crate::kani::top::bounded(top, environ) {
+        Ok(environ) => environ,
+        Err(reason) => return Ok(Err(RevisionError::Start(io::Error::other(reason)))),
+    };
+    let started = crate::git::spawned(&environ, "git", |command| {
         command
             .arg("-C")
             .arg(top.join("scripts"))
@@ -240,22 +269,29 @@ fn stopped(child: &mut Child, kill: impl FnOnce(&mut Child) -> io::Result<()>) -
 /// refers to no regular file, where the lookup, the open, the metadata read, a read or the close
 /// fails, for a file longer than [`MAPPINGS_BYTES`] bytes, and for a read that returns another
 /// count of bytes than the opened descriptor reported. The hardware lane's reader of the file,
-/// `mappings_read`, tells the last two, its refusals, from the rest.
+/// `mappings_read`, tells the last two, its refusals, from the rest, and among the rest a path
+/// with no entry from each other read.
 pub fn mappings_facts(path: &OsStr) -> Option<Object> {
-    mappings_read(path).unwrap_or(None)
+    mappings_read(path).ok().and_then(MappingsRead::facts)
 }
 
 /// `mappings_read` is the hardware lane's one reader of the mappings file, and [`mappings_facts`]
 /// states the facts it returns.
 ///
-/// The metadata lookup follows symbolic links. Only regular-file targets proceed to `regular_bytes`:
-/// `mappings_read` returns `Ok(None)` for an empty path, for a lookup that fails and for a path
-/// that names no regular file. Another process's write lease causes the open to fail, and
-/// `mappings_read` returns `Ok(None)` for an open that fails.
-/// If the path changes after lookup, `regular_bytes` opens the replacement with
-/// `O_NONBLOCK | O_NOCTTY`. `mappings_read` returns `Ok(None)` if the opened descriptor refers to a
-/// non-regular file, where the metadata read or a read fails, and where the close fails behind a
-/// read the bound admits.
+/// Both lookups and the open take the path as `paths::pure_bytes` spells it, with its empty and
+/// `.` components dropped and each `..` kept; the facts record the caller's spelling.
+/// The metadata lookup follows symbolic links. Only regular-file targets proceed to `regular_bytes`.
+/// `mappings_read` returns [`MappingsRead::Absent`] where that lookup finds no entry and the
+/// lookup of that spelling's own last name, which follows no link there, finds none either, so a
+/// link whose target is gone is an entry at the path. It returns [`MappingsRead::Failed`] for an
+/// empty path, for a lookup that fails otherwise and for a path that names no regular file.
+/// Another process's write lease causes the open to fail, and
+/// `mappings_read` returns [`MappingsRead::Failed`] for an open that fails.
+/// If the path changes after lookup, `regular_bytes` opens the replacement through the crate's
+/// opener, [`open_regular`], with `O_NONBLOCK | O_NOCTTY`. `mappings_read` returns
+/// [`MappingsRead::Failed`] if the opener gives no regular file, where the metadata read or a
+/// read fails, and where
+/// the close fails behind a read the bound admits.
 ///
 /// The reader opens the path once and judges the descriptor it opened: the read goes through the
 /// fault controller's [`fill`], which stops one byte past [`MAPPINGS_BYTES`], and the count of
@@ -268,29 +304,36 @@ pub fn mappings_facts(path: &OsStr) -> Option<Object> {
 /// `mappings_read` returns [`MappingsRefusal::TooLong`] where the opened regular file reports, or
 /// the read returns, more than [`MAPPINGS_BYTES`] bytes, and [`MappingsRefusal::Changed`] where
 /// the read returns, within that limit, another count of bytes than the descriptor reported.
-pub(crate) fn mappings_read(path: &OsStr) -> Result<Option<Object>, MappingsRefusal> {
+pub(crate) fn mappings_read(path: &OsStr) -> Result<MappingsRead, MappingsRefusal> {
     if path.is_empty() {
-        return Ok(None);
+        return Ok(MappingsRead::Failed);
     }
     let pure = paths::pure_bytes(path.as_bytes());
     let pure = OsStr::from_bytes(&pure);
-    if !fs::metadata(pure).is_ok_and(|named| named.is_file()) {
-        return Ok(None);
+    match fs::metadata(pure) {
+        Ok(named) if named.is_file() => {}
+        Ok(_) => return Ok(MappingsRead::Failed),
+        Err(error) => {
+            let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+            let absent = gone(&error) && fs::symlink_metadata(pure).is_err_and(|own| gone(&own));
+            return Ok(if absent {
+                MappingsRead::Absent
+            } else {
+                MappingsRead::Failed
+            });
+        }
     }
-    Ok(regular_bytes(pure)?.map(|data| facts(path, &data)))
+    let read = regular_bytes(pure)?.map(|data| MappingsRead::Facts(facts(path, &data)));
+    Ok(read.unwrap_or(MappingsRead::Failed))
 }
 
 fn regular_bytes(path: &OsStr) -> Result<Option<Vec<u8>>, MappingsRefusal> {
-    // The path can name a different object between `fs::metadata` and the open. With
-    // `O_NONBLOCK`, a read-only open of a FIFO succeeds even when the FIFO has no writer, and the
-    // open of a file under another process's write lease fails with `EWOULDBLOCK`. A blocking
+    // The path can name a different object between `fs::metadata` and the open, so the opener
+    // asks the descriptor it opened and waits for no writer of a FIFO. Its open of a file under
+    // another process's write lease fails with `EWOULDBLOCK`, where a blocking
     // read-only open waits until the lease holder or the kernel downgrades or removes the write
     // lease. The file's owner, or a process with `CAP_LEASE`, can hold a lease.
-    let Ok(file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-    else {
+    let Ok(Opened::File(file)) = open_regular(Path::new(path)) else {
         return Ok(None);
     };
     opened_bytes(file)
@@ -350,7 +393,7 @@ fn source_bytes<S: Read>(
 /// The facts of a mappings file whose bytes are `data`, recorded under `path`, as [`mappings_facts`]
 /// states them. The scan for the format stops at its line, and one walk of the fields keeps the
 /// functions, the first volume and the first address as it meets them: beside `data` and its
-/// decoded text, what the call holds grows with the functions and with no other line.
+/// decoded text, the call holds copies of the values it returns and nothing for any other line.
 pub(crate) fn facts(path: &OsStr, data: &[u8]) -> Object {
     let text = String::from_utf8_lossy(data);
     let version = text

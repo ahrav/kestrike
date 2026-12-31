@@ -71,7 +71,7 @@ fn camel_case(member: &str) -> String {
 fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &str); 24] = [
+    let rows: [(&[&str], Value, &str, &str); 27] = [
         (
             &["name"],
             json!("US-EAST-1A"),
@@ -89,12 +89,6 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             json!(2),
             "PairCap",
             "`owner.registrant_max` must be 3 or more",
-        ),
-        (
-            &["replacement", "slots"],
-            json!(1),
-            "Layout(TooFewSlots { slots: 1 })",
-            "`replacement` refused: TooFewSlots { slots: 1 }",
         ),
         (
             &["fresh_periods"],
@@ -169,6 +163,13 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             "`detach_settle_us` times 3 must fit 64 bits",
         ),
         (
+            &["owner", "window"],
+            json!(189_396_412),
+            "WindowSettle { window: 189396412, detach_settle_us: 300000000 }",
+            "`owner.window`, 189396412, times 1226000 must be below `detach_settle_us`, 300000000, times 774000: \
+             raise `detach_settle_us`, or lower each owner's window and `owner.window` with it",
+        ),
+        (
             &["debt_max_us"],
             json!(300_000_000),
             "DebtMax",
@@ -216,11 +217,37 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             "Silence",
             "`silent_periods` times `report_period_us` must be below `standby_target_us`",
         ),
+        (
+            &["detach_settle_us"],
+            json!(300_000_000_000_u64),
+            "Dwell(DetachSettleUs)",
+            "`detach_settle_us` must be below `standby_target_us`",
+        ),
+        (
+            &["create_settle_us"],
+            json!(300_000_000_000_u64),
+            "Dwell(CreateSettleUs)",
+            "`create_settle_us` must be below `standby_target_us`",
+        ),
+        (
+            &["enroll_stuck_us"],
+            json!(300_000),
+            "EnrollStuck",
+            "`enroll_stuck_us` must be above 63000000",
+        ),
     ];
     let scratch = Scratch::new("refusal-words");
     for (member, value, name, requirement) in rows {
         assert_requirement(&scratch, member, value, name, requirement);
     }
+    let floored = scratch.config(|config| {
+        config["tick_us"] = json!(1_000_000);
+        config["report_period_us"] = json!(3_000_000);
+    });
+    assert_eq!(
+        refused(&floored, "ReportPeriod"),
+        "zone configuration refused: ReportPeriod: `report_period_us` must be above 3000000"
+    );
 }
 
 #[test]

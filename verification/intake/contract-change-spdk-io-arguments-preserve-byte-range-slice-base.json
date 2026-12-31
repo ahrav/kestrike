@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-spdk-io-arguments-preserve-byte-range-slice-base",
+  "kind": "contract-change",
+  "changed": "The invariant of the record spdk-io-arguments-preserve-byte-range. The block address of a read or a write is the base of the driver's slice plus the command's start over the sector size, where it was the start over the sector size, and a command ends within the slice, where it ended within the capacity. The case runs at three slices: the whole namespace at base 0, which is every driver that takes no slice, a quarter of the namespace from one 4 KiB unit, and its last quarter. A command one unit past the slice's length joins the preflight refusals.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "spdk-io-arguments-preserve-byte-range",
+    "reason": "A driver can serve a slice of its namespace, so the record states where a command of a slice lands. At base 0 and the whole capacity the logged addresses are the ones the record held before. The case holds each logged address to the base plus the start, so a driver that adds no base or adds it twice fails it at the two slices above base 0, and a driver that holds a command to the namespace's capacity fails the refusal one unit past the first quarter. The contract of the function that places a command is the record a-range-s-block-address-stays-in-its-range."
+  }
+}

@@ -168,32 +168,32 @@ pub const DOCUMENTS: [(&str, &str, usize); 17] = [
     (
         "judge_core_invariant_recorded.json",
         include_str!("judge_core_invariant_recorded.json"),
-        585,
+        584,
     ),
     (
         "judge_core_validity_recorded.json",
         include_str!("judge_core_validity_recorded.json"),
-        535,
+        534,
     ),
     (
         "judge_ordering_figure_recorded.json",
         include_str!("judge_ordering_figure_recorded.json"),
-        559,
+        558,
     ),
     (
         "judge_ordering_validity_recorded.json",
         include_str!("judge_ordering_validity_recorded.json"),
-        505,
+        504,
     ),
     (
         "judge_reach_reach_recorded.json",
         include_str!("judge_reach_reach_recorded.json"),
-        618,
+        617,
     ),
     (
         "judge_reach_validity_recorded.json",
         include_str!("judge_reach_validity_recorded.json"),
-        522,
+        521,
     ),
     (
         "judges_command_recorded.json",
@@ -1107,6 +1107,16 @@ pub fn rules<'a>(row: &'a Object, known: &[&str]) -> Vec<&'a str> {
 pub fn unruled(row: &Object, _: Part<'_>, recorded: String, _: &[u8]) -> Result<String, String> {
     assert_eq!(rules(row, &[]), [""; 0]);
     Ok(recorded)
+}
+
+const UNCOMPARED: &str = "claim: claim-not-compared: another finding stands, so the claim was not \
+                          compared with what this contract renders\n";
+
+pub fn uncompared(row: &Object, part: Part<'_>, recorded: String) -> String {
+    match (part, rules(row, &["claim-not-compared"]).as_slice()) {
+        (Part::Stdout, [_]) => recorded + UNCOMPARED,
+        _ => recorded,
+    }
 }
 
 /// The identity line owed under a login whose token lacks the scope `workflow`, as each recorded

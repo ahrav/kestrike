@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::admit::{Checkout, INVENTORY};
 use super::command::judged;
-use super::evidence::{named, opened, read_open};
+use super::evidence::recorded;
 use super::fault::Fault;
 use super::pointer_links::{Selection, record, texts};
 use super::row::{Arm, Run, Verdict};
@@ -18,7 +18,8 @@ use super::row_workspace::{
 };
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
-use crate::tools::cargo_config::{LIMIT, merged};
+use crate::python::hexdigest;
+use crate::tools::cargo_config::LIMIT;
 use crate::tools::weaken_orderings::{TERM, loom_entries};
 
 #[cfg(test)]
@@ -31,7 +32,6 @@ pub(super) const LOOM: &str = "loom";
 const LOOM_VARIABLE_PREFIX: &str = "LOOM_";
 const LANE_ENVIRONMENT_RECORD: &str = "loom-env.txt";
 const LOOM_PIN_LINE: &str = "- loom v";
-const RECORD_LIMIT: u64 = 1 << 16;
 const BEHIND_THE_LANE: &str = "no verdict on the lane's run, whose Cargo configuration differs behind its steps from the one read ahead of them";
 const HOSTED_STEPS: [&str; 2] = [
     "exec timeout --kill-after=60s 90m bash scripts/rust-lane.sh loom \"$1\"",
@@ -100,13 +100,6 @@ pub(super) fn library<'a>(
     }
 }
 
-fn recorded(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
-    match opened(evidence, name)? {
-        Some(file) => read_open(file, &named(evidence, name), RECORD_LIMIT).map(Some),
-        None => Ok(None),
-    }
-}
-
 fn loom_version(receipt: &Value) -> Option<&str> {
     let tool = held(receipt, "tool")?;
     let pins = texts(held(tool, "provenance"))?;
@@ -133,13 +126,9 @@ fn overridden(config: &Value) -> Option<String> {
     })
 }
 
-fn configured(environ: &Environ, tree: &Path, at: &str) -> Result<(), Fault> {
-    let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
-    let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
-        refusal(format!(
-            "{at}: the Cargo configuration in effect for the scratch copy cannot be read, so no LOOM_ entry of its env table is ruled out: {unread}"
-        ))
-    })?;
+fn configured(environ: &Environ, copy: &Scratch<'_>, at: &str) -> Result<(), Fault> {
+    let ruled = "no LOOM_ entry of its env table is ruled out";
+    let config = copy.config(environ, LIMIT, at, ruled)?;
     match overridden(&Value::Object(config)) {
         Some(why) => Err(refusal(format!("{at}: {why}"))),
         None => Ok(()),
@@ -214,16 +203,28 @@ impl Arm for Loom {
             return Err(unstated(why));
         };
         let kept = recorded(evidence, LANE_ENVIRONMENT_RECORD)?;
-        match kept.map(|kept| kept.is_empty()) {
-            Some(true) => {}
-            Some(false) => {
-                let why = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
-                return Err(unstated(why));
-            }
-            None => {
+        let bound =
+            held(receipt, "inputs").and_then(|inputs| held(inputs, LANE_ENVIRONMENT_RECORD));
+        let kept = match (kept, bound) {
+            (None, _) => {
                 let why = "the evidence holds no loom-env.txt, in which the lane records the LOOM_ variables its environment kept";
                 return Err(unstated(why));
             }
+            (Some(_), None) => {
+                let why = "the lane's receipt binds no digest of loom-env.txt, so the record that the evidence holds is none that the receipt's run is held to";
+                return Err(unstated(why));
+            }
+            (Some(kept), Some(bound)) => match bound {
+                Value::String(digest) if *digest == hexdigest(&kept).as_str() => kept,
+                _ => {
+                    let why = "loom-env.txt is not the file whose digest the lane's receipt binds: the record changed behind the receipt";
+                    return Err(unstated(why));
+                }
+            },
+        };
+        if !kept.is_empty() {
+            let why = "loom-env.txt holds a LOOM_ variable that the lane's environment kept, under which Loom searches otherwise than the models set";
+            return Err(unstated(why));
         }
         let cargo = match clean_tree {
             true => ", and none in Cargo's env table ahead of and behind the lane's steps",
@@ -252,14 +253,15 @@ impl Arm for Loom {
             environ::set(&mut environ, name, pin(&stated, name)?.into());
         }
         let tree = copy.tree();
-        unlocked(&environ, &tree)?;
+        unlocked(&environ, copy)?;
         let stopped = bracketed(
-            |at| configured(&environ, &tree, at),
-            || stepped(copy, &environ, &HOSTED_STEPS, Some(module)),
+            |at| configured(&environ, copy, at),
+            || stepped(copy, &environ, &HOSTED_STEPS, Some(module), true),
         )?;
         if stopped.is_some() {
             return Ok(stopped);
         }
+        copy.stands()?;
         let checkout = Checkout::read(&tree)?;
         let (job, module) = (Text::from(LOOM), Text::from(module));
         let revision = Text::from(run.commit);

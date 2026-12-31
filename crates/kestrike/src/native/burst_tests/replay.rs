@@ -32,9 +32,21 @@ use crate::native::burst::Link;
 use crate::native::mock::{self, MockPort, iova};
 use crate::native::wire::Wire;
 use crate::net::{DatagramError, Datagrams, Outgoing, Payload, PeerId};
+use crate::replay_trace;
 use crate::storage::{EngineBudget, PoolKind};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/burst.qnt");
+/// The model's `step`, whose four choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet n = BATCHES.oneOf()
+    nondet k = ACCEPTS.oneOf()
+    nondet unc = UNCERTAIN.oneOf()
+    nondet reset = Set(false, true).oneOf()
+    nondet proven = Set(false, true).oneOf()
+    nondet restart = RESTARTS.oneOf()
+    nondet again = Set(false, true).oneOf()
+    any {send(n, k, unc), complete, reclaim(reset, proven, restart, again), close(proven)}
+  }";
 const STATE: &str = "burstCase::burst::st";
 const FIXTURES: [(&str, &str); 14] = [
     (
@@ -233,18 +245,19 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 port.take_accepted();
                 port.uncertain = false;
                 match result {
-                    Ok(accepted) => {
-                        same("accepted", i, accepted as u64, n(ev, "n"))?;
-                        if burst.report().quarantined > quarantined {
+                    Ok(taken) => {
+                        let uncertain = burst.report().quarantined > quarantined;
+                        // The model's send event records the device's count, which the call's count exceeds by the datagram it quarantined; a quarantining call that returned no datagram has no such count and reads `None`.
+                        let accepted = (taken as u64).checked_sub(u64::from(uncertain));
+                        same("accepted", i, accepted, Some(n(ev, "n")))?;
+                        if uncertain {
                             "Uncertain".into()
                         } else {
                             "Sent".into()
                         }
                     }
                     Err(DatagramError::Closed) => "Closed".into(),
-                    Err(DatagramError::Failed {
-                        code: Some(libc::EIO),
-                    }) => "Poisoned".into(),
+                    Err(DatagramError::RecoveryDue) => "Poisoned".into(),
                     Err(error) => return Err(format!("send at {i}: {error:?}")),
                 }
             }
@@ -395,11 +408,9 @@ fn committed_burst_traces_replay_and_reach_every_step_choice() {
         );
     }
     // `init` and every choice of the model's `step`, each with every outcome it records.
-    assert!(
-        std::str::from_utf8(MODEL).unwrap().contains(
-            "    any {send(n, k, unc), complete, reclaim(reset, proven, restart, again), close(proven)}\n"
-        ),
-        "the model's step chooses among other actions than the replay drives"
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let reached: Vec<(&str, &str)> = reached
         .iter()
@@ -461,6 +472,13 @@ fn fixture(name: &str) -> &'static str {
         .find(|(fixture, _)| *fixture == name)
         .unwrap()
         .1
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_burst_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver changes one answer of the device or drops one call the
