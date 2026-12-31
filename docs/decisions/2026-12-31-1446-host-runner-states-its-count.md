@@ -14,6 +14,13 @@ a count named in the lane would need that runner to give a word to such
 a target. A caller that wants one case at a time passes the word, as the
 case that starts the target on one case does.
 
+This stands beside the entry of 2026-12-29 in
+[the decisions page](../DECISIONS.md) on the `tools` program's eight
+test threads and replaces nothing of it. The lane starts the `host`
+program on the workflow's four, as it starts every other program, and
+the program reads the four as threads. It is none of the five test
+processes whose peak memory the lane bounds for four threads.
+
 The count lands behind a change to what a case stores as `campaign`. A
 build's `campaign` was the test executable's own bytes, which the host
 fetches, digests and installs and the publisher stores, once for each
