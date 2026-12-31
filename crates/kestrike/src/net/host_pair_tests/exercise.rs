@@ -4089,14 +4089,35 @@ enum Followed {
     Unmet(String),
 }
 
+/// Whether the child `run` serves now: the record holds no `end` line of it, the phase of its last
+/// status reads `Serving`, and its process runs, as `running` reads it.
+fn serves_now(
+    run: &crate::bind::supervise::Run,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+) -> bool {
+    let serving = run.phase == Some(crate::failover::report::Phase::Serving);
+    run.end.is_none() && serving && running(run)
+}
+
+/// The phase that the child `run` reads behind a service that it left with no end: it reached
+/// `Serving`, the phase of its last status is another, and the record holds no `end` line of it.
+fn left_service(run: &crate::bind::supervise::Run) -> Option<crate::failover::report::Phase> {
+    let other =
+        |phase: &crate::failover::report::Phase| *phase != crate::failover::report::Phase::Serving;
+    let left = run.end.is_none() && run.serving_us.is_some();
+    run.phase.filter(|phase| left && other(phase))
+}
+
 /// Judges the starts behind the kill of the child that the readiness line `serving` names, from `runs`,
 /// the children of the supervisor's record in its order, and `mark`, the one reading of the mark of the
 /// running boot behind the `end` line of the first child behind the killed one: `Some(true)` where it
 /// stands, `Some(false)` where the state directory holds no mark, `None` inside where the reading failed
 /// or the mark is no mark of the running boot, and `None` outside while it is not made. `iommu` is the
 /// host's read of its IOMMU class, as the look ahead of the signal read it, and `running` whether a
-/// child's process runs. A child serves only while it runs: it reached `Serving`, the record holds no
-/// `end` line of it, and its process runs.
+/// child's process runs. A child serves only while it serves now ([`serves_now`]): the record holds
+/// no `end` line of it, its last status reads `Serving`, and its process runs. A child that reached
+/// `Serving`, reads another phase and has no `end` line left its service: the cycle is not met, at
+/// the second child and at the third.
 ///
 /// - The first child behind the killed one serves: the case goes on.
 /// - It ended at status 10 and no mark stands, on a host whose IOMMU class lists no unit: its proofs
@@ -4143,11 +4164,18 @@ fn followed(
     };
     let number = second.start.incarnation.get();
     let ended = |run: &Run| run.end.as_ref().map(|end| end.waited);
-    let serves = |run: &Run| run.end.is_none() && run.serving_us.is_some() && running(run);
+    let serves = |run: &Run| serves_now(run, running);
+    let left = |run: &Run| {
+        left_service(run)
+            .map(|phase| format!("left its service with no end: its phase reads {phase:?}"))
+    };
     let second_line = format!("the start behind the kill, incarnation={number}");
     if serves(second) {
         let line = format!("observe: restart: {second_line}, serves");
         return Followed::Serves(line, number);
+    }
+    if let Some(left) = left(second) {
+        return unmet(format!("{second_line}, {left}"), rest);
     }
     let proved = match (ended(second), mark) {
         (None, _) if rest.is_empty() => return Followed::Pending,
@@ -4199,6 +4227,9 @@ fn followed(
     if serves(third) {
         let line = format!("observe: restart: {proved}; {third_line}, serves");
         return Followed::Serves(line, number);
+    }
+    if let Some(left) = left(third) {
+        return unmet(format!("{proved}; {third_line}, {left}"), more);
     }
     match ended(third) {
         None if more.is_empty() => Followed::Pending,
@@ -4291,23 +4322,36 @@ fn restart_followed(
 }
 
 /// Holds the supervisor's record, as it reads ahead of a case's own stop, to the child that the
-/// follower named: the record's newest child is the child of the incarnation `served` and has no
-/// `end` line.
+/// follower named: the record's newest child is the child of the incarnation `served` and serves now
+/// ([`serves_now`]), `running` being the read of whether a child's process runs. A child that passes
+/// is one that the record and that read showed serving at this look, and no more.
 ///
 /// # Errors
 ///
-/// What the record holds in that child's place: no reading, no child, a newer child, or that child's
-/// end.
-fn still_served(runs: Option<&[crate::bind::supervise::Run]>, served: u64) -> Result<(), String> {
+/// What the record holds in that child's place: no reading, no child, a newer child, that child's
+/// end, a phase behind its service, or a process that is not shown to run.
+fn still_served(
+    runs: Option<&[crate::bind::supervise::Run]>,
+    served: u64,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+) -> Result<(), String> {
     let runs = runs.ok_or("the supervisor's record does not read ahead of the case's stop")?;
     let newest = runs
         .last()
         .ok_or("the supervisor's record holds no child")?;
     let number = newest.start.incarnation.get();
+    let child = format!("the child that served behind the kill, incarnation={served}");
     match (number == served, newest.end.as_ref()) {
-        (true, None) => Ok(()),
+        (true, None) if serves_now(newest, running) => Ok(()),
+        (true, None) => Err(match left_service(newest) {
+            Some(phase) => format!(
+                "{child}, left its service with no end ahead of the case's stop: its phase reads \
+                 {phase:?}"
+            ),
+            None => format!("{child}, is not shown to run ahead of the case's stop"),
+        }),
         (true, Some(end)) => Err(format!(
-            "the child that served behind the kill, incarnation={served}, ended at {} ahead of \
+            "{child}, ended at {} ahead of \
              the case's stop",
             end.waited
         )),
@@ -4865,10 +4909,11 @@ fn supervised(beside: Beside) {
         eprintln!("observe: {restart}");
         // Behind the restart the form serves half its serve time.
         std::thread::sleep(serve / 2);
-        // Ahead of its own stop: the child that served behind the kill is still the record's newest,
-        // with no end.
+        // Ahead of its own stop: the child that served behind the kill is still the record's newest
+        // and serves now.
         let runs = crate::bind::supervise::recorded(directory).ok();
-        if let Err(what) = still_served(runs.as_deref(), served) {
+        let served = still_served(runs.as_deref(), served, &crate::bind::supervise::running);
+        if let Err(what) = served {
             unmet(&what);
         }
         Duration::ZERO
@@ -4992,7 +5037,8 @@ fn release_witnessed(status: Option<i32>, out: &str, absent: bool) -> Result<&'s
 /// The newest child of `runs`, the children of the supervisor's record in the record's order, held to the
 /// child of `serving`, the readiness line of the owner's case of a takeover, around that case's kill.
 /// Ahead of the hold and the kill, with `killed` unset, the newest child names the line's volume and
-/// incarnation, reached `Serving` and has no end: the kill then ends the child that the line named. Behind
+/// incarnation and serves now ([`serves_now`], `running` being the read of whether its process runs):
+/// the kill then ends the child that the line named. Behind
 /// the unit's end, with `killed` set, that child is still the newest, with no end or with an end by
 /// signal 9. A child that ended inside the serve time leaves its end, or a later child as the newest
 /// where the supervisor started one, and the unit reads `failed` behind its kill all the same. The record
@@ -5006,6 +5052,7 @@ fn killed_child(
     runs: &[crate::bind::supervise::Run],
     serving: &str,
     killed: bool,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
 ) -> Result<(), String> {
     use crate::bind::supervise::Waited;
     let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
@@ -5024,10 +5071,16 @@ fn killed_child(
     }
     match (newest.end.as_ref().map(|end| end.waited), killed) {
         (None, true) | (Some(Waited::Signal(libc::SIGKILL)), true) => Ok(()),
-        (None, false) if newest.serving_us.is_some() => Ok(()),
-        (None, false) => Err(format!(
+        (None, false) if serves_now(newest, running) => Ok(()),
+        (None, false) if newest.serving_us.is_none() => Err(format!(
             "the record shows no service of the child: {serving}"
         )),
+        (None, false) => Err(match left_service(newest) {
+            Some(phase) => format!(
+                "the child left its service with no end, its phase reads {phase:?}: {serving}"
+            ),
+            None => format!("the child is not shown to run: {serving}"),
+        }),
         (Some(ended), false) => Err(format!(
             "the child of the readiness line ended ahead of the kill, {ended}: {serving}"
         )),
@@ -5490,6 +5543,8 @@ struct Retained<'r> {
     /// The children of the supervisor's record, in the record's order, `None` for a record that did not
     /// read.
     runs: Option<&'r [crate::bind::supervise::Run]>,
+    /// Whether the process of a child of the record runs.
+    running: &'r dyn Fn(&crate::bind::supervise::Run) -> bool,
     /// Whether the process of the record's newest child holds the owner lock of the state directory
     /// ([`holds_lock`]), `None` where the table lists no such process or the lock's file has no path.
     lock: Option<bool>,
@@ -5912,10 +5967,9 @@ fn look_rows(
     let unread = "unread";
     let config = owners.map(|owners| owners.to_string());
     // One process of one owner has one phase; the record holds no status an owner of several.
-    let serves = |run: &crate::bind::supervise::Run| run.end.is_none() && run.serving_us.is_some();
-    let runs = retained.and_then(|(kept, _)| kept.runs);
-    let status = runs.filter(|_| owners == Some(1)).map(|runs| {
-        let serving = runs.last().is_some_and(serves);
+    let runs = retained.and_then(|(kept, _)| kept.runs.zip(Some(kept.running)));
+    let status = runs.filter(|_| owners == Some(1)).map(|(runs, running)| {
+        let serving = runs.last().is_some_and(|run| serves_now(run, running));
         ["0", "1"][usize::from(serving)]
     });
     let iommu = match iommu {
@@ -5984,7 +6038,8 @@ fn check_rows(
 
 /// The rows of the supervisor's record at a case's end, one a child in the record's order: `start`, the
 /// child's place in the record from 1, and its end as the record holds it, `signal=9` or `exit=10`. A
-/// child with no end reads `serving` where it reached that phase and `started` where it did not, each
+/// child with no end reads `serving` where its last status reads that phase, `left-serving` where it
+/// reached that phase and reads another, and `started` where it did not reach it, each
 /// only where its process runs, as `running` reads it; where it runs no more it reads `no-end`, as a
 /// child whose supervisor was ended with it leaves the record. One row `start unread` for a record that
 /// did not read.
@@ -5999,6 +6054,7 @@ fn start_rows(
         let end = match (&run.end, run.serving_us) {
             (Some(end), _) => end.waited.to_string(),
             (None, _) if !running(run) => "no-end".to_owned(),
+            (None, Some(_)) if left_service(run).is_some() => "left-serving".to_owned(),
             (None, Some(_)) => "serving".to_owned(),
             (None, None) => "started".to_owned(),
         };
@@ -6526,6 +6582,7 @@ fn reserve_exclusive(
     let kept = Retained {
         serving,
         runs: runs.as_deref(),
+        running: &crate::bind::supervise::running,
         lock,
         files: files.each_ref().map(Option::as_deref),
         kill: note.as_ref().map(Option::as_ref),
@@ -6693,7 +6750,9 @@ fn succeeded(side: Side) {
             // readiness line's, serves and has no end; then exclusive use of the host and the state
             // the kill can alter, verified and reserved. A refusal masks nothing and sends no signal.
             let mut checks = || {
-                killed_child(&recorded(), serving, false).unwrap_or_else(|other| panic!("{other}"));
+                let running = &crate::bind::supervise::running;
+                killed_child(&recorded(), serving, false, running)
+                    .unwrap_or_else(|other| panic!("{other}"));
                 let profile = "owner-standby-takeover";
                 reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu));
             };
@@ -6739,7 +6798,8 @@ fn succeeded(side: Side) {
             };
             // Behind the unit's end that child is still the record's newest, with no end or with an end
             // by the signal: a child that ended inside the serve time gives no readiness line.
-            killed_child(&recorded(), serving, true).unwrap_or_else(|other| panic!("{other}"));
+            killed_child(&recorded(), serving, true, &crate::bind::supervise::running)
+                .unwrap_or_else(|other| panic!("{other}"));
             eprintln!("owner killed and its unit held stopped: unit={unit} state={ended}");
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
@@ -7006,13 +7066,28 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     };
     let read = |record: &str, killed: bool| {
         let runs = crate::bind::supervise::runs(record.as_bytes());
-        killed_child(&runs, serving, killed)
+        killed_child(&runs, serving, killed, &|_| true)
     };
     let served = format!("{}{}", start(2), serves(2));
     let killed = format!("{served}{}", end(2, "signal=9"));
     assert_eq!(read(&served, false), Ok(()));
     assert_eq!(read(&served, true), Ok(()));
     assert_eq!(read(&killed, true), Ok(()));
+    // Ahead of the kill the child serves now: a child that left its service with no end, and one
+    // whose process is not shown to run, are no child to kill. A reading that took the first
+    // `Serving` status for service passes both.
+    let withdrew = "status volume=vol-0a incarnation=2 at_us=115 phase=Withdrawn\n";
+    let withdrawn = crate::bind::supervise::runs(format!("{served}{withdrew}").as_bytes());
+    let left =
+        format!("the child left its service with no end, its phase reads Withdrawn: {serving}");
+    assert_eq!(
+        killed_child(&withdrawn, serving, false, &|_| true),
+        Err(left)
+    );
+    let runs = crate::bind::supervise::runs(served.as_bytes());
+    let dead = format!("the child is not shown to run: {serving}");
+    assert_eq!(killed_child(&runs, serving, false, &|_| false), Err(dead));
+    assert_eq!(killed_child(&runs, serving, true, &|_| false), Ok(()));
     let exited = format!("{served}{}", end(2, "exit=3"));
     let stopped = format!("{served}{}", end(2, "signal=15"));
     let restarted = format!("{exited}{}{}", start(3), serves(3));
@@ -7558,6 +7633,7 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     let shown = Retained {
         serving,
         runs: Some(&one),
+        running: &|_| true,
         lock: Some(true),
         files: [Some(&fresh), Some(&own)],
         kill: Some(None),
@@ -8179,11 +8255,76 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         run(&[&ended], Some(false), Some(0)),
         (Err(unmet(&turned)), 1, 1)
     );
+    // The third child serves only while its process runs: one whose process runs no more is waited
+    // for, and its end then turns the cycle down. A follower that took its `Serving` status alone
+    // goes on at the first look.
+    assert_eq!(
+        run_on(
+            &[&good, &good, &ended],
+            Some(false),
+            Some(0),
+            Some(false),
+            &[4]
+        ),
+        (Err(unmet(&turned)), 1, 1)
+    );
+    // A child that reached `Serving`, reads another phase and has no end left its service: the
+    // cycle is not met at that look, with its process running, and the stop is asked once. A
+    // follower that took the first `Serving` status for service goes on, and one that read the
+    // phase alone waits on.
+    for phase in ["Withdrawn", "Held", "Closing", "Parked"] {
+        let status =
+            |n: u64| format!("status volume=vol-0a incarnation={n} at_us=130 phase={phase}\n");
+        let left = format!("left its service with no end: its phase reads {phase}");
+        let second = format!("{served}{}", status(3));
+        assert_eq!(
+            run(&[&second], Some(false), Some(0)),
+            (Err(unmet(&format!("{third}, {left}"))), 0, 1),
+            "{phase}"
+        );
+        let fourth = format!("{good}{}", status(4));
+        let turned = format!("{passed}; the start behind it, incarnation=4, {left}");
+        assert_eq!(
+            run(&[&fourth], Some(false), Some(0)),
+            (Err(unmet(&turned)), 1, 1),
+            "{phase}"
+        );
+    }
+    // A child with no end line and a later start behind it is no cycle, at the second child and at
+    // the third: one stop each.
+    let orphan = format!("{second}{}", start(4));
+    let what = format!("{third}, has no end line and a start stands behind it");
+    assert_eq!(
+        run(&[&orphan], Some(false), Some(0)),
+        (Err(unmet(&what)), 0, 1)
+    );
+    let orphan = format!("{fourth}{}", start(5));
+    let what = format!(
+        "{passed}; the start behind it, incarnation=4, has no end line and a start stands behind it"
+    );
+    assert_eq!(
+        run(&[&orphan], Some(false), Some(0)),
+        (Err(unmet(&what)), 1, 1)
+    );
 
-    // Ahead of the case's own stop the record's newest child is the one that the follower named,
-    // with no end.
+    // Ahead of the case's own stop the record's newest child is the one that the follower named
+    // and serves now: the record's bytes held, the probe's answer decides.
     let children = |record: &str| crate::bind::supervise::runs(record.as_bytes());
-    assert_eq!(still_served(Some(&children(&good)), 4), Ok(()));
+    assert_eq!(still_served(Some(&children(&good)), 4, &|_| true), Ok(()));
+    let child = "the child that served behind the kill, incarnation=4";
+    assert_eq!(
+        still_served(Some(&children(&good)), 4, &|_| false),
+        Err(format!(
+            "{child}, is not shown to run ahead of the case's stop"
+        ))
+    );
+    let parked = format!("{good}status volume=vol-0a incarnation=4 at_us=130 phase=Parked\n");
+    assert_eq!(
+        still_served(Some(&children(&parked)), 4, &|_| true),
+        Err(format!(
+            "{child}, left its service with no end ahead of the case's stop: its phase reads Parked"
+        ))
+    );
     let later = format!("{ended}{}{}", start(5), serves(5));
     let refused = [
         (
@@ -8203,7 +8344,8 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         ),
     ];
     for (runs, what) in refused {
-        assert_eq!(still_served(runs.as_deref(), 4), Err(what.to_owned()));
+        let served = still_served(runs.as_deref(), 4, &|_| true);
+        assert_eq!(served, Err(what.to_owned()));
     }
 
     // The line of an end where a command behind the marker ended above 0.
@@ -8266,6 +8408,7 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     let kept = Retained {
         serving,
         runs: Some(&one),
+        running: &|_| true,
         lock: Some(true),
         files: [Some(&fresh), Some(&own)],
         kill: Some(None),
@@ -8351,6 +8494,16 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
             Place::ThisCycle,
             Some(&waiting)
         )),
+        row(1, "LOOK\towners\tstatus\t0")
+    );
+    // The child serves only while its process runs: the record's bytes held, the row reads 0 where
+    // the probe says that it runs no more.
+    let dead = Retained {
+        running: &|_| false,
+        ..kept
+    };
+    assert_eq!(
+        differs(look(Some(1), Some(&shown), Place::ThisCycle, Some(&dead))),
         row(1, "LOOK\towners\tstatus\t0")
     );
     // A warm open: state that is retained, and roots that are not this cycle's.
@@ -8491,6 +8644,16 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     assert_eq!(
         start_rows(Some(&one), &|_| true),
         rows("RUN\tstart\t1\tserving")
+    );
+    // A child that reached `Serving` and reads another phase, with no end, has a word of its own.
+    let parked = format!(
+        "{}{}status volume=vol-0a incarnation=2 at_us=130 phase=Parked\n",
+        start(2),
+        serves(2)
+    );
+    assert_eq!(
+        start_rows(Some(&children(&parked)), &|_| true),
+        rows("RUN\tstart\t1\tleft-serving")
     );
     assert_eq!(start_rows(None, &|_| true), rows("RUN\tstart\tunread"));
     let marker = marker_line(
