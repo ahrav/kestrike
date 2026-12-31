@@ -1534,6 +1534,10 @@ impl WatermarkLog for FileLog {
     /// owner write permission, returns the open error, and later I/O errors propagate. Writing the bytes back before the sync
     /// sends them to the device even when the page cache holds them clean after a failed writeback.
     ///
+    /// An entry at the log's displaced name that the reload finds removable ([`FileLog::clears`]) and whose
+    /// unlink fails ends the reload with the unlink's error, ahead of every write, with the log and the entry
+    /// as they stood. An entry gone ahead of the unlink is no error.
+    ///
     /// Over a format 2 file the reload makes each of those refusals before any write, then records the marks whole
     /// in format 3, each presence not observed, in a table of the source's slot count: a crash leaves the format 2
     /// file or the format 3 file,
@@ -1620,9 +1624,21 @@ impl FileLog {
         met.ok().flatten()
     }
 
-    fn cleared(&self, live: &Watermark, format: u16, owner: u32) {
-        if self.clears(live, format, owner).is_some() {
-            let _ = step(RecordStep::Unlink, || self.dir.unlink(&self.displaced()));
+    /// Unlinks the entry at the log's displaced name where [`clears`](Self::clears) passes it beside `live`,
+    /// a file of `format`.
+    ///
+    /// # Errors
+    ///
+    /// The unlink's error, with the entry in place. An entry gone ahead of the unlink is no error. A reload's
+    /// `NotFound` and `InvalidData` state the log's own contents, so an unlink that fails with `InvalidData`
+    /// returns as kind `Other` with the unlink's error as its cause.
+    fn cleared(&self, live: &Watermark, format: u16, owner: u32) -> io::Result<()> {
+        if self.clears(live, format, owner).is_none() {
+            return Ok(());
+        }
+        match step(RecordStep::Unlink, || self.dir.unlink(&self.displaced())) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(unstated(error)),
+            _ => Ok(()),
         }
     }
 
@@ -1637,7 +1653,7 @@ impl FileLog {
             version,
             owner,
         } = read;
-        self.cleared(&mark, version, owner);
+        self.cleared(&mark, version, owner)?;
         let table = match version == FORMAT {
             true => {
                 let at = crate::bind::DISPLACED_SUFFIX;

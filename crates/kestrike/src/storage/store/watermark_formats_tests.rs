@@ -4212,6 +4212,53 @@ fn a_reload_beside_a_format_3_log_keeps_a_displaced_entry_whose_observations_the
     );
 }
 
+/// A reload that finds the entry at its displaced name removable, and whose unlink of it fails, ends with
+/// the unlink's error, beside a log of format 3 and beside one of format 2. The error holds the raw errno,
+/// the unlink is the one step the reload reaches, each name links the file laid there, by a descriptor the
+/// case holds across the reload, with its one name and its bytes, and the text tells no move of the entry.
+/// A reload that dropped the unlink's error would go on to its copy's link or to its conversion's move,
+/// which refuses `AlreadyExists` over the entry with the record writer's text on a move of it.
+#[test]
+fn a_reload_whose_unlink_of_the_entry_at_the_displaced_name_fails_ends_with_the_unlink_s_error() {
+    use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
+
+    let seen = [V3, V2].map(|log| {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-displaced-unlink", 0o700);
+        let (path, displaced) = (directory.join("mark"), directory.join("mark.displaced"));
+        put(&path, log);
+        put(&displaced, log);
+        let held = [&path, &displaced].map(|path| std::fs::File::open(path).unwrap());
+        let failed = [(RecordStep::Unlink, Scripted::Errno(libc::EIO))];
+        let mut reloading = FileLog::new(path.clone()).unwrap();
+        let (reloaded, reached) = scripted_run(&failed, |_| {}, || reloading.reload());
+        let refused = reloaded
+            .map(drop)
+            .map_err(|error| (error.raw_os_error(), error.to_string().contains("move")));
+        let steps: Vec<RecordStep> = reached.iter().map(|(step, _)| *step).collect();
+        let left = [(&path, &held[0]), (&displaced, &held[1])].map(|(path, held)| {
+            let kept = std::fs::read(path).ok().map(|read| read == log);
+            (kept, laid(path, held))
+        });
+        let entries = std::fs::read_dir(&directory).unwrap().count();
+        std::fs::remove_dir_all(&directory).unwrap();
+        (refused, steps, left, entries)
+    });
+    let ended = (
+        Err((Some(libc::EIO), false)),
+        vec![RecordStep::Unlink],
+        [(Some(true), Some((true, 1))); 2],
+        2,
+    );
+    assert_eq!(
+        seen,
+        [ended.clone(), ended],
+        "(beside a log of format 3, beside one of format 2): the reload's error by its raw errno, and \
+         whether its text tells a move; the steps the reload reached; the log and the entry, each by \
+         whether its name holds its bytes and by whether the name links the file laid there with its one \
+         name; the directory's entries"
+    );
+}
+
 #[test]
 fn a_format_2_log_removed_behind_a_reload_s_looks_is_told_as_a_lost_log() {
     use crate::bind::Unconfirmed;
