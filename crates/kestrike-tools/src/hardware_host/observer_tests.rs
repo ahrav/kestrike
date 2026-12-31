@@ -2508,7 +2508,7 @@ fn a_log_past_its_budget_is_refused_whole_by_a_read_and_by_an_append() {
     assert_eq!(text(8), Err(refused.to_owned()));
     let past = u64::try_from(LOG_BYTES).expect("the budget fits") + 1;
     let file = File::options().write(true).open(&log).expect("opens");
-    file.set_len(past).expect("the hole is made");
+    crate::hit_gate::test_support::sparse(&file, past);
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let mut clocks = Scripted::constant(READING);
@@ -2526,4 +2526,21 @@ fn a_log_past_its_budget_is_refused_whole_by_a_read_and_by_an_append() {
     );
     let kept = fs::metadata(&log).expect("the log stands").len();
     assert_eq!(kept, past, "the append writes nothing");
+}
+
+/// The log's open, which keeps `O_NOFOLLOW` and its own errors, holds the rule of an open that
+/// does not wait, for a read and for an append.
+#[test]
+fn the_log_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
+    let log = |path: &Path| super::Log {
+        path: path.to_owned(),
+        text: Text::from("the log"),
+    };
+    crate::hardware_host::within::waits_for_no_end("the log's open for a read", move |path| {
+        log(path).open(fs::OpenOptions::new().read(true)).is_ok()
+    });
+    crate::hardware_host::within::waits_for_no_end("the log's open for an append", move |path| {
+        let mut options = fs::OpenOptions::new();
+        log(path).open(options.read(true).append(true)).is_ok()
+    });
 }
