@@ -1296,11 +1296,11 @@ walks and follow Cargo dependencies, including build and test
 dependencies. Check again at the reserved tree. Name the dependent
 tests in the table. Use the full gate first if any deferred test reads
 or includes the changed file, directly or through a helper. Check
-directory scans and paths assembled at run time too. Tests that only
-compile or link the changed code can run after publication. For example,
-the campaign supervisor's hardware tests link the tools crate.
-Clippy checks that they compile. Only the reserved full
-run checks their behavior, so a failure there can stop later pushes.
+directory scans, file digests and paths assembled at run time too.
+Tests that only compile or link the changed code can run after
+publication. The campaign supervisor's hardware tests link the tools
+crate, but one also reads the text of `hardware_lane.rs`. A change
+to that file needs the full gate first.
 
 For each class record its exact paths, both profile digests,
 the comparison interval, full results,
@@ -1348,8 +1348,11 @@ memory checks. A filter can match several cases.
 | `--bin kestrike-bind` | `tests::` | Bind command and runbook |
 | `--test cell_unit` | `storage::device::spdk::hardware_tests::cell::peer_tests::` | Cell peer protocol |
 
-Keep these inputs on the full gate. Their other readers fall outside
-the filters above.
+These examples need the full gate first. Their other readers fall
+outside the filters above. Check the reserved tree even for a path
+absent from this table. A scan of literal names misses directory walks
+such as `oracle::guard_tests::workspace`, which reads Rust files under
+each crate's `src/`. Check the callers of such helpers too.
 
 | Input | Other readers |
 | --- | --- |
@@ -1358,14 +1361,23 @@ the filters above.
 | `README.md` and `RB-unknown-write.md` under `docs/runbooks/failover/` | `kestrike` test target `record_cli` |
 | `crates/kestrike-tools/tests/measure/` | Cell, io2 and io2 ceiling tests |
 | `crates/kestrike-tools/tests/measure_compare/` | Network host pair tests |
+| `crates/campaign-supervisor/README.md` | Hardware usage tests |
+| `crates/kestrike/clock-daemon/README.md` | Clock writer tests |
+| `crates/kestrike-tools/src/tools/hardware_lane.rs` | Campaign supervisor hardware parser test |
+| `prefix.rs` and `cleared.rs` under `crates/kestrike-tools/src/tools/native_install/` | `spdk-sys` selection tests |
+| `fio.rs`, `input.rs`, `samples.rs` and `tape.rs` under `crates/kestrike-tools/src/measure/` | io2 journal digest checks and the io2 characterization test for `fio.rs` |
+| `compiled.rs`, `environment.rs`, `executor.rs` and `mod.rs` under `crates/kestrike-tools/src/tools/baseline_executor/` | io2 journal digest checks |
+| `measure_judge.rs` and `measure_tape.rs` under `crates/kestrike-tools/src/tools/` | io2 journal digest checks and the io2 characterization test for `measure_judge.rs` |
 
 Keep the worker's other build settings and thread limits. Only the
 remaining tests of other crates may wait. Record each result under its
 own profile.
 A short pass gives no credit toward a full result.
 
-For 24 hours compare both verdicts on the same reservations while
-the full result decides. Record both timings and every short pass with
+Compare all candidate classes together from the start. Enable each
+class separately once it qualifies. For 24 hours compare both verdicts
+on the same reservations while the full result decides.
+Record both timings and every short pass with
 a full failure, including the failing commands. A full record can supply
 both verdicts when it covers every short command with the same inputs.
 Measure a separate short run for its elapsed time. Keep the first
