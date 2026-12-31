@@ -405,13 +405,16 @@ The row is silent for:
   `ReportCounts` in `storage/volume/authority.rs`) is the one sign of it. The report carries it as
   `entries.reports_late`, which no row reads: compare two reports of one tenure.
 
-Three tickets can read the same event beside the page. Where the reconciler reads host reports, `shard-recovering`
+Four tickets can read the same event beside the page. Where the reconciler reads host reports, `shard-recovering`
 counts the shard in class `recovering`, by zone and with no shard named
 ([RB-blocker](RB-blocker.md#a-shard-that-stays-recovering)). `owner-stalled` tickets the tenure once six of its
 reports show no rise of its completed reads, as it does for an idle owner; step T1 of
 [its section](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true) reads an owner that answers
 each read with an error as no stall of that procedure. Where a suffix block waited when the stall began,
-`suffix-flush-lag` tickets the tenure ([RB-route-recovery](RB-route-recovery.md)).
+`suffix-flush-lag` tickets the tenure ([RB-route-recovery](RB-route-recovery.md)). A stall that leaves the
+tenure's commands with no answer for 30 s or longer also tickets `command-unanswered`, ahead of the page
+([RB-hold-device](RB-hold-device.md#a-device-command-that-the-device-held-with-no-answer)); a stall that fails
+each Report ends its commands and does not.
 
 ### Step R1: Compare the installed row with the owner's configuration
 
