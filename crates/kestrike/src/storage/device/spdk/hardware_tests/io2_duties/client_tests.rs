@@ -476,8 +476,9 @@ fn a_session_that_does_not_open_is_a_cut_behind_its_fiftieth_resend() {
 /// owner published it: the turn that reads its `PutResult` opens a microsecond ahead of its deadline too, and the reading
 /// that ends it stands at the deadline. Each of the two ends comes from a turn that took the fill's own `PutResult`: the
 /// frame stands in the link ahead of that turn and no more behind it, and the end is handed the turn's second reading. So
-/// a client that ends a fill at the deadline with the frame unread, for another cause, fails the case. A fill that the
-/// owner refuses, as it does ahead of its log's opening, is sent again.
+/// a client that ends a fill at the deadline with the frame unread, for another cause, fails the case, and so does one that
+/// hands an end over twice, in one turn or in two. A fill that the owner refuses, as it does ahead of its log's opening, is
+/// sent again.
 #[test]
 fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_is_no_success() {
     let sized = mixed(2);
@@ -510,16 +511,17 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
             ahead_us += last + key - readings[0];
             readings = [last, last + key];
         }
-        let mut ended = None;
+        let mut ended = Vec::new();
         let end = &mut |flight: Flight, outcome, end_us: u64| {
             if outcome != Outcome::Refused {
-                ended = Some((flight.request.key, outcome, end_us - begun_us));
+                ended.push((flight.request.key, outcome, end_us - begun_us));
             }
             Ok(())
         };
         let mut readings = readings.into_iter();
         client.turn(&mut || readings.next(), end).unwrap();
         let taken = stood && !frames(&client.net, 0).iter().any(published);
+        let ended = ended.into_iter();
         ends.extend(ended.map(|(key, outcome, behind_us)| (key, outcome, taken, behind_us)));
         let sent = frames(&client.net, 1).into_iter();
         let sent = sent.filter(|frame| frame.kind == Kind::PutBegin);
