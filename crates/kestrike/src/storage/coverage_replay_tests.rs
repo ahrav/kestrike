@@ -17,10 +17,15 @@
 //! | `fence(t, p)`, then its `apply` and its `reply` or `timeout` | one [`Fencing::fence`], whose read is the first of the three steps, whose write is the second and whose return is the third |
 //! | `fence(t, p)` that finds a newer fence | one [`Fencing::fence`], which ends at its read |
 //! | `invalidate(t, k, v)` | [`Fencing::cover_begin`], which returns the page request |
+//! | `hold(t, k, v, full)` | [`Fencing::hold`] |
+//! | `cover(t, p, full)` | [`Fencing::cover_begin`] of the entries held on the page, which returns the page request |
 //! | a cover's `apply` or `reject` | [`PageRequest::run`] |
 //! | a cover's `reply` or `timeout` | [`Fencing::cover_end`] of what the run returned |
 //! | `reread(t, p)`, `saturate(r)` | the run of the re-read that `cover_end` returned, then `cover_end` |
 //! | `fill(t, k, v)` | [`Fencing::admits`] |
+//!
+//! `full` is the model's choice to saturate the page. A trace states it, and no call takes it: the client judges the
+//! page's size by itself.
 //!
 //! A request's run brings the store's reply with it, so the driver arms the store ahead of the write where the trace
 //! ends the request with a `timeout`. A `reject` is the store's size rule under a limit lowered for that one run.
@@ -55,7 +60,7 @@
 //! model leaves it standing behind a withdrawal, where no action reads it; [`LEFT`] names each state where one stands.
 //!
 //! On these traces the model and the client differ at two places, which [`RULED`] names; the replay holds the client
-//! to the model's set less the one pair named there. The model marks a page for a re-read at a coverage write's
+//! to the model's set less the pairs named there for the state. The model marks a page for a re-read at a coverage write's
 //! timeout, where the client answers [`Cover::Unresolved`], keeps its basis and re-reads behind a failed condition or
 //! a size rejection alone. The model keeps a page's entries in a tenure's coverage beside the page's saturation, where
 //! the client removes them; the covered keys and the saturated pages agree there.
@@ -1060,9 +1065,9 @@ impl Replay {
         }
     }
 
-    /// What the client's set `component` is held to where the model's reads `model`: the same set, less the pair that
-    /// [`RULED`] names at the state reached, and no set where the model lacks that pair. So a ruled difference that no
-    /// longer shows fails, on either side.
+    /// What the client's set `component` is held to where the model's reads `model`: the same set, less each pair that
+    /// [`RULED`] names at the state reached, and no set where the model lacks one of those pairs. So a ruled difference
+    /// that no longer shows fails, on either side.
     fn less_ruled(
         &self,
         component: &str,
@@ -1214,9 +1219,9 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
     Ok((replay.at, replay.taken))
 }
 
-/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 249
-/// together, but for the differences of [`RULED`], which show at each of their states. The traces take the actions of
-/// the model as [`TAKEN`] counts them, eleven of the thirteen alternatives of its `step` among them, and the model's text
+/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, as
+/// [`RUNS`] counts them, but for the differences of [`RULED`], which show at each of their states. The traces take the
+/// actions of the model as [`TAKEN`] counts them, and the model's text
 /// holds each definition of [`TRANSCRIBED`].
 #[test]
 fn committed_coverage_traces_replay() {
@@ -1427,8 +1432,8 @@ fn an_altered_state_inside_a_fence_call_fails_at_that_state() {
     assert_eq!(failure(BEFORE, Driver::Faithful, kept), refused);
 }
 
-/// At a ruled difference the client is held to the model's set less the ruled pair: a model state without the pair
-/// fails there, also where the client's set holds it, and so does one with another or a further one. A stale mark
+/// At a ruled difference the client is held to the model's set less each ruled pair of the state: a model state without
+/// one of them fails there, also where the client's set holds it, and so does one with another or a further one. A stale mark
 /// behind a withdrawal stands at the states of [`LEFT`] alone, and no other beside it. The request that
 /// `saturationCoveredInFlight` leaves in flight is held to its value behind the last state.
 #[test]
