@@ -340,6 +340,10 @@ impl RunnerView for Made {
         })
     }
 
+    fn tools_jar(&self) -> Result<Value, Error> {
+        Ok(Value::String("ee".into()))
+    }
+
     fn constants(&self, _case: &Case) -> Result<Object, Error> {
         if self.fails {
             return Err(Error::Runtime("the constants fail".to_owned()));
@@ -795,6 +799,94 @@ fn a_refused_single_run_gives_its_refusal_to_the_report_the_receipt_and_pins() {
         get(&unjudged.derived(&single()).1, "revision"),
         &Value::Null
     );
+}
+
+/// `results` names the result files of one run. Each case of the run has a temporal property.
+fn under_jars(mut built: Built, results: &[(String, Option<&str>)]) -> Object {
+    let entries = held(None).iter();
+    let entries =
+        entries.map(|name| format!(r#""{name}": {{"outcome": "ok live", "distinct": 7}}"#));
+    let entries = format!("{{{}}}", entries.collect::<Vec<_>>().join(", "));
+    built.set(&format!("top/{REGISTRY}"), &["cases"], &entries);
+    for (file, jar) in results {
+        let text = fs::read_to_string(built.scratch.0.join(file)).expect("the results read");
+        let mut document = parsed(&text);
+        let Some(Value::Array(held)) = document.get_mut("results") else {
+            panic!("{file} holds no results");
+        };
+        for result in held {
+            let Value::Object(result) = result else {
+                panic!("a result is an object");
+            };
+            let Some(Value::Array(command)) = result.get_mut("command") else {
+                panic!("a result holds its command");
+            };
+            command[0] = Value::String("tlc".into());
+            set(result, &["port"], "40000");
+            set(result, &["states"], "[10, 7, 0]");
+            set(result, &["depth"], "4");
+            if let Some(jar) = jar {
+                set(result, &["tools_jar"], &format!("\"{jar}\""));
+            }
+        }
+        built.write(file, &json::line(&Value::Object(document)));
+    }
+    let temporal = |name: &&str| {
+        let mut fields = CaseFields::new(*name);
+        fields.temporal = Some("live".to_owned());
+        Case::try_from(fields).expect("the case validates")
+    };
+    let (cases, constants) = (
+        held(None).iter().map(temporal).collect::<Vec<_>>(),
+        Value::Null,
+    );
+    let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
+    let (report, _) = derive(
+        &Made { fails: false },
+        &top,
+        &top,
+        &root.join("evidence"),
+        Some(&Text::from("f".repeat(40))),
+        Pinned::Checked,
+        None,
+        Runner::new(&cases, &constants),
+        &built.environ,
+        root,
+    )
+    .expect("the evidence is judged");
+    object(&report).clone()
+}
+
+#[test]
+fn a_temporal_case_is_credited_under_the_declared_jar_alone_in_a_single_run_and_in_either_shard() {
+    let shard = |index| format!("evidence/shards/{}/results.json", shard_of(index, GITHUB));
+    let (alone, shards) = (["evidence/results.json".to_owned()], [shard(0), shard(1)]);
+    for files in [&alone[..], &shards[..]] {
+        let made = || match files.len() {
+            1 => single(),
+            _ => joined(GITHUB),
+        };
+        let own = |file: &String| (file.clone(), Some("ee"));
+        let own: Vec<_> = files.iter().map(own).collect();
+        let report = under_jars(made(), &own);
+        assert_eq!(get(&report, "credited"), &Value::Bool(true), "{report:?}");
+        for (at, file) in files.iter().enumerate() {
+            let first = held((files.len() > 1).then_some(at))[0];
+            for (jar, said) in [(None, "None"), (Some("ff"), "'ff'")] {
+                let mut results = own.clone();
+                results[at].1 = jar;
+                let report = under_jars(made(), &results);
+                assert_eq!(
+                    get(&report, "credited"),
+                    &Value::Bool(false),
+                    "{file}: {said}"
+                );
+                let reason = string(get(&report, "reason"));
+                let ran = format!("{first} ran under the TLA+ tools jar {said}, declared 'ee'");
+                assert_eq!(reason, ran, "{file}");
+            }
+        }
+    }
 }
 
 /// A failure of the receipt's own reads replaces the judgment's ending. The evidence files are bound

@@ -2353,7 +2353,9 @@ when the step's test selection or the nightly pin changes.
   runner as `TLA_TOOLS_JAR`, which starts each case with a temporal property
   under it ([quint/README.md](../../quint/README.md)). Where that cache entry is
   absent or differs, its install takes `GH_TOKEN`. The step's output is the
-  evidence's `tlctools.txt`, and the identity record does not name the jar.
+  evidence's `tlctools.txt`. The identity record does not name the jar: the
+  result of each temporal case holds its digest, which the judge compares with
+  the declaration.
   `bash scripts/tool.sh quint-check` runs all families through the
   Rust runner. The launcher builds the runner within the lane's deadline.
   The tool `judge-quint` judges recorded runs and joined shards against the
