@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 116 |
+| Revision | 117 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -350,25 +350,31 @@
     that a file server stamped and a step of the wall clock that cannot be ruled out are recorded as not shown. The service runs as built, so
     leave the unit running. Read `status.sealed` with the word `sealed` of the binary at the path the shipped unit's
     `ExecStart` names ([reading the reconciler status](README.md#reading-the-reconciler-status)), behind a document
-    that counts:
-    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.tick 2> <capture>`,
-    where `<capture>` is a fresh file that only the operator can read, made ahead of the run as step 2 makes the
-    capture of a `verdict` run, so that no line of standard error reaches the terminal; record the exit status. The word
+    that counts, by two reads, the stamp first and the `tick` behind it. Each run takes a `<capture>` of its
+    own, a fresh file that only the operator can read, made ahead of the run as step 2 makes the
+    capture of a `verdict` run, so that no line of standard error reaches the terminal; record each exit status.
+    The stamp's read needs the rule of the Required access row that allows the read of `sealed_at_us`:
+    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field sealed_at_us 2> <capture>`.
+    Exit 0 prints the seal's stamp in microseconds since the Unix epoch: the writer's wall clock as it read at
+    the start of the tick that sealed, or a higher stamp that the run held, its own last one or one microsecond
+    above the stamp of the seal it accepted at its start. It is no time of the publish and weak evidence against
+    a stepped clock: the document that counts and the journal's line stay
+    the proof of a publish, and the stamp is one read beside them. Without that rule leave the read out; the
+    step's other reads stand without it. The `tick`'s read always runs:
+    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.tick 2> <capture>`.
+    The word
     hands the file to its own build's status reader, which keeps nothing, under the `writer` of `{config}` and the
     key of the status key file as both stand at the read. Exit 0 prints the sealed status's `tick`: where that is
     the document's `tick` or above, this build's reader takes the seal under the key file as it stands now. That
     shows nothing of the evaluator's reader, which keeps the stamps it took and can refuse a repeat. A `tick`
     does not show the seal's age: tick numbers repeat across runs, and the file stays in `{state_dir}` after a
-    run ends. Where the second rule of the Required access row is at hand, read the seal's stamp ahead of the
-    `tick`, by the same word and into a capture of its own:
-    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field sealed_at_us 2> <capture>`.
-    Exit 0 prints the seal time in microseconds since the Unix epoch. The stamps of one state directory do not
-    fall, so the `tick` read behind it is of a status sealed at that stamp or later: a stamp at or above the
-    `observed_at_us` of the document that counts is that document's seal or a later one, and a stamp below it
-    is no seal of that document's tick; record the stamp beside the `tick`. The stamp is the writer's wall clock
-    at its seal, weak evidence against a stepped clock: the document that counts and the journal's line stay
-    the proof of a publish, and the stamp is one read beside them. Without that rule leave the read out; the
-    step's other reads stand without it. Use what
+    run ends. The stamps of one run do not fall, and neither do those of a run that accepted the seal of the run
+    before it at its start, so behind a stamp read first the `tick` is of a status sealed at that stamp or
+    later. A run that found no seal at its start, or one it could not read or refused, holds to no earlier stamp
+    and can seal below one behind a step back of the wall clock: its journal holds a line that ends
+    `so this run's seals carry the wall clock's reading`, and a stamp read ahead of such a start bounds nothing
+    behind it. A stamp below the `observed_at_us` of the document that counts is no seal of that document's
+    tick; a stamp at or above it does not show which tick sealed it. Record the stamp beside the `tick`. Use what
     standard output holds behind an exit 0 alone, and discard it behind every other exit. Read the capture of a run
     that ends otherwise by its label, with step 2's reads and one more:
     `grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -q '^kestrike-reconciler: the state directory'; echo $?`
@@ -1255,8 +1261,10 @@
       `a value of the wrong type at line L column C`, and names an unknown field by the name the file gives
       it, which is text of the file. A line that an earlier build wrote carries the parser's own message,
       which can quote a value, as `invalid type: string "...", expected u16`, and the journal can hold such
-      lines; where that path names a file that holds a key, the value can be key material. No line of this
-      build carries the words `invalid type`, `invalid value` or `unknown variant`: a `configuration field`
+      lines; where that path names a file that holds a key, the value can be key material. No text that this
+      build itself writes into a line, a kind for a data error or a rule, carries the words `invalid type`,
+      `invalid value` or `unknown variant`; an unknown field's name and a path, which a line repeats, can
+      hold them. A `configuration field`
       line of this build states the rule that its field failed, as
       `configuration field "state": expected an absolute path`. So for a line that
       carries the words `invalid type`, `invalid value` or `unknown variant`, and for a line whose build is
@@ -2413,7 +2421,10 @@ Take the zone out in this order:
    which the way back needs. Record in that step's Evidence that the run takes the zone out, the reason and the
    person who ends it: the hold line names the run alone, and whoever takes the two tickets escalates by it.
 5. Keep `{state_dir}` as it stands and run no `init`. While the unit is stopped, `sealed` reads the last tick
-   and exits 0, and prints nothing of its age. `verdict` reads the zone's volumes from the provider when it runs: it
+   and exits 0; the part and its fields under `zones.` print nothing of its age. The stamp's read of
+   [step 1](#step-1-tell-an-outage-from-a-stopped-service) prints the seal's stamp, where the rule of the
+   Required access row that allows it is at hand: the writer's wall clock at that tick's start or a higher
+   stamp the run held, weak evidence against a stepped clock and no proof of a publish. `verdict` reads the zone's volumes from the provider when it runs: it
    exits 0 with the volumes as they stand then, and 5 where the listing fails. No row fires for a volume that goes
    bad while the zone is out, so `verdict` is the read that shows one.
 

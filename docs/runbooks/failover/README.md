@@ -777,8 +777,8 @@ one field as the contract names it:
 
 ```sh
 sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} 2> <capture>
-sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.<path> 2> <capture>
 sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field sealed_at_us 2> <capture>
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.<path> 2> <capture>
 ```
 
 `<capture>` stands for a fresh file that only the operator can read, made
@@ -788,24 +788,33 @@ redirection is that shell's and changes no `sudo` rule.
 [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
 states how a capture is read by its label and what of it is passed on.
 The first line prints the part whole, the object that `part` holds in the
-document of the same tick, and the second prints the one field on one
-line, a label inside quotation marks: `zones.gate.state` prints `"held"`
-for a held gate, and a member below a gauge that reads `null` prints
-`null`. No name stands below `zones.rows`, which prints whole. The third
+document of the same tick. The second
 line prints one member of the seal's stamp, under one of the five names
-that the contract holds outside `zones.`: `sealed_at_us`, the seal time
+that the contract holds outside `zones.`: `sealed_at_us`, the seal's stamp
 in microseconds since the Unix epoch; `sequence`, the count of the writer
 boot's seals, from 1; `writer.boot`, the boot's nonce as 32 hexadecimal
 digits inside quotation marks; `writer.host`, the `writer` of `{config}`;
-and `writer`, the object of both. A part and a field of it carry no time,
+and `writer`, the object of both. The third line prints the one field on one
+line, a label inside quotation marks: `zones.gate.state` prints `"held"`
+for a held gate, and a member below a gauge that reads `null` prints
+`null`. No name stands below `zones.rows`, which prints whole. A part and a field of it carry no time,
 and the file stays in `{state_dir}` after a run ends, so a field alone
 does not show whether it is ten seconds or ten days old. Read
-`sealed_at_us` ahead of a field: the stamps of one state directory do not
-fall, so the field read behind it is of a status sealed at that stamp or
-later. For a seal that pairs with a document the stamp equals the
+`sealed_at_us` ahead of a field, in the order of the lines above: the stamps of one run do not
+fall, and neither do those of a run that accepted the seal of the run
+before it at its start, so the field read behind it is of a status sealed at that stamp or
+later. A run that found no seal at its start, or one it could not read or
+refused, holds to no earlier stamp and can seal below one behind a step
+back of the wall clock: its journal holds a line that ends
+`so this run's seals carry the wall clock's reading`, and a stamp read
+ahead of such a start bounds nothing behind it. For a seal that pairs with a document the stamp equals the
 document's `observed_at_us` or lies above it
-([the reconciler guide](../../agents/reconciler.md#status-output)). The
-stamp is the writer's wall clock at its seal, which is weak evidence
+([the reconciler guide](../../agents/reconciler.md#status-output)), and a
+stamp at or above it does not show which tick sealed it. The
+stamp is the writer's wall clock as it read at the start of the tick that
+sealed, or a higher stamp that the run held, its own last one or one
+microsecond above the stamp of the seal it accepted at its start. It is no
+time of the publish and weak evidence
 against a stepped clock: it is one read beside this section's proof of a
 publish and stands in no place of it. The word
 runs as `{reconciler_user}` on `{reconciler_host}`, since it loads the

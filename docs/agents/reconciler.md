@@ -29,8 +29,8 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
 kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new --sha256 <the digest check printed> --lock /var/lib/kestrike-directory-lock/kestrike-directory.lock --directory /etc/kestrike-reconciler/directory/directory.json
 kestrike-reconciler format-set
 kestrike-reconciler sealed --config /etc/kestrike-reconciler/config.json
-kestrike-reconciler sealed --config /etc/kestrike-reconciler/config.json --field zones.gate.state
 kestrike-reconciler sealed --config /etc/kestrike-reconciler/config.json --field sealed_at_us
+kestrike-reconciler sealed --config /etc/kestrike-reconciler/config.json --field zones.gate.state
 kestrike-reconciler report --config /etc/kestrike-reconciler/config.json <the absolute path of a host report file>
 kestrike-reconciler running-file
 kestrike-reconciler running-file --kept <the absolute path of a kept executable>
@@ -814,17 +814,23 @@ configuration, and no command ends by that signal.
   `null` prints `null`. `zones.rows` prints the rows whole, and no name
   stands below it. Five names more give the stamp of the status that the
   part stands in, the names that the contract holds outside `zones.`:
-  `sealed_at_us` prints the seal time in microseconds since the Unix
+  `sealed_at_us` prints the seal's stamp in microseconds since the Unix
   epoch, `sequence` the count of the writer boot's seals, from 1,
   `writer.boot` the boot's nonce as 32 hexadecimal digits in a JSON
   string, `writer.host` the configuration's `writer`, and `writer` the
   object of both. The stamp and the part are of the one status that the
   one read accepted. The status files stay in the state directory after a
   run ends, and a part carries no time: read `sealed_at_us` ahead of a
-  field, since the stamps of one state directory do not fall
-  ([Status output](#status-output)) and the field read behind it is then
-  of a status sealed at that stamp or later. The stamp is the writer's
-  wall clock at its seal, which a step of the clock moves. A status that
+  field, since the stamps of one run do not fall, nor those of a run that
+  accepted the seal of the run before it at its start
+  ([Status output](#status-output)), and the field read behind it is then
+  of a status sealed at that stamp or later. A run that found no seal at
+  its start, or one it could not read or refused, holds to no earlier
+  stamp, and a stamp read ahead of such a start bounds nothing behind it.
+  The stamp is the writer's
+  wall clock as it read at the start of the tick that sealed, or a higher
+  stamp that the run held; a step of the clock moves it, and it is no time
+  of the publish. A status that
   holds no part of the configuration's zone ends 1 for a name of the
   stamp as for every other. The command line is judged first: a name of no field
   ends 2 with the usage ahead of any read. The word hands the file's bytes
@@ -952,8 +958,10 @@ line that an earlier build wrote prints the parser's message, which can
 quote a value, as `invalid type: string "...", expected u64`, and a journal
 can hold such lines: the rule above stands for a line that carries the
 words `invalid type`, `invalid value` or `unknown variant`, and for a line
-whose build is not known. No line of this build carries one of those
-three words. A `configuration field "<name>": ...` line states, behind
+whose build is not known. No text that this build itself writes into a
+line, a kind for a data error or a rule, carries one of those
+three words; an unknown field's name and a path, which a line repeats,
+can hold them. A `configuration field "<name>": ...` line states, behind
 the field's name, the rule that the field's value failed, and quotes no
 value:
 
