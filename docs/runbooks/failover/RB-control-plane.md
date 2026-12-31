@@ -1066,14 +1066,20 @@
     start nothing and escalate to `{escalation_owner}`.
 
     A known write of the watermark, for every start and restart of this step. Where another writer is known to
-    have cut, lengthened, replaced or copied over `{state_dir}/watermark`, start and restart nothing until step
+    have cut, lengthened, replaced or copied over `{state_dir}/watermark`, or written to it by another of its
+    names, start and restart nothing until step
     W1 has settled it, whatever the exit status or the journal's line reads: an older whole copy can load with
-    no line. A stopped unit follows
-    [step W1 of RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file), and a unit that
-    runs is left running, by that step's Deviation. A repair of another cause does not end this. Where a branch
+    no line. A unit that reads `active` is left running, at this step's Rollback as well, by the Deviation of
+    [step W1 of RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file). A stopped unit
+    follows that step. A unit that reads `auto-restart` would load the file at its restart. Make the unit read
+    again: it has to read `auto-restart` under the recorded `InvocationID`. Run
+    `sudo systemctl stop kestrike-reconciler` and require exit 0. Make the read once more: it has to read
+    `inactive` or `failed` under the same `InvocationID` with an empty `Job`. Only then does the unit follow
+    step W1. Where one of these fails, start nothing and escalate to `{escalation_owner}` with the replies. A
+    repair of another cause does not end this. Where a branch
     asked that the file is the one the service last wrote, that check is owed again ahead of each retry, until a
-    run has printed `opened, TableId` over the checked file. An ordinary stop, with no sign of such a write and
-    no withdrawal still open, owes no proof of the file's history.
+    run has printed `opened, TableId` or its first status line over the checked file. An ordinary stop, with no
+    sign of such a write, and no withdrawal and no such check still open, owes no proof of the file's history.
 
     An earlier withdrawal, for every start of this step. A boot can hide exit 3 behind a later exit. Read
     `journalctl -u kestrike-reconciler --no-pager` with this step's records. Account for each manager exit 3 and
