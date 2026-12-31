@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 55 |
+| Revision | 56 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). The third and the fourth do not stop it for a shard whose own record reads and names an owner whose host is gone. No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -297,7 +297,7 @@ shard, and hears nothing of it while its clock stands still.
   takeover over the volume, and no flip takes it as a spare. Where the volume reads lost, the row reads `Replacing` and
   no replacement goes on: each tick's step ends in `Step(ForeignVolume)`, which `zones.events.errors.foreign-volume`
   counts, and it writes no receipt and creates no volume. A receipt that stood before stays as it is, and the row's
-  `phase` prints it. At `Issued` its create may have made a volume that no record names yet. At `Created` the row's
+  `phase` prints it. Behind a receipt that reads `held: true` the row reads `ReplacementHeld` in place of `Replacing` and prints no phase, and the loop plans no such step, so the shard adds nothing to that count. At `Issued` its create may have made a volume that no record names yet. At `Created` the row's
   `volume` names one. Record either volume with the evidence: the loop neither uses nor retires it until the name is
   corrected, and goes on from the receipt then.
 - **Expected invariant:** the pair stands. No create, no flip and no generation change of this tree makes it: a create
