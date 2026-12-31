@@ -1,6 +1,9 @@
 //! The records of a planned handoff. The command `handoff` asks the owner of the cycle's last start in
 //! `cell-handoff-ask.<ordinal>`, and that owner states in `cell-handoff.<ordinal>`, ahead of its request, what it asks the
-//! transfer over. Every record is one line of JSON.
+//! transfer over. Once the transfer landed and that owner is gone, the command states the store that it left in the same
+//! record. Every record is one line of JSON.
+
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -58,8 +61,23 @@ pub(super) struct Ask {
     pub(super) limit_us: u32,
 }
 
+/// A file of a store by its name and the SHA-256 of its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct File {
+    pub(super) name: String,
+    pub(super) sha256: String,
+}
+
+/// `files` lists the store of the state directory `state`, as [`successor::digests`] reads it.
+pub(super) fn files(state: &Path) -> Result<Vec<File>, String> {
+    let read = successor::digests(state)?.into_iter();
+    Ok(read.map(|(name, sha256)| File { name, sha256 }).collect())
+}
+
 /// What the owner states once its standby is named, or once an act that names it was refused for good, which `refused`
-/// then tells. It repeats the ask's boundary. `tries` counts the tries of each of [`ACTS`].
+/// then tells. It repeats the ask's boundary. `tries` counts the tries of each of [`ACTS`]. `store` is null until the
+/// command saw the transfer land. It then lists the store as the owner left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Handoff {
     #[serde(flatten)]
@@ -68,6 +86,7 @@ pub(super) struct Handoff {
     pub(super) boundary: Row,
     pub(super) tries: [u32; ACTS.len()],
     pub(super) refused: Option<String>,
+    pub(super) store: Option<Vec<File>>,
 }
 
 /// `transferred` holds the shard record to a landed transfer of the tenure `former` to the second host: that host owns

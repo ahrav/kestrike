@@ -15,8 +15,8 @@ use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::rules::Opening;
 use super::super::commands::launched_start;
 use super::super::instants::{line, recorded};
-use super::super::successor::{self, CARRIED, Stated, Taking, digests};
-use super::records::transferred;
+use super::super::successor::{self, CARRIED, Stated, Taking};
+use super::records::{File, files, transferred};
 use crate::failover::poll::Holder;
 use crate::failover::records::{AttachmentEvent, ShardRecord, VolumeRecord};
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
@@ -24,13 +24,6 @@ use crate::storage::store::{Client, Key, Store, WatermarkLog};
 /// The kind of the record's name, and the start that it states.
 const KIND: &str = "successor";
 const START: &str = "handoff";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    name: String,
-    sha256: String,
-}
 
 /// The former by its tenure's session, as the carried store's checkpoint names it, and by the instance that the volume's
 /// record binds for the owner ahead of the transfer.
@@ -52,7 +45,7 @@ pub(super) struct Succeeded {
     ordinal: u64,
     start: String,
     store: String,
-    carried: Vec<File>,
+    pub(super) carried: Vec<File>,
     pub(super) former: Option<Former>,
     host: u64,
     pub(super) instance: String,
@@ -87,9 +80,7 @@ impl Standing {
         record: &ShardRecord,
         (holder, dir): (&Holder, &Path),
     ) -> Result<(), String> {
-        let files = digests(dir)?.into_iter();
-        let files = files.map(|(name, sha256)| File { name, sha256 });
-        self.carried.replace(files.collect());
+        self.carried.replace(files(dir)?);
         let checkpoint = record.checkpoint.ok_or("the store names no checkpoint")?;
         transferred(record, checkpoint.session)?;
         if record.active != holder.volume {

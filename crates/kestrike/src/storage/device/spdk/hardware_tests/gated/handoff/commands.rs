@@ -30,7 +30,7 @@ use super::super::crash::{ASK_AGAIN, Timing, window};
 use super::super::instants::{INSTANT, POINT, line, recorded};
 use super::super::successor::Succeeding;
 use super::super::takeover::TAKEOVER;
-use super::records::{ASK, Ask, HANDOFF, Handoff, Of, Row, transferred};
+use super::records::{ASK, Ask, HANDOFF, Handoff, Of, Row, files, transferred};
 use super::standby;
 use super::tenure::arming;
 use crate::failover::attachments::InstanceId;
@@ -123,21 +123,21 @@ fn asked(
     state::publish(dir, &name, line(&ask).as_bytes())
         .map_err(|error| unmet(format!("{name}: {:?}", error.kind())))?;
 
-    let answered = loop {
+    loop {
         let answer = recorded::<Handoff>(dir, HANDOFF, ordinal, base).map_err(unmet)?;
         let answer = answer.filter(|answer| answer.of == ask.of);
-        if let Some(why) = answer.as_ref().and_then(|answer| answer.refused.as_ref()) {
+        if let Some(why) = answer.and_then(|answer| answer.refused) {
             return Err(unmet(format!("the owner sent no request: {why}")));
         }
-        let end = ending(dir, ordinal, base).map_err(unmet)?;
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
+        let end = ending(dir, ordinal, base).map_err(unmet)?;
         if !inside(clock(), limit_us) {
             return Err(unmet(format!(
                 "start {ordinal} was not seen ended behind its transfer inside the limit"
             )));
         }
         match end {
-            Some((0, _)) if live.is_empty() => break answer,
+            Some((0, _)) if live.is_empty() => break,
             Some((_, false)) => {
                 return Err(unmet(format!(
                     "start {ordinal} ended by no landed transfer"
@@ -145,12 +145,22 @@ fn asked(
             }
             _ => pause(ASK_AGAIN),
         }
+    }
+    // The owner is gone, so its record is final. An earlier read can have come ahead of that record and its end alike.
+    let answered = recorded::<Handoff>(dir, HANDOFF, ordinal, base).map_err(unmet)?;
+    let same = |answer: &Handoff| {
+        let asked = (&ask.of, &ask.standby, &ask.boundary);
+        (&answer.of, &answer.standby, &answer.boundary) == asked && answer.refused.is_none()
     };
-    let answer = answered
-        .filter(|answer| (&answer.standby, &answer.boundary) == (&ask.standby, &ask.boundary))
+    let mut answer = answered
+        .filter(same)
         .ok_or_else(|| unmet(format!("start {ordinal} ended with no request of this ask")))?;
     let record = store(dir).map_err(unmet)?;
     transferred(&record, session).map_err(unmet)?;
+    answer.store = Some(files(dir).map_err(unmet)?);
+    let name = record_name(HANDOFF, ordinal);
+    state::publish(dir, &name, line(&answer).as_bytes())
+        .map_err(|error| unmet(format!("{name}: {:?}", error.kind())))?;
     let line = json!({
         "outcome": "landed",
         "ordinal": ordinal,

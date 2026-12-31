@@ -7,9 +7,16 @@
 //!   that thread-local and goes on: a serving turn once, and the duties' build and the serving's close once a tenure.
 //! - SLOT-FREE: from the tenure's first Publish until its planned exit runs, no pass starts. The Publish of the exit's
 //!   drain so finds a checkpoint slot free, where an elective pass could have taken the last one.
-//! - VIEWED-FIRST: the request leaves behind a view that the duties submitted behind the designation and completed.
+//! - VIEWED-FIRST: the request leaves behind the end of a view that the duties submitted behind the designation. That view
+//!   can have ended with an error, so its end does not show that the duties saw the standby. The duties read a view of
+//!   their own behind a request and admit no transfer to a standby that it does not enroll: that request ends with no
+//!   transfer and the cycle with no result.
 //! - STATED-FIRST: the request leaves behind the owner's record of its boundary. An owner whose record did not publish
 //!   sends none.
+//! - ONE-OWNER: one tenure of the armed thread takes the handoff. A second owner that is set up on the thread while the
+//!   tenure stands armed ends in a panic where its duties are built.
+//! - NO-REENTRY: a turn borrows the slot to its end. What it calls, the acts, the store, the state directory and the inbox,
+//!   reads no seam of this module and drops no [`Arming`].
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -76,6 +83,8 @@ pub(super) struct Tenure {
     views: u64,
     exits: bool,
     landed: bool,
+    /// Whether an owner took the request intake.
+    owned: bool,
 }
 
 thread_local! {
@@ -97,9 +106,11 @@ impl Drop for Arming {
 ///
 /// # Panics
 ///
-/// If the thread holds a tenure or another hook of the pass.
+/// If the thread holds a tenure or another hook of the pass, which then stand as they stood.
 pub(super) fn arming(base: &Base, ordinal: u64) -> Arming {
-    let tenure = Tenure {
+    let free = armed(|_| ()).is_none() && PASS_HOOK.get().is_none();
+    assert!(free, "a second handoff, or a held pass beside one");
+    TENURE.set(Some(Tenure {
         base: base.clone(),
         ordinal,
         step: Step::Waits,
@@ -107,12 +118,9 @@ pub(super) fn arming(base: &Base, ordinal: u64) -> Arming {
         views: 0,
         exits: false,
         landed: false,
-    };
-    assert!(TENURE.replace(Some(tenure)).is_none(), "a second handoff");
-    assert!(
-        PASS_HOOK.replace(Some(&holds)).is_none(),
-        "a held pass beside a handoff"
-    );
+        owned: false,
+    }));
+    PASS_HOOK.set(Some(&holds));
     Arming(std::marker::PhantomData)
 }
 
@@ -127,9 +135,18 @@ fn holds(point: Option<Point>, named: Option<NamedCheckpoint>) -> bool {
 }
 
 /// The request intake of an armed tenure's duties. The request's own deadline bounds the exit.
+///
+/// # Panics
+///
+/// If an owner of the armed thread took it before (ONE-OWNER).
 pub(crate) fn requests() -> Option<(RequestKey, Deadline)> {
     let cap = Deadline::new(u64::MAX).expect("a nonzero cap");
-    armed(|_| (RequestKey::derive(&HOST_KEY), cap))
+    TENURE.with_borrow_mut(|tenure| {
+        let tenure = tenure.as_mut()?;
+        let owned = std::mem::replace(&mut tenure.owned, true);
+        assert!(!owned, "a second owner on the thread of an armed handoff");
+        Some((RequestKey::derive(&HOST_KEY), cap))
+    })
 }
 
 struct Next(Composition);
@@ -249,6 +266,7 @@ impl Tenure {
             boundary: ask.boundary.clone(),
             tries: acts.tries(),
             refused,
+            store: None,
         };
         let name = record_name(HANDOFF, self.ordinal);
         state::publish(&self.base.state, &name, line(&record).as_bytes())
