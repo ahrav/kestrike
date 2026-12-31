@@ -3791,9 +3791,8 @@ fn a_kept_core_hands_out_nothing_from_a_successor() {
     let _ = core.take(&mut successor.requests, id);
 }
 
-/// The board's number rises to `u64::MAX` and no further. The attachment that takes the last number pairs its core as any other does, and the next attachment stops: its number would come round toward the numbers that earlier cores and leases may still hold.
+/// The board's number rises to `u64::MAX` and no further. The attachment that takes the last number pairs its core as any other does. The next attachment stops with the check's own words and leaves the number as it stood: a further number would come round toward the numbers that earlier cores and leases may still hold.
 #[test]
-#[should_panic(expected = "a release board numbers at most u64::MAX attachments")]
 fn a_board_at_its_last_number_attaches_no_further_namespace() {
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     releases.start_board_at(u64::MAX - 1);
@@ -3809,7 +3808,23 @@ fn a_board_at_its_last_number_attaches_no_further_namespace() {
     // The pairing check passes for the namespace attached under the last number.
     core.tick(&mut requests, 0);
     drop(requests);
-    let _ = client(&releases, 2, 2, 4);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(client(&releases, 2, 2, 4));
+    }));
+    let payload = refused.expect_err("the board attached a namespace behind its last number");
+    let words = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied());
+    assert_eq!(
+        words,
+        Some("a release board numbers at most u64::MAX attachments")
+    );
+    assert_eq!(
+        releases.board(),
+        u64::MAX,
+        "the refused attachment left the number as it stood"
+    );
 }
 
 #[test]
