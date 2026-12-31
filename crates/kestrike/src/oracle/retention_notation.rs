@@ -1,0 +1,499 @@
+//! A short notation for histories of one key across host loss, which the
+//! retention check and its definition are held against. A history is a line of
+//! steps with a space between two of them, in recorded order.
+//!
+//! | Step | Operation |
+//! |---|---|
+//! | `A3` | a fill of label A and its publication at version 3 |
+//! | `fA`, `pA3` | the fill alone; the publication of that fill |
+//! | `x3`, `x3-5`, `x*` | an invalidation of version 3, of 3 to 5, of no named version |
+//! | `eA`, `dA` | an eviction and an expiry of A |
+//! | `neA`, `nxA`, `ngA`, `ncA` | A's visibility end by eviction, by expiry, by the end of a grace, by a collision's collateral |
+//! | `hA`, `oA`, `m` | a lookup that hits A, one that finds A past its deadline, one that misses, each with its release |
+//! | `jA` | a lookup of the other key that acquires A as its colliding candidate |
+//! | `0<A` | cut 0 captures A |
+//! | `T<0` | the next tenure activates from cut 0 |
+//! | `rA` | the tenure restores A from its cut |
+//! | `uA`, `qA` | damage of A's payload unit, of its row unit |
+//!
+//! Behind an operation stand its marks: `w` the script's provider witness, `?`
+//! an outcome that timed out, `!` one that the cache refused, `@5` a clock
+//! sample of second 5, `<9` a deadline at second 9, `~` a target tenure that the
+//! request did not record. Ahead of it, `0'` says that
+//! tenure 0 recorded it behind a later activation. `(1x3?` opens an operation
+//! that `)1` closes, or the history's end. A and B are the labels of the judged
+//! key, C is one of the other key.
+
+use super::action::ActionKind;
+use super::coverage::Cover;
+use super::golden::{A, ACK, B, BODY, C, J, K, MISSING, RECOVERED, REFUSED};
+use super::history::History;
+use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
+use super::outcome::{NoInformation, Outcome, VisibilityCause};
+use super::row::Row;
+use super::script::{Open, Script};
+use super::tenure::Place;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Act {
+    Publish,
+    Fill,
+    Settle,
+    Cover,
+    CoverPresent,
+    Evict,
+    Expire,
+    Ended(VisibilityEnd),
+    Hit,
+    Lapsed,
+    Miss,
+    Collide,
+    Capture,
+    Activate,
+    Restore,
+    PayloadDamage,
+    RowDamage,
+}
+
+/// The four causes of a visibility end, in the order of their marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum VisibilityEnd {
+    Eviction,
+    Expiry,
+    Grace,
+    Collateral,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Said {
+    Acknowledged,
+    TimedOut,
+    Refused,
+}
+
+/// One operation. `label` is 0 for A, 1 for B and 2 for C, `versions` a
+/// publication's version twice or an invalidation's interval, and `cut` the
+/// cut that a capture or an activation names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Op {
+    pub(super) act: Act,
+    pub(super) label: usize,
+    pub(super) versions: (u64, u64),
+    pub(super) said: Said,
+    pub(super) witness: bool,
+    pub(super) clock: Option<u64>,
+    pub(super) deadline: Option<u64>,
+    pub(super) unplaced: bool,
+    pub(super) tenure: Option<u64>,
+    pub(super) cut: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Step {
+    Whole(Op),
+    Open(u8, Op),
+    Shut(u8),
+}
+
+const LABELS: [(KeyId, Label, &str); 3] = [(K, A, "A"), (K, B, "B"), (J, C, "C")];
+
+const ENDS: [(VisibilityEnd, char, VisibilityCause); 4] = [
+    (VisibilityEnd::Eviction, 'e', VisibilityCause::Eviction),
+    (VisibilityEnd::Expiry, 'x', VisibilityCause::Expiry),
+    (VisibilityEnd::Grace, 'g', VisibilityCause::GraceEnd),
+    (
+        VisibilityEnd::Collateral,
+        'c',
+        VisibilityCause::CollisionCollateral,
+    ),
+];
+
+/// What is left of one step's text.
+struct Rest<'t>(&'t str);
+
+impl Rest<'_> {
+    fn take(&mut self, mark: char) -> bool {
+        let rest = self.0.strip_prefix(mark);
+        self.0 = rest.unwrap_or(self.0);
+        rest.is_some()
+    }
+
+    fn number(&mut self) -> Option<u64> {
+        let digits = self.0.len()
+            - self
+                .0
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .len();
+        let (number, rest) = self.0.split_at(digits);
+        self.0 = rest;
+        number.parse().ok()
+    }
+
+    fn label(&mut self) -> usize {
+        (0..LABELS.len())
+            .find(|&label| self.take(['A', 'B', 'C'][label]))
+            .unwrap_or_else(|| panic!("no label at {:?}", self.0))
+    }
+}
+
+/// The operation that `rest` opens with, with none of its marks read.
+fn head(rest: &mut Rest<'_>) -> Op {
+    let mut op = Op {
+        act: Act::Publish,
+        label: 0,
+        versions: (0, 0),
+        said: Said::Acknowledged,
+        witness: false,
+        clock: None,
+        deadline: None,
+        unplaced: false,
+        tenure: None,
+        cut: 0,
+    };
+    if let Some(number) = rest.number() {
+        if rest.take('<') {
+            op.act = Act::Capture;
+            op.cut = number;
+            op.label = rest.label();
+            return op;
+        }
+        assert!(rest.take('\''), "no operation at {:?}", rest.0);
+        op.tenure = Some(number);
+    }
+    let labelled = [
+        ('f', Act::Fill),
+        ('p', Act::Settle),
+        ('e', Act::Evict),
+        ('d', Act::Expire),
+        ('h', Act::Hit),
+        ('o', Act::Lapsed),
+        ('j', Act::Collide),
+        ('r', Act::Restore),
+        ('u', Act::PayloadDamage),
+        ('q', Act::RowDamage),
+    ];
+    if rest.take('T') {
+        assert!(rest.take('<'), "no cut at {:?}", rest.0);
+        op.act = Act::Activate;
+        op.cut = rest.number().expect("an activation names its cut");
+    } else if rest.take('x') {
+        op.act = Act::CoverPresent;
+        if !rest.take('*') {
+            op.act = Act::Cover;
+            let lo = rest.number().expect("an invalidation names a version");
+            let hi = rest.take('-').then(|| rest.number()).flatten();
+            op.versions = (lo, hi.unwrap_or(lo));
+        }
+    } else if rest.take('m') {
+        op.act = Act::Miss;
+    } else if rest.take('n') {
+        let end = ENDS.iter().find(|end| rest.take(end.1));
+        op.act = Act::Ended(end.expect("a visibility end names its cause").0);
+        op.label = rest.label();
+    } else {
+        let act = labelled.iter().find(|&&(mark, _)| rest.take(mark));
+        op.act = act.map_or(Act::Publish, |act| act.1);
+        op.label = rest.label();
+    }
+    if matches!(op.act, Act::Publish | Act::Settle) {
+        let version = rest.number().expect("a publication carries a version");
+        op.versions = (version, version);
+    }
+    op
+}
+
+fn step(text: &str) -> Step {
+    let mut rest = Rest(text);
+    let shut = rest.take(')');
+    let open = shut || rest.take('(');
+    let mut name = None;
+    if open {
+        let (digit, behind) = rest.0.split_at(1);
+        name = Some(digit.parse().expect("an open operation has a digit"));
+        rest.0 = behind;
+    }
+    if let (true, Some(name)) = (shut, name) {
+        return Step::Shut(name);
+    }
+    let mut op = head(&mut rest);
+    while !rest.0.is_empty() {
+        if rest.take('w') {
+            op.witness = true;
+        } else if rest.take('?') {
+            op.said = Said::TimedOut;
+        } else if rest.take('!') {
+            op.said = Said::Refused;
+        } else if rest.take('~') {
+            op.unplaced = true;
+        } else if rest.take('@') {
+            op.clock = rest.number();
+        } else {
+            assert!(rest.take('<'), "no mark at {:?} of {text}", rest.0);
+            op.deadline = rest.number();
+        }
+    }
+    name.map_or(Step::Whole(op), |name| Step::Open(name, op))
+}
+
+/// The steps of `text`.
+///
+/// # Panics
+///
+/// Panics where `text` is no line of the notation.
+pub(super) fn steps(text: &str) -> Vec<Step> {
+    text.split_whitespace().map(step).collect()
+}
+
+/// `steps` as a line of the notation.
+pub(super) fn line(steps: &[Step]) -> String {
+    let shown = steps.iter().map(|step| match step {
+        Step::Whole(op) => shown(op),
+        Step::Open(name, op) => format!("({name}{}", shown(op)),
+        Step::Shut(name) => format!("){name}"),
+    });
+    shown.collect::<Vec<_>>().join(" ")
+}
+
+fn shown(op: &Op) -> String {
+    let label = LABELS[op.label].2;
+    let (lo, hi) = op.versions;
+    let head = match op.act {
+        Act::Publish => format!("{label}{lo}"),
+        Act::Settle => format!("p{label}{lo}"),
+        Act::Fill => format!("f{label}"),
+        Act::Cover if lo == hi => format!("x{lo}"),
+        Act::Cover => format!("x{lo}-{hi}"),
+        Act::CoverPresent => "x*".to_string(),
+        Act::Evict => format!("e{label}"),
+        Act::Expire => format!("d{label}"),
+        Act::Ended(end) => {
+            let cause = ENDS
+                .iter()
+                .find(|known| known.0 == end)
+                .map_or(' ', |end| end.1);
+            format!("n{cause}{label}")
+        }
+        Act::Hit => format!("h{label}"),
+        Act::Lapsed => format!("o{label}"),
+        Act::Miss => "m".to_string(),
+        Act::Collide => format!("j{label}"),
+        Act::Capture => format!("{}<{label}", op.cut),
+        Act::Activate => format!("T<{}", op.cut),
+        Act::Restore => format!("r{label}"),
+        Act::PayloadDamage => format!("u{label}"),
+        Act::RowDamage => format!("q{label}"),
+    };
+    let tenure = op
+        .tenure
+        .map_or(String::new(), |tenure| format!("{tenure}'"));
+    let witness = if op.witness { "w" } else { "" };
+    let said = match op.said {
+        Said::Acknowledged => "",
+        Said::TimedOut => "?",
+        Said::Refused => "!",
+    };
+    let unplaced = if op.unplaced { "~" } else { "" };
+    let clock = op
+        .clock
+        .map_or(String::new(), |second| format!("@{second}"));
+    let deadline = op
+        .deadline
+        .map_or(String::new(), |second| format!("<{second}"));
+    format!("{tenure}{head}{witness}{said}{unplaced}{clock}{deadline}")
+}
+
+const TIMED_OUT: Outcome = Outcome::NoInformation(NoInformation::TimedOut);
+
+const fn tenure(g: u64) -> Tenure {
+    Tenure { g, a: 0 }
+}
+
+/// The row unit and the payload unit of a label.
+const fn units(label: usize) -> (u32, u32) {
+    let first = 2 * label as u32;
+    (first, first + 1)
+}
+
+struct Recording {
+    script: Script,
+    /// The last fill of each label that no publication has taken.
+    fills: [Option<OpId>; 3],
+    /// The cut of each activated tenure, in order.
+    cuts: Vec<CutId>,
+    /// The cut of each restore, which the script's own opening leaves out.
+    restores: Vec<(OpId, CutId)>,
+}
+
+impl Recording {
+    /// Records `op` where it has no interval; `false` where it has one.
+    fn instant(&mut self, op: Op) -> bool {
+        let (key, label, _) = LABELS[op.label];
+        let s = &mut self.script;
+        match op.act {
+            Act::Fill => self.fills[op.label] = Some(s.fill(key, label, BODY)),
+            Act::Capture => {
+                s.captured(RECOVERED, (key, label), CutId(op.cut), units(op.label));
+            }
+            Act::Activate => {
+                self.cuts.push(CutId(op.cut));
+                let next = tenure(self.cuts.len() as u64);
+                s.activate(RECOVERED, Some(next), Some(CutId(op.cut)));
+            }
+            Act::RowDamage => s.damaged(RECOVERED, Some(units(op.label).0)),
+            Act::PayloadDamage => s.damaged(RECOVERED, Some(units(op.label).1)),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Opens `op`, or `None` where it has no interval, publishes from no fill
+    /// or restores in a tenure that no cut started.
+    fn open(&mut self, op: Op) -> Option<Open> {
+        let (key, label, _) = LABELS[op.label];
+        let s = &mut self.script;
+        let second = op.clock.unwrap_or(1);
+        if op.witness {
+            s.untrusted_next(key);
+        }
+        let mut open = match op.act {
+            Act::Publish => s.begin_publish(key, label, BODY, op.deadline),
+            Act::Settle => {
+                let fill = self.fills[op.label].take()?;
+                s.open(fill, ActionKind::Publish, key, Some(label))
+            }
+            Act::Cover | Act::CoverPresent => s.begin_invalidate(K),
+            Act::Evict => s.begin_evict(key, label),
+            Act::Expire => s.begin_expire(key, label, second),
+            Act::Ended(end) => {
+                let cause = ENDS.iter().find(|known| known.0 == end)?.2;
+                s.begin_ended(key, label, cause)
+            }
+            Act::Hit | Act::Lapsed => s.begin_lookup(key, ClockSample::Seconds(second)),
+            Act::Miss => s.begin_lookup(K, ClockSample::Seconds(second)),
+            Act::Collide => s.begin_lookup(J, ClockSample::Seconds(second)),
+            Act::Restore => {
+                let at = op.tenure.unwrap_or(self.cuts.len() as u64);
+                let cut = *self.cuts.get(usize::try_from(at).ok()?.checked_sub(1)?)?;
+                let id = OpId(1_000 + self.restores.len() as u32);
+                self.restores.push((id, cut));
+                s.open(id, ActionKind::Restore, key, Some(label))
+            }
+            _ => return None,
+        };
+        match op.act {
+            Act::Publish | Act::Settle => {
+                open.set_version(op.versions.0);
+                if let Some(second) = op.clock {
+                    open.set_clock(ClockSample::Seconds(second));
+                }
+                if let Some(second) = op.deadline {
+                    open.set_deadline(second);
+                }
+            }
+            Act::Cover => {
+                let (lo, hi) = op.versions;
+                open.set_covers(Cover::Range { lo, hi });
+            }
+            Act::Collide => open.set_candidate(key),
+            _ => {}
+        }
+        if op.unplaced {
+            open.set_target(Place::AtLeast(Tenure::INITIAL));
+        }
+        Some(open)
+    }
+
+    fn shut(&mut self, op: Op, open: Open) {
+        let (_, label, _) = LABELS[op.label];
+        let s = &mut self.script;
+        let (outcome, held) = match op.act {
+            Act::Publish | Act::Settle | Act::Cover | Act::CoverPresent => {
+                match op.said {
+                    Said::Acknowledged => s.close(open, Some(ACK)),
+                    Said::TimedOut => s.close_custody(open, TIMED_OUT),
+                    Said::Refused => s.close(open, Some(REFUSED)),
+                };
+                return;
+            }
+            Act::Hit | Act::Collide => (Outcome::Hit, Some(label)),
+            Act::Lapsed => (Outcome::Expired, Some(label)),
+            Act::Miss => (MISSING, None),
+            _ => {
+                s.close(open, None);
+                return;
+            }
+        };
+        let id = s.end_lookup(open, outcome, held);
+        if outcome == Outcome::Hit {
+            let asked = if op.act == Act::Collide {
+                J
+            } else {
+                LABELS[op.label].0
+            };
+            s.release_key(id, asked);
+        }
+    }
+
+    fn record(&mut self, op: Op) -> Option<()> {
+        if !self.instant(op) {
+            let open = self.open(op)?;
+            self.shut(op, open);
+        }
+        Some(())
+    }
+}
+
+/// The rows of `steps` in recorded order, with every operation that they leave
+/// open closed at their end. `None` where they are no script: a step closes an
+/// operation that is not open or opens a name twice, a publication has no fill,
+/// or a tenure that no cut started restores.
+pub(super) fn rows(steps: &[Step]) -> Option<Vec<Row>> {
+    let mut recording = Recording {
+        script: Script::new(),
+        fills: [None; 3],
+        cuts: Vec::new(),
+        restores: Vec::new(),
+    };
+    let mut held: Vec<(u8, Op, Open)> = Vec::new();
+    for step in steps {
+        let tagged = match step {
+            Step::Whole(op) | Step::Open(_, op) => op.tenure.map(tenure),
+            Step::Shut(_) => None,
+        };
+        recording.script.in_tenure(tagged);
+        match *step {
+            Step::Whole(op) => recording.record(op)?,
+            Step::Open(name, op) => {
+                if held.iter().any(|open| open.0 == name) {
+                    return None;
+                }
+                held.push((name, op, recording.open(op)?));
+            }
+            Step::Shut(name) => {
+                let at = held.iter().position(|open| open.0 == name)?;
+                let (_, op, open) = held.remove(at);
+                recording.shut(op, open);
+            }
+        }
+    }
+    recording.script.in_tenure(None);
+    for (_, op, open) in held {
+        recording.shut(op, open);
+    }
+    let mut rows = recording.script.finish().rows().to_vec();
+    for row in &mut rows {
+        let cut = recording.restores.iter().find(|&&(id, _)| id == row.op);
+        row.cut = row.cut.or(cut.map(|&(_, cut)| cut));
+    }
+    Some(rows)
+}
+
+/// A sealed history that stores `rows` in their order.
+pub(super) fn stored<'r>(rows: impl IntoIterator<Item = &'r Row>) -> History {
+    let mut history = History::new();
+    for row in rows {
+        history.push(row.clone());
+    }
+    history.seal();
+    history
+}
