@@ -1615,7 +1615,8 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         // to last through the store calls that the lane runs ahead of the next step. The next tenure's log starts at that
         // end, and a record holds MAX_CHAIN suffixes ahead of a new checkpoint. So the certification alone raises the end only
         // where MAX_CHAIN steps and as many margins lie between the head of the sample and the capacity. Three tenures that
-        // each write at most a margin ahead of a checkpoint then leave the fourth a step and a margin.
+        // each move the head by at most a margin ahead of a checkpoint, by sealed blocks still out as well, then leave the
+        // fourth a step and a margin.
         let chain = (bounds.step.saturating_add(bounds.margin)).saturating_mul(MAX_CHAIN as u64);
         let early = durable > suffix.certified && head.saturating_add(chain) <= log.capacity();
         let margin = if early { bounds.step } else { bounds.margin };
