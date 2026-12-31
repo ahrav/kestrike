@@ -1183,7 +1183,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   attach of a device of the zone that was admitted before the hold can complete behind the read. That read
   counts for a send only where each such run and each such attach had ended before it or stands, by its build,
   in the list as read, and each such run by a build that creates a single-reach shard record had ended before
-  it. The proof of that is `TBD - BLOCKS EXECUTION`; without it, do not send. The hold has one end where a
+  it, with each create that it sent ended as a write ends: a run can exit while its create is still on the way. The proof of that is `TBD - BLOCKS EXECUTION`; without it, do not send. The hold has one end where a
   wave of this rollback is installed, and both of its parts must hold: the wave reads `Done` with no host of
   the color that owns no shard left for the controller to move outside the gate (step 3), or it is stopped
   with no restart toward the artifact left unreleased; and each abandoned restart toward the artifact holds
@@ -1206,9 +1206,6 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   operation can still resume in place and restart nothing. So neither the arrival of a copy nor its admission
   proves a restart toward the artifact or rules one out: the hold stands until each abandoned restart holds
   its proof, and a proof that waits on a read RB-emergency-stop marks `TBD - BLOCKS EXECUTION` is missing.
-  Example: an accepted rollback is stopped, and one abandoned restart shows none of the three proofs; a host
-  whose build is a possible writer of `0x8005` is then about to attach a device of the zone. The hold still stops
-  that attach: the abandoned request can yet move its owner to an artifact that decodes no `0x8005` root.
   Last, behind the reads of the two lists and any return to step 1, make the current deployment check again
   for the command about to be sent, under the last deployment check rule of RB-activation step 11's
   per-release entry. The deployment check made last, here and ahead of a `Resume` or a host's move outside the
