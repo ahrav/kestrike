@@ -686,6 +686,19 @@ impl Script {
         self.instant(row);
     }
 
+    /// `tenure`'s warm load of `cut` ended with the cut converted. The row names no key.
+    pub(crate) fn load_ended(
+        &mut self,
+        evidence: impl Into<Evidence>,
+        (tenure, cut): (Tenure, CutId),
+    ) {
+        let mut row = self.evidence(ActionKind::Loaded, evidence, KeyId(0), None);
+        row.subject = None;
+        row.tenure = Some(tenure);
+        row.cut = Some(cut);
+        self.instant(row);
+    }
+
     /// `tenure` stored the coverage page of `key` saturated.
     pub(crate) fn page_saturated(
         &mut self,

@@ -238,6 +238,10 @@ enum Event {
     /// holds ([`World::note_saturated`]): the next load omits the object at every version, whether or not an INVALIDATE
     /// named it.
     PageSaturated { n: u8, tenure: Tenure },
+    /// `tenure`'s warm load of cut `cut` committed: it ended open with the cut converted, so each entry of the cut that
+    /// it did not restore it left out by its own rules. A load that refused its cut ends ahead of that, whatever row
+    /// tells of the refusal, and gets none ([`activate`]).
+    Loaded { tenure: Tenure, cut: CutId },
     /// An INVALIDATE of every label of an object that `tenure`'s owner never acknowledged, with what the store's page
     /// and the media hold of it for the object's `label`; `None` records no evidence.
     Unanswered {
@@ -511,6 +515,7 @@ impl Event {
             | Self::Activate { .. }
             | Self::Dropped { .. }
             | Self::LoadRefused { .. }
+            | Self::Loaded { .. }
             | Self::Unread { .. }
             | Self::Surfaced => None,
         }
@@ -583,6 +588,7 @@ impl Event {
             Self::LoadRefused { tenure, cut, unit } => {
                 script.load_refused(EVIDENCE, (*tenure, *cut), *unit);
             }
+            Self::Loaded { tenure, cut } => script.load_ended(EVIDENCE, (*tenure, *cut)),
             Self::Unread { .. } => {}
             Self::Restore {
                 n,
@@ -1956,6 +1962,7 @@ impl World {
                 | Event::Activate { .. }
                 | Event::Dropped { .. }
                 | Event::LoadRefused { .. }
+                | Event::Loaded { .. }
                 | Event::Unread { .. }
                 | Event::Surfaced => continue,
             };
@@ -4205,6 +4212,10 @@ impl<'w> Serving<'w> {
 /// block's damage row it excuses the cut's members in the oracle while the tenure makes no use of the cut
 /// ([`World::unused`]).
 ///
+/// Behind them, and ahead of the restores, stands one [`Event::Loaded`] where the activation names a cut and the owner
+/// says that its warm load committed (`Owner::warm_committed`). It stands for no other load, so a load that refused
+/// its cut ahead of the conversion leaves a history with no such row, also where no row tells of the refusal.
+///
 /// `source` is how the attach found its entries: [`Source::Named`] when the tenure's authority carried a warm source
 /// into the attach and [`Source::Cold`] when it carried none. `serve` passes the source its history names, which
 /// `open` applied to the authority, and the fleet passes the one its tenure carries (`Fleet::opened`).
@@ -4213,7 +4224,8 @@ impl<'w> Serving<'w> {
 ///
 /// When a tenure activates behind another whose bootstrap took a lie, when the history gained a unit damage row
 /// or the world a repair while the tenure's bootstrap was open, when the bootstrap left a listed lie unarmed or an
-/// armed lie unspent, and when the device's write count contradicts `source`. A damage row written between the
+/// armed lie unspent, when an open activation names a cut whose warm load the owner did not decide, and when the
+/// device's write count contradicts `source`. A damage row written between the
 /// bootstrap's start and this call stands ahead of the `Activate` row, where the legs read it as damage the load
 /// found, and the rows do not tell whether the load read the unit ahead of it. A repair recorded in that time
 /// is not ordered against the load's reads either: the load read the unit whole where the landing came ahead
@@ -4303,6 +4315,13 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     if let Some(cut) = cut {
         let refused = note.refused_on(&world.events, outcome).into_iter();
         (world.events).extend(refused.map(|unit| Event::LoadRefused { tenure, cut, unit }));
+        assert!(
+            outcome != MetadataOutcome::Open || serving.owner.warm_decided(),
+            "an open activation of tenure {tenure:?} names a cut whose warm load the owner did not decide"
+        );
+        if serving.owner.warm_committed() {
+            world.events.push(Event::Loaded { tenure, cut });
+        }
     }
     world.loads.push(note);
     if !inactive {

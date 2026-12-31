@@ -2828,8 +2828,8 @@ fn sampled(
 /// The history the oracle judges for the tenure whose events are `window` and the objects of `group`: every
 /// publication, capture, invalidation and damage row before the tenure, recorded below every activation, then the
 /// tenure's own events. The oracle admits at most `MAX_KEYS` keys and a bounded number of rows a history, so a run
-/// is judged one tenure and one group at a time: an earlier tenure's activation, restores and reads are left out,
-/// and its effects stay as effects below the judged tenure, which is how the retained set reads them.
+/// is judged one tenure and one group at a time: an earlier tenure's activation, load end, restores and reads are left
+/// out, and its effects stay as effects below the judged tenure, which is how the retained set reads them.
 ///
 /// # Panics
 ///
@@ -2852,7 +2852,10 @@ fn windowed(
             continue;
         }
         match *event {
-            Event::Read { .. } | Event::Activate { .. } | Event::Restore { .. } => {}
+            Event::Read { .. }
+            | Event::Activate { .. }
+            | Event::Restore { .. }
+            | Event::Loaded { .. } => {}
             Event::Publish { n, label, .. } => {
                 let tenure = None;
                 Event::Publish { n, label, tenure }.record(&mut script);

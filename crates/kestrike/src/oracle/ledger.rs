@@ -260,7 +260,8 @@ pub(crate) fn judge_ledger(rows: &[&Row], activations: &mut Activations) -> Resu
             | ActionKind::CutRecorded
             | ActionKind::Dropped
             | ActionKind::LoadRefused
-            | ActionKind::PageSaturated => {}
+            | ActionKind::PageSaturated
+            | ActionKind::Loaded => {}
             _ => {
                 return Err(fail(
                     row,

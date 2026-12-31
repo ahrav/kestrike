@@ -76,8 +76,8 @@ pub(crate) struct Row {
     /// The device-boundary evidence of a write submission or completion: each captured write command of the attempt and its delivered terminal.
     pub(crate) commands: Option<Vec<super::command::CommandEvidence>>,
     /// The tenure tag of a completed response; on a `Restart`, the tenure it
-    /// activates; on a `Dropped` or a `LoadRefused` row, the tenure that
-    /// dropped the cut or whose load refused it.
+    /// activates; on a `Dropped`, a `LoadRefused` or a `Loaded` row, the
+    /// tenure that dropped the cut or whose load refused or converted it.
     pub(crate) tenure: Option<Tenure>,
     /// Where a request's effect lands: the tenure its session was bound to
     /// when it was sent, or the client's high-water at send as a floor.
@@ -94,8 +94,8 @@ pub(crate) struct Row {
     /// at its linearization point.
     pub(crate) covers: Option<Cover>,
     /// The retained cut an activation recovers from, a restore names, a
-    /// capture belongs to, a cut record names, a drop gave up, or a refused
-    /// load left.
+    /// capture belongs to, a cut record names, a drop gave up, a refused
+    /// load left, or an ended load converted.
     pub(crate) cut: Option<CutId>,
     /// A captured entry's row unit and payload unit.
     pub(crate) captured_units: Option<(u32, u32)>,
@@ -281,6 +281,7 @@ impl Row {
                     | ActionKind::CutRecorded
                     | ActionKind::Dropped
                     | ActionKind::LoadRefused
+                    | ActionKind::Loaded
             )
         {
             return Some(Field::Cut);

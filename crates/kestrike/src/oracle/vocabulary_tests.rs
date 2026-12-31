@@ -484,7 +484,7 @@ fn abstract_persistence_rows_are_the_only_abstract_facts() {
     }
 }
 
-/// Rows of a cut, of damage and of a saturated page are recovery evidence: a complete row of each
+/// Rows of a cut, of damage, of a load's end and of a saturated page are recovery evidence: a complete row of each
 /// kind is admitted, and the same row as live evidence is malformed by its
 /// evidence.
 #[test]
@@ -495,6 +495,7 @@ fn a_live_row_of_a_cut_or_of_damage_is_malformed_by_its_evidence() {
         ActionKind::Dropped,
         ActionKind::LoadRefused,
         ActionKind::PageSaturated,
+        ActionKind::Loaded,
     ];
     for kind in kinds {
         let mut record = complete(1, kind, &mut History::new());
@@ -779,7 +780,7 @@ fn required_fields_match_the_vocabulary_table() {
     let label = Field::Label;
     let outcome = Field::Outcome;
     let subject = Field::Subject;
-    let expected: [(ActionKind, &[Field]); 39] = [
+    let expected: [(ActionKind, &[Field]); 40] = [
         (
             ActionKind::Fill,
             &[
@@ -975,6 +976,10 @@ fn required_fields_match_the_vocabulary_table() {
             ActionKind::PageSaturated,
             &[Key, Field::Tenure, Response, Episode],
         ),
+        (
+            ActionKind::Loaded,
+            &[Field::Cut, Field::Tenure, Response, Episode],
+        ),
     ];
     for (kind, fields) in expected {
         assert_eq!(kind.required(), fields, "{kind:?}");
@@ -1030,6 +1035,7 @@ fn every_all_array_lists_each_variant_once() {
         ActionKind::Dropped => 36,
         ActionKind::LoadRefused => 37,
         ActionKind::PageSaturated => 38,
+        ActionKind::Loaded => 39,
     });
     distinct(&NoInformation::ALL, |n| match n {
         NoInformation::Contended => 0,
