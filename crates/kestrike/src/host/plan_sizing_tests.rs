@@ -3757,12 +3757,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let share = crate::storage::AttachShape::free_slot_share(Nvme);
     let cap = super::super::SLOT_SHARE * super::super::FREE_SLOTS_MOST / share;
-    let fills = 32 * row.limits.queue_blocks as u64;
+    let fills = 33 * row.limits.queue_blocks as u64;
     let gathered = 22 * turning.limits.queue_blocks as u64;
     assert_eq!(crate::storage::AttachShape::free_slot_share(Hdd), share);
     page.states(&format!(
         "On an NVMe device and a rotating disk it is one slot in {share}, up to {}: {} at 1,000,000 \
-         keys, where the removals of a full journal queue of {} blocks on `nvme` hold {} slots at 32 fills a block and \
+         keys, where the removals of a full journal queue of {} blocks on `nvme` hold {} slots at 33 fills a block and \
          those of {} blocks on a rotating disk {} at 22, each above the share",
         grouped(cap as u64),
         grouped((1_000_000 + u64::from(super::super::SPARE)) / share as u64),
@@ -3778,7 +3778,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(row.limits.uncertified * 4096)
     ));
     page.states(&format!(
-        "at most {} on an NVMe device, {} fills where a block holds 32, {} on a rotating disk, {} fills where a block \
+        "at most {} on an NVMe device, {} fills where a block holds 33, {} on a rotating disk, {} fills where a block \
          holds 22, and {queue} blocks on an EBS volume, {} fills, or {sent} and {} where both of its rates are stated",
         row.limits.queue_blocks,
         grouped(fills),
