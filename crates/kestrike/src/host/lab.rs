@@ -41,7 +41,8 @@
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
 //!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it removes the store
 //!   session's watermark log and the volume's local records, empties the file store's directory, empties in
-//!   place the supervisor's record, the open file and the registrant file where they stand, records the
+//!   place the supervisor's record, the open file and the registrant file where they stand, records, where
+//!   the configuration names one owner, the
 //!   session's empty watermark last, the log's first record, so a host that seeds nothing opens its
 //!   session behind its reset, keeps the host's identity and seeds no record of the store; the seed is
 //!   `lab_seed`, which the binary's `reset --config FILE fresh` runs behind it under the same lock. A

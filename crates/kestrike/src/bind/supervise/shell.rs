@@ -279,7 +279,9 @@ pub struct Supervision<'s> {
     /// holds the state directory's assignment to it (`keyed`).
     pub instance: InstanceId,
     /// The owner host's number, as the owner's configuration names it: the host of the shell's agent and of
-    /// its report's writer, which is the host a seed of the owner's store names the shard's owner.
+    /// its report's writer. For a configuration of one owner it is the host a seed of the owner's store
+    /// names the shard's owner; the ranges of a drive of several owners stand under the file store's one
+    /// host, whatever this number.
     pub host: Host,
     pub program: Program<'s>,
     pub policy: Policy,

@@ -52,7 +52,8 @@
 //!   mappings that do not read and a table that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
 //!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, one the locked
 //!   directory records otherwise than the plan read it, and a record of another instance or boot than the
-//!   pair read ahead of the lock), each with nothing removed. It then runs the reset above and, behind
+//!   pair read ahead of the lock), each with nothing removed by the reset: the lock's acquisition sweeps the
+//!   directory's staging entries, and what it removed is told on lines of its own. It then runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
@@ -60,8 +61,11 @@
 //!   shard's record under the same owner, volume and pages is left as it is and the seed's line states that
 //!   record's version; one that holds it under another owner or volume refuses the seed, with the reset
 //!   done and the log recorded, and so does one that holds the volume's record and no record of the shard,
-//!   as a seed that ended between its two creates leaves it: the word then ends `VolumeRecorded` each time,
-//!   and the cell's emptying of the table's records of the volume stands ahead of the next seed. A `run`
+//!   as a seed that ended between its two creates leaves it: the word then ends `VolumeRecorded` each time.
+//!   That end shows a volume's record and no record of shard 1, and a volume's record that names another
+//!   shard ends the word so as well: the cell empties the table's records of the volume ahead of the next
+//!   seed only where that record, read first as step 8 of the activation runbook has it, names shard 1
+//!   and the cell is stopped. A `run`
 //!   over such a table passes its read of the layout and then reruns, since its role read finds no record
 //!   of the shard. No other word seeds: `init` and `reset` write no record of the table.
 //! - `format-set`, with no word behind it: it prints the format set this build declares, under the SHA-256 of

@@ -46,11 +46,12 @@
 //!   client knows, and its run ends by its exit.
 //! - TABLE-STAYS: a serving owner's session, its watermark log and its volume's records are one table's, the
 //!   shard's record names the owner by its host's number, and the owner's mappings, its assignment and its
-//!   watermark log stand in one state directory. The reader of the reread configuration loads the file once
+//!   watermark log stand in one state directory. Where the shard's record names no standby, the duties have
+//!   the reread configuration judged ahead of a roll, and its reader loads the file once
 //!   and refuses, ahead of the plan, a file that names another table or Region than the one the tenure
 //!   serves over, a file that names another host than the serving one, a file that names another instance
 //!   for its own host, a file that names another state
-//!   directory, a file that names another clock source, and a file whose settings the store client does not take ([`reread`]). So no roll ends a
+//!   directory, a file that names another clock source, and a file whose settings the store client does not take ([`reread`]). So no such roll ends a
 //!   tenure for a start that would find no record of the volume in the file's table, that would hold the
 //!   volume under another host's number than the one the shard's record names its owner, that would read
 //!   its listing with another instance in the host's place, that would read

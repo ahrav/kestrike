@@ -266,8 +266,9 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// watermark log, since a seed follows a reset (RESET-RECORDS-THE-LOG), and a log that `Client::open`
 /// refuses; the refusal of the create: a record of the shard that names another owner or volume is
 /// refused `Conflict`, and a volume's record that stands with no record of the shard, as a seed that
-/// ended between its two creates leaves it, is refused `VolumeRecorded` by every later seed, until the
-/// table's records of the volume are emptied; and, with no write behind the create's, a volume's record that is absent or does not read, that
+/// ended between its two creates leaves it, is refused `VolumeRecorded` by every later seed; a volume's
+/// record that names another shard is refused so as well, so the table's records of the volume are emptied
+/// only where that record, read first, names shard 1 and the cell is stopped; and, with no write behind the create's, a volume's record that is absent or does not read, that
 /// names another shard or layout, that does not hold the one attach of the seed's host alone
 /// under a shard record at `E = 0`, or that binds the live attach of the seed's host to another instance,
 /// each of which a seed over a standing shard record would otherwise pass.

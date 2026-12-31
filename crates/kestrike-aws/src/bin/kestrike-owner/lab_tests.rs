@@ -2188,7 +2188,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// over the table of the case's state directory, behind its reset, and no other word seeds. `init` and
 /// `reset` open no table and create no record of it, and the reset leaves the watermark log's first
 /// record. Under a held lock the seed word fails with nothing
-/// changed and the table sent nothing, and over a table whose open is refused it fails ahead of the lock
+/// changed and the table sent no request for an item, and over a table whose open is refused it fails ahead of the lock
 /// with the local record in its place. On a host whose instance does not read, on one whose mappings
 /// another instance wrote, and over a configuration whose `attachment` and own `host.<n>` lines agree on
 /// another instance than the host's, as a copy of another host's file does, it ends ahead of the table's
@@ -2338,7 +2338,8 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let unpaged = "kestrike-owner: reset: owner store: the store's limits on a coverage page and the \
                    bounds of a shard record's create hold no pages for 1000000 keys\n";
     assert_eq!(fresh(), (Some(REFUSED), String::new(), unpaged.to_owned()));
-    let kept = "keys with no pages: nothing is removed and the table is sent no request";
+    let kept =
+        "keys with no pages: nothing is removed and the table is sent no request for an item";
     assert_eq!((snapshot([&files, &state]), table.calls()), stood, "{kept}");
     // The sizing stands ahead of the lock: under a held lock the word ends on the sizing's line again,
     // behind one open of the table. A seed word that sized its pages under the lock would end on the held
@@ -2401,7 +2402,7 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     assert_eq!(
         table.calls(),
         (0, 0),
-        "neither refusal sends the table a request"
+        "neither refusal sends the table a request for an item"
     );
     record(&state, Some(&shared));
     let seeded = |removed: u8| {

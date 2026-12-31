@@ -8,9 +8,13 @@ configuration's own host as the owner (`lab_seed`, from
 the host to the file: it refuses a file whose own host is another
 instance than the host reads as, and mappings that are not this host's
 from this boot. It sizes its coverage pages ahead of the lock and judges
-the mappings under the lock, so a refused seed removes nothing. Behind a
+the mappings under the lock, so a seed refused ahead of its reset has the
+reset remove nothing; the lock's acquisition sweeps the directory's
+staging entries and tells what it removed on lines of its own, and the
+table's refusals of a seed stand behind the reset. Behind a
 seed that created nothing it holds the standing volume's record to its
-shard and layout, and the host's live attach in it to its instance.
+shard and layout, to the host's one attach as its whole history where the
+shard's record reads `E = 0`, and the host's live attach in it to its instance.
 
 The seed's shard record states the mapping's reach, and a mapping of a
 single reach is seeded only where the build's device acceptance serves
@@ -25,6 +29,8 @@ first records into the file store.
 
 Reason: the seed binds the own host's first attach to an instance, so a
 file copied from another host must not seed; and a refusal behind the
-reset would leave a host with its local records gone and nothing seeded.
+reset leaves a host with its local records gone and nothing seeded, so
+each refusal the word can ask ahead of its reset is asked there, and the
+table's own, which only the open and the create show, stand behind it.
 
 This replaces no decision.

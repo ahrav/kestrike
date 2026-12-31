@@ -7,7 +7,8 @@
 //! - ONE-AGENT: [`Sealer::new`] is called once in a supervision, with the host key and the verified
 //!   assignment of the shell's one read. The heartbeat key, the probe key and the report writer's key derive
 //!   from that host key and from no second read of it. The agent's host is the fleet host number its
-//!   supervision names (`Supervision::host`), which the owner's configuration states and a seed of the
+//!   supervision names (`Supervision::host`), which the owner's configuration states and, for a
+//!   configuration of one owner, a seed of the
 //!   owner's store names the shard's owner, read with no store opened; its boot nonce and the writer's
 //!   are drawn fresh; its start is stamped with the wall clock; its build identity is the running
 //!   executable's; and its instance is the one the host shows of itself (`failover::report::shown_instance`),
