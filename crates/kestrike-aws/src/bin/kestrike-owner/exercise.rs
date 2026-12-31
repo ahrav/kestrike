@@ -310,7 +310,12 @@ refused want ends the word at status 1 with the unit not asked to stop. Its link
 and enables nothing, and the word removes nothing: a later start of that target's wants would start a \
 unit that is stopped and not masked, and a removal of the link and `systemctl daemon-reload` take it \
 away. A second stop-proven in one boot finds the link standing; the manager's documentation states no \
-exit of the want over a link that stands.
+exit of the want over a link that stands. An end of the owner at status 0 shows of the device that the \
+owner closed its admission, left its driver running for the terminals of its open commands for half a \
+second at the most and then disabled its controller, a stop read from the controller's enable and ready \
+bits, with no record of its journal left pending. It does not show that every write the owner sent had \
+completed: a command still out behind that wait ends with the disable, and the next start's ready wait \
+and its preempt are where the code ends such a write.
 start-kept runs no bind command. Where the state directory's mappings record stands and the record's \
 newest child has an end, it asks for the unit and prints \
 `start-kept volume=V incarnation=N serving_us=T tenure=G.A above=G.A` once a child started behind that \

@@ -433,7 +433,16 @@
 //! volume and the incarnation of the readiness line, and the restart's line a later child of that volume
 //! with the word `above=`, which `start-kept` prints only where the serving child's open line stands at
 //! a tenure above the stopped child's. The same-host restart bumps the shard's attempt counter ahead of
-//! service whatever ended the earlier incarnation, so the tenure rises with no reset. The case prints no
+//! service whatever ended the earlier incarnation, so the tenure rises with no reset. That start sends the
+//! device one Preempt-and-Abort that names the owner's own key as both keys, as each start of an owner on
+//! its own host does (step 7 of `failover::restart`), and no Register and no Acquire: an orderly restart
+//! is no evidence that nothing was aborted at the device. An end of the owner at status 0 shows of the
+//! device that the owner closed its admission, left its driver running for the terminals of its open
+//! commands for half a second at the most and then disabled its controller, a stop read from the
+//! controller's enable and ready bits (STOP-TAKES-TERMINALS of `host::serve`), with no record of its
+//! journal left pending. It does not show that every write the owner sent had completed: a command still
+//! out behind that wait ends with the disable, and the next start's ready wait and its preempt are where
+//! the code ends such a write (NoPredecessorEffectAfterFB of `failover::restart`). The case prints no
 //! second readiness line: a client's side reads the change as another owner boot nonce at a higher
 //! tenure, at the same endpoint, and no owner-side line holds that nonce. A stop with no proof ends the
 //! case ahead of `start-kept`: it is no event of the exercise, and the host is held and owes a boot. The
