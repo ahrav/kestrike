@@ -3853,7 +3853,8 @@ fn succeeded(side: Side) {
             let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
             std::thread::sleep(serve);
-            eprintln!("{}", stopped_in_order(&binary, &config, &unit, serving));
+            let stopped = stopped_in_order(&binary, &config, &unit, serving, &state);
+            eprintln!("{stopped}");
             // The unit stays masked, as in the kill form: the mask is the running boot's.
             std::thread::sleep(held.expect("the orderly form's hold, read ahead of the start"));
             serving
@@ -3886,19 +3887,26 @@ fn the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume()
     succeeded(Side::Standby);
 }
 
-/// Whether a unit is held down behind its mask, by one read more: `state`, the unit's active state as
-/// the service manager prints it, is `inactive`, and `events`, the read of the kernel's `cgroup.events`
-/// of the unit's control group, shows no process, by its line `populated 0`, or no such group.
+/// Whether a unit is held down behind its mask, by one read more: `shown`, the unit's `LoadState` and
+/// `ActiveState` as the service manager prints the two properties, reads `masked` and `inactive`, and
+/// `events`, the read of the kernel's `cgroup.events` of the control group that the proof names, shows
+/// no process, by its line `populated 0`, or no such group. The proof's word read that group with a
+/// process in it ahead of its stop request, so a group that is not found is one that was removed. A
+/// mask that ended at status 0 and left the unit `loaded` holds nothing down.
 ///
 /// # Errors
 ///
-/// What was read, for a unit that a start reached between its proof and its mask.
-fn held_down(state: &str, events: std::io::Result<String>) -> Result<(), String> {
-    if state.trim_end() != "inactive" {
-        return Err(format!(
-            "the unit reads {} behind its mask",
-            state.trim_end()
-        ));
+/// What was read, for a unit that is not masked or that a start reached between its proof and its mask.
+fn held_down(shown: &str, events: std::io::Result<String>) -> Result<(), String> {
+    let read = |key: &str| shown.lines().find_map(|line| line.strip_prefix(key));
+    let (load, state) = (read("LoadState="), read("ActiveState="));
+    if load != Some("masked") {
+        let load = load.unwrap_or("no LoadState");
+        return Err(format!("the unit reads {load} behind its mask, not masked"));
+    }
+    if state != Some("inactive") {
+        let state = state.unwrap_or("no ActiveState");
+        return Err(format!("the unit reads {state} behind its mask"));
     }
     match events {
         Ok(events) if events.lines().any(|line| line == "populated 0") => Ok(()),
@@ -3908,18 +3916,48 @@ fn held_down(state: &str, events: std::io::Result<String>) -> Result<(), String>
     }
 }
 
+/// Whether `runs`, the children of the supervisor's record as read behind the mask, end with the child
+/// of `proof`, a proof's line ([`proven`]), at its exit 0. A child that started behind the proof shows
+/// in the record with its `start` line, whether it has ended by the read or not; a supervisor that
+/// started and ended there with no child writes no line, and this read does not see it.
+///
+/// # Errors
+///
+/// The record's newest child, for one that is not the proof's or does not end at exit 0.
+fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), String> {
+    use crate::bind::supervise::Waited;
+    let newest = runs
+        .last()
+        .ok_or("the supervisor's record shows no child behind the mask")?;
+    let (volume, child) = (newest.start.volume.as_str(), newest.start.incarnation.get());
+    let same = word_of(proof, "volume=") == Some(volume)
+        && word_of(proof, "incarnation=") == Some(child.to_string().as_str());
+    match &newest.end {
+        Some(end) if same && matches!(end.waited, Waited::Exit(0)) => Ok(()),
+        end => {
+            let end = end
+                .as_ref()
+                .map_or("no end".to_owned(), |end| end.waited.to_string());
+            Err(format!(
+                "the record's newest child behind the mask is incarnation {child} of {volume} with {end}"
+            ))
+        }
+    }
+}
+
 /// Part 1 of the step `successor` in its orderly form, on the owner's host: the stop of `unit` with the
 /// proof of an orderly end of the child that `serving`, the readiness line of the start, names
-/// ([`proven`]), the mask behind the proof, and one read more behind the mask. Returns the
-/// owner's readiness line, which names the proof.
+/// ([`proven`]), the mask behind the proof, and one read more behind the mask, of the unit, of its group
+/// and of the supervisor's record in `state`. Returns the owner's readiness line, which names the proof.
 ///
 /// The proof stands ahead of the mask, since a masked unit does not read as loaded and the proof holds
 /// the unit to its own invocation. The service manager starts no process of a unit behind a stop that
 /// was asked for, so nothing starts the unit between the two; the kill form masks first, since behind a
-/// kill the unit's `Restart=always` starts the next supervisor. A start that slipped in between all the
-/// same is read behind the mask ([`held_down`]), and ends the case with no readiness line, so the
-/// standby's role does not start.
-fn stopped_in_order(binary: &str, config: &str, unit: &str, serving: &str) -> String {
+/// kill the unit's `Restart=always` starts the next supervisor. A later child that started between the
+/// two all the same is read behind the mask, in the record ([`ended_last`]) where it has ended by then
+/// and in the unit as well where it runs ([`held_down`]), and ends the case with no readiness line, so
+/// the standby's role does not start.
+fn stopped_in_order(binary: &str, config: &str, unit: &str, serving: &str, state: &str) -> String {
     let (status, out) = ran(binary, &["stop-proven", "--config", config]);
     // A stop with no proof is no event of the exercise: the host is held until its next boot.
     assert_eq!(status, Some(0), "stop-proven gave no proof: {out}");
@@ -3936,11 +3974,15 @@ fn stopped_in_order(binary: &str, config: &str, unit: &str, serving: &str) -> St
     let group = named("group=").expect("the proof names the unit's control group");
     let (status, out) = ran("systemctl", &["mask", "--runtime", unit]);
     assert_eq!(status, Some(0), "the mask of {unit}: {out}");
-    let show = ["show", "--property=ActiveState", "--value", unit];
-    let (status, state) = ran("systemctl", &show);
-    assert_eq!(status, Some(0), "the state of {unit}: {state}");
+    let show = ["show", "--property=LoadState,ActiveState", unit];
+    let (status, shown) = ran("systemctl", &show);
+    assert_eq!(status, Some(0), "the state of {unit}: {shown}");
     let events = std::fs::read_to_string(format!("/sys/fs/cgroup{group}/cgroup.events"));
-    held_down(&state, events).unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
+    held_down(&shown, events).unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
+    let runs = crate::bind::supervise::recorded(std::path::Path::new(state));
+    let runs =
+        runs.unwrap_or_else(|error| panic!("the supervisor's record behind the mask: {error}"));
+    ended_last(&runs, proof).unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
     format!(
         "owner stopped in order and its unit held down: unit={unit} invocation={invocation} \
          result=success stopped={child}"
@@ -4038,36 +4080,76 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
     );
 }
 
-/// Behind its mask a unit is held down only where it reads `inactive` and the kernel shows no process in
-/// its control group, by `populated 0` or by no such group. A unit that reads `active`, one that reads
-/// `activating`, a group that holds a process and a group whose events do not read are each a start that
-/// slipped in between the proof and the mask, by the name of what was read: the owner's side then ends
-/// with no readiness line. A read that took the state alone would pass the group that holds a process.
+/// Behind its mask a unit is held down only where it reads `masked` and `inactive` and the kernel shows
+/// no process in its control group, by `populated 0` or by no such group. A unit that reads `loaded`
+/// behind a mask that ended at status 0, which a read of the state alone would pass, one that reads
+/// `active` or `activating`, a read with no such property, a group that holds a process and a group
+/// whose events do not read each end the owner's side with no readiness line, by the name of what was
+/// read. A read that took the state alone would pass the group that holds a process. The record read
+/// behind the mask must end with the proof's child at its exit 0: a later child that came and went at
+/// exit 0 between the proof and the mask, which the unit's state and its group do not show, one that
+/// runs, the proof's child under a signal's end, a child of that number of another volume and a record
+/// with no child are each refused by the name of the record's newest child.
 #[test]
 fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_group_holds_no_process()
 {
     let gone = || Err(std::io::ErrorKind::NotFound.into());
     let events = |text: &str| Ok(text.to_owned());
-    assert_eq!(held_down("inactive\n", gone()), Ok(()));
-    assert_eq!(
-        held_down("inactive\n", events("populated 0\nfrozen 0\n")),
-        Ok(())
-    );
+    let masked = "LoadState=masked\nActiveState=inactive\n";
+    assert_eq!(held_down(masked, gone()), Ok(()));
+    assert_eq!(held_down(masked, events("populated 0\nfrozen 0\n")), Ok(()));
+    let loaded = held_down(&masked.replace("masked", "loaded"), gone());
+    let unmasked = "the unit reads loaded behind its mask, not masked";
+    assert_eq!(loaded, Err(unmasked.to_owned()));
     for state in ["active", "activating"] {
         let slipped = Err(format!("the unit reads {state} behind its mask"));
-        assert_eq!(held_down(&format!("{state}\n"), gone()), slipped);
+        let shown = masked.replace("inactive", state);
+        assert_eq!(held_down(&shown, gone()), slipped);
     }
+    let unread = Err("the unit reads no ActiveState behind its mask".to_owned());
+    assert_eq!(held_down("LoadState=masked\n", gone()), unread);
+    let unread = Err("the unit reads no LoadState behind its mask, not masked".to_owned());
+    assert_eq!(held_down("inactive\n", gone()), unread);
     let held = Err("the unit's control group holds a process behind its mask".to_owned());
-    assert_eq!(
-        held_down("inactive\n", events("populated 1\nfrozen 0\n")),
-        held
-    );
+    assert_eq!(held_down(masked, events("populated 1\nfrozen 0\n")), held);
     let denied = Err(std::io::ErrorKind::PermissionDenied.into());
-    let unread = held_down("inactive\n", denied).expect_err("events that do not read");
+    let unread = held_down(masked, denied).expect_err("events that do not read");
     assert!(
         unread.starts_with("the events of the unit's control group: "),
         "{unread}"
     );
+    let proof = "stop-proven unit=u invocation=5f volume=vol-0a incarnation=2 end_us=5200";
+    let served =
+        "start volume=vol-0a incarnation=2 at_us=1130 pid=43 started=12 command=owner run\n";
+    let stopped = "end volume=vol-0a incarnation=2 at_us=5200 exit=0 label=stopped\n";
+    let later =
+        "start volume=vol-0a incarnation=3 at_us=6000 pid=45 started=20 command=owner run\n";
+    let read = |record: String| ended_last(&crate::bind::supervise::runs(record.as_bytes()), proof);
+    assert_eq!(read(format!("{served}{stopped}")), Ok(()));
+    let newest = "the record's newest child behind the mask is incarnation";
+    let went = "end volume=vol-0a incarnation=3 at_us=6500 exit=0 label=stopped\n";
+    for (record, read_as) in [
+        (
+            format!("{served}{stopped}{later}{went}"),
+            "3 of vol-0a with exit=0",
+        ),
+        (
+            format!("{served}{stopped}{later}"),
+            "3 of vol-0a with no end",
+        ),
+        (
+            format!("{served}{}", stopped.replace("exit=0", "signal=15")),
+            "2 of vol-0a with signal=15",
+        ),
+        (
+            format!("{served}{stopped}").replace("vol-0a", "vol-0b"),
+            "2 of vol-0b with exit=0",
+        ),
+    ] {
+        assert_eq!(read(record), Err(format!("{newest} {read_as}")));
+    }
+    let none = Err("the supervisor's record shows no child behind the mask".to_owned());
+    assert_eq!(read(String::new()), none);
 }
 
 /// A takeover case's release gives its witness line where the bind tool ended at 0 with the one verdict
