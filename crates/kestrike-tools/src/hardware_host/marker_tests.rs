@@ -842,14 +842,14 @@ fn the_marker_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
     });
 }
 
-/// The sweep reads a dead supervisor's sentinel within the bound of a marker, 1 MiB, and a longer
+/// The sweep reads a dead supervisor's sentinel within a bound of its own, 32 KiB, and a longer
 /// sentinel names no case, as one that cannot be read. Each sentinel of the case is a whole
 /// record with white space behind it, written as bytes, so a read to the file's end takes the
 /// longer one for its record: the case fails there for the missing bound and not for what the
 /// file holds. A sentinel of exactly the bound still gives its case.
 #[test]
-fn a_sentinel_is_read_within_the_bound_of_a_marker_and_one_byte_past_it_names_no_case() {
-    let bound = 1 << 20;
+fn a_sentinel_is_read_within_its_own_bound_and_one_byte_past_it_names_no_case() {
+    let bound = 32 << 10;
     let scratch = Scratch::new("marker-sentinel-bound");
     let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
     fs::create_dir(&custody).expect("the custody directory is made");
@@ -876,4 +876,63 @@ fn a_sentinel_is_read_within_the_bound_of_a_marker_and_one_byte_past_it_names_no
         None,
         "a sentinel one byte past the bound"
     );
+}
+
+/// The sweep writes the sentinel's `case` into the supervisor's marker twice, inside `custody`
+/// and as `case`, and the marker's line writes a DEL byte as an escape of six bytes, the most a
+/// byte of a sentinel becomes. A sentinel that fills its bound with a `case` of DEL bytes gives
+/// the longest marker a sentinel can: twelve bytes for each byte of the `case`, which stays
+/// within the 1 MiB that the census reads of a marker, so the census names the marker's profile
+/// and role. A sentinel of four times the bound names no case, and the census names its marker's
+/// profile and role as well: a read that takes such a sentinel writes its `case` twice, the
+/// marker passes the census's bound, and the census reads the sweep's own marker as one that
+/// cannot be read.
+#[test]
+fn a_sentinel_at_and_past_its_bound_leaves_a_marker_the_census_reads_by_profile_and_role() {
+    const DIED: &str = "unknown; its supervisor died by signal 9";
+    let (bound, most) = (32 << 10, 1 << 20);
+    let scratch = Scratch::new("marker-sentinel-fills");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    let table = scratch.0.join("proc");
+    fs::create_dir(&custody).expect("the custody directory is made");
+    fs::create_dir(&table).expect("the process table is made");
+    let (label, episode) = (Text::from("p/r"), Text::from("e"));
+    let around = br#"{"case": ""}"#.len();
+    for (supervisor, length, named) in [(1, bound, true), (2, 4 * bound, false)] {
+        let filled = "\u{7f}".repeat(length - around);
+        let sentinel = custody.join(format!("starting-{supervisor}.json"));
+        let bytes = format!(r#"{{"case": "{filled}"}}"#).into_bytes();
+        assert_eq!(bytes.len(), length, "the sentinel holds {length} bytes");
+        crate::hit_gate::test_support::fitting(&sentinel, length);
+        fs::write(&sentinel, bytes).expect("the sentinel is written");
+        let died = Text::from(DIED);
+        let marked = mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot);
+        assert_eq!(marked, None, "{length}: the marker is written");
+        let marker = custody.join(format!("supervisor-{supervisor}.json"));
+        let written = fs::metadata(&marker).expect("the marker stands").len();
+        let written = usize::try_from(written).expect("a length fits usize");
+        let custody_text = if named {
+            format!("{DIED}; {filled} was starting")
+        } else {
+            DIED.to_owned()
+        };
+        let line = format!(
+            "an unknown group of p/r (episode e): {custody_text}; remove {} once its case is \
+             contained",
+            marker.display()
+        );
+        let held = held_custody(&custody, &table, &boot).expect("the census reads");
+        assert_eq!(held, [Text::from(line)], "{length}: the census's line");
+        let case = parsed(&marker).get("case").cloned();
+        if named {
+            assert_eq!(case, Some(string(&filled)), "{length}: the case");
+            assert!(
+                12 * filled.len() <= written && written <= most,
+                "{length}: the marker holds {written} bytes"
+            );
+        } else {
+            assert_eq!(case, None, "{length}: the case");
+        }
+        fs::remove_file(&marker).expect("the marker goes");
+    }
 }
