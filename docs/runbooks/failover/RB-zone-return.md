@@ -616,7 +616,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   that takes a shard over does so by the takeover's own bump: one owner for each attempt.
 - **Timeout:** `{restart_wait}` per batch.
 - **Deviation:** no rate from before the outage can be read, one lacks a fact that the Entry conditions ask of
-  it, or its coverage leaves out a part of its window: the budget cannot be judged; start no batch and
+  it, its coverage leaves out a part of its window, or its selector leaves out a host of the zone: the budget cannot be judged; start no batch and
   escalate to `{escalation_owner}`. An owner's restart holds or parks on another shard than a named row's: the batch
   is not verified (step 4); start
   no further batch, keep the operator hold, and open [RB-blocker](RB-blocker.md) for the shard. A restart of an
@@ -711,8 +711,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   consistent, as step 2 reads it ([reading a store record](README.md#reading-a-store-record); the same decode,
   `kestrike-record 'shard#<shard>'`): its owner, active volume, generation, attempt counter and named checkpoint, in its
   `owner:`, `active:`, `generation:`, `attempts:` and `checkpoint:` lines. For hosts started together
-  as a cycle, this read names the owner of each of their shards. Where it names another owner, active volume or tenure
-  than the entries were read for, take a new pair of that owner's reports behind it and read the record once more, inside
+  as a cycle, this read names the owner of each of their shards. It selects the owner, the active volume and the tenure
+  that the serving check judges, so the check's two reports are read behind it, also where it names what the entries
+  already showed: take that pair and read the record once more, inside
   the same deadline. Read the item `replacement#<shard>` of each
   shard of the batch the same way. No item shows, with no decode, that the shard has no receipt; the generation
   of an item's request is the `generation:` line of `kestrike-record 'replacement#<shard>'`. Read the zone's origin
@@ -793,10 +794,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Timeout:** `{restart_wait}`.
 - **Deviation:** the origin rate passes `{origin_load_budget}` above `{origin_baseline}`: pause the starts and
   escalate. A rate saved with no interval or no coverage, one saved with no selector or no scope, one whose resolved
-  selector leaves out a host of the batch, one whose bucket does not open behind the last start of the
+  selector leaves out a host of the zone, one of an earlier batch among them, one whose bucket does not open behind the last start of the
   batch, one whose coverage leaves out a part of its bucket, and a service-wide rate each leave the batch decision "not
   established": start no further batch from it. A baseline that lacks one of the facts that the Entry conditions ask of
-  it, or whose coverage leaves out a part of its window, leaves every batch so, and nobody supplies the fact behind the outage. The decision waits for a rate of the zone
+  it, whose coverage leaves out a part of its window or whose selector leaves out a host of the zone, leaves every batch so, and nobody supplies the fact behind the outage. The decision waits for a rate of the zone
   that has none of these faults, up to this step's Timeout. Behind it the batch is unverified as one that is still
   pending: escalate to `{escalation_owner}` with the rates as saved. A host of the batch does not run or report: the
   batch is not verified; start no further batch and escalate to `{escalation_owner}`. An owner entry short of a

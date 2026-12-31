@@ -46,7 +46,7 @@ The owner process starts these sequences: `recover` in `host/recover.rs` runs th
 by the role it read, and `stand_by` runs a waiting host's takeover. Outside test code one program calls the two,
 through `incarnate`: a lab build of `kestrike-owner`, by its word `run`. It runs the restart
 and the fresh acquisition. It runs no takeover: on a host that the records name standby, its run ends with status 7
-ahead of the wait's first role read. A lab run that meets a store reply of unknown outcome ends with status 9, and
+ahead of the wait's first role read. A lab run that ends on a store reply of unknown outcome ends with status 9, and
 the next start waits for a person's `reset` ([RB-activation](RB-activation.md)). The `reset` empties the store's
 records, so no start behind it reads the record of the unknown write.
 
@@ -218,7 +218,10 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   of the shard that the series of the alarm or of the ticket names (for the blocker, the shard its row names; for a planned transfer
   seen in a report entry, `entries.shard` of that entry), strongly consistent, by
   [the capture](#capturing-a-shard-record-read) with the key `shard#<shard>`. It saves the whole typed reply once,
-  with the times of its issue and of its reply, before any other read or act; step 2 checks and decodes the saved reply. Then read the host
+  with the times of its issue and of its reply, before any other read or act; step 2 checks and decodes the saved reply. The denied call of
+  RB-blocker's referral takes this one read, with the key that the call names, and looks up no report: check and decode
+  the reply as step 2 states, record the item as an observation at its time with the writer and the outcome of the write
+  as unknown, take no later step, and stop at the header's Escalation, `{escalation_store}`. Every other write goes on. Then read the host
   report entry of that series ([reading a host report](README.md#reading-a-host-report)). For the blocker the
   series is the owner's host and the active volume that the decoded record names: read that entry after step
   2's decode.
@@ -372,9 +375,6 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   For the blocker, step 1's Action reads the entry again where the repeat's item names another owner, another
   active volume or a tenure that the entry cannot stand at. Match the result against the repeat's item as in
   step 1. Apply its missing- or unmatched-entry rule where needed and judge step 1's Deviation again.
-  The denied call of RB-blocker's referral has no unknown reply on record, so its read is an observation of the record
-  at its time: it decides no tenure, credits no write and names no writer. Record it beside the denied call, take no
-  later step, and stop at the header's Escalation, `{escalation_store}`.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
 - **Deviation:** the commands print `read failed`, and the message on standard error names the store or the read's

@@ -564,7 +564,9 @@ the owner's host is not read lost (step 1). No code ends a hold that parked. The
 that returns a standby, an unnamed or the fresh role, on a role read that fails on a withdrawn store client, or on
 a role read that unwinds; a read of the restart role or of a retired role keeps it (`wait` and `wait_with` in
 `host/serve.rs`). The process's next start refuses again while its Report reads the same. Behind a role read that
-unwound (`Rerun(Unwound)`) a lab `run` ends with status 9, and no start follows until an operator has made the `reset`.
+unwound (`Rerun(Unwound)`) a lab `run` that ends does so with status 9, and no start follows until an operator has made
+the `reset`, which goes behind that observed end. A `run` that keeps its custody has not ended and takes no `reset`
+([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) says how it reads).
 The `reset` empties the store's records, so no start behind it reads the record that this restart read.
 The volume stays active
 and retained, and the shard stays unavailable until an operator acts or the
@@ -1380,8 +1382,8 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   suffix follows in the shard record is read below its certified end alone, at this start and at every later one:
   its stop takes no second read, and a block at or above that end holds no start, whether it reads whole, fails a
   check or cannot be read. A block below that end holds as every other block does. It compares the two reads of every
-  unit and block in them, one that passed its checks among them: both by a crc32c over all their bytes, which two
-  different images share with odds of one in 2^32, and a unit by the result of its checks as well. Where all
+  unit and block in them, one that passed its checks among them: both by a crc32c over all their bytes, whose equality
+  does not prove the bytes the same, and a unit by the result of its checks as well. Where all
   agree, the judgment stands. A unit or block whose two reads differ, or whose second read failed or came back
   short, counts as unread and holds
   ([a unit or block that went unread](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read)). So one wrong read that fails a check ends the start held with the checkpoint
@@ -3860,7 +3862,10 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
      report holds that entry, as beside an owner that ends at each start, one read of the host shows it: the owner's
      supervisor has no child. The phase that the word `status` of the owner's program prints for a child that runs is
      the last one recorded, of unknown age, and no proof by itself. A missing or mismatched entry is no proof either.
-     With none of these make no change. For the other case this
+     With none of these make no change. What is read proves it for the volume, the `g`, the `E` and the child that it
+     names, and for the moment of the act alone: where the record or the supervisor shows another by then, the owner is
+     unproven again. The hold on the record's format that proof 3 asks blocks this step on this tree all the same.
+     For the other case this
      proof reads otherwise: shard-record reads ([reading a store record](README.md#reading-a-store-record)) name the
      host as owner at one generation while `attempts:` rises twice or more with no planned roll, takeover or handoff
      to explain a rise, and a report of the host sealed between two rises shows the shard's entry `entries.serving`
@@ -5214,9 +5219,9 @@ entry for the shard on its host report: `entries.serving`, `entries.phase` and `
 shard record names a standby, read first that standby's own wait entry in the last report of its host
 ([reading a host report](README.md#reading-a-host-report)), as the `standby-silent` row of
 [RB-route-standby-capacity](RB-route-standby-capacity.md) defines it, and where two reports
-of that host that advance (one `writer.boot`, a higher `sequence`) and hold fewer than 128 entries each hold none, ask
+of that host that advance (one `writer.boot`, a higher `sequence`) hold none, ask
 the supervisor on that host whether the standby's process for the shard's active volume runs, and start it only where
-it does not: a report of 128 entries can leave out the entry of a process that runs, and one report can carry an
+it does not: a report can leave out the entry of a process that runs, as at its 128 entries, and one report can carry an
 ended process's last status in its place. Where the supervisor's answer cannot be read, start nothing and escalate to
 `{escalation_owner}`. The start matters: beside an owner whose
 report reads `health` `unhealthy` and holds no serving entry of the shard, the loop reads no named standby

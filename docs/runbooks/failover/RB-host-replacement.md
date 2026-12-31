@@ -162,7 +162,7 @@
   old host owner. Keep the instance running, since it serves each shard it still owns, and read proof 3 of
   [RB-wave](RB-wave.md) step 7 for the action, which needs no stop: the shard's record names another host owner at a
   tenure later than the action's, and that owner's entry at the record's tenure reads `entries.recovery.outcome`
-  `completed` and passes [the serving check](README.md#the-serving-check). Where it holds, the action ends by that step's
+  `completed` and passes [the serving check](README.md#the-serving-check) on fresh reports. Where it holds, the action ends by that step's
   `Abandon`, and a halt that stands takes RB-wave steps 5 and 6. Where it does not hold, escalate to
   `{escalation_owner}` with the action's id, the shard records and the list of the shards the host still owns.
 - **Retry or reconcile:** as that runbook.
@@ -528,8 +528,9 @@
   start parks, with no code that opens the shard: follow
   [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where the owner does not pass [the serving check](README.md#the-serving-check)
   behind the start, make the first two reads again: where the host's latest `event:` line reads another kind
-  than `attach`, the loop's fence came first, the restart parks with no entry in a report, and the standby's
-  takeover is the way. Where one of
+  than `attach`, the attach ended: record that end. It does not show whether it came ahead of the restart or behind it,
+  and only the restart's own evidence shows that it parked. The standby's
+  takeover is the way in either case. Where one of
   the three reads fails, leave the
   instance stopped. The loop reads the stopped host lost once its stop has stood
   for the dwell and its reports are silent, and the shard's recovery is the takeover of the standby its record

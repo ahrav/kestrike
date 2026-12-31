@@ -1097,7 +1097,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   the transfer write committed. While the former owner's host is live,
   proof 3 of RB-wave step 7 is the one that can hold for this action, with no stop of that host: a shard-record read
   names another host owner at a tenure later than the action's, and that owner's entry at the record's tenure reads
-  `entries.recovery.outcome` `completed` and passes [the serving check](README.md#the-serving-check). Where it does not
+  `entries.recovery.outcome` `completed` and passes [the serving check](README.md#the-serving-check) on fresh reports. Where it does not
   hold, none of that step's proofs holds: escalate to `{escalation_owner}`. The action's id in the target proof of
   that `Abandon` reads `TBD - BLOCKS EXECUTION`.
 
@@ -1237,9 +1237,9 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   An owner's restart that reads nobody holding behind the start parks: follow
   [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where the owner does not pass
   [the serving check](README.md#the-serving-check) behind the start, make the first two reads again: where the stopped host's latest `event:` line
-  reads another kind than `attach`, the loop's fence landed between the second read and the owner's restart,
-  that restart parks with no entry in a report, so neither `serving` nor `unheld` shows, and the standby's
-  takeover is the way. Where one of the three reads fails, or
+  reads another kind than `attach`, the attach ended: record that end. It does not show whether it came ahead of the
+  restart or behind it, and only the restart's own evidence shows that it parked. The standby's
+  takeover is the way in either case. Where one of the three reads fails, or
   another shard holds the start, the shard waits for the takeover of the standby the record names, which commits
   only behind the zone loop's fence of the stopped host
   and its mark ([RB-host-replacement](RB-host-replacement.md) step 4's Precondition states that rule): read the
