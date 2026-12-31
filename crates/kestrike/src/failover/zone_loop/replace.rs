@@ -1989,13 +1989,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // `retire_displaced` retires the displaced volume once the shard record shows the flip.
         let queued = !self.displaced.contains_key(&(shard, displaced));
         self.displaced.entry((shard, displaced)).or_insert(None);
-        let listings = [&first, &second].map(|(at, ids)| DisplacedListing {
+        let readings = [
+            (first.0, first.1, &first.2),
+            (second.0, second.0, &second.1),
+        ];
+        let listings = readings.map(|(from, until, instances)| DisplacedListing {
             volume: displaced,
             request: witness.request(),
             attempt: witness.attempt(),
             listing: Listing {
-                at: *at,
-                instances: ids,
+                from,
+                until,
+                instances,
             },
         });
         let fence = Fence {

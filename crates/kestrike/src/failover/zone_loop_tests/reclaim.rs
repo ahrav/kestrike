@@ -862,7 +862,8 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
     let before = cell.volume(1);
     let listed = cell.listed(1);
     let one = [Listing {
-        at: cell.now_us,
+        from: cell.now_us,
+        until: cell.now_us,
         instances: &listed,
     }];
     let mut planted = Reconciler::new(reconciler_client(cell.store()));
@@ -892,7 +893,8 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
     let two = [
         one[0],
         Listing {
-            at: cell.now_us + settle,
+            from: cell.now_us + settle,
+            until: cell.now_us + settle,
             instances: &listed,
         },
     ];
@@ -5417,7 +5419,8 @@ fn release_through_others(cell: &mut Cell, host: Host) {
     let listed = cell.listed(1);
     let settle = cell.bounds.config().detach_settle_us;
     let clean = |at: u64| Listing {
-        at,
+        from: at,
+        until: at,
         instances: &listed,
     };
     let two = [clean(cell.now_us), clean(cell.now_us + settle)];
@@ -6362,7 +6365,8 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
     let listed = cell.listed(number);
     let settle = cell.bounds.config().detach_settle_us;
     let clean = |at: u64| Listing {
-        at,
+        from: at,
+        until: at,
         instances: &listed,
     };
     let two = [clean(cell.now_us), clean(cell.now_us + settle)];
@@ -7097,7 +7101,8 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
     let listed = cell.listed(1);
     let settle = cell.bounds.config().detach_settle_us;
     let clean_at = |at: u64| Listing {
-        at,
+        from: at,
+        until: at,
         instances: &listed,
     };
     let two = [clean_at(cell.now_us), clean_at(cell.now_us + settle)];
@@ -7650,7 +7655,8 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
     let listed = cell.listed(1);
     let settle = cell.bounds.config().detach_settle_us;
     let clean = |at: u64| Listing {
-        at,
+        from: at,
+        until: at,
         instances: &listed,
     };
     let two = [clean(cell.now_us), clean(cell.now_us + settle)];
@@ -7862,7 +7868,8 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                     assert_eq!(reply, DetachReply::Accepted);
                     let listed = cell.listed(1);
                     let clean = |at| Listing {
-                        at,
+                        from: at,
+                        until: at,
                         instances: &listed,
                     };
                     let timing = Settle {

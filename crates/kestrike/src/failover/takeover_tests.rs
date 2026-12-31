@@ -246,7 +246,11 @@ pub(crate) fn fence_among(
     let others = held.events.iter().map(|event| event.host);
     let others = others.filter(|&host| host != standby && host != record.owner && displaced(host));
     let others: std::collections::BTreeSet<Host> = others.collect();
-    let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+    let listings = [1, 2].map(|at| Listing {
+        from: at,
+        until: at,
+        instances: &[],
+    });
     let timing = Settle {
         requested: 0,
         settle: 1,
@@ -336,7 +340,11 @@ pub(crate) fn mark_of(store: &Shared, shard: crate::net::ownership::Shard) {
     let witness = steps
         .deposition(&gate, shard, target, standby, record.owner, &[], &[])
         .unwrap();
-    let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+    let listings = [1, 2].map(|at| Listing {
+        from: at,
+        until: at,
+        instances: &[],
+    });
     let timing = Settle {
         requested: 0,
         settle: 1,
@@ -1459,7 +1467,11 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
         let fence = steps
             .deposition(&gate, shard(), target, c_host(), target.owner, &[], &[])
             .unwrap();
-        let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+        let listings = [1, 2].map(|at| Listing {
+            from: at,
+            until: at,
+            instances: &[],
+        });
         let timing = Settle {
             requested: 0,
             settle: 1,
@@ -1597,7 +1609,11 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_refuse
         assert_eq!(ended, Err(ReconcileError::Store(StoreError::Unknown)));
         let fence =
             (steps.deposition(&gate, shard(), target, c_host(), target.owner, &[], &[])).unwrap();
-        let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+        let listings = [1, 2].map(|at| Listing {
+            from: at,
+            until: at,
+            instances: &[],
+        });
         let timing = Settle {
             requested: 0,
             settle: 1,
@@ -6055,11 +6071,13 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
                 .to_vec();
             let listings = [
                 Listing {
-                    at: 400,
+                    from: 400,
+                    until: 400,
                     instances: &others,
                 },
                 Listing {
-                    at: 700,
+                    from: 700,
+                    until: 700,
                     instances: &others,
                 },
             ];

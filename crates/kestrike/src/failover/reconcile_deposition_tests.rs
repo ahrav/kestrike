@@ -129,7 +129,11 @@ fn mark_stated(
     rows: [(u64, &[String]); 2],
     timing: Settle,
 ) -> Result<(), ReconcileError> {
-    let listings = rows.map(|(at, instances)| Listing { at, instances });
+    let listings = rows.map(|(at, instances)| Listing {
+        from: at,
+        until: at,
+        instances,
+    });
     let newest = rows.into_iter().max_by_key(|(at, _)| *at).unwrap().1;
     let newest = || Ok(newest.to_vec());
     let gate = StandbyGate::qualified();
@@ -310,6 +314,36 @@ fn a_listing_inside_the_settle_time_of_the_last_request_writes_no_mark() {
         (wrote, marked(&store)),
         (Err(ReconcileError::Conflict), false)
     );
+}
+
+/// SETTLED-PAIR at the mark, under a request at 0 and a settle time of 300. A first listing whose survey started at
+/// 295 writes no mark, though the next survey's 305, which bounds its read from above, stands a settle time behind
+/// the request and the second survey's 605 a settle time behind that bound: the bound proves the gap between the
+/// two reads alone. With the first survey at 300 the same pair writes the mark.
+#[test]
+fn a_first_listing_started_inside_the_settle_time_writes_no_mark_under_a_late_upper_bound() {
+    let other = [instance_of(c_host()).as_str().to_owned()];
+    let listing = |from, until| Listing {
+        from,
+        until,
+        instances: &other,
+    };
+    let timing = Settle {
+        requested: 0,
+        settle: 300,
+    };
+    for (started, written) in [(295, Err(ReconcileError::Conflict)), (300, Ok(()))] {
+        let (store, mut steps, witness) = ended();
+        let listings = [listing(started, 305), listing(605, 605)];
+        let gate = StandbyGate::qualified();
+        let newest = || Ok(other.to_vec());
+        let wrote = steps.mark_deposed(&gate, &witness, &[], &listings, &[], timing, newest);
+        assert_eq!(
+            (wrote, marked(&store)),
+            (written, written.is_ok()),
+            "{started}"
+        );
+    }
 }
 
 #[test]
@@ -1009,7 +1043,11 @@ fn a_retry_behind_the_mark_of_the_witnesses_entry_writes_nothing() {
 fn three_listings_write_no_mark() {
     let (store, mut steps, witness) = ended();
     let gate = StandbyGate::qualified();
-    let listings = [15, 20, 25].map(|at| Listing { at, instances: &[] });
+    let listings = [15, 20, 25].map(|at| Listing {
+        from: at,
+        until: at,
+        instances: &[],
+    });
     let newest = || Ok(Vec::new());
     let wrote = steps.mark_deposed(&gate, &witness, &[], &listings, &[], SETTLE, newest);
     assert_eq!(
@@ -1875,7 +1913,8 @@ fn a_mark_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts() {
         let before = volume_now(&store);
         let listing = |shows: bool| if shows { &listed[..] } else { &listed[1..] };
         let settled = [(15, shows[0]), (20, shows[1])].map(|(at, shows)| Listing {
-            at,
+            from: at,
+            until: at,
             instances: listing(shows),
         });
         let newest = || Ok(listing(shows[2]).to_vec());
@@ -1952,7 +1991,11 @@ fn a_gone_mark_the_fence_waits_for_counts_no_listed_instance_by_a_row_that_a_fre
             false => &[][..],
         };
         let listings = [(15, rows_at(0)), (20, rows_at(1))];
-        let listings = listings.map(|(at, instances)| Listing { at, instances });
+        let listings = listings.map(|(at, instances)| Listing {
+            from: at,
+            until: at,
+            instances,
+        });
         let newest = || Ok(rows_at(2).to_vec());
         let released = steps.release_attach(
             &gate,
@@ -2064,7 +2107,11 @@ fn a_gone_mark_the_fence_waits_for_follows_a_newest_listing_that_shows_the_stand
         let ended = steps.detachable(Zone(1), &record, record.active, b, &[], &[]);
         let ended = ended.unwrap();
         let before = volume_now(&store);
-        let listings = [15, 20].map(|at| Listing { at, instances: &[] });
+        let listings = [15, 20].map(|at| Listing {
+            from: at,
+            until: at,
+            instances: &[],
+        });
         let listed = || Ok(newest.to_vec());
         let surveyed = ShardRecord {
             standby: surveyed,
@@ -3604,7 +3651,11 @@ fn a_last_write_reads_its_record_and_then_its_newest_listing_and_writes_behind_a
                 Newest::Unread => Err(Unlisted),
                 Newest::Unreadable => Ok([&clean[..], &["unreadable".to_owned()]].concat()),
             };
-            let listings = rows.map(|(at, instances)| Listing { at, instances });
+            let listings = rows.map(|(at, instances)| Listing {
+                from: at,
+                until: at,
+                instances,
+            });
             let wrote = if paired {
                 let witness = witness_of(&mut steps, &store, last).unwrap();
                 steps.mark_deposed(&gate, &witness, &[], &listings, &[], SETTLE, listed)
@@ -3669,7 +3720,11 @@ fn a_mark_behind_a_newest_listing_that_shows_a_marked_host_writes_nothing() {
             [(15, &clean[..]), (20, &relisted[..])],
             [(20, &relisted[..]), (15, &clean[..])],
         ] {
-            let listings = rows.map(|(at, instances)| Listing { at, instances });
+            let listings = rows.map(|(at, instances)| Listing {
+                from: at,
+                until: at,
+                instances,
+            });
             let (gate, clear) = (StandbyGate::qualified(), || Ok(clean.to_vec()));
             let wrote = steps.mark_deposed(&gate, &witness, &[], &listings, &[], SETTLE, clear);
             assert_eq!(wrote, Err(ReconcileError::Conflict), "{row}");

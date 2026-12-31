@@ -13241,11 +13241,13 @@ fn detach_and_release(store: &Shared, h: u64) {
         .collect();
     let listings = [
         Listing {
-            at: 400,
+            from: 400,
+            until: 400,
             instances: &clean,
         },
         Listing {
-            at: 800,
+            from: 800,
+            until: 800,
             instances: &clean,
         },
     ];
@@ -14556,7 +14558,11 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
         reconciler(&store).detachable(ZONE, &shard_held(&store), active, host(third), &[], &[]);
     assert_eq!(witness.map(drop), Err(ReconcileError::Conflict));
     let forged = Detachable::forged(ZONE, active, host(third), entry, own);
-    let clean = |at: u64| Listing { at, instances: &[] };
+    let clean = |at: u64| Listing {
+        from: at,
+        until: at,
+        instances: &[],
+    };
     let timing = Settle {
         requested: 0,
         settle: 300,
@@ -15093,8 +15099,8 @@ fn end_attach_keeps_an_entry_whose_pairs_key_an_attach_holds_or_can_take() {
 /// DETACH-AFTER-DROP and GONE-AFTER-CLEAN-LISTINGS: `release_attach` refuses a live entry and an ended entry that
 /// keeps its pair, and no detach witness exists for the second; after the owner's drop the witness carries the
 /// entry's instance. `release_attach` then refuses each listing set that fails the settle rule or shows the instance
-/// or an unreadable record, each with no write, accepts two clean listings exactly at the settle bounds in reversed
-/// order, and a retry writes nothing. Once the host attaches the same instance again and that entry ends, the earlier
+/// or an unreadable record, each with no write, accepts two clean listings exactly at the settle bounds, the earlier
+/// first, and a retry writes nothing. Once the host attaches the same instance again and that entry ends, the earlier
 /// witness refuses with no write, and the new entry's witness carries another number.
 #[test]
 fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_listings() {
@@ -15103,7 +15109,11 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
     let active = record().active;
     let store = standby_world(&[SPARE], &[SPARE]);
     fn at(at: u64, instances: &[String]) -> Listing<'_> {
-        Listing { at, instances }
+        Listing {
+            from: at,
+            until: at,
+            instances,
+        }
     }
     let clean = owner_listing();
     let settled = [at(400, &clean), at(700, &clean)];
@@ -15272,7 +15282,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         );
     }
     assert_eq!(commits(&store, Key::Volume(active)), before);
-    let listings = [at(700, &clean), at(400, &clean)];
+    let listings = [at(400, &clean), at(700, &clean)];
     reconciler(&store)
         .release_attach(
             &gate,
@@ -15491,11 +15501,13 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
         let clean = owner_listing();
         let listings = [
             Listing {
-                at: 400,
+                from: 400,
+                until: 400,
                 instances: &clean,
             },
             Listing {
-                at: 700,
+                from: 700,
+                until: 700,
                 instances: &clean,
             },
         ];
@@ -15595,6 +15607,81 @@ fn a_shared_instance_yields_no_detach_witness() {
     );
 }
 
+/// One `release_attach` of the spare host's ended entry, its pair dropped, over two listings of the owner's instance
+/// alone under the `(from, until)` readings given: its answer, and the commits it made on the volume record.
+fn released_over(readings: [(u64, u64); 2], timing: Settle) -> (Result<(), ReconcileError>, usize) {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let store = standby_world(&[SPARE], &[SPARE]);
+    let seq = latest_seq(&store, SPARE);
+    let end = reconciler(&store).end_attach(&gate, sid(), active, host(SPARE), seq);
+    end.unwrap();
+    drop_ended_pair(&store, SPARE);
+    let record = shard_held(&store);
+    let witness = reconciler(&store)
+        .detachable(ZONE, &record, active, host(SPARE), &[], &[])
+        .unwrap();
+    let clean = owner_listing();
+    let listings = readings.map(|(from, until)| Listing {
+        from,
+        until,
+        instances: &clean,
+    });
+    let before = commits(&store, Key::Volume(active));
+    let newest = || Err(crate::failover::attachments::Unlisted);
+    let released = reconciler(&store).release_attach(
+        &gate,
+        &record,
+        record.standby,
+        &witness,
+        &listings,
+        timing,
+        &[],
+        &[],
+        newest,
+    );
+    (released, commits(&store, Key::Volume(active)) - before)
+}
+
+/// SETTLED-PAIR at the release, under a request at 0 and a settle time of 300. A first listing whose survey started
+/// at 295 records nothing gone, though the next survey's 305, which bounds its read from above, stands a settle time
+/// behind the request and the second survey's 605 a settle time behind that bound: the bound proves the gap between
+/// the two reads alone. The same two readings handed in each other's place, the first listing's `until` ahead of its
+/// `from`, record nothing either. With the first survey at 300 the pair records the entry gone.
+#[test]
+fn a_first_listing_started_inside_the_settle_time_releases_nothing_under_a_late_upper_bound() {
+    let timing = Settle {
+        requested: 0,
+        settle: 300,
+    };
+    let refused = (Err(ReconcileError::Conflict), 0);
+    assert_eq!(released_over([(295, 305), (605, 605)], timing), refused);
+    assert_eq!(released_over([(305, 295), (605, 605)], timing), refused);
+    assert_eq!(released_over([(300, 305), (605, 605)], timing), (Ok(()), 1));
+}
+
+/// SETTLED-PAIR is directed: the two listings that record the entry gone in the order of their surveys record
+/// nothing handed later first.
+#[test]
+fn two_settled_listings_handed_later_first_release_nothing() {
+    let refused = (Err(ReconcileError::Conflict), 0);
+    assert_eq!(released_over([(700, 700), (400, 400)], SETTLE), refused);
+    assert_eq!(released_over([(400, 400), (700, 700)], SETTLE), (Ok(()), 1));
+}
+
+/// Two listings of one survey are no pair. The survey at 400 made both and the next survey dates the first at 700, so
+/// the two dates stand a settle time apart and no reading holds the second read behind the first. Under a second
+/// survey at 1000 the dated listing is the first of a pair.
+#[test]
+fn two_listings_of_one_survey_release_nothing_though_the_next_survey_dates_the_first() {
+    let refused = (Err(ReconcileError::Conflict), 0);
+    assert_eq!(released_over([(400, 700), (400, 400)], SETTLE), refused);
+    assert_eq!(
+        released_over([(400, 700), (1000, 1000)], SETTLE),
+        (Ok(()), 1)
+    );
+}
+
 #[test]
 fn a_gone_mark_refuses_an_instance_a_live_host_holds_through_the_lookup() {
     use crate::failover::attachments::Peer;
@@ -15615,7 +15702,8 @@ fn a_gone_mark_refuses_an_instance_a_live_host_holds_through_the_lookup() {
         .unwrap();
     let clean = owner_listing();
     let listings = [400, 700].map(|at| Listing {
-        at,
+        from: at,
+        until: at,
         instances: &clean,
     });
     let mark = |peers: &[Peer]| {
@@ -15987,11 +16075,13 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
             &witness,
             &[
                 Listing {
-                    at: 400,
+                    from: 400,
+                    until: 400,
                     instances: &clean
                 },
                 Listing {
-                    at: 800,
+                    from: 800,
+                    until: 800,
                     instances: &late
                 }
             ],
@@ -16319,11 +16409,13 @@ fn a_failed_attach_that_lands_after_its_detach_request_blocks_the_gone_mark() {
     ] {
         let listings = [
             Listing {
-                at: 400,
+                from: 400,
+                until: 400,
                 instances: first,
             },
             Listing {
-                at: 800,
+                from: 800,
+                until: 800,
                 instances: second,
             },
         ];
@@ -16723,11 +16815,13 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
     let clean = owner_listing();
     let settled = [
         Listing {
-            at: 400,
+            from: 400,
+            until: 400,
             instances: &clean,
         },
         Listing {
-            at: 700,
+            from: 700,
+            until: 700,
             instances: &clean,
         },
     ];
@@ -17054,7 +17148,8 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
     ];
     let last = || Ok(clean.clone());
     let settled = [400, 700].map(|at| Listing {
-        at,
+        from: at,
+        until: at,
         instances: &clean,
     });
     let kind =
@@ -17354,7 +17449,8 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
             .to_owned(),
     ];
     let settled = [400, 700].map(|at| Listing {
-        at,
+        from: at,
+        until: at,
         instances: &clean,
     });
     let instance = crate::failover::sim::instance_of_host(third);
@@ -17418,7 +17514,11 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
         let (seq, instance) = (latest_seq(store, SPARE), instance_of_host(third));
         let witness = Detachable::forged(ZONE, active, third, seq, instance);
         let timed = [(400, &clean[..]), (700, later)];
-        let timed = timed.map(|(at, instances)| Listing { at, instances });
+        let timed = timed.map(|(at, instances)| Listing {
+            from: at,
+            until: at,
+            instances,
+        });
         let before = commits(store, Key::Volume(active));
         let mut listed = 0;
         let newest = || {

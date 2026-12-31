@@ -445,7 +445,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                                     Err(error) => return failure(error, "nowitness"),
                                 }
                             };
-                            let clean = |at: u64| Listing { at, instances: &[] };
+                            let clean = |at: u64| Listing { from: at, until: at, instances: &[] };
                             let timing = Settle {
                                 requested: 0,
                                 settle: 1,

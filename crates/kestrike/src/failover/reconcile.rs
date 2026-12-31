@@ -668,7 +668,11 @@ impl Displacement {
             volume: self.volume,
             request: self.request,
             attempt: self.attempt,
-            listing: Listing { at, instances: &[] },
+            listing: Listing {
+                from: at,
+                until: at,
+                instances: &[],
+            },
         })
     }
 }
@@ -818,19 +822,35 @@ impl DeposedInstance<'_> {
     }
 }
 
-/// One complete control-plane attachment listing of the witnessed volume, with `at`, a reading of the caller's
-/// clock ([`Settle`]): the earlier of two listings carries the reading of the survey that follows it, and the later
-/// its own survey's, taken before its listing request is sent; `instances` holds every record the listing returned.
-/// The earlier listing's `at` so bounds its read from above and not from below. The reconciler checks the readings
-/// it is handed: the two [`Settle::settle`] apart, and the earlier that far behind [`Settle::requested`]. That the
-/// earlier listing's own survey stands that far behind the request is the caller's to hold: the zone loop keeps a
-/// first listing only at a survey that does, in its fence step (`ZoneLoop::fence`) and in its release step
-/// (`ZoneLoop::release`).
+/// One complete control-plane attachment listing of the witnessed volume: `instances` holds every record the
+/// listing returned, and `from` and `until` are two readings of the caller's clock ([`Settle`]) that bound its read.
+/// `from` is the start of the survey whose tick read the listing, taken before the listing's request is sent, so
+/// the read stands at or behind it. `until` is a reading at or behind the read: for the earlier of two listings,
+/// which its caller keeps, the start of the next survey, taken behind the return of the call that read the listing.
+/// The later listing carries its own survey's start in both readings, and the steps read its `from` alone.
+///
+/// SETTLED-PAIR: [`Reconciler::mark_deposed`], [`Reconciler::release_attach`] and [`Reconciler::flip_to`] take two
+/// listings, the earlier first, and write only over a settled pair. The earlier listing's `from` stands
+/// [`Settle::settle`] or more behind [`Settle::requested`], which proves its read that far behind the request. The
+/// later listing's `from` stands that far behind the earlier listing's `until`, which proves the two reads that far
+/// apart. A read stands anywhere between its two readings, so the gap that starts at the request takes the reading
+/// ahead of the read and the gap that ends at the next read takes the reading behind it. The earlier listing's
+/// `until` stands at or behind its `from`. Over any other two listings a step writes nothing and, where none of its
+/// earlier checks answers, returns [`ReconcileError::Conflict`]: a pair handed later first, two listings of one
+/// survey, whose first the next survey dates, and an earlier listing's two readings handed in each other's place
+/// are such listings.
+///
+/// The steps judge the two listings they are handed. The caller holds what stands between the two: it hands whole
+/// listings of the volume, and it drops a first listing where a listing that shows the instance, or an answer it
+/// could not read, follows it, so that the next absence starts the pair again (SIGHTING-RESETS in
+/// `failover::zone_loop::reclaim`).
+///
 /// A listing shows an instance absent only when every record it returned is a canonical instance ID other than that
 /// instance.
 #[derive(Debug, Clone, Copy)]
 pub struct Listing<'a> {
-    pub at: u64,
+    pub from: u64,
+    pub until: u64,
     pub instances: &'a [String],
 }
 
@@ -900,24 +920,36 @@ pub(crate) fn unrecorded<'a>(
 /// and a settle time covers that span only above it ([`Settle::settle`]).
 pub const LISTING_HOLD_US: u64 = 120_000_000;
 
-/// The timing [`Reconciler::release_attach`] requires of two listings. Every reading comes from one clock of one run
-/// of the calling process, a clock that never steps back and counts time in suspend, such as `CLOCK_BOOTTIME`, in
-/// microseconds. A caller that loses its run's readings, as at a restart, takes a fresh request time and fresh
-/// listings.
+/// The timing [`Reconciler::mark_deposed`], [`Reconciler::release_attach`] and [`Reconciler::flip_to`] require of
+/// two listings (SETTLED-PAIR in [`Listing`]). Every reading comes from one clock of one run of the calling process,
+/// a clock that never steps back and counts time in suspend, such as `CLOCK_BOOTTIME`, in microseconds. A caller
+/// that loses its run's readings, as at a restart, takes a fresh request time and fresh listings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settle {
-    /// Read after the last attach or detach request for the instance on this volume returned or reached its
+    /// The origin the settle time counts from, which the earlier listing's `from` is held to ([`Listing`]): a
+    /// reading taken after the last attach or detach request for the instance on this volume returned or reached its
     /// deadline. The caller accounts for every request still in flight from any reconciler, including pre-restart
     /// requests, and every request a sender can still dispatch under authorization from a reread or
     /// [`StandbyRecorded`].
+    ///
+    /// The zone loop hands in an origin of its own run. A request's return is there the start of the first survey
+    /// after the call that made it, or the request's own time where that is later (REQUEST-RETURNED in
+    /// `failover::zone_loop::actuate`). Its release step (`ZoneLoop::release`) hands the return it holds for the
+    /// entry's last attach or detach request, or one tick behind its first survey where it holds none, as where a
+    /// peer sent the detach, raised to the return of its last detach request for the instance on the volume. Its
+    /// fence step (`ZoneLoop::fence`) hands the fence's origin: the latest of one tick behind the loop's first
+    /// survey, one tick behind the first survey after the step that made the fence or renewed it at another version
+    /// of the shard record, and the returns of its last fence request, of each detach request it holds for the
+    /// volume and of its last request for each entry the witness holds. Both origins date the loop's own requests.
+    /// The account of other reconcilers' requests stays the caller's premise of the paragraph above, which the
+    /// three steps take as given.
     pub requested: u64,
     /// The settle time, above zero. It covers one listing call's duration, the control plane's consistency lag, the
     /// landing delay of a request made before `requested`, and the span an owner's poll holds a listing before it
     /// reads the volume record, so a poll that listed the instance judges it against a record that still holds the
     /// entry ended. The periods an owner's duties admit keep that span below [`LISTING_HOLD_US`] while each call
     /// meets its deadline and the owner's lane thread and owner thread run, so the settle time covers it only above
-    /// that constant. The caller chooses the settle time, and [`Reconciler::release_attach`] checks the readings
-    /// against it.
+    /// that constant. The caller chooses the settle time, and the three steps check the readings against it.
     pub settle: u64,
 }
 
@@ -2588,8 +2620,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// `mark_deposed` appends a `Detach` for `witness.host()` when the `Ended` entry identified by
     /// `witness.ended()` is still that host's latest entry, its sequence has a pinned pair, and `listings` contains
-    /// exactly two settled listings that omit its instance. A retry that finds `VolumeRecord::deposed` naming that
-    /// entry writes nothing.
+    /// exactly two listings that omit its instance and are a settled pair, the earlier first (SETTLED-PAIR in
+    /// [`Listing`]): the first listing's `from` stands `timing.settle` or more behind `timing.requested`, which
+    /// proves its read that far behind the request, and the second listing's `from` stands that far behind the first
+    /// listing's `until`, which proves the two reads that far apart. A retry that finds `VolumeRecord::deposed`
+    /// naming that entry writes nothing.
     ///
     /// ATTACH-OUTSIDE-DESIRED-STATE: each of the two listings holds only instances that an attach or ended entry
     /// of the volume record binds ([`admits`]). An entry binds the instance its own field names. A host whose
@@ -2649,9 +2684,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         };
         let clean =
             (listings.iter()).all(|listing| recorded(held, peers, listing.instances, instance));
-        let later = if first.at > second.at { first } else { second };
-        let relisted = shows_marked(held, later.instances.iter());
-        if !settled(timing, first.at, second.at) || !clean || relisted {
+        let relisted = shows_marked(held, second.instances.iter());
+        if !settled(timing, first, second) || !clean || relisted {
             return Err(ReconcileError::Conflict);
         }
         let doubted =
@@ -2689,10 +2723,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// Records the entry `witness` names gone by one exact-version replace, once two settled listings show its
     /// instance detached (GONE-AFTER-CLEAN-LISTINGS): the host's latest entry is still that entry, ended with no
-    /// recorded pair; `listings` holds exactly two listings, in either order, at least `timing.settle` apart; the
-    /// earlier listing stands at least `timing.settle` after `timing.requested` by the reading it carries
-    /// ([`Listing`]); and both listings show the instance
-    /// absent ([`Listing`]). A retry that finds that entry gone and bound to the witnessed instance writes nothing.
+    /// recorded pair; `listings` holds exactly two listings that are a settled pair, the earlier first (SETTLED-PAIR
+    /// in [`Listing`]): the first listing's `from` stands at least `timing.settle` behind `timing.requested`, which
+    /// proves its read that far behind the request, and the second listing's `from` stands at least `timing.settle`
+    /// behind the first listing's `until`, which proves the two reads that far apart; and both listings show the
+    /// instance absent ([`Listing`]). A retry that finds that entry gone and bound to the witnessed instance writes
+    /// nothing.
     /// The gone mark writes the volume record alone.
     ///
     /// An owner's poll retires on a listed instance of a gone entry as a late-landing attach (ATTACH-AFTER-GONE), and
@@ -2708,8 +2744,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// entry, or is the witnessed entry neither ended with no pair nor gone, or binds another instance than the
     /// witness's; when another attach entry, another entry with a recorded pair, or another live or paired host
     /// through `peers` binds the instance, as for
-    /// [`Reconciler::detachable`]; or when `timing.settle` is zero, the listings are not two, lie less than
-    /// `timing.settle` apart, the earlier precedes `timing.requested + timing.settle`, or a listing contains the
+    /// [`Reconciler::detachable`]; or when `timing.settle` is zero, `listings` holds another count than two or no
+    /// settled pair, two listings handed later first and two of one survey among them, or a listing contains the
     /// instance or holds a row that [`InstanceId::new`] refuses, since an unreadable row may name the instance.
     /// While the takeover fence waits for the host, the reconciler leaves the volume record unchanged if the listing
     /// taken after the record read shows a marked host's instance or an instance that no attach or ended entry binds.
@@ -2767,7 +2803,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let [first, second] = listings else {
             return Err(ReconcileError::Conflict);
         };
-        let settled = settled(timing, first.at, second.at);
+        let settled = settled(timing, first, second);
         let clean = listings
             .iter()
             .all(|listing| omits(listing.instances, Some(instance)));
@@ -2794,8 +2830,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         };
         let waits = fence_waits(held, owner, witness.host);
         if foreign(held, record.shard) || waits {
-            let later = if first.at > second.at { first } else { second };
-            if !clear(held, peers, later.instances, instance) {
+            if !clear(held, peers, second.instances, instance) {
                 return Err(ReconcileError::Conflict);
             }
             let doubted =
@@ -4050,9 +4085,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The shard read must equal the witness's target, active volume and spare and stand at the witness's shard
     /// version, which the flip's exact-version shard commit then expects. `flip_to` requires `fenced(&fence)` and a
     /// receipt at the witness's receipt version, on its first receipt read and on its last, matching
-    /// `witness.request`, `witness.attempt` and `Phase::Created(witness.spare.0)`. `fenced` holds the two listings
-    /// `fence.timing.settle` apart and the earlier that far behind `fence.timing.requested`, each by the reading it
-    /// carries ([`Listing`]). A receipt write behind the last
+    /// `witness.request`, `witness.attempt` and `Phase::Created(witness.spare.0)`. `fenced` holds the two listings,
+    /// the earlier first, to a settled pair (SETTLED-PAIR in [`Listing`]): the first listing's `from` stands
+    /// `fence.timing.settle` or more behind `fence.timing.requested`, which proves its read that far behind the
+    /// request, and the second listing's `from` stands that far behind the first listing's `until`, which proves the
+    /// two reads that far apart. A receipt write behind the last
     /// read leaves the shard commit its condition. Between the spare's write and the shard commit the flip writes
     /// the displaced record with the mark (FLIP-MARK); the three writes commit one by one, so an error behind the
     /// first leaves the earlier ones committed.
@@ -6436,11 +6473,17 @@ fn attached_hosts(held: &VolumeRecord) -> Vec<Host> {
     entries.map(|event| event.host).collect()
 }
 
-fn settled(timing: Settle, first: u64, second: u64) -> bool {
-    let earlier = first.min(second).checked_sub(timing.requested);
+/// Whether `first` and `second` are a settled pair (SETTLED-PAIR in [`Listing`]): `first.from` stands
+/// `timing.settle`, above zero, or more behind `timing.requested`, `first.until` stands at or behind `first.from`,
+/// and `second.from` stands `timing.settle` or more behind `first.until`.
+fn settled(timing: Settle, first: &Listing<'_>, second: &Listing<'_>) -> bool {
+    let behind = |later: u64, earlier: u64| {
+        (later.checked_sub(earlier)).is_some_and(|gap| gap >= timing.settle)
+    };
     timing.settle > 0
-        && first.abs_diff(second) >= timing.settle
-        && earlier.is_some_and(|after| after >= timing.settle)
+        && first.from <= first.until
+        && behind(first.from, timing.requested)
+        && behind(second.from, first.until)
 }
 
 fn fenced(fence: &Fence<'_>) -> bool {
@@ -6453,11 +6496,10 @@ fn fenced(fence: &Fence<'_>) -> bool {
         listed.volume == witness.volume && attempt == (witness.request, witness.attempt)
     };
     let empty = |listed: &DisplacedListing<'_>| listed.listing.instances.is_empty();
-    let (at, later) = (first.listing.at, second.listing.at);
     [first, second]
         .into_iter()
         .all(|listed| own(listed) && empty(listed))
-        && settled(fence.timing, at, later)
+        && settled(fence.timing, &first.listing, &second.listing)
 }
 
 #[cfg(test)]

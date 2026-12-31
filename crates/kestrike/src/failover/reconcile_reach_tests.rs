@@ -982,11 +982,13 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             let clean = settled_listings(&store, &witness);
             let listings = [
                 Listing {
-                    at: 400,
+                    from: 400,
+                    until: 400,
                     instances: &clean,
                 },
                 Listing {
-                    at: 800,
+                    from: 800,
+                    until: 800,
                     instances: &clean,
                 },
             ];

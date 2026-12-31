@@ -746,7 +746,8 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         .map(|live| instance_of(live).as_str().to_owned())
         .collect();
     let settled = [SETTLE_US, 2 * SETTLE_US].map(|at| Listing {
-        at,
+        from: at,
+        until: at,
         instances: &listed,
     });
     let window = Settle {
@@ -1870,7 +1871,11 @@ fn released(
         settle: SETTLE_US,
     };
     fn listings(at: [u64; 2], instances: &[String]) -> [Listing<'_>; 2] {
-        at.map(|at| Listing { at, instances })
+        at.map(|at| Listing {
+            from: at,
+            until: at,
+            instances,
+        })
     }
     fn settled(instances: &[String]) -> [Listing<'_>; 2] {
         listings([SETTLE_US, 2 * SETTLE_US], instances)

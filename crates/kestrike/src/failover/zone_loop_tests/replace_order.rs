@@ -459,7 +459,8 @@ fn peer_mark_in_flight(cell: &Cell, (owner, standby): (Host, Host)) {
     let witness = other.deposition(&gate, shard(1), target, standby, owner, &peers, &[]);
     let rows = cell.listed(1);
     let listings = [1, 2].map(|at| Listing {
-        at,
+        from: at,
+        until: at,
         instances: &rows,
     });
     let timing = Settle {

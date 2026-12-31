@@ -1516,7 +1516,11 @@ impl Replay {
             )
             .map_err(|error| format!("the fence's witness: {error:?}"))?;
         let written = if mark {
-            let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+            let listings = [1, 2].map(|at| Listing {
+                from: at,
+                until: at,
+                instances: &[],
+            });
             let timing = Settle {
                 requested: 0,
                 settle: 1,

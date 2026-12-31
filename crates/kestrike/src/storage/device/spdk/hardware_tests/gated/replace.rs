@@ -304,7 +304,8 @@ where
         request: witness.request(),
         attempt: witness.attempt(),
         listing: Listing {
-            at: listed.at_us,
+            from: listed.at_us,
+            until: listed.at_us,
             instances: &listed.rows,
         },
     });

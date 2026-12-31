@@ -1020,15 +1020,18 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
     let other = VolumeId::new("vol-0f").unwrap();
     let held = [instance(lost.owner.get()).as_str().to_owned()];
     let early = Listing {
-        at: SETTLE_US + SETTLE_US / 2,
+        from: SETTLE_US + SETTLE_US / 2,
+        until: SETTLE_US + SETTLE_US / 2,
         instances: &[],
     };
     let listed = Listing {
-        at: SETTLE_US,
+        from: SETTLE_US,
+        until: SETTLE_US,
         instances: &held,
     };
     let short = Listing {
-        at: 2 * SETTLE_US - 1,
+        from: 2 * SETTLE_US - 1,
+        until: 2 * SETTLE_US - 1,
         instances: &[],
     };
     let later = crate::net::ownership::ShardGeneration::new(first.request.generation.get() + 1);
@@ -1037,7 +1040,8 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         ..first.request
     };
     let relisted = Listing {
-        at: 2 * SETTLE_US,
+        from: 2 * SETTLE_US,
+        until: 2 * SETTLE_US,
         instances: &held,
     };
     let cases: [(&str, [DisplacedListing<'_>; 2], Settle); 12] = [
@@ -1181,7 +1185,8 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
     }
     let third = DisplacedListing {
         listing: Listing {
-            at: 3 * SETTLE_US,
+            from: 3 * SETTLE_US,
+            until: 3 * SETTLE_US,
             instances: &[],
         },
         ..second
@@ -1244,6 +1249,56 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         Ok(Flip::Flipped(_))
     ));
     assert_eq!(cell.shard(1).active, spare);
+}
+
+/// SETTLED-PAIR at the flip, under a request at 0 and a settle time of 300 s. A first listing whose survey started
+/// at 295 s flips nothing, though the next survey's 305 s, which bounds its read from above, stands a settle time
+/// behind the request and the second survey's 605 s a settle time behind that bound: the bound proves the gap
+/// between the two reads alone. With the first survey at 300 s the same fence flips.
+#[test]
+fn flip_to_refuses_a_first_listing_started_inside_the_settle_time_under_a_late_upper_bound() {
+    use crate::failover::reconcile::{DisplacedListing, Listing};
+    let Fenced {
+        cell, lost, spare, ..
+    } = fenced_zone();
+    let record = cell.shard(1);
+    let named = record.spare.unwrap();
+    let keys = [
+        Key::Shard(shard(1)),
+        Key::Volume(spare),
+        Key::Volume(lost.active),
+        Key::Replacement(shard(1)),
+    ];
+    let gate = StandbyGate::qualified();
+    let witness = peer(&cell)
+        .displacement(&gate, shard(1), Target::of(&record), named, &[], &[])
+        .unwrap();
+    let [first, second] = witness.emptied([305 * S, 605 * S]);
+    let started = |from| DisplacedListing {
+        listing: Listing {
+            from,
+            ..first.listing
+        },
+        ..first
+    };
+    let timing = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let flip = |listings: &[DisplacedListing<'_>]| {
+        let fence = Fence {
+            witness: &witness,
+            listings,
+            timing,
+        };
+        peer(&cell).flip_to(&gate, fence)
+    };
+    let before = versions(&cell, &keys);
+    let refused = flip(&[started(295 * S), second]);
+    assert_eq!(refused, Err(ReconcileError::Conflict));
+    assert_eq!(versions(&cell, &keys), before);
+    let flipped = flip(&[started(300 * S), second]);
+    assert!(matches!(flipped, Ok(Flip::Flipped(_))), "{flipped:?}");
 }
 
 #[test]

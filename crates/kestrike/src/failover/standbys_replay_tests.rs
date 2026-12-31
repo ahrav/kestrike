@@ -1530,11 +1530,13 @@ impl Replay<'_> {
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
-                at: 1,
+                from: 1,
+                until: 1,
                 instances: &[],
             },
             Listing {
-                at: 2,
+                from: 2,
+                until: 2,
                 instances: &[],
             },
         ];

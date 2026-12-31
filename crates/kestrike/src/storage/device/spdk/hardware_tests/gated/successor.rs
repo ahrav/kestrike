@@ -626,7 +626,8 @@ impl Taking {
             return Ok(());
         }
         let listings = [0, 1].map(|at| Listing {
-            at: words.listings[at].at_us,
+            from: words.listings[at].at_us,
+            until: words.listings[at].at_us,
             instances: &words.listings[at].rows,
         });
         let timing = Settle {
