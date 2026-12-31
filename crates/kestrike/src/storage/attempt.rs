@@ -92,7 +92,7 @@ use super::prefetch::RMW_WAITS_FOR_HINTS;
 use super::probe::{self, Primitive};
 use super::publish::{Refusal, take_gate};
 use super::row::FillRow;
-use crate::index::{Key, RouteError, ShardIndex};
+use crate::index::{HASH_CHARGE, Key, RouteError, ShardIndex};
 
 /// Why no attempt was granted. No record, serial, mapping or sequence changed;
 /// a failed gate try counts in the shard's telemetry, and `Corrupt` poisons
@@ -326,6 +326,11 @@ impl From<Refusal> for FillServiceError {
 
 /// Steps one examined record prepays: its visit and its possible release.
 pub const FILL_SERVICE_PER_RECORD: usize = 2;
+
+/// [`Storage::begin_fill`] debits at most this many steps for `records` table entries and `tries` gate attempts.
+pub(crate) const fn begin_most(records: usize, tries: usize) -> usize {
+    HASH_CHARGE + tries + 2 * records
+}
 
 /// One shard's fill table's shared words: the header, the custody record,
 /// the state words and the rows, atomics a departing owner and a detaching

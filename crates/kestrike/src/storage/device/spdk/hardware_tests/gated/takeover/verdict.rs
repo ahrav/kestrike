@@ -246,6 +246,7 @@ impl Taken {
                 "start {former}, which start {ordinal} took over, left no pending record"
             ));
         };
+        record.listed(self.taking.form)?;
         let name = record_name(Pending::KIND, former);
         match (record.together, record.in_flight()) {
             (true, true) => Ok(()),

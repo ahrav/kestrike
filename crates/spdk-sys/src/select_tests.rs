@@ -1303,6 +1303,90 @@ fn the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none() {
     assert_eq!(crate::COMMIT_PATCHES, env!("SPDK_SYS_COMMIT_PATCHES"));
 }
 
+/// The test substitutes ENA and EAL archives in a copy of the host installation. A release
+/// build fails for each of the four marked patches whose symbol the archives leave undefined.
+/// The error names that patch file alone, and the build stops before writing the shim,
+/// published copies, or link plan. A debug build of the same install passes and reports the
+/// same line once as a warning. Both profiles pass when the archives define the four symbols,
+/// also with a further mark in the driver.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_release_build_stops_on_an_install_without_a_marked_patch_and_a_debug_build_warns_once() {
+    const MARKS: [(&str, &str); 3] = [
+        (
+            "0008-ena-return-failed-statistics-command.patch",
+            "ena_xstats_return_failed_command",
+        ),
+        (
+            "0009-ena-reset-before-freeing-admin-queues.patch",
+            "ena_probe_reset_before_free",
+        ),
+        (
+            "0010-ena-keep-queues-of-a-failed-start.patch",
+            "ena_start_and_stop_keep_held_queues",
+        ),
+    ];
+    const HOLD: (&str, &str) = (
+        "0011-eal-hold-each-page-ahead-of-its-frame-read.patch",
+        "eal_memalloc_set_page_hold",
+    );
+    let warm = Warm::new("lacking");
+    let prefix = warm.lib.parent().unwrap().to_str().unwrap().to_string();
+    let (driver, eal) = (
+        warm.lib.join("librte_net_ena.a"),
+        warm.lib.join("librte_eal.a"),
+    );
+    let install = |without: &str, more: &str| {
+        let mut marks = String::from(more);
+        for (_, mark) in MARKS.iter().filter(|(_, mark)| *mark != without) {
+            marks.push_str(&std::format!("const char {mark}[] = \"1\";\n"));
+        }
+        ena_archive(&warm.tree.0, &driver, true, true, &marks);
+        std::fs::remove_file(&eal).unwrap();
+        let held = if without == HOLD.1 {
+            "kestrike_eal_without_the_setter"
+        } else {
+            HOLD.1
+        };
+        archive_of(&warm.tree.0, &eal, held, "rcs");
+    };
+    let release = || warm.cargo(&["build", "--release"], None::<&str>, None);
+    let debug = || warm.cargo(&["build"], None::<&str>, None);
+    let lines = |ran: &Ran, line: &str| ran.stderr.lines().filter(|l| l.contains(line)).count();
+    let written = || {
+        let mut written = Vec::new();
+        for entry in std::fs::read_dir(warm.target.join("release/build")).unwrap() {
+            let out = entry.unwrap().path().join("out");
+            for name in ["link-plan.txt", "archives", "libspdk_sys_shim.a"] {
+                written.extend(out.join(name).exists().then(|| out.join(name)));
+            }
+        }
+        written
+    };
+    for (patch, symbol) in MARKS.into_iter().chain([HOLD]) {
+        install(symbol, "");
+        let line = std::format!("the install under {prefix} lacks {patch} of ");
+        let stopped = release();
+        assert!(!stopped.passed, "without {patch}:\n{}", stopped.stderr);
+        assert_eq!(lines(&stopped, &line), 1, "{patch}:\n{}", stopped.stderr);
+        assert_eq!(written(), Vec::<PathBuf>::new(), "without {patch}");
+        let warned = debug();
+        assert!(warned.passed, "without {patch}:\n{}", warned.stderr);
+        let warning = std::format!("warning: spdk-sys@0.1.0: {line}");
+        assert_eq!(lines(&warned, &warning), 1, "{patch}:\n{}", warned.stderr);
+    }
+    let later = "const char ena_mark_of_a_later_patch[] = \"1\";\n";
+    for (more, named) in [("", "every patch"), (later, "one patch more")] {
+        install("", more);
+        for ran in [release(), debug()] {
+            assert!(ran.passed, "{named}:\n{}", ran.stderr);
+            assert!(ran.script.is_some(), "{named}:\n{}", ran.stdout);
+            assert_eq!(lines(&ran, " lacks "), 0, "{named}:\n{}", ran.stderr);
+        }
+        assert_eq!(written().len(), 3, "{named}");
+    }
+}
+
 /// The library's `ENA_STATISTICS_MARK` and `ENA_PROBE_MARK` are each the mark's name as the
 /// build script handed it, which is the name the script reads the driver's archive for, and
 /// `ENA_STATISTICS_MARKED` and `ENA_PROBE_MARKED` are each whether the script handed that name
@@ -1351,9 +1435,9 @@ fn the_library_s_ena_marks_are_the_ones_the_build_handed_it() {
     );
 }
 
-/// The build reads the linked ENA driver's archive for the two marks of the patch set, of its
-/// statistics reads and of its failed probe, hands the library what it found of each and
-/// refuses no install for either. Over a copy of the host's install the build passes and its
+/// The build reads the linked ENA driver's archive for the marks of the patch set, of its
+/// statistics reads and of its failed probe, and hands the library what it found of each. Over
+/// a copy of the host's install the build passes and its
 /// script's lines hold each mark's name once and each mark's second variable once, whatever the
 /// host's driver holds. With the copy's driver archive replaced by a stand-in whose object holds
 /// the two queue release functions with their null test, which the build's check of the second
@@ -1375,7 +1459,7 @@ fn the_library_s_ena_marks_are_the_ones_the_build_handed_it() {
 fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_each_mark() {
     const STATISTICS: &str = "ena_xstats_return_failed_command";
     const PROBE: &str = "ena_probe_reset_before_free";
-    const START: &str = "ena_start_keeps_held_queues";
+    const START: &str = "ena_start_and_stop_keep_held_queues";
     const CONFIGURED: [&str; 2] = [
         "cargo::rustc-cfg=spdk_sys_ena_probe_marked",
         "cargo::rustc-cfg=spdk_sys_ena_start_marked",
@@ -3369,6 +3453,7 @@ fn the_build_script_reads_the_digest_scripts_answers_under_its_caller_s_environm
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"))
             .env("OUT_DIR", &out)
+            .env("PROFILE", "debug")
             .env("TARGET", target)
             .env("HOST", target)
             .env("RUSTC", env!("SPDK_SYS_RUSTC"))
@@ -5660,6 +5745,55 @@ fn one_patch_of_the_checkout_defines_each_mark_in_the_ena_driver_s_file() {
     }
 }
 
+/// Build checks cover the files in `CHECKED`. `CHECKED` and `MARKED_PATCHES` together list each
+/// visible `.patch` file in `native/patches` exactly once. Each marked row's patch file adds a
+/// definition of the row's symbol.
+#[test]
+fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
+    use crate::metadata::{
+        DOORBELL_PATCH, KEPT_CONTROLLER_PATCH, MARKED_PATCHES, METRICS_COPY_PATCH, REAP_PATCH,
+        SIGBUS_CHAIN_PATCH,
+    };
+    const CHECKED: [&str; 8] = [
+        "0001-nvme-skip-pci-uevent-listener.patch",
+        "0002-ena-skip-null-queue-release.patch",
+        "0003-env-dpdk-log-openssl-init-failures.patch",
+        METRICS_COPY_PATCH,
+        SIGBUS_CHAIN_PATCH,
+        DOORBELL_PATCH,
+        KEPT_CONTROLLER_PATCH,
+        REAP_PATCH,
+    ];
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
+    let mut patches = Vec::new();
+    for entry in std::fs::read_dir(&directory).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if !name.starts_with('.') && name.ends_with(".patch") {
+            patches.push(name);
+        }
+    }
+    patches.sort_unstable();
+    let marked = MARKED_PATCHES.iter().map(|(patch, _, _)| *patch);
+    let mut known: Vec<&str> = CHECKED.iter().copied().chain(marked).collect();
+    known.sort_unstable();
+    assert_eq!(
+        patches, known,
+        "a patch of native/patches with no check and no mark, or a name of no patch"
+    );
+    for (patch, _, symbol) in MARKED_PATCHES {
+        let text = std::fs::read(directory.join(patch)).unwrap();
+        let forms = [
+            std::format!("+const char {symbol}[] = "),
+            std::format!("+{symbol}("),
+        ];
+        let defines = |line: &[u8]| forms.iter().any(|form| line.starts_with(form.as_bytes()));
+        assert!(
+            text.split(|byte| *byte == b'\n').any(defines),
+            "{patch} adds no definition of {symbol}"
+        );
+    }
+}
+
 /// The scan of the case above counts the patches the install applies and no other entry. Beside
 /// one patch that defines a name stand a copy of it under a name that opens with a dot, a copy
 /// whose name ends otherwise than in `.patch`, and a patch of another file that holds bytes that
@@ -6861,7 +6995,8 @@ fn a_build_refuses_an_install_whose_nvme_archive_calls_the_doorbell_buffer_confi
     let prefix = warm.lib.parent().unwrap().display().to_string();
     let driver = "int nvme_ctrlr_cmd_doorbell_buffer_config(void);\n\
                   int nvme_driver_init(void) { return 0; }\n\
-                  unsigned long spdk_nvme_kept_ctrlr_count(void) { return 0; }\n";
+                  unsigned long spdk_nvme_kept_ctrlr_count(void) { return 0; }\n\
+                  int spdk_nvme_qpair_reap_completions(void) { return 0; }\n";
     let caller = "int attach(void) { return nvme_ctrlr_cmd_doorbell_buffer_config(); }\n";
     let sender = "int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n";
     stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{caller}"));
@@ -6932,7 +7067,8 @@ fn a_build_refuses_an_install_whose_nvme_archive_defines_no_kept_controller_coun
     let archive = warm.lib.join("libspdk_nvme.a");
     let prefix = warm.lib.parent().unwrap().display().to_string();
     let driver = "int nvme_driver_init(void) { return 0; }\n\
-                  int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n";
+                  int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n\
+                  int spdk_nvme_qpair_reap_completions(void) { return 0; }\n";
     stand_in_archive(&warm.tree.0, &archive, driver);
     let refused = warm.cargo(&["build"], "measured", None);
     let line = std::format!(
@@ -6979,6 +7115,69 @@ fn the_patch_the_kept_controller_check_names_alone_defines_the_count() {
     assert!(
         declared.contains("\n    pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;\n"),
         "the crate declares the count as the patch defines it, with no argument and a 64-bit result"
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_build_refuses_an_install_whose_nvme_archive_defines_no_reaping_poll() {
+    let warm = Warm::new("reaping-poll");
+    let archive = warm.lib.join("libspdk_nvme.a");
+    let prefix = warm.lib.parent().unwrap().display().to_string();
+    let driver = "int nvme_driver_init(void) { return 0; }\n\
+                  int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n\
+                  unsigned long spdk_nvme_kept_ctrlr_count(void) { return 0; }\n";
+    stand_in_archive(&warm.tree.0, &archive, driver);
+    let refused = warm.cargo(&["build"], "measured", None);
+    let line = std::format!(
+        "{} defines no spdk_nvme_qpair_reap_completions, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/0012-nvme-reap-completions-with-no-submission-doorbell.patch \
+         and the completion poll that leaves delayed submissions unrung; rebuild it with \
+         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix\n",
+        archive.display()
+    );
+    assert!(
+        !refused.passed && refused.stderr.contains(&line),
+        "the build of an archive that defines no spdk_nvme_qpair_reap_completions ended with no \
+         `{line}`:\n{}",
+        refused.stderr
+    );
+    let reaping = "int spdk_nvme_qpair_reap_completions(void) { return 0; }\n";
+    stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{reaping}"));
+    let admitted = warm.cargo(&["build"], "measured", None);
+    assert!(
+        admitted.passed,
+        "the build refused the same archive with spdk_nvme_qpair_reap_completions defined:\n{}",
+        admitted.stderr
+    );
+}
+
+#[test]
+fn the_patch_the_reap_check_names_alone_defines_the_reaping_poll() {
+    let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
+    let mut defining = Vec::new();
+    for entry in std::fs::read_dir(&patches).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let (_, qpair) = patch
+            .split_once("\n+++ b/lib/nvme/nvme_qpair.c\n")
+            .unwrap_or_default();
+        if qpair.contains(
+            "\n+int32_t\n+spdk_nvme_qpair_reap_completions(struct spdk_nvme_qpair *qpair, \
+             uint32_t max_completions)\n+{\n",
+        ) {
+            defining.push(name);
+        }
+    }
+    assert_eq!(defining, [crate::metadata::REAP_PATCH]);
+    let declared = include_str!("lib.rs");
+    assert!(
+        declared.contains(
+            "\n    pub fn spdk_nvme_qpair_reap_completions(\n        qpair: *mut spdk_nvme_qpair,\n        \
+             max_completions: u32,\n    ) -> i32;\n"
+        ),
+        "the crate declares the poll as the patch defines it, with the queue pair, a 32-bit count and a \
+         32-bit result"
     );
 }
 
@@ -8004,6 +8203,7 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
     read.sort_unstable();
     let checked = [
         ("nm", "rte_bus_pci"),
+        ("nm", "rte_eal"),
         ("nm", "rte_net_ena"),
         ("nm", "spdk_env_dpdk"),
         ("nm", "spdk_nvme"),

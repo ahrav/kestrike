@@ -117,6 +117,10 @@ impl Kept<'_> {
         true
     }
 
+    pub(crate) fn has_place(&self, slot: usize) -> bool {
+        self.place(slot).is_some()
+    }
+
     pub(crate) fn store(&self, id: AllocationId, bytes: &[u8]) -> bool {
         let Some(place) = self.place(id.slot().0) else {
             return false;
