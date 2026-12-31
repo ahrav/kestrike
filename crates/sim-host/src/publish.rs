@@ -419,7 +419,6 @@ fn once(
         checkout,
         &[
             "fetch",
-            "--quiet",
             "--no-tags",
             "origin",
             "refs/heads/verified:refs/remotes/origin/verified",

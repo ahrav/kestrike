@@ -901,7 +901,6 @@ fn git(case: &Path, args: &[String]) -> u64 {
         // `origin` moves `origin/verified`, kept in `git.fetched`.
         [
             "fetch",
-            "--quiet",
             "--no-tags",
             "origin",
             "refs/heads/verified:refs/remotes/origin/verified",

@@ -3846,7 +3846,6 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
         git[0]["args"],
         json!([
             "fetch",
-            "--quiet",
             "--no-tags",
             "origin",
             "refs/heads/verified:refs/remotes/origin/verified"
@@ -4288,6 +4287,17 @@ fn a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher(
     case.wait_for("two refused rewinds", |case| {
         case.events("git", "rewind-refused").len() >= 2
     });
+    let failed = publisher_records(&case)
+        .into_iter()
+        .find(|(_, record)| record["outcome"] == "failed")
+        .expect("the first refused fetch")
+        .1;
+    assert!(
+        failed["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("non-fast-forward")),
+        "{failed:#}"
+    );
     stop(publisher);
     let tracking = case.dir.join("git.fetched");
     assert_eq!(

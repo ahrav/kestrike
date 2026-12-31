@@ -320,6 +320,12 @@ checked. Confirm that `commit` in the bucket's `current.json` matches
 that head before you run `systemctl start sim-host.service` on each
 runner you stopped. Leave runners that were already stopped alone.
 
+A restarted runner first resumes its stored copy. It can sweep the old
+build for another stint. For each runner, wait for a fresh
+`hosts/<instance-id>/health.json` written after the restart. Check that
+its `build` matches the `build` in the checked `current.json` before you
+count that runner as recovered. Keep results from the old build separate.
+
 ### Prepare the watch host
 
 The watch runs on its own host of the pinned image, with a role that
