@@ -2433,11 +2433,19 @@ fn asked_alone<'m, D: Datagrams<'m>>(
 /// The former owner's station under the form of a former owner that ran: the one of `owners`, the two
 /// that `KESTRIKE_PEER` names, that `word` gives as `KESTRIKE_FORMER_PEER`. It is taken out of `owners`,
 /// so that the check reads its keys through the other owner alone. `Err` with the refusal's line, by the
-/// input's name, for a word that is unset or names none of two owners.
+/// input's name, for a word that is unset or names none of two owners, and for two owners at one
+/// address, which are no pair of two owner hosts.
 fn former_peer(
     word: &dyn Fn(&str) -> Option<String>,
     owners: &mut Vec<(Ipv4Addr, u16)>,
 ) -> Result<(Ipv4Addr, u16), String> {
+    if let [first, second] = owners[..]
+        && first.0 == second.0
+    {
+        let twice =
+            "KESTRIKE_PEER names one address twice, and the form asks the pair's two owners";
+        return Err(twice.to_owned());
+    }
     let named = word("KESTRIKE_FORMER_PEER").and_then(|peer| peer.parse::<Ipv4Addr>().ok());
     let at = named.and_then(|named| owners.iter().position(|owner| owner.0 == named));
     let at = at.filter(|_| owners.len() == 2);
@@ -4223,6 +4231,10 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
             "{value:?}"
         );
     }
+    // One address named twice is no pair of two owner hosts: it is refused by the input's name.
+    let twice = former_peer(&word(Some("10.0.0.1")), &mut vec![pair[0]; 2]);
+    let named = "KESTRIKE_PEER names one address twice, and the form asks the pair's two owners";
+    assert_eq!(twice, Err(named.to_owned()));
 }
 
 /// The opening of the one request, over the simulated owner's link with no session open. `asked_alone`
