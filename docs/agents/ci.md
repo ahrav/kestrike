@@ -9578,23 +9578,29 @@ job for an event of any other App or bot. Its model token is a secret of the
 `claude-review` environment, which admits `main` and no other ref. A pull
 request stacked on another branch is reviewed when it is retargeted to `main`.
 A change under `.github/` is reviewed by the workflow reviewer, a role that an
-agent holds, with a named successor. The build lead keeps both names in the
-shared queue, and no writer of the change names them. The review is two words in
-this order: LAND by a reader who read the whole change and whose model comes from
-another maker than any writer's, then LAND by the workflow reviewer. Each names
-the full commit it read and stands in the record of the head's reviews that
-[Publishing a batch](#publishing-a-batch) asks for. The driver reads both on the
-exact head before the queue admits it and again before it is published. Nobody
-reviews a change that he wrote, and one agent gives one word: where the workflow
-reviewer wrote the change or does not answer, the successor gives it. A refusal,
-silence, a passed deadline or a word on another commit holds the change. A
-frozen path keeps its own route beside this review.
+agent holds, with a successor. The lead of the factory appoints both, the build
+lead records them in the shared queue, and no writer of the change appoints
+either. The review is two words in this order: LAND by a reader who read the whole
+change and whose model comes from another maker than any writer's, then LAND by
+the workflow reviewer. Each names the full commit it read and stands in the record of the head's reviews
+that [Publishing a batch](#publishing-a-batch) asks for. The driver reads both on
+the exact head before the queue admits it and again before it is published.
+Nobody reviews a change that he wrote, and one agent gives one word. A refusal,
+silence or a passed deadline holds the change, and a word on another commit counts
+for nothing. A change of this rule or of its entry in `docs/DECISIONS.md` takes
+the same two words. A frozen path keeps its own route beside this review.
+The successor gives the second word where the workflow reviewer wrote the change
+or was known to be away before he was asked. Once he was asked, the successor
+takes over only behind an ordinary failure that the build lead has recorded, such
+as a lost host. A review that a provider's safety stop ended stays stopped: nobody
+sends it again, rewords it or hands it to another agent, and it counts as no word.
+The change waits, and so it does while nobody knows how the request ended.
 GitHub holds a rule of its own beside it. `.github/CODEOWNERS` lists a code
 owner for `.github/`, and a ruleset on `main` requires one approving review of
 each pull request and the code owner's review of a change under `.github/`. For
 such a change no agent approves in the code owner's name or passes the ruleset
-by another right. Where GitHub holds it for that approval, it stays a draft, its
-record names the setting, and other work goes on.
+by another right. While the ruleset asks for that approval and it is missing, the
+change stays a draft, its record names the setting, and other work goes on.
 
 Keep the build roles on separate registrations. Each registration takes one
 job at a time; there is no shared job-level lock. Preserve legacy labels while old jobs drain, then
