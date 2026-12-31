@@ -134,6 +134,42 @@ fn the_admission_refuses_each_stored_format_from_5_to_7_ahead_of_the_standby_che
     }
 }
 
+/// The gate reads a build's declared writes, which end at 7 for this build, though it stores format 8 over a record it
+/// reads in that format. So it holds a restart toward this build while a record its host owns holds the account of a
+/// dropped load, and admits the restart once that shard names a checkpoint.
+#[test]
+fn a_restart_toward_this_build_waits_while_the_stored_record_holds_an_account() {
+    use crate::failover::records::Ancestry;
+    use crate::failover::report::FellBack;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let account = FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: LoadCause::Saved,
+    };
+    let refused = (State::Held, Some(Reason::Incompatible), 0);
+    for at in [1, 5] {
+        let mut world = solo();
+        let named = world.records[&shard(at)];
+        let record = ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::accounting(account).unwrap(),
+            ..named
+        };
+        assert_eq!(record.version(), 8, "premise");
+        assert!(record.storable(), "premise: this build stores it");
+        world.records.insert(shard(at), record);
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(first.decisions, [Decision::Accepted], "shard {at}");
+        assert_eq!(held(&first), refused, "shard {at}");
+        world.records.insert(shard(at), named);
+        world.later(1);
+        let admitted = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(admitted_pairs(&admitted), [(1, 1)], "shard {at}");
+    }
+}
+
 #[test]
 fn negative_control_a_gate_without_its_standby_checks_admits_the_handoff_of_a_format_6_shard() {
     let mut world = solo();
