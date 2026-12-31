@@ -624,7 +624,7 @@ fn create_shard_adopts_only_its_own_records() {
             ..empty()
         },
         ShardRecord {
-            page_cap: NonZeroU32::new(8192).unwrap(),
+            page_cap: NonZeroU32::new(40_960).unwrap(),
             ..empty()
         },
         ShardRecord {

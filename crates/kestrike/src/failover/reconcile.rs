@@ -290,9 +290,9 @@ use crate::failover::loss::{
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
-    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, SuccessorRule, VolumeId,
-    VolumeRecord, VolumeState, attachment_key,
+    AttachmentEvent, CodecError, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
+    LayoutRefusal, Lineage, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, SmallPages, SuccessorRule,
+    VolumeId, VolumeRecord, VolumeState, attachment_key,
 };
 use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
@@ -305,7 +305,7 @@ use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::host::gate::LabQualification;
 use crate::net::ownership::Shard;
 use crate::storage::Session;
-use crate::storage::page_coverage::{Fencing, Limits, well_formed};
+use crate::storage::page_coverage::{Fencing, Limits, SPREAD_ENTRIES, capacity, well_formed};
 use crate::storage::store::{
     Alarm, Client, Flipped, Key, Read, Refusal, Resends, Store, StoreError, Tally, Tracked,
     Version, WatermarkLog,
@@ -1418,6 +1418,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// [`ReconcileError::Unclean`] before any request for a record that names a spare, a standby, a checkpoint, a cut,
     /// an ancestry, `E > 0`, a label or a binding, so every spare enters through [`Reconciler::add_spare`];
+    /// if the shard has at least two pages and each holds fewer than [`SPREAD_ENTRIES`] entries, the reconciler
+    /// returns [`CodecError::SmallPages`] before issuing any store request;
     /// the store client's errors; [`ReconcileError::Conflict`] for a shard record of another shard, generation,
     /// active volume, owner, `B`, `C_page`, namespace or reach, or a coverage page that is not empty at its first
     /// version while the shard record is absent.
@@ -1431,6 +1433,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if (first.shard, first.volume, first.reach) != (record.shard, record.active, record.reach) {
             return Err(ReconcileError::Conflict);
         }
+        spread(&record)?;
         let key = Key::Shard(record.shard);
         match self.client.read::<ShardRecord>(key) {
             Err(StoreError::Absent) => {}
@@ -1456,6 +1459,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         creatable(&layout, era)?;
         first_instance(record.reach, instance)?;
         self.client.check_shard(&record)?;
+        spread(&record)?;
         match self.client.read::<ShardRecord>(Key::Shard(record.shard)) {
             Err(StoreError::Absent) => {}
             held => return created(held?, &record),
@@ -4987,6 +4991,20 @@ fn clean(record: &ShardRecord) -> Result<(), ReconcileError> {
         true => Err(ReconcileError::Unclean),
         false => Ok(()),
     }
+}
+
+fn spread(record: &ShardRecord) -> Result<(), ReconcileError> {
+    let entries = capacity(record) / u64::from(record.pages.get());
+    let entries = u16::try_from(entries).unwrap_or(u16::MAX);
+    if record.pages.get() == 1 || entries >= SPREAD_ENTRIES {
+        return Ok(());
+    }
+    let small = SmallPages {
+        pages: record.pages,
+        entries,
+        least: SPREAD_ENTRIES,
+    };
+    Err(StoreError::Codec(CodecError::SmallPages(small)).into())
 }
 
 fn creatable(layout: &Layout, era: u32) -> Result<(), ReconcileError> {

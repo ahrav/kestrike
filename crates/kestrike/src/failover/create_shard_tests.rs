@@ -87,7 +87,7 @@ fn others() -> [(&'static str, ShardRecord); 6] {
         (
             "page_cap (C_page)",
             ShardRecord {
-                page_cap: NonZeroU32::new(8192).unwrap(),
+                page_cap: NonZeroU32::new(40_960).unwrap(),
                 ..creation()
             },
         ),

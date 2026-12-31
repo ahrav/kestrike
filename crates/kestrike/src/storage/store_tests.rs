@@ -45,7 +45,7 @@ pub(crate) fn shard() -> Shard {
 
 thread_local! {
     pub(crate) static PAGES: std::cell::Cell<u16> = const { std::cell::Cell::new(2) };
-    pub(crate) static PAGE_CAP: std::cell::Cell<u32> = const { std::cell::Cell::new(4096) };
+    pub(crate) static PAGE_CAP: std::cell::Cell<u32> = const { std::cell::Cell::new(20_467) };
 }
 
 pub(crate) fn record() -> ShardRecord {
