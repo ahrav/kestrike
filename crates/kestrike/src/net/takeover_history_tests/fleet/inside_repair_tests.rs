@@ -193,6 +193,7 @@ fn at_the_threshold_a_takeover_inside_the_repair_waits_until_no_record_names_the
     assert_eq!(steps(&played, Kind::Reserve)[0], (second - 1, 4, H0));
     assert_eq!(taken(&played.report), [(4, H0), (5, H4), (6, H3)]);
     assert_eq!(played.ends(), [SERVED; 6]);
+    assert!(!names(&played, H7), "{:?}", played.pairs());
     assert_eq!(played.held_ticks(), 0);
     let fresh = first_named(&played, 4);
     let dropped = took(&played, 6, H3);
