@@ -2736,11 +2736,17 @@ behind the exit: the host's available memory and its table of owner
 budgets, the owner lock, the mark of the boot, the mappings and the
 assignment. Where the record names no standby, the lab owner program also
 has its configuration file read again ahead of the roll and judged as a
-start judges it: the loader, then the plan (`judged` in
-`crates/kestrike/src/host/plan.rs`). A thread on the recovery CPUs reads
+start judges it: the loader, then the plan (`reread` in
+`crates/kestrike-aws/src/bin/kestrike-owner/run/tenure.rs`, over one load
+of the file). Between the two its reader refuses three files that the plan
+alone would pass: one that names another `table` or `region` than the
+serving owner's, one that names another `host`, and one whose
+`store_request_deadline_us` stands at or under the store client's floor,
+at which the next start's open of the table ends refused. A thread on the
+recovery CPUs reads
 the file. The owner's thread asks it and takes its answer with no wait,
 and the answer that let a roll start stands at that roll's withdrawal. A
-file that loads and plans lets the roll go on, also where it differs from
+file that passes the three lets the roll go on, also where it differs from
 the file the process loaded. The judgment compares the file with no volume,
 so a change of three keys passes it and can be refused behind the exit.
 Another `keys_max` plans another layout, which the start refuses against the
@@ -2756,7 +2762,7 @@ named the shard then stays down until a person corrects the file and
 starts the unit. A start that is refused ahead of the exit
 holds the roll, which asks again one view period later, and a refused file
 holds it under the stage `configuration` with the start's words for the
-file: at the last
+file, or the reader's: at the last
 block each PUT ends failed, and each removal that needs a record is
 refused, until the start is admitted, a standby is named or the process
 stops.

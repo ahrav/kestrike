@@ -83,7 +83,7 @@ use super::start::{
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading, reread};
 use crate::lab_tests::{
     SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_layout, seed_table,
-    seed_volume, simulated, snapshot, spawning, state_dir, tabled, verified,
+    seed_volume, served, simulated, snapshot, spawning, state_dir, tabled, verified,
 };
 
 /// The usage text, whole.
@@ -2764,40 +2764,68 @@ impl WatermarkLog for Marks {
     }
 }
 
-/// TABLE-STAYS. The control is the file the tenure serves under, which the reader judges as a start with no
-/// record does and admits. The same file with another `table`, and with another `region`, is refused with a
-/// line that names the serving pair and neither value of the reread file. A reader that judged the reread
-/// file as a start alone admits both, and its roll ends the tenure for a start that finds no record of the
-/// volume in that table. The tenure's reader is held to this judgment by the module's text, where it stands
-/// once, inside the reader's closure; what a refused judgment does to a roll is the kernel crate's cases'.
+/// TABLE-STAYS. The control is a file the tenure can serve under, the fixture's with a request deadline the
+/// store client takes (`served`), which the reader judges as a start with no record does and admits. Four
+/// files are refused, each the control with one value changed. Another `table` and another `region` are
+/// refused with a line that names the serving pair and neither value of the reread file. Another `host`,
+/// with its own `host.<n>` line so that the loader takes the file, is refused with a line that names the
+/// serving host. A request deadline at the store client's floor is refused in the words of the table's
+/// settings, which the next start's open of the table would end on. A reader that judged the reread file
+/// as a start with no record alone admits all four: its roll ends the tenure for a start that finds no
+/// record of the volume in that table, that holds the volume under another host's number, or that the
+/// table's open refuses. The tenure's reader is held to this judgment by the module's text, where it stands
+/// once, inside the reader's closure, over one load of the file and one plan; what a refused judgment does
+/// to a roll is the kernel crate's cases'.
 #[test]
-fn the_reader_refuses_a_reread_file_that_names_another_table_or_region_than_the_serving_one_s() {
+fn the_reader_refuses_a_reread_file_of_another_table_region_or_host_or_a_request_at_the_floor() {
     let _locks = locking();
     let (files, state, path) = lab_host("run-reread", None);
     let mapped = mapping(DeviceKind::Ebs, 0x8061);
-    let serving = ("kestrike-lab".to_owned(), "us-east-1".to_owned());
+    let host = kestrike::failover::records::Host::new(7).expect("a host");
+    let serving = ("kestrike-lab".to_owned(), "us-east-1".to_owned(), host);
     let judged = || reread(&path, CpuSet::empty(), &mapped, &serving);
+    let text = served(&std::fs::read_to_string(&path).expect("the configuration"));
+    std::fs::write(&path, &text).expect("the configuration");
     assert_eq!(judged(), Ok(()), "the file the tenure serves under");
-    let text = std::fs::read_to_string(&path).expect("the configuration");
     let moved = "the file names another table or Region than the serving owner's, kestrike-lab in \
                  us-east-1: a move to another table needs a stopped owner and a seed of that table";
-    for (from, to) in [
-        ("table=kestrike-lab\n", "table=kestrike-cell-2\n"),
-        ("region=us-east-1\n", "region=eu-west-1\n"),
-    ] {
-        let other = text.replace(from, to);
-        assert_ne!(other, text, "{from}");
+    let renumbered = "the file names another host than the serving owner's, 7: the shard's record names \
+                      the serving host its owner, and the next start would hold the volume under the \
+                      file's number";
+    let floor = "the table kestrike-lab: the store client takes no request of 250000 us, which stands at \
+                 or under its floor of 250000 us";
+    let rows: [(&[(&str, &str)], &str); 4] = [
+        (
+            &[("table=kestrike-lab\n", "table=kestrike-cell-2\n")],
+            moved,
+        ),
+        (&[("region=us-east-1\n", "region=eu-west-1\n")], moved),
+        (
+            &[("host=7\n", "host=8\n"), ("host.7=", "host.8=")],
+            renumbered,
+        ),
+        (
+            &[(
+                "store_request_deadline_us=300000\n",
+                "store_request_deadline_us=250000\n",
+            )],
+            floor,
+        ),
+    ];
+    for (lines, refusal) in rows {
+        let other = lines.iter().fold(text.clone(), |other, (from, to)| {
+            assert_eq!(other.matches(from).count(), 1, "{from}");
+            other.replace(from, to)
+        });
         std::fs::write(&path, other).expect("the configuration");
-        assert_eq!(judged(), Err(moved.to_owned()), "{to}");
+        assert_eq!(judged(), Err(refusal.to_owned()), "{lines:?}");
     }
     let module = include_str!("tenure.rs");
     let call = "Ok(()) => reread(&file, cpus, &mapped, &serving),";
     assert_eq!(module.matches(call).count(), 1, "the reader's judgment");
-    assert_eq!(
-        module.matches("plan::judged(").count(),
-        1,
-        "inside `reread`"
-    );
+    for once in ["Config::load(", "Plan::starting("] {
+        assert_eq!(module.matches(once).count(), 1, "{once} inside `reread`");
+    }
     for directory in [files, state] {
         std::fs::remove_dir_all(directory).expect("the case's directory");
     }
