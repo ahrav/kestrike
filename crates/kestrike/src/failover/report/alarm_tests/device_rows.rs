@@ -54,96 +54,106 @@ fn sent_at_version_13(status: &Status) -> Status {
     }
 }
 
-/// The host's agent and its owners are of two builds while a wave runs. One failed read and one failed write raise
-/// one ticket each, whichever of the two forms the owner's build states its counts in.
+/// One agent beside two owners, shard 1's of link version 13 and shard 2's of this build, as while a wave runs. Each
+/// report holds an entry of either form, and one failed read and one failed write of each owner raise one ticket
+/// each, by the rows of the form that the owner's own entry states.
 #[test]
 fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link_version_13() {
     use crate::failover::detect::tests::clock;
     use crate::host::agent::Inputs;
     use crate::host::agent::tests::{REPORT_US, agent, reader_key, status};
-    let serving = status(1, Phase::Serving);
-    let counting = |count: u32| Status {
-        entry: Some(VolumeEntry {
-            volume: serving.volume,
-            shard: serving.shard,
-            tenure: serving.tenure,
-            read_errors: Some(command_errors(count.into())),
-            write_errors: Some(command_errors(count.into())),
-            read_failed: Some(count),
-            write_failed: Some(count),
-            ..controls::owner()
-        }),
-        ..serving
+    let counting = |shard: u32, count: u32| {
+        let serving = status(shard, Phase::Serving);
+        Status {
+            entry: Some(VolumeEntry {
+                volume: serving.volume,
+                shard: serving.shard,
+                tenure: serving.tenure,
+                read_errors: Some(command_errors(count.into())),
+                write_errors: Some(command_errors(count.into())),
+                read_failed: Some(count),
+                write_failed: Some(count),
+                ..controls::owner()
+            }),
+            ..serving
+        }
     };
-    let sealed = |sent: fn(&Status) -> Status, wide: bool| -> Vec<Input> {
-        let (mut agent, mut reader) = (agent(), Reader::default());
-        ([253, 254].into_iter().zip(0..))
-            .map(|(count, at)| {
-                let now = at * REPORT_US;
-                let inputs = Inputs {
-                    statuses: &[sent(&counting(count))],
-                    clock: clock(now),
-                    wall_us: 1 + now,
-                    ..Inputs::NONE
-                };
-                let bytes = agent.turn(now, inputs).report.expect("a report a period");
-                let report = reader.accept(&bytes, reader_key).unwrap();
-                let [entry] = report.entries[..] else {
-                    panic!("one owner's entry: {:?}", report.entries);
-                };
-                let stated = wide.then_some(count);
-                assert_eq!(report.schema, SCHEMA);
-                assert_eq!((entry.read_failed, entry.write_failed), (stated, stated));
-                let byte = Some(count as u8);
-                assert_eq!((entry.read_errors, entry.write_errors), (byte, byte));
-                Input::Record {
-                    at_us: at,
-                    source: "report",
-                    view: crate::failover::report::tests::view(&report),
-                }
-            })
-            .collect()
-    };
-    let (older, own) = (
-        sealed(sent_at_version_13, false),
-        sealed(|status| *status, true),
-    );
-    for (byte, wide) in [
-        ("read-failed-byte", "read-failed"),
-        ("write-failed-byte", "write-failed"),
+    let (mut agent, mut reader) = (agent(), Reader::default());
+    let inputs: Vec<Input> = ([253, 254].into_iter().zip(0..))
+        .map(|(count, at)| {
+            let now = at * REPORT_US;
+            let inputs = Inputs {
+                statuses: &[sent_at_version_13(&counting(1, count)), counting(2, count)],
+                clock: clock(now),
+                wall_us: 1 + now,
+                ..Inputs::NONE
+            };
+            let bytes = agent.turn(now, inputs).report.expect("a report a period");
+            let report = reader.accept(&bytes, reader_key).unwrap();
+            assert_eq!(report.schema, SCHEMA);
+            let byte = Some(count as u8);
+            let forms: Vec<_> = (report.entries.iter())
+                .map(|e| {
+                    let (reads, writes) = (
+                        (e.read_errors, e.read_failed),
+                        (e.write_errors, e.write_failed),
+                    );
+                    (e.shard.get(), reads, writes)
+                })
+                .collect();
+            let (older, own) = ((byte, None), (byte, Some(count)));
+            assert_eq!(forms, [(1, older, older), (2, own, own)]);
+            Input::Record {
+                at_us: at,
+                source: "report",
+                view: crate::failover::report::tests::view(&report),
+            }
+        })
+        .collect();
+    for (id, shard) in [
+        ("read-failed-byte", "1"),
+        ("write-failed-byte", "1"),
+        ("read-failed", "2"),
+        ("write-failed", "2"),
     ] {
-        assert_eq!(places(byte, "ticket", &older), [1], "{byte}");
-        assert_eq!(places(wide, "ticket", &older), NEVER, "{wide}");
-        assert_eq!(places(wide, "ticket", &own), [1], "{wide}");
-        assert_eq!(places(byte, "ticket", &own), NEVER, "{byte}");
+        let fired = evaluate(&row(&catalog(), id), &inputs, Deltas::ResetAware);
+        let on: Vec<_> = (fired.iter())
+            .map(|fired| (fired.series.split('/').nth(1).unwrap(), fired.at_us))
+            .collect();
+        assert_eq!(on, [(shard, 1)], "{id}");
     }
 }
 
 /// A byte row looks at the wide count of its own command alone: an entry that states one wide count and not the
-/// other raises the wide row for the one and the byte row for the other.
+/// other raises the wide row for the one and the byte row for the other. The rise from 3 tells a row that hears a
+/// rise from one that hears the largest byte value alone.
 #[test]
 fn a_byte_row_is_set_aside_by_its_own_wide_count_alone_at_each_schema_that_can_state_one() {
     for schema in [13, 14, 15, 16] {
-        for (reads, writes) in [(false, false), (false, true), (true, false), (true, true)] {
-            let steps = [253, 254].map(|count: u32| {
-                let entry = VolumeEntry {
-                    read_errors: Some(command_errors(count.into())),
-                    write_errors: Some(command_errors(count.into())),
-                    read_failed: reads.then_some(count),
-                    write_failed: writes.then_some(count),
-                    ..controls::owner()
-                };
-                at_schema(schema, entry)
-            });
-            let inputs = accepted("one form or both", &steps);
-            for (stated, byte, wide) in [
-                (reads, "read-failed-byte", "read-failed"),
-                (writes, "write-failed-byte", "write-failed"),
-            ] {
-                let (fires, silent) = if stated { (wide, byte) } else { (byte, wide) };
-                let who = format!("schema {schema}, wide reads {reads}, wide writes {writes}");
-                assert_eq!(places(fires, "ticket", &inputs), [1], "{fires}: {who}");
-                assert_eq!(places(silent, "ticket", &inputs), NEVER, "{silent}: {who}");
+        for from in [3, 253] {
+            for (reads, writes) in [(false, false), (false, true), (true, false), (true, true)] {
+                let steps = [from, from + 1].map(|count: u32| {
+                    let entry = VolumeEntry {
+                        read_errors: Some(command_errors(count.into())),
+                        write_errors: Some(command_errors(count.into())),
+                        read_failed: reads.then_some(count),
+                        write_failed: writes.then_some(count),
+                        ..controls::owner()
+                    };
+                    at_schema(schema, entry)
+                });
+                let inputs = accepted("one form or both", &steps);
+                for (stated, byte, wide) in [
+                    (reads, "read-failed-byte", "read-failed"),
+                    (writes, "write-failed-byte", "write-failed"),
+                ] {
+                    let (fires, silent) = if stated { (wide, byte) } else { (byte, wide) };
+                    let who = format!(
+                        "schema {schema} from {from}, wide reads {reads}, wide writes {writes}"
+                    );
+                    assert_eq!(places(fires, "ticket", &inputs), [1], "{fires}: {who}");
+                    assert_eq!(places(silent, "ticket", &inputs), NEVER, "{silent}: {who}");
+                }
             }
         }
     }
