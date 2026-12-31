@@ -57,7 +57,7 @@ changed, what you decided and why, what you tried that failed, and what comes
 next. List every behavior change, including small ones.
 
 **In this repository.** Record each new decision and its reason in one file under `docs/decisions/` unless `docs/DECISIONS.md` or a rule names a specific place.
-A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here.
+A merge follows the decision under "Landing" in `docs/DECISIONS.md`, and that decision is what "CI is green" means here.
 This repository is public, so no spend figure, account number, host name or credential is written into it.
 The campaigns that work on this project record what they provision, and what it costs a day, in their own records, outside this repository, where the owner reads it.
 An agent provisions only inside a campaign, through the role of that campaign that provisions.
