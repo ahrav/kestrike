@@ -516,18 +516,41 @@ fn a_blocked_case_reports_its_gate_without_credit_and_every_other_outcome_stays(
     }
 }
 
-/// The last byte of the SHA-256 of `simulation` is odd, and that of each of the four other names is
-/// even.
+/// The reference vector of the rule: each name's shard is the last byte of its SHA-256, as
+/// `sha256sum` prints it, modulo eight. `typecheck` ends in `30`; `connect-replay` in `e1`;
+/// `detect-progress` and `reach-witnessHello` in `9a`; `reach-witnessReboot` in `c3`; `safety` in
+/// `fc`; `reach-witnessDisplacement` in `4d`; `broken-progress` in `26`; `progress` in `b7` and
+/// `simulation` in `4f`. The declaration lists the names in descending order, and a shard holds
+/// its names in ascending order. The five names of `NAMES` leave shard 1 empty, and no name
+/// stands in a shard 8.
 #[test]
-fn a_shard_selects_by_the_parity_of_a_name_s_digest_in_name_order() {
+fn a_shard_selects_by_the_last_byte_of_a_name_s_digest_modulo_eight_in_name_order() {
+    let vector: [&[&str]; 8] = [
+        &["typecheck"],
+        &["connect-replay"],
+        &["detect-progress", "reach-witnessHello"],
+        &["reach-witnessReboot"],
+        &["safety"],
+        &["reach-witnessDisplacement"],
+        &["broken-progress"],
+        &["progress", "simulation"],
+    ];
+    let mut names: Vec<&str> = vector
+        .iter()
+        .flat_map(|held| held.iter().copied())
+        .collect();
+    names.sort_unstable_by(|left, right| right.cmp(left));
+    let all = cases(&names);
+    let all = runner_cases(&all).unwrap();
+    for (index, held) in (0..).zip(vector) {
+        let selected = shard_cases(&all, index).map(named);
+        assert_eq!(selected.unwrap(), held, "shard {index}");
+    }
+    let none = |index: u64| refused(&format!("Quint shard {index} selects no cases"));
+    assert_eq!(ended(shard_cases(&all, 8).map(named)), none(8));
     let own = cases(&NAMES);
     let own = runner_cases(&own).unwrap();
-    let selected = |index| shard_cases(&own, index).map(named);
-    let even = ["broken-progress", "detect-progress", "safety", "typecheck"];
-    assert_eq!(selected(0).unwrap(), even);
-    assert_eq!(selected(1).unwrap(), ["simulation"]);
-    let none = |index: u64| refused(&format!("Quint shard {index} selects no cases"));
-    assert_eq!(ended(selected(2)), none(2));
+    assert_eq!(ended(shard_cases(&own, 1).map(named)), none(1));
     assert_eq!(ended(shard_cases(&runner_cases(&[]).unwrap(), 0)), none(0));
 }
 
@@ -2850,6 +2873,8 @@ fn each_control_of_an_added_case_or_a_listed_family_is_cited_once_by_its_record(
     assert_eq!(sorted(later_citations(&swapped)), stated);
 }
 
+/// The eight shards together hold every case of the committed declaration exactly once, and none
+/// is empty.
 #[test]
 fn the_partition_covers_the_committed_declaration_including_blocked_cases() {
     let registry = tree_json("verification/quint/expected.json");
@@ -2872,15 +2897,15 @@ fn the_partition_covers_the_committed_declaration_including_blocked_cases() {
         assert_eq!(names.len(), selected.len(), "shard {index} repeats a case");
         names
     };
-    let (left, right) = (shard(0), shard(1));
-    assert_eq!(left.len() + right.len(), declared.len());
-    assert!(!left.is_empty() && !right.is_empty());
-    assert!(left.is_disjoint(&right));
-    let both: BTreeSet<&str> = left.union(&right).copied().collect();
-    assert_eq!(both, declared.iter().copied().collect::<BTreeSet<_>>());
+    let shards: Vec<BTreeSet<&str>> = (0..8).map(shard).collect();
+    let held: usize = shards.iter().map(BTreeSet::len).sum();
+    assert_eq!(held, declared.len(), "two shards hold one case");
+    assert!(shards.iter().all(|shard| !shard.is_empty()));
+    let every: BTreeSet<&str> = shards.into_iter().flatten().collect();
+    assert_eq!(every, declared.iter().copied().collect::<BTreeSet<_>>());
     for (name, _) in object(get(&registry, "blocked")).iter() {
         assert!(
-            both.contains(name.to_str().expect("a UTF-8 name")),
+            every.contains(name.to_str().expect("a UTF-8 name")),
             "{name:?}"
         );
     }

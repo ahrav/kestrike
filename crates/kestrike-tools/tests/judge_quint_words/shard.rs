@@ -7,20 +7,21 @@ use super::evidence::{runner, shard_of, text, top};
 use super::observed::started;
 
 /// The usage block ahead of each usage fault's line.
-const USAGE: &str = "usage: judge-quint [-h] [--shard {0,1}] [--jdk JDK] [--java JAVA] [--node NODE]\n\
-    \x20                  [--apalache APALACHE] [--quint QUINT] [--modules MODULES]\n\
-    \x20                  [--evidence EVIDENCE] [--revision REVISION]\n\
+const USAGE: &str = "usage: judge-quint [-h] [--shard {0,1,2,3,4,5,6,7}] [--jdk JDK] [--java JAVA]\n\
+    \x20                  [--node NODE] [--apalache APALACHE] [--quint QUINT]\n\
+    \x20                  [--modules MODULES] [--evidence EVIDENCE]\n\
+    \x20                  [--revision REVISION]\n\
     \x20                  {trees,installed,identity,judge,pins,shard,artifact,host-run,derive,model-files,\
     blocked-cases,outcomes,properties,sources}\n";
 
 #[test]
-fn each_shard_lists_the_registry_s_names_of_its_parity_in_name_order() {
+fn each_shard_lists_the_registry_s_names_of_its_residue_in_name_order() {
     let Some(Value::Array(tests)) = runner().registry.get("tests") else {
         panic!("the registry lists no tests");
     };
     let mut names: Vec<String> = tests.iter().map(text).collect();
     names.sort_unstable();
-    for index in 0..2 {
+    for index in 0..8 {
         let ended = started(top(), &["shard", "--shard", &index.to_string()], &[]);
         let own: Vec<&str> = names
             .iter()
@@ -43,8 +44,8 @@ fn a_usage_fault_of_shard_judge_or_pins_exits_2_with_the_usage_and_one_line() {
     let rows: [(&[&str], &str); 8] = [
         (&["shard"], "shard needs --shard"),
         (
-            &["shard", "--shard", "2"],
-            "argument --shard: invalid choice: 2 (choose from 0, 1)",
+            &["shard", "--shard", "8"],
+            "argument --shard: invalid choice: 8 (choose from 0, 1, 2, 3, 4, 5, 6, 7)",
         ),
         (
             &["shard", "--shard", "x"],

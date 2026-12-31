@@ -2558,37 +2558,40 @@ when the step's test selection or the nightly pin changes.
   The tool `judge-quint` judges recorded runs and joined shards against the
   Rust case declarations. The workspace suite runs the listing and replay
   tests. Schedule and dispatch split every declared case
-  between two jobs on the Linux heavy registrations and preserve each case's
-  worker count. In each job the lane step gives the runner a 600-minute
+  among eight jobs on the Linux heavy registrations and preserve each case's
+  worker count. The workflow sets no bound on the shards that run at once;
+  each registration takes one job at a time. In each job the lane step gives
+  the runner a 600-minute
   deadline inside the step's own 640-minute limit, and the job's limit is 665
   minutes. The Quint judge credits
-  one receipt only after rechecking both raw artifacts from that attempt.
+  one receipt only after rechecking each raw artifact from that attempt.
   The `quint` job runs after every shard result except a skip, so a shard
   that failed a case or passed its deadline yields the lane's refused
   receipt from the evidence it uploaded. A refused judgment uploads the raw
-  shards it read as `quint-refused-RUN-ATTEMPT`, kept 90 days. The two
-  shards share a VM: each TLC case claims its server port by holding the UDP
+  shards it read as `quint-refused-RUN-ATTEMPT`, kept 90 days. Shards that
+  run at once share a VM: each TLC case claims its server port by holding the UDP
   socket of the same number, and a runner that finds the number claimed
   draws another port.
-  Outside GitHub the two shards and their join run under a host run, whose
+  Outside GitHub the eight shards and their join run under a host run, whose
   name `bash scripts/tool.sh judge-quint host-run` mints and `QUINT_HOST_RUN`
   holds in the place of GitHub's run and attempt:
-  `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
+  `bash scripts/rust-lane.sh quint 0` to `bash scripts/rust-lane.sh quint 7`
   and `bash scripts/rust-lane.sh quint join`, as
   [the Quint guide](../../quint/README.md) lays out. The judge refuses a
-  join of one host shard and one GitHub shard, a host run's name in a CI
+  join of a host shard beside a GitHub shard, a host run's name in a CI
   variable and a number in the host variable. A host join's receipt credits
   at `verify-receipts credit --job quint --receipt` and in the
   acceptance and readiness judges, as an unsharded host run's does; the
   workflow's aggregate credits a receipt of the workflow's run alone.
-  The deadline comes from two runs of both shards beside each other at
-  `b047608e677d`, with 1,511 cases in shard 0 and 1,542 in shard 1, each on
+  The deadline comes from two runs of two shards beside each other at
+  `b047608e677d`, when the lane ran two shards,
+  with 1,511 cases in shard 0 and 1,542 in shard 1, each on
   an x86-64 host of its own. On 64 cores with one thread each (AMD EPYC
   9R45) the shards took 272 and 271 minutes. On 16 cores with two threads
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,717 cases comes to 39,729 case-seconds in shard 0, with
+  A registry of 3,717 cases came to 39,729 case-seconds in shard 0 of two, with
   1,855 cases, and to 35,853 in shard 1, with 1,862, at eight workers on
   32-vCPU Graviton4 hosts beside other runs. 2,728 of the cases ran there, and
   two cases and the longer `siblings-safety` in a run of their own. The other
@@ -2596,8 +2599,19 @@ when the step's test selection or the nightly pin changes.
   case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 553 and 498 minutes on it. The longer one ends at 92
-  percent of the deadline. No shard of this registry has run on that host.
+  two shards came to about 553 and 498 minutes on it.
+  The eight shards come from one run of two shards beside each other on one
+  x86-64 host at `795d8e46fdd5`, whose registry holds 3,885 cases. The run
+  measured 650 cases, and the rest are forecast from earlier runs. The two
+  shards come to 646 and 593 minutes, and to 881 and 788 minutes with the
+  ratios measured so far applied to the cases still to run. Shard 0 passes
+  the deadline by either figure and shard 1 by the second, and a shard that
+  the deadline cuts off ends the lane red. By the same table the eight shards
+  hold 490, 498, 477, 457, 505, 546, 471 and 441 cases and take 166, 155,
+  123, 136, 195, 175, 162 and 127 minutes, and 246, 200, 168, 189, 235, 225,
+  231 and 173 minutes with the ratios. The longest of those, 246 minutes,
+  ends at 41 percent of the deadline. No run in eight shards has been
+  measured.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -2706,7 +2720,7 @@ when the step's test selection or the nightly pin changes.
   case at a time beside that run: 130 in the fourteen directed cases at four
   workers and 239 in the three witnesses and the variant
   `tenure-mutant-resume-ignores-page-fence` at eight workers, all four on
-  shard 0, the variant taking 164,
+  shard 0 of the two shards the lane then ran, the variant taking 164,
   the six tenure cases of a first bump's settlement, which took 44
   case-seconds at eight workers, in a run of the family's 541 TLC cases
   four at a time that took 19,521, on a 32-vCPU Graviton4
@@ -2769,7 +2783,7 @@ when the step's test selection or the nightly pin changes.
   `displaced-cleared-no-end` 2,109 seconds for 57,392,069 distinct states and
   `displaced-bad-end` 181 for 4,117,772 on shard 0, `displaced-bad-end-no-end`
   322 for 11,405,686 and `displaced-attempts-no-end` 247 for 5,358,687 on
-  shard 1,
+  shard 1, of the two shards the lane then ran,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,

@@ -3253,7 +3253,7 @@ quint_judge() {
 # `quint` runs model cases with pinned tools; `judge-quint` evaluates the evidence. Given a shard index, `quint` runs
 # that shard's cases under the run the environment names, GitHub's run and attempt or a host run's name, and
 # leaves the judgment to the join. With `join` it runs no case: EVIDENCE/shards holds a copy of each shard's
-# evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
+# evidence directory under the name that shard's lane printed, and the judge rejudges each as the run the
 # environment names and writes the lane's receipt.
 quint() {
   local prefix apalache workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
@@ -3298,7 +3298,7 @@ quint() {
     # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
     [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
-    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs each shard's evidence under $EVIDENCE/shards"
     for name in "${joined[@]:0:7}"; do old+=("$EVIDENCE/$name"); done
     rm -f -- "${old[@]}"
     started=$STARTING STARTING=''
@@ -3978,7 +3978,7 @@ case "${1:-}" in
       *) report "$2" ;;
     esac ;;
   *)
-    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
+    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|2|3|4|5|6|7|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
     exit 2 ;;
 esac
 

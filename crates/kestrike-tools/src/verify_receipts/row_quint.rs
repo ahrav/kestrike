@@ -248,7 +248,7 @@ impl Arm for Quint {
     /// whose `shards` is no directory is a run of one job, as the lane's judge reads it. Of a
     /// join, each entry of `shards` is tested as the directory lists it and the listing is
     /// not kept: an entry that is a regular file is no shard's directory and is left to the
-    /// lane's judge, which takes no join whose entries are not its two shards, and of the
+    /// lane's judge, which takes no join whose entries are not its shards, and of the
     /// entries with no results the least name alone is kept, so the refusal names the same
     /// shard in whatever order a file system lists them. The command holds the evidence to
     /// its structural check ahead of this reading, so no entry is a link and the listing is

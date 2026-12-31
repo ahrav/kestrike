@@ -13,7 +13,16 @@ use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Object, Value};
 use crate::text::Text;
 
-const SHARDS: [&str; 2] = ["quint-shard-0-42-3", "quint-shard-1-42-3"];
+const SHARDS: [&str; 8] = [
+    "quint-shard-0-42-3",
+    "quint-shard-1-42-3",
+    "quint-shard-2-42-3",
+    "quint-shard-3-42-3",
+    "quint-shard-4-42-3",
+    "quint-shard-5-42-3",
+    "quint-shard-6-42-3",
+    "quint-shard-7-42-3",
+];
 const INPUTS: [&str; 5] = [
     "identity.json",
     "quint.argv",
@@ -98,19 +107,26 @@ fn keys(object: &Object) -> Vec<String> {
 }
 
 const PRECISELY: &str = "Quint needs precisely this attempt's shard artifacts: \
-                         ['quint-shard-0-42-3', 'quint-shard-1-42-3']";
+                         ['quint-shard-0-42-3', 'quint-shard-1-42-3', 'quint-shard-2-42-3', \
+                         'quint-shard-3-42-3', 'quint-shard-4-42-3', 'quint-shard-5-42-3', \
+                         'quint-shard-6-42-3', 'quint-shard-7-42-3']";
 
 fn linked(path: &Path, kept: &Path) {
     fs::rename(path, kept).expect("the entry moves");
     symlink(kept, path).expect("the link is made");
 }
 
+/// The outcomes stand in the shards' index order and by name within a shard, and each entry counts
+/// its shard's cases: two for shard 1 and one for each other shard.
 #[test]
-fn a_credited_join_binds_both_shards_in_index_order_with_each_files_digest() {
+fn a_credited_join_binds_each_shard_in_index_order_with_each_files_digest() {
     let join = Join::new();
     let (found, manifest, reads) = join.judged(None);
     let outcomes = found.expect("the join credits");
-    assert_eq!(keys(&outcomes), ["made-b", "made-a", "made-t"]);
+    let judged = [
+        "made-h", "made-f", "made-n", "made-g", "made-e", "made-c", "made-d", "made-k", "made-u",
+    ];
+    assert_eq!(keys(&outcomes), judged);
     assert_eq!(keys(&manifest), SHARDS);
     for (index, name) in SHARDS.iter().enumerate() {
         let Some(Value::Object(entry)) = manifest.get(name) else {
@@ -135,13 +151,13 @@ fn a_credited_join_binds_both_shards_in_index_order_with_each_files_digest() {
                 "{name}/{input}"
             );
         }
-        let count = if index == 0 { "1" } else { "2" };
+        let count = if index == 1 { "2" } else { "1" };
         assert_eq!(json::line(entry.get("cases").unwrap()), count);
     }
 }
 
 #[test]
-fn a_directory_of_shards_off_the_two_names_is_incomplete_ahead_of_the_registry() {
+fn a_directory_of_shards_off_the_run_s_names_is_incomplete_ahead_of_the_registry() {
     type Change = fn(&Join);
     let changes: [Change; 3] = [
         |join| fs::remove_dir_all(join.shard(1)).expect("the shard is removed"),
@@ -181,13 +197,14 @@ type Mixed = fn(&Join) -> PathBuf;
 /// made at. Each row first ends as its refusal, with every result at the judged revision, and
 /// then, with the results of one shard at another revision, as the tool failure of mixed
 /// commits: a join that lacks a shard's directory, by the results of the shard it holds; a
-/// shard under another attempt's name; a third directory with results; and a join of the two names whose first shard ends the judgment, interrupted or by a
+/// shard under another attempt's name; a further directory with results; and a join of the run's
+/// names whose first shard ends the judgment, interrupted or by a
 /// case it refused, by the results of the second shard, which the judgment did not reach. The
 /// comparison's read stands among the join's reads.
 #[test]
 fn a_join_is_held_to_the_judged_revision_by_each_result_under_its_shards() {
     let interrupted = "the run was interrupted (exit 124)";
-    let refused = "the runner exited 1: it refused made-b by its outcome: its outcome";
+    let refused = "the runner exited 1: it refused made-h by its outcome: its outcome";
     let rows: [(&str, Mixed, (Code, &str, &str)); 5] = [
         (
             "a join that lacks shard 1's directory",
@@ -207,7 +224,7 @@ fn a_join_is_held_to_the_judged_revision_by_each_result_under_its_shards() {
             (Code::Incomplete, PRECISELY, "exhausted"),
         ),
         (
-            "a third directory with results",
+            "a further directory with results",
             |join| {
                 let extra = join.evidence().join("shards/extra");
                 copied(&join.shard(1), &extra);
@@ -228,7 +245,7 @@ fn a_join_is_held_to_the_judged_revision_by_each_result_under_its_shards() {
             |join| {
                 fs::write(join.shard(0).join("quint.exit"), "1\n").expect("the exit is written");
                 rewritten(&join.shard(0).join("results.json"), |results| {
-                    let failure = r#"{"case": "made-b", "reason": "its outcome"}"#;
+                    let failure = r#"{"case": "made-h", "reason": "its outcome"}"#;
                     let failure = json::parse_unique(failure).expect("a failure");
                     results.insert("failure", failure);
                 });
@@ -272,13 +289,13 @@ fn a_join_is_held_to_the_judged_revision_by_each_result_under_its_shards() {
 /// the guide to a join's replay says of it. Each row's link leads to a shard's files with
 /// results at another revision than the judged one, so a judgment that follows the link ends
 /// as the tool failure of mixed commits, in other words, and one that passes over it ends as
-/// the row would without the link: incomplete for a `shards` that is a link and for a third
+/// the row would without the link: incomplete for a `shards` that is a link and for a further
 /// entry, and for a join whose first shard was interrupted and whose second is a link as
 /// that interrupted run. No read of a file behind the link stands among the join's reads.
 ///
 /// The walk that holds a join's other results to the judged revision lists sixteen entries at
-/// the most: a join of its two shards and fourteen directories more ends as incomplete, by the
-/// names, and with a fifteenth as a tool failure, so the walk's reads have a bound.
+/// the most: a join of its eight shards and eight directories more ends as incomplete, by the
+/// names, and with a ninth as a tool failure, so the walk's reads have a bound.
 #[test]
 fn a_link_at_a_join_s_shards_or_at_an_entry_is_a_tool_failure_with_nothing_read_behind_it() {
     let kept = |join: &Join| join.built.scratch.0.join("kept");
@@ -299,7 +316,7 @@ fn a_link_at_a_join_s_shards_or_at_an_entry_is_a_tool_failure_with_nothing_read_
             "Quint's shards directory is a symbolic link",
         ),
         (
-            "a third entry that is a link to a shard's files",
+            "a further entry that is a link to a shard's files",
             &|join| {
                 copied(&join.shard(1), &kept(join));
                 earlier(&kept(join).join("results.json"));
@@ -334,9 +351,9 @@ fn a_link_at_a_join_s_shards_or_at_an_entry_is_a_tool_failure_with_nothing_read_
         }
     }
     for (entries, stands) in [
-        (14, (Code::Incomplete, PRECISELY, "exhausted")),
+        (8, (Code::Incomplete, PRECISELY, "exhausted")),
         (
-            15,
+            9,
             (
                 Code::ToolFailure,
                 "Quint's shards directory holds more than 16 entries",
@@ -359,22 +376,23 @@ fn a_link_at_a_join_s_shards_or_at_an_entry_is_a_tool_failure_with_nothing_read_
 }
 
 /// A join that its first shard ends, by a case it refused or as an interrupted run, is held to
-/// its own run and attempt by the results of that shard and of the second shard, which the
+/// its own run and attempt by the results of that shard and of each later shard, which the
 /// judgment did not reach: results that state another attempt than the join's end it as the
 /// tool failure the judgment gives a shard it reads to its end, in the place of the mismatch
 /// or of the incomplete ending, each of which earns a receipt. Each row first ends as its
 /// refusal, with every result at the join's attempt, 3 of run 42, and then, with the results
 /// of one shard at attempt 2, as that tool failure, which names the shard. A judgment that
-/// holds a failed shard's results to the revision alone, and one that reads the second
-/// shard's results for the revision alone, keep the row's first ending.
+/// holds a failed shard's results to the revision alone, one that reads a later shard's results
+/// for the revision alone, and one that reads no shard behind the second, keep the row's first
+/// ending.
 #[test]
-fn a_join_that_its_first_shard_ends_is_held_to_its_attempt_by_both_shards_results() {
+fn a_join_that_its_first_shard_ends_is_held_to_its_attempt_by_its_shards_results() {
     let interrupted = "the run was interrupted (exit 124)";
-    let refused = "the runner exited 1: it refused made-b by its outcome: its outcome";
+    let refused = "the runner exited 1: it refused made-h by its outcome: its outcome";
     let fails = |join: &Join| {
         fs::write(join.shard(0).join("quint.exit"), "1\n").expect("the exit is written");
         rewritten(&join.shard(0).join("results.json"), |results| {
-            let failure = r#"{"case": "made-b", "reason": "its outcome"}"#;
+            let failure = r#"{"case": "made-h", "reason": "its outcome"}"#;
             let failure = json::parse_unique(failure).expect("a failure");
             results.insert("failure", failure);
         });
@@ -384,7 +402,7 @@ fn a_join_that_its_first_shard_ends_is_held_to_its_attempt_by_both_shards_result
     };
     type Ends<'a> = &'a dyn Fn(&Join);
     type Row<'a> = (&'a str, Ends<'a>, usize, (Code, &'a str, &'a str));
-    let rows: [Row<'_>; 4] = [
+    let rows: [Row<'_>; 5] = [
         (
             "the first shard refused a case, by its own results",
             &fails,
@@ -395,6 +413,12 @@ fn a_join_that_its_first_shard_ends_is_held_to_its_attempt_by_both_shards_result
             "the first shard refused a case, by the second shard's results",
             &fails,
             1,
+            (Code::Mismatch, refused, "completed"),
+        ),
+        (
+            "the first shard refused a case, by the last shard's results",
+            &fails,
+            7,
             (Code::Mismatch, refused, "completed"),
         ),
         (
@@ -535,7 +559,7 @@ fn rewritten(path: &Path, change: impl FnOnce(&mut Object)) {
 }
 
 #[test]
-fn a_case_judged_in_both_shards_is_a_tool_failure() {
+fn a_case_judged_in_two_shards_is_a_tool_failure() {
     let join = Join::new();
     fs::remove_dir_all(join.shard(1)).expect("shard 1 is removed");
     copied(&join.shard(0), &join.shard(1));
@@ -572,8 +596,8 @@ fn judged_cases_short_of_the_declared_ones_are_incomplete() {
         results.insert("results", Value::Array(Vec::new()));
     });
     let (found, manifest, _) = join.judged(Some(&|cases, index| match index {
-        0 => shard_cases(cases, 0),
-        _ => Ok(Vec::new()),
+        1 => Ok(Vec::new()),
+        index => shard_cases(cases, index),
     }));
     assert_eq!(
         refusal(&found),

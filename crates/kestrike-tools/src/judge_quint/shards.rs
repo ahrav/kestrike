@@ -1,4 +1,4 @@
-//! [`judge`] checks a single run. [`judge_shards`] joins a run's two shards, with the join's
+//! [`judge`] checks a single run. [`judge_shards`] joins a run's shards, with the join's
 //! manifest ([`shard_manifest`]) and its provenance lines ([`shard_pins`]).
 //!
 //! A join reads each shard's five files once below that shard's directory and binds the digest of
@@ -26,9 +26,9 @@ use crate::text::Text;
 const TOOLS: [&str; 4] = ["java", "node", "apalache", "quint"];
 
 /// The most entries of a join's `shards` that [`mixed`] lists. A join holds one entry for each
-/// of its two shards, and a directory of more than eight times as many is none whose results
-/// the walk reads through.
-const WALKED: usize = 16;
+/// of its shards, and a directory of more than twice as many is none whose results the walk
+/// reads through.
+const WALKED: usize = 2 * SHARDS.len();
 
 fn status(error: crate::ownership::PathError) -> Error {
     Error::Os(error.into_error())
@@ -83,7 +83,7 @@ pub fn judge(
 pub(super) type Selection<'s> =
     &'s dyn for<'a> Fn(&RunnerCases<'a>, u64) -> Result<Vec<&'a Case>, Error>;
 
-/// `judge_shards` judges both shards of `run` below `evidence/shards` and returns each case's
+/// `judge_shards` judges each shard of `run` below `evidence/shards` and returns each case's
 /// outcome by name. `manifest` gains, under each shard's directory name and in index order, the
 /// entry of a shard that passed: `inputs`, the SHA-256 of each of its five files as read;
 /// `case_logs_sha256`, the digest [`judge_cases`] returned; and `cases`, the count judged. `reads`
@@ -95,15 +95,16 @@ pub(super) type Selection<'s> =
 ///
 /// 1. The tool failure `Quint's shards directory is a symbolic link` where `evidence/shards` is
 ///    a link, with nothing listed behind it; the incomplete refusal `Quint needs precisely this
-///    attempt's shard artifacts: <names>` where its entry names differ from the two names
-///    [`shard_name`] gives for `run`; [`Error::Os`] for a listing that fails.
+///    attempt's shard artifacts: <names>` where its entry names differ from the names
+///    [`shard_name`] gives for `run`, one for each index of [`SHARDS`]; [`Error::Os`] for a
+///    listing that fails.
 /// 2. The refusal `cases` holds in place of the runner's cases, then an error of
 ///    [`declared_cases`].
-/// 3. For shard 0, then shard 1: the tool failure `Quint shard <index> is not an artifact
+/// 3. For each shard in index order: the tool failure `Quint shard <index> is not an artifact
 ///    directory` for an entry that is a link or no directory; `Quint shard <index> contains a
 ///    symbolic link` where one of [`SHARD_INPUTS`] is a link; a refusal of [`read_json`] for
 ///    `identity.json`; an error of [`shard_cases`] and of [`judge_cases`]; the tool failure
-///    `Quint shard results overlap` for a case judged in both shards; and [`Error::Os`] for a
+///    `Quint shard results overlap` for a case judged in two shards; and [`Error::Os`] for a
 ///    failed read of `quint.txt`, which leaves the shard without an entry.
 /// 4. The incomplete refusal `Quint shard cases do not cover the declaration` where the judged
 ///    names differ from the declared ones.
@@ -148,7 +149,7 @@ pub fn judge_shards(
 /// `mixed` holds a join to the judged revision by every result its shards hold: it reads each
 /// `results.json` that stands as a regular file in an entry of `shards`, in the entries' name
 /// order, and compares its revision with `revision`. The results of an entry under one of the
-/// two names that [`shard_name`] gives for `run` are that shard's, and they are held to the
+/// names that [`shard_name`] gives for `run` are that shard's, and they are held to the
 /// join's run as [`judge_cases`] holds a shard's results, by [`held`]: to its run and attempt
 /// and, under a host run, to the window of its start. So a shard that the judgment did not
 /// reach, and one that ended it, supply no results of another attempt to an ending that

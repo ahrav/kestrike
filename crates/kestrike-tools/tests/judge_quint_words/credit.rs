@@ -184,7 +184,7 @@ fn credits(scenario: &Scenario, run: Option<Variables>) {
     assert_eq!(printed.ended.out, entries(None), "{of}");
     assert_eq!(printed.changed(), Vec::<&str>::new(), "{of}");
 
-    let passed = run.map(|run| passed(&judged.before, run, &[0, 1]));
+    let passed = run.map(|run| passed(&judged.before, run, &[0, 1, 2, 3, 4, 5, 6, 7]));
     let shards = passed.as_ref().map_or(String::new(), |passed| {
         format!("\"shards\": {}, ", passed.manifest)
     });
@@ -260,7 +260,7 @@ fn credits(scenario: &Scenario, run: Option<Variables>) {
 fn join(run: Variables) -> Lay {
     Box::new(move |scratch| {
         shards_directory(scratch);
-        for index in 0..2 {
+        for index in 0..8 {
             Run::shard(scratch, index, run).whole().write();
         }
     })
@@ -347,6 +347,9 @@ fn a_refused_second_shard_leaves_the_first_in_the_manifest_and_the_pins() {
         let mut second = Run::shard(scratch, 1, &GITHUB);
         (second.exit, second.head) = (Some("1\n".into()), None);
         second.write();
+        for index in 2..8 {
+            Run::shard(scratch, index, &GITHUB).write();
+        }
     });
     let name = "a_refused_second_shard_leaves_the_first_in_the_manifest";
     let reason = "the runner exited 1 before recording a case outcome";
