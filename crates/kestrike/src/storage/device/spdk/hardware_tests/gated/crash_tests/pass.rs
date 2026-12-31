@@ -188,7 +188,8 @@ fn run<T: Send>(
     });
     killable(rig, Arc::clone(&kill), Arc::clone(&stop), device);
     let park: Box<dyn FnMut()> = Box::new(|| panic!("a hold of the pass parked its owner"));
-    let of = (ordinal, KEYS);
+    let keys = cycle.exercise.keys;
+    let of = (ordinal, keys);
     let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park).unwrap();
     let _watching = watching(watch);
     let (requested, open) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -213,7 +214,7 @@ fn run<T: Send>(
         let turns = PacedTicks::default();
         let run = Run {
             pattern: counted(acts),
-            keys: KEYS,
+            keys,
             stop: Some(&stop),
             requested: Some(&requested),
             stops_at_open: false,

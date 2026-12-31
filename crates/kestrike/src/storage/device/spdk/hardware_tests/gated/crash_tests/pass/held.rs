@@ -266,6 +266,41 @@ fn judgments(client: &Client<'_>, stands: &Record, answer: &str) {
     assert_eq!(judged(exercise).0, fails("check:1"));
 }
 
+/// The pattern of ten keys goes on behind the last act of `mutate`, the invalidation of key 7, with the invalidation of
+/// key 9. No command sent that one, so a recovery owes the key's fill.
+#[test]
+fn a_key_that_the_recovery_lost_is_excused_by_no_invalidation_that_only_the_pattern_states() {
+    let cycle = Cycle::of(10);
+    let given = leaving(Stage::WalkDone);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (mut doubled, armed) = (Doubled::new(), (1, &given, false));
+    let (_, sent) = run(&cycle, (&mut rig, &mut doubled), armed, |client| {
+        client.fill(&given);
+        client.captured("walk-done");
+        assert_eq!(mutate(client, None).0, 0);
+        client.kill.store(true, Ordering::Release);
+        rows(client).len()
+    });
+    let next = cycle.acts.acts()[sent];
+    assert_eq!(of(&next), (Op::Invalidate, 9, 1), "behind {sent} rows");
+    let stands = cycle.record(1).unwrap();
+    assert_eq!((stands.acked, stands.owed), (sent as u64, sent as u64));
+    assert_eq!(passing(&stands).removal, None);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (plain, exercise) = (Given::default(), &cycle.exercise);
+    let behind = (2, &plain, false);
+    let (second, ()) = run(&cycle, (&mut rig, &mut doubled), behind, |_| {
+        assert_eq!(judged(exercise).0, passes(), "no key is lost");
+        let (exit, result, report) = check_with(exercise, Some(next.key), 2);
+        assert_eq!((exit, &result["ok"]), (0, &json!(false)), "{report}");
+        assert_eq!(result["reason_code"], "check:missed-fill");
+        assert_eq!(report["missed_failing"], 1);
+    });
+    stops_clean(&second);
+}
+
 /// The acts of the case's pattern behind its first fills, as `mutate` sends them at an instant that leaves the lane
 /// free. Keys 1, 3, 4 and 5 are filled again. Key 7 is the first one that is invalidated for good, behind the first
 /// refill, so its invalidation ends them.
@@ -563,7 +598,11 @@ fn a_check_reads_the_unanswered_invalidation_from_the_record_and_no_idle_owner_f
         Ok(None),
         "a parked owner"
     );
-    assert_eq!(flight(sent, &stated(None, true, None)), Ok(Some(gone.key)));
+    assert_eq!(
+        flight(sent, &stated(None, true, None)),
+        Ok(None),
+        "the owner of a held pass took none"
+    );
     // Key 6 is no act that the pattern sends next.
     let other = Some(Removal {
         key: 6,
@@ -576,11 +615,9 @@ fn a_check_reads_the_unanswered_invalidation_from_the_record_and_no_idle_owner_f
         version: gone.version,
         persisted: true,
     });
-    let refilled = sent + 2;
-    let next = steps[refilled].key;
     assert_eq!(
-        flight(refilled, &stated(own, true, Some(1))),
-        Ok(Some(next)),
+        flight(sent + 2, &stated(own, true, Some(1))),
+        Ok(None),
         "it has a row"
     );
 }

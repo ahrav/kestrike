@@ -3080,12 +3080,13 @@ fn unpublished(exercise: &Exercise, start: u64, tapped: &Reads) -> bool {
 /// start that names no act in flight and counts one acknowledged act more than its session has rows leaves the
 /// invalidation in flight: the owner acknowledged an act whose row the kill cost the ledger. So does a hold's
 /// record of that start whose act in flight is that invalidation, by its word, its key and its version, an
-/// answer to an ask, which is older than the cut, a hold's record of the capture pass, whose owner served on behind it,
-/// a record of another session, and an absent one: the owner may have
+/// answer to an ask, which is older than the cut, a record of another session, and an absent one: the owner may have
 /// applied the invalidation behind its last acknowledgment.
 ///
 /// Ahead of all this stands an invalidation that an interrupted start's record states as taken and that has no ledger
-/// row ([`pass_rules::unanswered`]): it is read from the record and binds behind every row.
+/// row ([`pass_rules::unanswered`]): it is read from the record and binds behind every row. A record that states a pass
+/// and no such invalidation leaves none in flight: the pattern's next act is then one that the owner did not take, and
+/// a miss of its key is judged as the miss of every other filled key is.
 ///
 /// That count above the rows excuses a miss of the invalidation's key, and the callers stand [`unplaced`]
 /// beside this reading. Where a reuse record or a check report stands at that start's own ordinal the
@@ -3116,6 +3117,13 @@ pub(super) fn in_flight(
     let taken = |start: &Interrupted| pass_rules::unanswered(start.record.as_ref(), ledger);
     if let Some(removal) = interrupted.iter().find_map(taken) {
         return Ok(Some((ledger.lines.len(), removal.key)));
+    }
+    let passes = |start: &Interrupted| {
+        let record = start.record.as_ref();
+        record.is_some_and(|record| record.pass.is_some())
+    };
+    if interrupted.iter().any(passes) {
+        return Ok(None);
     }
     let lacking = unwritten(pattern, ledger).filter(|act| act.op == Op::Invalidate);
     let placed = lacking.and_then(|act| Some((pattern.steps().position(|step| step == act)?, act)));
