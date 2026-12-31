@@ -567,11 +567,13 @@ fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error>
 /// its open, its seek or its read fails or its name holds no regular file. The open goes through
 /// [`open_regular`], which does not wait for a FIFO's writer and gives the file only where its
 /// descriptor names a regular file. A stream that holds more behind the offset than the budget
-/// gives the rest at the relay's next turns, from the offset its caller moves. [`Lane::relay`]
-/// moves that offset past whole lines alone, so a line longer than the budget holds its stream's
-/// relay at the line's start until the case ends; the read of that transcript behind the case
-/// then fails the role.
-fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
+/// gives the rest at its caller's next turns, from the offset the caller moves, and a stream
+/// shorter than the offset gives no byte. The relay and the readiness search of
+/// `hardware_run/supervise.rs` each read a case's streams through it, from an offset of their
+/// own. [`Lane::relay`] moves its offset past whole lines alone, so a line longer than the
+/// budget holds its stream's relay at the line's start until the case ends; the read of that
+/// transcript behind the case then fails the role.
+pub(super) fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
     let Ok(Opened::File(mut file)) = open_regular(stream) else {
         return None;
     };
