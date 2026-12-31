@@ -530,10 +530,11 @@ fn facts(path: &OsStr) -> Option<String> {
 }
 
 /// The facts of a file's bytes: the first `format=` line's value, the sorted functions, the first
-/// volume and address, and each undecodable byte replaced by U+FFFD. A CRLF ends its line and
-/// leaves no CR. A `\x1c` is ordinary text of the value it stands in, so the `nvme.volume=v=1`
+/// volume and address, and each invalid UTF-8 sequence replaced by U+FFFD. A CRLF ends its line
+/// and leaves no CR. A `\x1c` is ordinary text of the value it stands in, so the `nvme.volume=v=1`
 /// behind it is a part of the function `a\x1cnvme.volume=v=1` and the volume is the next line's
-/// `v2`. An empty file holds no facts but its digest, and nulls. A link to the file gives its facts.
+/// `v2`. An empty file's facts hold its path, the digest of no bytes, an empty list of functions
+/// and nulls. A link to the file gives its facts.
 #[test]
 fn the_mappings_facts_follow_the_bytes() {
     let scratch = Scratch::new("launch-mappings");
