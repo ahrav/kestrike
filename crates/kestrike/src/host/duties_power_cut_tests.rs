@@ -86,8 +86,8 @@ struct Left {
     publishes: Vec<Asked>,
     /// Whether the device held a read that had moved no byte.
     reading: bool,
-    /// The writes of the shard record by the suffix step of the turn ahead of a cut inside it.
-    steps: usize,
+    /// What the turn had done ahead of a cut inside it.
+    within: Within,
     covers: Vec<u8>,
     covers_acked: Vec<u8>,
     paged: Vec<u8>,
@@ -711,7 +711,7 @@ fn landed_by_blocks(
 }
 
 /// What a power cut leaves in the store and on the device.
-struct Fell {
+struct CutVolume {
     store: Shared,
     media: Media,
     image: Vec<u8>,
@@ -723,12 +723,12 @@ struct Fell {
 
 /// Cuts the power in round `turn`. The draw `seed` says which waiting writes land, and an odd one releases the writes
 /// that the store parked.
-fn fall(
+fn cut_power(
     (store, media): (&Shared, &Media),
     control: &crate::storage::device::sim::SimControl,
     shape: Shape,
     (turn, seed): (u64, u64),
-) -> Result<Fell, String> {
+) -> Result<CutVolume, String> {
     let waiting = waiting_on(control)?;
     let reading =
         (control.held().iter()).any(|held| held.operation == Operation::Read && !held.moved);
@@ -748,7 +748,7 @@ fn fall(
         1 => kept.release().len(),
         _ => 0,
     };
-    Ok(Fell {
+    Ok(CutVolume {
         store: kept,
         media: copied_media(media),
         image: image_of(media, &waiting),
@@ -877,6 +877,8 @@ fn tenure_or_cut(
             let pending = RefCell::new(None::<(u8, Vec<u8>)>);
             let floors = Cell::new((0, 0));
             let settled = Cell::new(0);
+            // The log's end behind each change of the ledger: a block below it holds each record of the change.
+            let ends = RefCell::new(Vec::<u64>::new());
             let publications = Cell::new(0);
             let covers = RefCell::new(Vec::<u8>::new());
             let last = RefCell::new(String::new());
@@ -915,30 +917,30 @@ fn tenure_or_cut(
                 }
                 record
             };
-            let left_by = |fell: Fell, turn: u64| {
+            let left_by = |kept: CutVolume, turn: u64| {
                 let (durable, certified) = floors.get();
                 Left {
-                    record: stored_record(&fell.store),
-                    paged: paged_in(&fell.store),
-                    store: fell.store,
-                    media: fell.media,
-                    image: fell.image,
+                    record: stored_record(&kept.store),
+                    paged: paged_in(&kept.store),
+                    store: kept.store,
+                    media: kept.media,
+                    image: kept.image,
                     acked: acked.borrow().clone(),
                     passes: passes.borrow().clone(),
                     pending: pending.borrow().clone(),
                     durable,
                     settled: settled.get(),
                     certified,
-                    waiting: fell.waiting,
-                    landed: fell.landed,
+                    waiting: kept.waiting,
+                    landed: kept.landed,
                     rounds: turn,
                     first: span.get().0,
                     window: windowed.get().unwrap_or(turn),
-                    released: fell.released,
+                    released: kept.released,
                     publications: publications.get(),
                     publishes: publishes.borrow().clone(),
-                    reading: fell.reading,
-                    steps: 0,
+                    reading: kept.reading,
+                    within: Within::default(),
                     covers: covers.borrow().clone(),
                     covers_acked: covers_acked.borrow().clone(),
                     queued: queued.get(),
@@ -968,9 +970,9 @@ fn tenure_or_cut(
                         && !dead.get()
                         && failure.borrow().is_none()
                     {
-                        match fall((&store, &media), &rounds.control, shape, (turn, seed)) {
-                            Ok(fell) => {
-                                taken.replace(Some(left_by(fell, turn)));
+                        match cut_power((&store, &media), &rounds.control, shape, (turn, seed)) {
+                            Ok(kept) => {
+                                taken.replace(Some(left_by(kept, turn)));
                                 dead.set(true);
                             }
                             Err(lost) => {
@@ -1010,16 +1012,23 @@ fn tenure_or_cut(
                         None => duties.turn(owner, now),
                         Some((at, (_, seed))) => {
                             // The duties' turn makes no change of the ledger, so the floor that is noted here holds
-                            // at the cut.
+                            // at the cut. It holds each change whose blocks are durable, also where the log is not
+                            // idle.
                             noted(owner.tenure().get());
+                            if let Some((_, durable)) = own.get() {
+                                let below = ends.borrow().iter().take_while(|end| **end <= durable).count();
+                                let (idle, certified) = floors.get();
+                                floors.set((idle.max(below), certified));
+                                settled.set(durable);
+                            }
                             let (volume, control) = ((store.clone(), media.clone()), control.clone());
-                            let falls = move || fall((&volume.0, &volume.1), &control, shape, (turn, seed));
-                            let (exit, struck) = struck(at, falls, || duties.turn(owner, now));
+                            let cuts = move || cut_power((&volume.0, &volume.1), &control, shape, (turn, seed));
+                            let (exit, struck) = struck(at, cuts, || duties.turn(owner, now));
                             match struck {
                                 None => exit,
-                                Some((Ok(fell), steps)) => {
-                                    let left = left_by(fell, turn);
-                                    taken.replace(Some(Left { steps, ..left }));
+                                Some((Ok(kept), within)) => {
+                                    let left = left_by(kept, turn);
+                                    taken.replace(Some(Left { within, ..left }));
                                     dead.set(true);
                                     return None;
                                 }
@@ -1071,7 +1080,7 @@ fn tenure_or_cut(
                         return exit;
                     }
                     let pass = duties.capture.as_ref().map(|capture| &capture.pass);
-                    passes.borrow_mut().turned(storage, pass, session, acked.borrow().len());
+                    passes.borrow_mut().turned(storage, pass, (session, turn), acked.borrow().len());
                     if duties.open != Open::Opened || ended.get() {
                         return exit;
                     }
@@ -1176,6 +1185,10 @@ fn tenure_or_cut(
                             }
                         }
                     }
+                    if ends.borrow().len() < acked.borrow().len() {
+                        let end = storage.with_suffix(|log| log.blocks_from(0)).ok().flatten();
+                        ends.borrow_mut().push(end.unwrap_or(u64::MAX));
+                    }
                     if shape.walk.is_some() {
                         notes.borrow_mut().changed(storage, &acked.borrow());
                         passes.borrow_mut().changed(storage, &acked.borrow());
@@ -1254,7 +1267,7 @@ fn tenure_or_cut(
                 record: stored_record(&stage.store),
                 publishes: publishes.take(),
                 reading: false,
-                steps: 0,
+                within: Within::default(),
                 covers: covers.take(),
                 covers_acked: covers_acked.take(),
                 paged: paged_in(&stage.store),
@@ -2420,6 +2433,7 @@ fn sweep(
             }
             lines.push(line);
             let witnesses = (shape.walk).map_or(0, |_| left_to_their_removes(&left).len());
+            let pass = pass_at(&left);
             rows.push(Row {
                 round,
                 draw: cut_seed,
@@ -2428,7 +2442,7 @@ fn sweep(
                 waits: left.waiting,
                 changed: left.landed,
                 named: left.record.checkpoint.is_some(),
-                pass: pass_at(&left),
+                pass,
                 witnesses,
                 ledger: left.acked.len(),
                 prefix: served_prefix,
@@ -5041,7 +5055,7 @@ mod replacement_tests;
 #[path = "duties_later_walk_tests.rs"]
 mod later_walk_tests;
 use later_walk_tests::walk_removal_tests::{
-    AtCut, Instant, PassNotes, left_to_their_removes, pass_at, reached, stepping, struck,
+    AtCut, Instant, PassNotes, Within, left_to_their_removes, pass_at, reached, stepping, struck,
 };
 
 pub(crate) use replacement_tests::single_reach_replacements;
