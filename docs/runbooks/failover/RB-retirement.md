@@ -1874,7 +1874,7 @@ one page together: step F1 reads every shard of the zone.
     record, the directory rows and the reports. The listing unread: as below. A stray attachment: as for one
     that stops a fence, above, so a held end of the owner goes to `{escalation_owner}` and never to step 7. A loss
     flip awaited: the flip decides the
-    shard's next owner, and the end goes on once the attempt is abandoned or its replacement is rejected. Read the shard record again first: at the receipt's generation the flip has committed, also where the receipt reads `held: true`, and nothing is left to watch or to release. A row that reads `RetirementRequested` is none that step A1 of RB-correlated-hold admits: serve the request from [step 1](#step-1-confirm-the-request) here. Otherwise watch the replacement by
+    shard's next owner, and the end goes on once the attempt is abandoned or its replacement is rejected. Read the shard record again first: at the receipt's generation the flip has committed, and above it the receipt is past. In both nothing is left to watch or to release, also where the receipt reads `held: true`. A row that reads `Unobserved` is a tick that did not read the shard, as behind a census that failed: read the next status. A row that reads `RetirementRequested` is none that step A1 of RB-correlated-hold admits: serve the request from [step 1](#step-1-confirm-the-request) here. Otherwise watch the replacement by
     [RB-correlated-hold step A1](RB-correlated-hold.md#step-a1-watch-the-replacement). Where that receipt reads
     `held: true` neither comes by itself: go to
     [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes), whose release
