@@ -3,6 +3,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use kestrike::failover::arbiter::Partition;
+use kestrike::failover::bounds::BoundsError;
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
@@ -642,13 +643,22 @@ fn a_file_that_is_no_object_is_refused_at_the_format_probe_by_its_kind_and_the_e
 /// names. The line of the short window holds neither the planted number nor the bound summed from it, twice
 /// that number plus the fixture's clock error of 5. The line of the settle time holds the build's two factors,
 /// 1226000 and 774000, and not the planted number.
+///
+/// Each row matches the typed error ahead of its text, so a loader that keeps the lines and loses the
+/// variant's values fails. `Format` holds the planted number. The windows' values are written out by hand:
+/// `WindowTooShort` holds the planted window, 3,062,911,577, and the bound 6,125,823,159, which is
+/// 3,062,911,577 + 3,062,911,577 + 5: the planted deadline, the larger beside the fixture's report period of
+/// 20, plus that deadline, plus the fixture's clock error. `WindowSettle` holds the planted window and the
+/// planted settle time.
 #[test]
 fn a_refused_format_and_a_refused_window_print_no_number_of_the_file() {
     let scratch = Scratch::new("no-value-numbers");
     let number = u64::from(NUMBER);
-    let rows: [(&str, &[u64], Edit<'_>); 3] = [
+    type Typed = fn(&ConfigError) -> bool;
+    let rows: [(&str, Typed, &[u64], Edit<'_>); 3] = [
         (
             "configuration file: a format other than 2",
+            |error| matches!(error, ConfigError::Format(NUMBER)),
             &[number],
             Box::new(|c| c["format"] = json!(number)),
         ),
@@ -656,6 +666,15 @@ fn a_refused_format_and_a_refused_window_print_no_number_of_the_file() {
             "zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger of \
              `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
              `owner.clock_error`",
+            |error| {
+                matches!(
+                    error,
+                    ConfigError::Zone(ConfigRefusal::Bounds(BoundsError::WindowTooShort {
+                        window: 3_062_911_577,
+                        needed_above: 6_125_823_159,
+                    }))
+                )
+            },
             &[number, 2 * number + 5],
             Box::new(|c| {
                 c["owner"]["window"] = json!(number);
@@ -666,6 +685,15 @@ fn a_refused_format_and_a_refused_window_print_no_number_of_the_file() {
             "zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below \
              `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and \
              `owner.window` with it",
+            |error| {
+                matches!(
+                    error,
+                    ConfigError::Zone(ConfigRefusal::WindowSettle {
+                        window: 3_062_911_577,
+                        detach_settle_us: 3_062_911_577,
+                    })
+                )
+            },
             &[number],
             Box::new(|c| {
                 c["owner"]["window"] = json!(number);
@@ -673,8 +701,10 @@ fn a_refused_format_and_a_refused_window_print_no_number_of_the_file() {
             }),
         ),
     ];
-    for (line, planted, edit) in rows {
-        let text = refusal(&scratch, |config| edit(config)).to_string();
+    for (line, typed, planted, edit) in rows {
+        let error = refusal(&scratch, |config| edit(config));
+        assert!(typed(&error), "{line}: {error:?}");
+        let text = error.to_string();
         for number in planted {
             assert!(
                 !text.contains(&number.to_string()),
