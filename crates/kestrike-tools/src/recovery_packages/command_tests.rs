@@ -1272,7 +1272,8 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
     let runs = 1_000_000;
     assert!(
         runs * size_of::<Value>() > UNFIT_LIMIT,
-        "the parse of {runs} runs fits under UNFIT_LIMIT, {UNFIT_LIMIT} bytes"
+        "the values of {runs} runs take no more than UNFIT_LIMIT, {UNFIT_LIMIT} bytes, so their \
+         parse may find room"
     );
     let zeros = vec!["0"; runs].join(",");
     let text = empty.replace("\"runs\": []", &format!("\"runs\": [{zeros}]"));
