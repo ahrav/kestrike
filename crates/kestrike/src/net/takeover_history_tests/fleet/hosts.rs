@@ -7236,10 +7236,6 @@ impl<'c> Fleet<'c> {
             None
         } else {
             let objects: Vec<u8> = self.cells[at].world.objects.iter().map(|o| o.n).collect();
-            // A recovery from a checkpoint that captured the workload's filled object retains that object too: the
-            // cut its activation names holds the object's `Captured` row.
-            let fill = self.config.shape.objects + 1;
-            let filled = self.cells[at].activated_capture(tenure, fill);
             let mut eligible = 0;
             self.swept = 0;
             self.swept_whole = 0;
@@ -7267,9 +7263,10 @@ impl<'c> Fleet<'c> {
                     break;
                 }
                 let cell = &self.cells[at];
-                let captured = cell.dropped && cell.activated_capture(tenure, n);
-                let counted = (n <= retained || (filled && n == fill) || captured)
-                    && !cell.excludes(tenure, n);
+                // A recovery retains every object that the cut its activation names captured, whichever tenure
+                // filled it.
+                let captured = cell.activated_capture(tenure, n);
+                let counted = (n <= retained || captured) && !cell.excludes(tenure, n);
                 eligible += u32::from(counted && !again);
                 let (errored, failed) = (self.cells[at].errored, self.swept_failed);
                 let (before, missing) = (self.swept, self.swept_missing);

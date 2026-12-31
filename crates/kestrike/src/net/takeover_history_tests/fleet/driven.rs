@@ -25,6 +25,31 @@ impl Driven<'_, '_> {
         recovered.expect("a crash episode that stops on no wait");
     }
 
+    /// The steps of [`Fleet::recover`] for a crash of s0 in a fleet that serves no other shard, so that the episode
+    /// draws no GET. `loaded` runs between the tenure's load and its sweep.
+    fn crash_by_steps(&mut self, loaded: impl FnOnce(&mut Serving<'_>)) {
+        let ground = self.spare.remove(0);
+        let Self {
+            fleet, live, draws, ..
+        } = self;
+        let episode = fleet.crash(live, 0, draws);
+        let episode = episode.expect("a crash that draws no GET");
+        assert!(episode.due.is_empty() && episode.before.is_empty());
+        let crashed = fleet.round;
+        for _ in 0..DOWN_ROUNDS {
+            fleet.turn(live);
+        }
+        let restarted = fleet.restart(live, ground, (0, true));
+        let restarted = restarted.expect("a restart that stops on no wait");
+        let tenure = restarted.expect("premise: the third tenure rose");
+        let rounds = fleet.round - crashed;
+        (fleet.window, fleet.recovering) = (false, None);
+        fleet.drain(live).expect("a drain that stops on no wait");
+        loaded(live[0].as_mut().expect("the third tenure"));
+        let recovered = fleet.recovered(live, 0, tenure, rounds, (true, episode.dropped));
+        recovered.expect("a sweep that stops on no wait");
+    }
+
     fn turns(&mut self, rounds: u64) {
         for _ in 0..rounds {
             self.fleet.turn(&mut self.live);
@@ -2402,6 +2427,110 @@ fn turned_until_a_cut_of(
     }
     published(&fleet.fleet)
         .unwrap_or_else(|| panic!("no pass published a cut of {rows:?} from index {from}"))
+}
+
+/// How the third tenure of [`three_tenures`] recovers.
+#[derive(Debug, Clone, Copy)]
+enum Third {
+    /// By the fleet's own crash and recovery ([`Fleet::recover`]).
+    Recovered,
+    /// By the steps of [`Fleet::recover`], taken one by one.
+    Stepped,
+    /// By those steps, with the second tenure's FILL leaving the third tenure's index between its load and its
+    /// sweep.
+    Short,
+}
+
+/// s0 of the host-loss layout boots alone, with every tenure's first capture pass due at its open, and runs three
+/// tenures. The boot tenure publishes a FILL of object 9 and acknowledges an INVALIDATE of object 1, and is crashed
+/// once the shard record names a cut of the seven seeded objects left and object 9. The second tenure does the same
+/// with objects 10 and 2. The third tenure recovers as `third` says from the second one's cut, which holds the six
+/// seeded objects left and the FILLs of both tenures. Returns the run's report.
+///
+/// # Panics
+///
+/// Where a premise of the history fails, by its name: a FILL or an INVALIDATE that was not acknowledged, a cut that no
+/// pass published, a tenure that did not rise, or a third tenure on another cut.
+fn three_tenures(third: Third) -> Report {
+    driven(
+        &Config::host_loss(1),
+        (&[0], &[0, 0]),
+        |fleet| fleet.capturing = vec![0],
+        |mut fleet| {
+            let captured_by = |fleet: &mut Driven<'_, '_>, step: (u8, u8), rows: &[u8]| {
+                let from = fleet.fleet.cells[0].world.cuts.len();
+                let acknowledged = fleet.fleet.acknowledge(&mut fleet.live, 0, step);
+                assert!(
+                    acknowledged,
+                    "premise: the FILL and the INVALIDATE of {step:?}"
+                );
+                turned_until_a_cut_of(fleet, from, rows)
+            };
+            captured_by(&mut fleet, (9, 1), &[2, 3, 4, 5, 6, 7, 8, 9]);
+            fleet.crash(0);
+            assert!(fleet.live[0].is_some(), "premise: the second tenure rose");
+            let held = [3, 4, 5, 6, 7, 8, 9, 10];
+            let cut = captured_by(&mut fleet, (10, 2), &held);
+            match third {
+                Third::Recovered => fleet.crash(0),
+                Third::Stepped => fleet.crash_by_steps(|_| {}),
+                Third::Short => fleet.crash_by_steps(|serving| {
+                    let dropped = drop_from_ram(serving, 10, &mut actors::duties);
+                    assert!(dropped, "premise: object 10 left the index");
+                }),
+            }
+            let cell = &fleet.fleet.cells[0];
+            let last = cell.recoveries.last().expect("premise: a third recovery");
+            let loaded = Loaded::of(&cell.world);
+            assert_eq!(
+                (cell.recoveries.len(), loaded.tenure, loaded.cut),
+                (3, last.tenure, Some(cut)),
+                "premise: the third tenure rose on the cut of the second one's FILL"
+            );
+            assert_eq!(loaded.rows, held);
+            fleet.judged()
+        },
+    )
+}
+
+/// A recovery's sweep counts every object that the cut its activation names captured, whichever tenure filled it. In
+/// [`three_tenures`] each tenure's cut holds eight objects that no acknowledged INVALIDATE removed: the boot tenure's
+/// the eight seeded ones, the second one's seven of them and the first FILL, the third one's six and both FILLs. Each
+/// sweep counts and receives its eight, and the shard passes. The recovery taken by hand gives the same, so its steps
+/// are the fleet's own.
+#[test]
+fn a_recovery_s_sweep_counts_every_object_its_activated_cut_captured() {
+    for third in [Third::Recovered, Third::Stepped] {
+        let report = three_tenures(third);
+        let shard = &report.shards[0];
+        let sweeps: Vec<_> = shard.recoveries.iter().map(|r| r.sweep).collect();
+        assert_eq!(
+            (sweeps, &shard.unserved, shard.judged),
+            (vec![Some((8, 8)); 3], &vec![], Judged::Passed),
+            "{third:?}: {}",
+            report.summary()
+        );
+    }
+}
+
+/// The control: the third tenure of [`three_tenures`] loses the second tenure's FILL between its load and its sweep.
+/// The sweep counts the object and does not receive it, so the retained-set verdict fails by the sweep's own rule.
+#[test]
+fn control_a_later_tenures_captured_fill_that_is_not_served_fails_the_sweep_s_count() {
+    let report = three_tenures(Third::Short);
+    let shard = &report.shards[0];
+    let last = shard.recoveries.last().expect("a third recovery");
+    assert_eq!(
+        (last.sweep, &shard.unserved),
+        (Some((8, 7)), &vec![(last.tenure, 10)]),
+        "{}",
+        report.summary()
+    );
+    assert_ne!(shard.judged, Judged::Passed);
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Fail(oracles::UNSERVED, "shard 1 served 7 of 8".into())
+    );
 }
 
 /// F3 over a restart from a published cut that leaves out both objects of one group while the history holds them
