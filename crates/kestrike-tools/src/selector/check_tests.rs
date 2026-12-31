@@ -10655,6 +10655,11 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
 ///   constant run in the library's target under `--exact`: the root filter of `storage`, which
 ///   that target would take as a filter, is no test's whole name and is refused, and a test of
 ///   `storage_unit` in an entry's place is refused as one the library's target does not build.
+///   The lane hands on an entry's text ahead of its first space, as Bash's `${entry%% *}` gives it,
+///   and reads the rest as a label. A path in a label is text that no command explains: it is
+///   refused as such and leaves its keeper's problem. So is a path behind a leading blank, where
+///   that expansion hands on no name, and one ahead of a tab, which it does not cut. The same path
+///   as an entry's first field is the one name a lane holds of its keeper and leaves no problem.
 ///   A Cargo test
 ///   command written into the constant's string is read as no command: its name keeps the
 ///   constant's reach and is refused, though the written command selects the target that builds
@@ -10838,6 +10843,34 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         expected.push((to, problems));
     }
     assert_eq!(found, expected);
+    let label = vec![
+        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+        unread_of(CHURN_CASE),
+    ];
+    let entries = [
+        (
+            format!("\n  \"index::a_loop {CHURN_CASE}\"\n"),
+            label.clone(),
+        ),
+        (format!("\n  \"{CHURN_CASE} fill\"\n"), vec![]),
+        (format!("\"index::a_loop {CHURN_CASE}\""), label.clone()),
+        (format!("\"{CHURN_CASE} fill\""), vec![]),
+        (CHURN_CASE.to_owned(), vec![]),
+        (format!("\" {CHURN_CASE} fill\""), label.clone()),
+        (format!("\"{CHURN_CASE}\tfill\""), label.clone()),
+        (
+            format!("\"{CHURN_CASE} {CHURN_CASE}\""),
+            label[1..].to_vec(),
+        ),
+    ];
+    let found: Vec<_> = entries
+        .iter()
+        .map(|(entry, _)| {
+            let list = format!("LITMUS_TESTS+=({entry})\n");
+            (entry.clone(), sole_line(&list))
+        })
+        .collect();
+    assert_eq!(found, entries);
 }
 
 /// Two ends of a segment whose last character continues a Rust identifier and is no letter, no

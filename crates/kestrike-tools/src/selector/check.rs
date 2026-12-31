@@ -5888,8 +5888,9 @@ const SEARCHED: &str = "a report";
 /// - `TSAN_FRAME` opens the frame that the step requires of the control's report. The step
 ///   searches that report for it and hands it to no test command, so it stands as a filter on
 ///   the control's executable and answers for no keeper.
-/// - `LITMUS_TESTS` holds the litmus step's loops, which a command of the library's target runs
-///   under `--exact`.
+/// - `LITMUS_TESTS` holds the litmus step's loops. A command of the library's target runs the first
+///   field of each entry under `--exact`, and the step reads the rest of the entry as a label, so
+///   the row gives its command to a path that is an entry's [`first_field`] and to no other.
 ///
 /// The table holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
@@ -5897,8 +5898,31 @@ const DECLARED: [Declared; 5] = [
     ("TSAN_POSITIVE", &["storage_unit", "cell_unit"], true, false),
     ("TSAN_CONTROL", &[], true, false),
     ("TSAN_FRAME", &[SEARCHED], false, false),
-    ("LITMUS_TESTS", &[], true, true),
+    (LITMUS, &[], true, true),
 ];
+
+/// The lane script's list of its litmus step's loops, as a row of [`DECLARED`] names it.
+const LITMUS: &str = "LITMUS_TESTS";
+
+/// `first_field` is true where `path`, a path in `code`, is what the lane hands on of `word`, an
+/// entry of the list [`LITMUS`]: the lane takes `${entry%% *}`, the entry's text ahead of its first
+/// space. The path opens the entry, behind its quotes alone, and the entry's text ends behind it or
+/// goes on with a space. The word that opens the list holds the list's name and `=(` or `+=(` ahead
+/// of its entry, and the one that closes it holds a `)` behind it: neither is text of the entry.
+fn first_field(code: &str, word: &Word, path: &regex::Match<'_>) -> bool {
+    fn entry(text: &str) -> &str {
+        let value = text.strip_prefix(LITMUS).unwrap_or_default();
+        let opened = value.strip_prefix("=(").or(value.strip_prefix("+=("));
+        opened.unwrap_or(text)
+    }
+    let ahead = entry(&code[word.range.start..path.start()]);
+    let label = entry(&word.text).strip_prefix(path.as_str());
+    ahead.chars().all(|quote| "\"'".contains(quote))
+        && label.is_some_and(|label| {
+            let closing = label == ")" && word.shell.ends_with(')');
+            label.is_empty() || label.starts_with(' ') || closing
+        })
+}
 
 /// `REPLAY` names the constant of the keyops driver whose value the driver's replay runs: a
 /// command of the kernel package that selects the library's target and takes the name under
@@ -6197,10 +6221,11 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// A path of the lane script takes its command from one of two places, asked in this order: the
 /// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
 /// written out on the path's line, read by [`cargo_test`], where the path is a whole word behind
-/// the command's `--`. Such a word directly behind `--skip` is a name the command leaves out, and
-/// the reader returns no path for it. A string of the keyops driver takes its
-/// command where it is the value of the constant [`REPLAY`], written `const REPLAY_TEST: &str =`
-/// at the file's top level. Every other path is [`Reach::Unread`].
+/// the command's `--`. The row [`LITMUS`] gives its command to an entry's [`first_field`] alone, and
+/// any other path of that list is [`Reach::Unread`]. A whole word directly behind `--skip` is a name
+/// the command leaves out, and the reader returns no path for it. A string of the keyops driver
+/// takes its command where it is the value of the constant [`REPLAY`], written
+/// `const REPLAY_TEST: &str =` at the file's top level. Every other path is [`Reach::Unread`].
 fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
     let mut names = Vec::new();
     let mut open = None;
@@ -6228,8 +6253,14 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
                 let at = (command.names..words.len()).find(whole)?;
                 Some((command, words[at - 1].text.as_str()))
             });
+            let first = || {
+                let entry = words.iter().find(|word| word.range.contains(&path.start()));
+                entry.is_some_and(|entry| first_field(code, entry, &path))
+            };
             let (reach, exact, ignored) = match (row, name) {
-                (Some((row, end)), _) if path.end() <= end => (Reach::library(row.1), row.2, None),
+                (Some((row, end)), _) if path.end() <= end && (row.0 != LITMUS || first()) => {
+                    (Reach::library(row.1), row.2, None)
+                }
                 (_, Some((_, "--skip"))) => continue,
                 (_, Some((command, _))) => (command.reach.clone(), command.exact, command.ignored),
                 _ => (Reach::Unread, false, None),
