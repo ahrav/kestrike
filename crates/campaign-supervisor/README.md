@@ -171,6 +171,10 @@ campaign sweep-status --root "$ROOT" --summary
 campaign confirm --root "$ROOT" --archive "$ARCHIVE"
 ```
 
+`sim archive` builds the worker with a quiet Cargo: for the minutes the
+build takes it prints the compiler's diagnostics and no progress, and
+then one JSON line with the archive's pins.
+
 `sweep` verifies the archive before the first run and after the last, and
 starts `--workers` worker processes, 1 to 1024. It holds five descriptors
 open for each worker, two for the worker's pipes and three for its cgroup,
