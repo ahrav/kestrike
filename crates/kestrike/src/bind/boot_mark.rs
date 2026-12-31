@@ -8,8 +8,8 @@
 //! mappings entry records the bound function's instance mark. The boot id's form is the one the mappings record's boot field has.
 //!
 //! Invariants. Together they hold that a start is admitted only where no mark of the running boot stands, and
-//! that a removal takes away no mark but its own; the text behind the list names the windows in which that
-//! rests on the rules the writers of this tree keep.
+//! that a removal takes away no mark but its own; the list and the text behind it name the windows in which
+//! that rests on the rules the writers of this tree keep.
 //!
 //! - ONE-RECORD: the mark is the record the measurement cell's commands lodge and read under the same name.
 //!   [`MarkedBoot::of`] judges its bytes for an owner's admission. So an owner's start and the cell's start,
@@ -142,9 +142,9 @@
 //! it, where the removal's second look finds it on another mount, and the return brings both back to the
 //! mark's name: no look closes that window; and a stale
 //! mark whose bytes a writer changes in place behind the admission's second read is removed as that read
-//! found it. No writer of the mark changes its bytes in place: each replaces the entry, and the soak refuses
-//! a receipt under the mark's name, or under a name that opens with it, in the state directory whose lock it
-//! holds.
+//! found it. No writer of the mark changes its bytes in place: each lays a new file at a name that holds no
+//! entry, and the soak refuses a receipt under the mark's name, or under a name that opens with it, in the
+//! state directory whose lock it holds.
 //!
 //! When a start lays the mark and when it lifts it is its caller's rule: this module names no host and reads
 //! no configuration.

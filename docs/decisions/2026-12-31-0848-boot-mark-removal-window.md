@@ -10,10 +10,10 @@ that replaces the process's name behind the look is unlinked. The second
 is that of `removed`: a file with a second name hides the loss of the
 process's name inside the look, which reads the file's link count over
 all its names. The third is that of `OwnerLock::lay_boot_mark`: a lay's
-look reads the same count, and answers that its mark stands where the
-mark's name was unlinked or replaced behind its pin. The cell's look,
-`installed`, compares device and inode alone and reads no link count, at
-its removal and at its lay.
+look reads the same count, so where the laid file has a second name it
+answers that its mark stands although the mark's name was unlinked or
+replaced behind its pin. The cell's look, `installed`, compares device
+and inode alone and reads no link count, at its removal and at its lay.
 
 One more case is no limit. An entry moved away from the process's name
 ahead of the look and back ahead of the return is not unlinked. The look
