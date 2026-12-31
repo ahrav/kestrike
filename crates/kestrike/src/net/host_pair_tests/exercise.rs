@@ -848,7 +848,8 @@
 //!   aside name of the mark beside no mark, which a removal that was cut short leaves.
 //! - At the case's end: `RUN start <n> <end>` for each child of the supervisor's record, `<n>` its
 //!   place in the record from 1 and `<end>` its end as the record holds it, `signal=9` or `exit=10`.
-//!   A child with no end reads `serving` where its last status reads that phase, `left-serving` where
+//!   A child with no end reads `custody-kept` where the record holds a custody line of it; otherwise
+//!   `serving` where its last status reads that phase, `left-serving` where
 //!   it reached that phase and reads another, and `started` where it did not reach it,
 //!   each only where its process runs; where it runs no more it reads `no-end`, as the takeover's
 //!   killed owner does, whose supervisor was ended with it and wrote no `end` line. A record that did
@@ -6426,7 +6427,8 @@ fn check_rows(
 
 /// The rows of the supervisor's record at a case's end, one a child in the record's order: `start`, the
 /// child's place in the record from 1, and its end as the record holds it, `signal=9` or `exit=10`. A
-/// child with no end reads `serving` where its last status reads that phase, `left-serving` where it
+/// child with no end reads `custody-kept` where the record holds a custody line of it, whatever status
+/// follows that line; otherwise `serving` where its last status reads that phase, `left-serving` where it
 /// reached that phase and reads another, and `started` where it did not reach it, each
 /// only where its process runs, as `running` reads it; where it runs no more it reads `no-end`, as a
 /// child whose supervisor was ended with it leaves the record. One row `start unread` for a record that
@@ -6442,6 +6444,7 @@ fn start_rows(
         let end = match (&run.end, run.serving_us) {
             (Some(end), _) => end.waited.to_string(),
             (None, _) if !running(run) => "no-end".to_owned(),
+            (None, _) if run.custody => "custody-kept".to_owned(),
             (None, Some(_)) if left_service(run).is_some() => "left-serving".to_owned(),
             (None, Some(_)) => "serving".to_owned(),
             (None, None) => "started".to_owned(),
@@ -9648,6 +9651,16 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     assert_eq!(
         start_rows(Some(&children(&parked)), &|_| true),
         rows("RUN\tstart\t1\tleft-serving")
+    );
+    // A child that keeps its custody serves nothing, whatever status follows its custody line.
+    let kept = format!(
+        "{}line volume=vol-0a incarnation=2 at_us=105 text=custody kept\n{}",
+        start(2),
+        serves(2)
+    );
+    assert_eq!(
+        start_rows(Some(&children(&kept)), &|_| true),
+        rows("RUN\tstart\t1\tcustody-kept")
     );
     assert_eq!(start_rows(None, &|_| true), rows("RUN\tstart\tunread"));
     let marker = marker_line(
