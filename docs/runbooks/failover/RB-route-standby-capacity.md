@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 81 |
+| Revision | 82 |
 | Status | DRAFT |
 | Outcome | The operator knows why a shard lacks a standby and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `standby-capacity` and whose `runbook` is this guide. The census rows and `attach-closed` name their procedures directly ([RB-census](RB-census.md), [RB-attach-slots](RB-attach-slots.md)). |
@@ -97,7 +97,7 @@ reads lost, or it holds no live attach of the active volume), or one whose live 
 no enrolled pair (`need` in `failover/standbys.rs`, under `need_of`); the shard waits for a fresh host's attach
 and takeover, a reconciler step behind `StandbyGate` on this tree. It stays quiet beside a loss attempt that can
 have detached the standby: an unheld receipt of a later generation that awaits its flip, or stands at a later attempt than its first, beside a named standby whose latest entry of the active volume reads ended (`attempt_serves` in `failover/zone_loop/plan.rs`); that
-shard's row reads `Replacing`, and the attempt's flip gives it an owner. A named standby with a live attach and an
+shard's row reads `Replacing`, and the attempt's flip gives it an owner. No flip follows an attempt that stands at `Open` above `create_attempts_max`: the loop creates nothing more under that receipt, and `need-fresh` stays quiet all the same. Read the receipt's `phase:` and `attempt:` for a shard whose row stays `Replacing`, and go to [RB-correlated-hold step 5](RB-correlated-hold.md#step-5-watch-the-replacement), whose case at `Open` escalates it. A named standby with a live attach and an
 enrolled pair gives no need whatever its host reads, live, unknown or in conflict: `need-fresh` stays quiet for
 the shard, and of the two rows only `owner-attach-ended` fires. Where no other rule of the plan decides the
 row's state it reads `Protected` or `StandbyUnknown`. At `E = 0` `need` returns no need either: the shard counts
