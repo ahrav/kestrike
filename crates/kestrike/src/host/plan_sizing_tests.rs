@@ -2484,7 +2484,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         capacity: 5_625_000_000_000,
         ..entry
     };
-    let owner_of = |owners: u8, keys: u64, engine_bytes: u64| {
+    let owner_of = |owners: u8, keys: u64, engine_bytes: Option<u64>| {
         let split = Split::new(owners, 0).expect("a count of owners");
         let (_, range) = split.span(drive.capacity).expect("a range of whole GiB");
         let config = Config {
@@ -2494,9 +2494,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         Plan::of_owner(&config, CpuSet::empty(), Some(&drive), 0)
     };
     let unstated = [2_u8, 4, 8].map(|owners| {
-        let admitted = |keys| owner_of(owners, keys, ENGINE_BYTES).is_ok();
+        let admitted = |keys| owner_of(owners, keys, None).is_ok();
         let keys = largest(admitted, 1024, 1 << 32);
-        let plan = owner_of(owners, keys, ENGINE_BYTES).expect("the most keys plan");
+        let plan = owner_of(owners, keys, None).expect("the most keys plan");
         (u64::from(owners), keys, plan.budgets())
     });
     let heap = |owners: u64| crate::bind::PROBE_HEAP + owners * crate::bind::PORT_HEAP;
@@ -2569,7 +2569,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let filled_to = |owners: u8, share: u64| {
         let (_, range) = Split::new(owners, 0).unwrap().span(drive.capacity).unwrap();
         let keys = range / unit * share / 100;
-        let wide = owner_of(owners, keys, 1 << 40).expect("a wide budget holds the share");
+        let wide = owner_of(owners, keys, Some(1 << 40)).expect("a wide budget holds the share");
         assert_eq!(
             wide.storage.largest_geometry().units(0),
             1,
@@ -2578,11 +2578,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let entries = u64::from(wide.layout().entries);
         assert!(entries > rolled && (share == 10 || entries > captured));
         let short = |engine_bytes| {
-            let plan = owner_of(owners, keys, engine_bytes);
+            let plan = owner_of(owners, keys, Some(engine_bytes));
             plan.map_or(true, |plan| plan.layout() != wide.layout())
         };
         let least = largest(short, 1 << 28, 1 << 40) + 1;
-        let plan = owner_of(owners, keys, least).expect("the least engine budget plans");
+        let plan = owner_of(owners, keys, Some(least)).expect("the least engine budget plans");
         (keys, least, plan.budgets())
     };
     for share in [10, 50] {
@@ -2839,7 +2839,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(new_volume(16 * GIB, 1_831_821, 1_000).unwrap().rest)
     ));
     let threads = AttachShape::body_checkers(DeviceKind::Nvme, None);
-    let zone = |owners: u64, volume: u64, keys: u64, engine: u64| {
+    let zone = |owners: u64, volume: u64, keys: u64, engine: Option<u64>| {
         let config = configured(volume, keys, 1_000, engine).expect("the sizing configures");
         let plan = mapped_plan(&config, DeviceKind::Nvme);
         let rests = owners * rest(&plan.storage).expect("the plan's watermarks");
@@ -2852,8 +2852,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         )
     };
     let engine = 1_557_237_088;
-    let small = zone(111, 16 * GIB, 1_831_821, ENGINE_BYTES);
-    let large = zone(21, 64 * GIB, 10_004_096, engine);
+    let small = zone(111, 16 * GIB, 1_831_821, None);
+    let large = zone(21, 64 * GIB, 10_004_096, Some(engine));
     page.states(&format!(
         "200,000,000 objects of 1,000 bytes take 111 owners of 1,831,821 keys on 111 drives, with {} CPUs and {} GB \
          of memory for their starts, or 21 owners of 10,004,096 keys on 21 drives, with {} CPUs and {} GB. The first \

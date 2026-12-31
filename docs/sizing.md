@@ -475,7 +475,7 @@ lifts the largest object.
 
 On local NVMe drives those two ways buy two zones of different size:
 200,000,000 objects of 1,000 bytes take 111 owners of 1,831,821 keys on 111
-drives, with 555 CPUs and 349 GB of memory for their starts, or 21 owners of
+drives, with 555 CPUs and 366 GB of memory for their starts, or 21 owners of
 10,004,096 keys on 21 drives, with 105 CPUs and 229 GB. The first owner lays
 out a volume of 16 GiB, and the second one of 64 GiB under an `engine_bytes`
 of 1,557,237,088. No device has run an owner of 10,004,096 keys. On a
@@ -2056,7 +2056,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one for the thread that holds the drive | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 7,147,549,348 | 16,030,575,144 | 33,796,594,680 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 8,003,621,952 | 18,060,425,184 | 38,174,007,064 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
