@@ -469,17 +469,35 @@ where
         Begun::Ended(ended) => {
             let host::incarnation::Unbegun {
                 exit,
+                cause,
                 device,
                 refusal,
                 role,
                 unpublished,
                 unheld,
                 unrepaired,
+                requested,
                 ..
             } = *ended;
             assert!(
                 unrepaired.is_none(),
                 "the fleet steps no park on a record that no host can complete on"
+            );
+            // `begin` builds the parked status of a request to retire for a fresh acquisition alone: a role read
+            // of `Role::Fresh`, or a restart role's resumed first acquisition, whose end holds a fresh sequence's
+            // cause, under `Cause::Late` where a command passed its deadline. The request of a restart's own
+            // sequence has no status: a driver hands it to its caller's intake, and the fleet, which calls no
+            // driver, steps the park behind it silent. The fleet publishes no status of a request either way, so
+            // a status that `begin` selected is dropped here behind this check.
+            let resumed = match &cause {
+                host::cause::Cause::Fresh(_) => true,
+                host::cause::Cause::Late(inner) => matches!(**inner, host::cause::Cause::Fresh(_)),
+                _ => false,
+            };
+            assert!(
+                requested.is_none() || role == Some(Role::Fresh) || resumed,
+                "begin built a parked status for the request to retire of a restart's own sequence: \
+                 {requested:?}"
             );
             cell.keep_unheld(of.host, unheld);
             assert!(

@@ -1863,7 +1863,10 @@ fn a_handoff_over_a_record_the_lane_refuses_issues_no_transfer() {
 /// A restart that parks on a request to retire publishes no status in the fleet, and the fleet's rules on a
 /// parked restart read its run clean. The fleet calls `host::incarnation::begin` and never the blocking driver, so
 /// no fleet run reaches the driver's handover of the request: this case holds what the fleet does model of that
-/// park. The handoff commits its transfer to H1, and the volume's record then takes a modification record, so
+/// park. The fleet's step of an incarnation takes by name the parked status that `begin` selected for a request,
+/// which a fresh acquisition alone may hold, and fails where one comes back for a restart's own request: so this
+/// case fails on a `begin` that builds a status for the request its restart parks on. The handoff commits its
+/// transfer to H1, and the volume's record then takes a modification record, so
 /// H1's restart refuses at its record reads with a flip request, `Exit::Retire`, and parks. The record names the
 /// outgoing owner's host standby, and every agent holds the handoff's scaled restart grace. Across that grace the
 /// park runs its view periods and the host log lists no status of the parked process: the park counts none, and
