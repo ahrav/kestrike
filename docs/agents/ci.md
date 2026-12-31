@@ -1293,15 +1293,14 @@ The build lead keeps one table of classes in the shared queue.
 Before listing a path, check which deferred tests read or include
 the file, compile it or link the code it supplies. Check directory
 walks and follow Cargo dependencies, including build and test
-dependencies. Check again at the reserved tree. Keep each such path
-on the full gate and name the dependent test in the table.
-For example, kernel tests read `docs/sizing.md`, `docs/client-host.md`
-and the activation and bind-volume runbooks. They also walk
-`crates/kestrike-tools/tests/`. A comparison on unchanged text cannot
-show what a reader will reject after an edit.
+dependencies. Check again at the reserved tree. Name the dependent
+tests in the table. A dependency alone does not require the full gate
+first. For example, the campaign supervisor's hardware tests link the
+tools crate. Clippy checks that they compile. Only the reserved full
+run checks their behavior, so a failure there can stop later pushes.
 
-For each class record its
-exact paths, the two profile digests, comparison interval, full results,
+For each class record its exact paths, both profile digests,
+the comparison interval, full results,
 missed failures, supporting records and **live since** in UTC. Leave
 that last field empty until the class qualifies and the build lead
 enables it. Check the current table again under the push lock. Every
@@ -1314,12 +1313,26 @@ Keep [the per-merge checks](#a-landing-gate-outside-the-workflow),
 the batch check for Python, the full policy and lint groups, and all
 tests of `kestrike-tools`, including the atomic census cases and doc
 tests. Use separate target directories for lint, policy, library tests
-and the other tools tests. In a separate directory run the `cell_unit`
-tests under `storage::device::spdk::hardware_tests::cell::peer_tests::`
-on four threads with the full gate's memory checks. Reject an empty
-selection. Keep the worker's other build settings and thread limits.
-Workspace Clippy must cover all targets. Only the remaining tests of
-other crates may wait. Record each result under its own profile.
+and the other tools tests. Workspace Clippy must cover all targets.
+When splitting a test target, run a filter and its complement. Check
+the combined list of case names and counts against the whole target.
+Count ignored cases separately and run doc tests once.
+
+In a separate build directory run these three targets of `kestrike`
+on four test threads each, with the full gate's memory checks.
+Require a passing case for each filter. The library and sizing tests
+read the tools tests, the sizing and client guides and the activation
+and bind-volume runbooks.
+
+| Cargo target | Test filters |
+| --- | --- |
+| `--lib` | `bind::binder_tests::`, `bind::reading_label_tests::`, `gates_closed_tests::`, `sequences_closed_tests::` |
+| `--test failover_unit` | `host::plan::sizing::tests::` |
+| `--test cell_unit` | `storage::device::spdk::hardware_tests::cell::peer_tests::` |
+
+Keep the worker's other build settings and thread limits. Only the
+remaining tests of other crates may wait. Record each result under its
+own profile.
 A short pass gives no credit toward a full result.
 
 For 24 hours compare both verdicts on the same reservations while
@@ -1351,9 +1364,9 @@ Reconcile the queue with the first-parent history of `main` before every
 On readback of a short landing, start the full gate immediately on the
 reserved tip and base, even if a later batch has landed. Count each
 batch once against the limit on concurrent batches from reservation
-through its full result. [Landing](../DECISIONS.md#landing) allows up
-to six concurrent batches. The limit of three pending results applies
-to batches that have already landed.
+through its full result. Use the current limit in
+[Landing](../DECISIONS.md#landing). The limit of three pending results
+applies to batches that have already landed.
 
 Stop all ordinary pushes at three landed batches awaiting a full result,
 any red full result or an uncertain publication. A lost worker still
@@ -1372,9 +1385,9 @@ Keep the first record. Apply [the lane evidence rules](#lane-evidence-and-flaky-
   case or step failed, or the log is incomplete, keep the hold.
   Repeat only the failing command once, alone on the same commit with
   the same inputs. Keep both results. If it passes, the build lead
-  and hold owner can clear this
-  failure. Count the full gate as passed only when all its other
-  commands pass too. With no prior issue or a second failure, keep
+  and hold owner can clear this failure. Count the full gate as passed
+  only when all its other commands pass too. With no prior issue or
+  a second failure, keep
   the hold for a repair and its full pass. Assign an owner within an
   hour of a case's third failure in a day.
 - For a proven host fault, the build lead and hold owner record the
