@@ -214,6 +214,12 @@ impl std::fmt::Display for SetRefusal {
             Self::Unknown(name) => write!(out, "the family {name:?} is none of this build's"),
             Self::Twice(family) => write!(out, "the family {family:?} stands twice"),
             Self::Missing(family) => write!(out, "the family {family:?} is missing"),
+            // `FormatSet::new` refuses a set's rows by `Range` alone; the other two refusals are `compatible`'s.
+            Self::Rows(FormatRefusal::Range(family)) => write!(
+                out,
+                "the family {family:?} is no row of a set: a row's ranges run low to high, and its reads hold every \
+                 version it writes"
+            ),
             Self::Rows(refusal) => write!(out, "the rows are no format set: {refusal:?}"),
         }
     }
