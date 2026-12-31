@@ -4106,8 +4106,9 @@ While the unit runs, the unit alone writes its `watermark`, and a copy goes
 back over the file of a stopped unit alone. A running service does not
 notice that another writer wrote over its file at the file's own length, as
 `cp`, `dd conv=notrunc` and `rsync --inplace` write a copy there: a raise in
-place looks at the link count of its file, at the file that the name holds
-and at the length, and reads none of the file's bytes. The run prints no
+place looks at the link count of its file, at the file that the name holds,
+at the file's owner and mode and at the length, and reads none of the file's
+bytes. The run prints no
 line on the write and its status shows nothing of it, so no alarm row fires
 for it, and a later start that loads the file takes its floor from it with
 no line. The running process still holds every mark in memory and checks

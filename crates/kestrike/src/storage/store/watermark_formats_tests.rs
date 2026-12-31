@@ -1259,6 +1259,79 @@ fn a_write_of_the_log_for_another_user_than_its_staging_file_s_is_refused_ahead_
     );
 }
 
+/// An in-place raise holds its open file to the log's rule of owner and mode ahead of its
+/// first slot write. A log that recorded one mark and whose file then reads mode 0640 refuses the raise of
+/// that mark `InvalidData` with the cause of a file that is not the log's user's alone: it writes no byte and
+/// makes no sync, so the file keeps its inode and its bytes, and it falls to no whole record, which would
+/// publish a new file. The control leaves the file at mode 0600: the raise writes the mark's slot in the same
+/// inode under one data sync, and a load reads the raised mark.
+#[test]
+fn an_in_place_raise_into_a_file_at_another_mode_is_refused_with_no_write_and_no_sync() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-raise-mode", 0o700);
+    let path = directory.join("mark");
+    let key = Key::Page(shard(1), 0);
+    let marked = |version| {
+        let mut mark = Watermark::default();
+        let at = (Version::new(version).unwrap(), (7, 0));
+        assert_eq!(mark.observe(key, at), Ok(true));
+        mark
+    };
+    let (recorded, raised) = (marked(1), marked(2));
+    let mut seen = Vec::new();
+    for mode in [0o640, 0o600] {
+        let mut log = FileLog::new(path.clone()).unwrap();
+        log.record(&recorded).unwrap();
+        let before = (inode(&path), std::fs::read(&path).unwrap());
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| ()),
+        }));
+        let raise = log.raise(&raised, &[key]);
+        let reached = SCRIPT.take().unwrap().reached;
+        let steps: Vec<_> = reached.iter().map(|(step, _)| *step).collect();
+        let raise = raise.map_err(|error| (error.kind(), FileLog::unowned(&error)));
+        let after = (inode(&path), std::fs::read(&path).unwrap());
+        let held = std::fs::metadata(&path).unwrap().mode() & 0o7777;
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+        let loaded = log.load().map_err(|error| error.kind());
+        seen.push((
+            mode,
+            raise,
+            steps,
+            (after.0 == before.0, after.1 == before.1, held),
+            loaded,
+        ));
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        seen,
+        [
+            (
+                0o640,
+                Err((std::io::ErrorKind::InvalidData, true)),
+                Vec::new(),
+                (true, true, 0o640),
+                Ok(recorded)
+            ),
+            (
+                0o600,
+                Ok(()),
+                vec![RecordStep::FileSync],
+                (true, false, 0o600),
+                Ok(raised)
+            ),
+        ],
+        "each mode: the raise with whether its cause is a file that is not the log's user's alone, the steps \
+         it reached, (the same inode, the same bytes, the mode) behind it, and a load once the mode reads \
+         0600 again"
+    );
+}
+
 /// A converting reload whose record is displaced tells a confirmed cleanup from one that failed. A path that
 /// stops naming the file the reload read while the record stages its file, renamed aside or replaced by another
 /// log's file, refuses the reload `NotFound`. With the writer's look at its staging name failing, and with its
