@@ -91,6 +91,24 @@ fn a_read_lets_no_more_frames_come_whole_than_have_a_place() {
             assert_eq!(stream.0.borrow().sent.len(), 235 - bytes);
         }
     }
+    // The bank has 55 bytes and reads end at 50, whatever room the caller gives.
+    let mut stream = Script::default();
+    for serial in 1..=5 {
+        stream.0.borrow_mut().sent.extend(frame(ONE, serial, b""));
+    }
+    let mut bank = Receive::open(HEADER + 8).unwrap();
+    bank.limit = 50;
+    let mut pass = pass(at + Duration::from_millis(1));
+    let before = crate::instrument::allocations();
+    let left = bank.fill(&mut stream, 9, &mut pass, &mut || at);
+    assert_eq!(crate::instrument::allocations(), before);
+    assert!(matches!(left, Ok(Left::More)));
+    assert_eq!((bank.all().len(), bank.bytes.len()), (50, 55));
+    // Behind a consumed frame the next read moves the 3 bytes left to the front, within the bank.
+    bank.start += HEAD;
+    bank.fill(&mut stream, 1, &mut pass, &mut || at).unwrap();
+    assert_eq!(crate::instrument::allocations(), before);
+    assert_eq!((bank.all().len(), stream.0.borrow().sent.len()), (50, 138));
 }
 
 #[test]
@@ -161,7 +179,9 @@ fn a_queue_keeps_its_order_and_its_bytes_around_its_end() {
     push(&mut queue, 1);
     for serial in 1..=3 {
         assert!(!queue.full());
+        let before = crate::instrument::allocations();
         push(&mut queue, serial + 1);
+        assert_eq!(crate::instrument::allocations(), before);
         assert!(queue.full());
         assert_eq!(
             queue.head(),
@@ -198,6 +218,19 @@ fn a_control_that_is_half_written_ends_ahead_of_any_other_and_no_ask_is_answered
     assert!(control.pending() && !flush(&mut control, &mut stream));
     control.reply(Ask(11));
     assert!(!flush(&mut control, &mut stream) && !control.pending());
-    let sent = [question(LOCAL, 3), answer(LOCAL, 9), answer(LOCAL, 10)];
+    // An ask that is booked behind five bytes of an answer waits for the rest of them.
+    stream.0.borrow_mut().takes = [Some(5)].into();
+    control.reply(Ask(12));
+    assert!(!flush(&mut control, &mut stream));
+    control.ask = Some(Ask(4));
+    let asked: [bool; 2] = std::array::from_fn(|_| flush(&mut control, &mut stream));
+    assert_eq!(asked, [false, true], "the answer ends ahead of the ask");
+    let sent = [
+        question(LOCAL, 3),
+        answer(LOCAL, 9),
+        answer(LOCAL, 10),
+        answer(LOCAL, 12),
+        question(LOCAL, 4),
+    ];
     assert_eq!(stream.0.borrow().got, sent.concat());
 }
