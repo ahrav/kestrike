@@ -1290,10 +1290,8 @@ impl Stages<TestPlatform> for Scripted {
         self.expire_ahead_of(ReleaseStage::EnvironmentFinish);
         let finished = env.finish_with(watchdog, |_| self.expire(Plant::ExpireInFinish));
         self.script.late_in(ReleaseStage::EnvironmentFinish);
-        if finished.is_ok() {
-            // SHOWN CONTROL: as the native stages' finish.
-            self.custody.closed();
-        }
+        // SHOWN CONTROL: as the native stages' finish.
+        let finished = self.custody.finished(finished);
         if finished.is_ok() && self.script.reprobed.get() {
             let config = OpenOptions::new()
                 .write(true)

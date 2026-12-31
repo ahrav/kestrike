@@ -1080,7 +1080,7 @@ pub(crate) trait Stages<P: Platform> {
 
 /// The claim a start's caller made of the start's network function ahead of the bring-up, as a hosted start makes it, with what shows the start to control that function.
 ///
-/// SHOWN CONTROL: the start writes the clear only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, the port is closed, or the environment's finish returns: a finished environment holds no port, also where the start attached none. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
+/// SHOWN CONTROL: the start writes the clear only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, the port is closed, or the environment's finish returns `Ok`: a finished environment holds no port, also where the start attached none, and a finish that failed shows nothing of it. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
 #[derive(Debug, Default)]
 pub(crate) struct Custody {
     claimed: Option<Claimed>,
@@ -1121,9 +1121,17 @@ impl Custody {
         self.claimed.is_some()
     }
 
-    /// A closed port is the environment's hold of the function no longer, and neither is any port of an environment that finished.
+    /// A closed port is the environment's hold of the function no longer.
     pub(crate) fn closed(&mut self) {
         self.held = false;
+    }
+
+    /// Ends the control behind an environment's finish that returned `Ok`, since no port of a finished environment holds the function; a finish that failed changes nothing. Returns `finished` as it was given.
+    pub(crate) fn finished(&mut self, finished: Result<(), Unfinished>) -> Result<(), Unfinished> {
+        if finished.is_ok() {
+            self.held = false;
+        }
+        finished
     }
 
     /// [`Claimed::stop`] with what the readings showed.
@@ -1515,12 +1523,8 @@ impl<P: Platform> Stages<P> for Native {
     }
 
     fn finish(&mut self, env: Environment, watchdog: &Watchdog) -> Result<(), Unfinished> {
-        let finished = env.finish(watchdog);
-        // SHOWN CONTROL: an environment that finished holds no port, so a start that attached none controls the function no longer either. A finish that failed shows nothing of it and changes nothing.
-        if finished.is_ok() {
-            self.custody.closed();
-        }
-        finished
+        // SHOWN CONTROL: an environment that finished holds no port, so a start that attached none controls the function no longer either.
+        self.custody.finished(env.finish(watchdog))
     }
 
     fn drop_view(&mut self, view: PacketPool<'_>) {

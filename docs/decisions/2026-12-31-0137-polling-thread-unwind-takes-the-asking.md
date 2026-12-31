@@ -22,9 +22,10 @@ repository's owner.
   release's own asking.
 - The asking writes the clear only to a function that a port of the
   start's own environment holds. Behind the port's close, and behind an
-  environment's finish that returned, the stages count the start as in
+  environment's finish that returned `Ok`, the stages count the start as in
   control of no function: an unwind there is asked by one read of the
-  command register, with nothing written.
+  command register, with nothing written. A finish that failed ends no
+  control.
 - An unwind behind which no stage of the bring-up completed is asked
   nothing. Every other unwind counts as entered, so an unwind between the
   arena's stage and the environment's is asked though it probed nothing, at
