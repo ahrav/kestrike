@@ -33,8 +33,10 @@
 //! at the directory's name, with such a file under FILE's last name, the entry appends to that file.
 //! The entry takes an owner's id as the kernel reports it in the entry's own user namespace, and it
 //! does not read how a file system is mounted: an owner that a user namespace or an ID-mapped mount
-//! shows as the entry's effective user passes as that user, as an owner with no mapping in that
-//! namespace does where the entry's user is the kernel's overflow id.
+//! shows as the entry's effective user passes as that user. Every owner with no mapping in that
+//! namespace reads as the one overflow id of the kernel. An entry whose own effective user is that id
+//! cannot tell its files from another such user's, so it refuses itself by name, as
+//! [`caller_refusal`] states, ahead of its look at FILE's directory, and does so where the id is 0.
 //!
 //! FILE takes the standard error of every test program of its stream, one program's behind another's.
 //! Where FILE holds a byte and its last bytes end no line, being none of the line breaks at which
@@ -78,9 +80,9 @@
 //! status alone. A program that starts gets neither setting.
 
 use std::cell::Cell;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
@@ -92,13 +94,80 @@ use super::NAME;
 use crate::ownership::SHARED;
 use crate::process::{Environment, exec_last};
 use crate::stream::catch_file_size_signal;
+use crate::tools::pre_push_checks::overflow_id;
 use crate::verify_receipts::{DESCRIPTORS, on_procfs, open_at, open_followed, reopened};
 
 /// The tool's first word that marks the runner's entry. `cargo test` takes no such word, so no word
 /// that a caller gives the tool for Cargo reads as it.
 pub(super) const ENTRY: &str = "--test-program-runner";
 
-/// Opens `file` for appending, as the module states. It opens the directory of `file` with
+/// The kernel's file of the overflow id: the user id as which a process reads every user that its user
+/// namespace does not map.
+const OVERFLOW: &CStr = c"/proc/sys/kernel/overflowuid";
+/// The most bytes of [`OVERFLOW`] that are read: an id of ten digits, a line feed and one byte more, which
+/// makes a longer text no id.
+const OVERFLOW_BYTES: u64 = 12;
+
+/// The text of [`OVERFLOW`], from a regular file on a process file system alone. The file system's type
+/// shows that the kernel wrote the file, and not which of its settings it holds.
+fn overflow_text() -> io::Result<String> {
+    let file = open_at(None, OVERFLOW, libc::O_NONBLOCK)?;
+    if !file.metadata()?.is_file() || !on_procfs(&file)? {
+        return Err(io::Error::other("it is no file of a process file system"));
+    }
+    let mut text = String::new();
+    file.take(OVERFLOW_BYTES).read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// Why the tool and its entry run for no caller whose effective user is `user`, or `None` where they do.
+/// A caller that is the overflow id is
+/// refused: each owner check of the tool and of the entry compares an owner with the caller's user, and
+/// passes there the file or the directory of every user with no mapping. Where that id is 0, every caller
+/// is refused: the check of the work directory's parent passes root, as which each of those users then
+/// reads. The comparison is of numbers, so a caller with a mapping is refused as well where its id is
+/// the overflow id's. Where the text cannot be read,
+/// or is not one user id in decimal digits with no leading zero and a line feed, nothing tells whether
+/// the caller is that id, and it is refused too, on a host that hides `/proc/sys` among them.
+pub(super) fn caller_refusal(user: u32) -> Option<String> {
+    caller_refusal_by(user, overflow_text)
+}
+
+/// [`caller_refusal`] with `read` as what gives the text of [`OVERFLOW`].
+pub(super) fn caller_refusal_by(
+    user: u32,
+    read: impl FnOnce() -> io::Result<String>,
+) -> Option<String> {
+    let unread = |what: String| {
+        Some(format!(
+            "cannot tell whether the user {user} that runs the tool is the kernel's overflow id: \
+             {} {what}",
+            OVERFLOW.to_string_lossy()
+        ))
+    };
+    match read() {
+        Err(error) => unread(format!("cannot be read: {error}")),
+        Ok(text) => match overflow_id(&text) {
+            None => unread(format!(
+                "holds {text:?}, which is no user id and a line feed"
+            )),
+            Some(id) if id == user => Some(format!(
+                "the user {user} that runs the tool is the kernel's overflow id, as which every user \
+                 with no mapping in its user namespace reads: the tool cannot tell another such \
+                 user's files from its own"
+            )),
+            Some(0) => Some(
+                "the kernel's overflow id is 0, as which every user with no mapping in the tool's user \
+                 namespace reads: the tool cannot tell such a user's directory from root's"
+                    .to_owned(),
+            ),
+            Some(_) => None,
+        },
+    }
+}
+
+/// Opens `file` for appending, as the module states. It refuses an entry that [`caller_refusal`]
+/// refuses, ahead of every open of `file`'s path. It opens the directory of `file` with
 /// `O_DIRECTORY` and `O_NOFOLLOW`, so a link at the directory's name is refused as no directory, and
 /// takes that directory only where it is the entry's effective user's and neither its group nor
 /// other users can write it. Under the directory's descriptor it looks at what stands at the file's
@@ -133,15 +202,13 @@ pub(super) fn appended(file: &Path) -> io::Result<File> {
     };
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
     let user = unsafe { libc::geteuid() };
+    if let Some(why) = caller_refusal(user) {
+        return Err(io::Error::other(why));
+    }
     let directory = open_at(None, &named(home)?, libc::O_PATH | libc::O_DIRECTORY)?;
     let held = directory.metadata()?;
-    if held.uid() != user {
-        return Err(io::Error::other("its directory is another user's"));
-    }
-    if held.mode() & SHARED != 0 {
-        return Err(io::Error::other(
-            "its directory can be written by its group or by other users",
-        ));
+    if let Some(why) = home_refusal(held.uid(), held.mode(), user) {
+        return Err(io::Error::other(why));
     }
     let checked = open_at(Some(&directory), &named(leaf)?, libc::O_PATH)?;
     // The directory has been judged and has given the look, which holds the file from here on.
@@ -151,6 +218,19 @@ pub(super) fn appended(file: &Path) -> io::Result<File> {
         return Err(io::Error::other(why));
     }
     appended_within(Path::new(DESCRIPTORS), on_procfs, &checked, &found)
+}
+
+/// Why the entry of the effective user `user` takes no file under a directory of the owner `owner` and
+/// the mode `mode`, or `None` where it takes one: the directory is that user's, and neither its group nor
+/// other users can write it.
+pub(super) fn home_refusal(owner: u32, mode: u32, user: u32) -> Option<&'static str> {
+    if owner != user {
+        Some("its directory is another user's")
+    } else if mode & SHARED != 0 {
+        Some("its directory can be written by its group or by other users")
+    } else {
+        None
+    }
 }
 
 /// Why the entry of the effective user `user` takes no file of the owner `owner` that has `names`

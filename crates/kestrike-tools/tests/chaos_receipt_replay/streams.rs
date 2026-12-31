@@ -44,6 +44,8 @@ fn pipe_of(wanted: usize) -> (OwnedFd, OwnedFd, usize) {
     pipe_with(wanted, 0)
 }
 
+/// A new pipe and the capacity that the kernel gave it, which is less than `wanted` where the user's
+/// quota of pipe pages (`/proc/sys/fs/pipe-user-pages-soft`) is spent.
 fn pipe_with(wanted: usize, flags: libc::c_int) -> (OwnedFd, OwnedFd, usize) {
     let mut fds = [0; 2];
     // SAFETY: `pipe2` writes two new descriptors into the two slots of `fds`.
@@ -54,12 +56,13 @@ fn pipe_with(wanted: usize, flags: libc::c_int) -> (OwnedFd, OwnedFd, usize) {
     // SAFETY: `pipe2` gives the caller exclusive ownership of both descriptors, which `from_raw_fd`
     // transfers to the two `OwnedFd` values.
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    let wanted = libc::c_int::try_from(wanted).expect("the size fits an int");
-    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and an integer, and with
-    // `F_GETPIPE_SZ` the descriptor alone.
+    let wanted = libc::c_ulong::try_from(wanted).expect("the size fits a word");
+    let unused: libc::c_ulong = 0;
+    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and a size, and with
+    // `F_GETPIPE_SZ` the descriptor alone. A C library reads one word behind either command.
     let capacity = unsafe {
         libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, wanted);
-        libc::fcntl(write.as_raw_fd(), libc::F_GETPIPE_SZ)
+        libc::fcntl(write.as_raw_fd(), libc::F_GETPIPE_SZ, unused)
     };
     let capacity = usize::try_from(capacity).expect("the pipe's capacity reads");
     (read, write, capacity)
@@ -422,16 +425,18 @@ fn a_packet_mode_pipe_takes_the_tool_s_text_in_packets_of_a_page_where_the_reade
     let tree = Tree::new(COPY);
     let page = page();
     let (read, write, capacity) = pipe_with(4 * page, libc::O_DIRECT);
-    assert_eq!(capacity, 4 * page, "the pipe holds four packets");
+    let full = capacity / page - 1;
+    assert!(full > 0, "the pipe holds two packets: {capacity}");
     let line = 102 + 6;
-    let count = (3 * page + page / 2) / line;
-    let bytes = count * line;
+    let count = (full * page + page / 2) / line;
+    let mut lengths = vec![page; full];
+    lengths.push(count * line - full * page);
     named_runs(&tree, count, 6);
     let (run, packets) = packets_after_the_exit(&tree, read, write);
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
     assert_eq!(
         packets.iter().map(Vec::len).collect::<Vec<_>>(),
-        [page, page, page, bytes - 3 * page],
+        lengths,
         "the kernel cuts one write into packets of a page"
     );
     assert_eq!(packets.concat(), named_refusals(count, 6).into_bytes());

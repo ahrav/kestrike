@@ -289,11 +289,12 @@ Beside the section, three rules hold:
   same tree on Linux before pushing. On a host without `/proc`, macOS among
   them, the hook refuses the push, so run the command, and push, on a Linux
   host.
-- Before pushing a change to the tool `suite-with-selection`, its cases or a
+- Before pushing a change to the tool `suite-with-selection`, its cases, a
   file they read through the selection judge
-  ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
-  `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
-  pre-push hook runs those cases on the pushed tips that need them.
+  ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them) or a
+  member's manifest, run on Linux
+  `cargo test -p kestrike-tools --lib --test tools -- suite_with_selection::`.
+  Its hook row runs `tools` alone, for no manifest.
 - Before pushing changes to any path listed by `bash scripts/tool.sh end-to-end-inputs -h`, run
   `bash scripts/tool.sh end-to-end-inputs check`; the help states what a pass leaves unread.
 - Before pushing a change to the step-record checker under

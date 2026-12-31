@@ -416,11 +416,10 @@ fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() 
     let (sent, received) = std::sync::mpsc::channel();
     let begun = std::time::Instant::now();
     let said = pipe.said_behind(&line, &crate::process::Interrupt::new(), || {
-        crate::process_support::answering(crate::process_support::POLL, move |index| {
+        crate::process_support::room_reported(move |index| {
             let mut page = vec![0; if index == 0 { 0 } else { libc::PIPE_BUF }];
             let count = reader.read(&mut page).unwrap_or(0);
             let _ = sent.send(page[..count].to_vec());
-            crate::process_support::value(1)
         });
     });
     let spent = begun.elapsed();

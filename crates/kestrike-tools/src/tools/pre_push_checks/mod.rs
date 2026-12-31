@@ -126,7 +126,7 @@ mod worktree;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use cancel::tests::serial as unsignalled;
 #[cfg(target_os = "linux")]
-pub(crate) use worktree::{filesystem as held_on_procfs, scratch_refusal, statx};
+pub(crate) use worktree::{filesystem as held_on_procfs, overflow_id, scratch_refusal, statx};
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
