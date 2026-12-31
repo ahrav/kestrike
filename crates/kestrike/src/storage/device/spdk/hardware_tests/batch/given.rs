@@ -299,18 +299,22 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let row = reader.text("ROW")?;
     let row = Row::parse(&row).ok_or_else(|| Reader::refused("ROW", &row, "fill or hit"))?;
     let seed = reader.number("SEED")?;
-    let (fills, stated) = (reader.number("FILLS")?, reader.text("HITS")?);
+    let fills = reader.number("FILLS")?;
+    // The hits' variable is read once, and the one value is held to both forms: the word alone, as it is spelled, or a count in digits alone inside the bound. Every other value, one that is no UTF-8 among them, is refused in words that state both forms.
+    let name = Reader::name("HITS");
+    let stated = (reader.0)(&name).ok_or_else(|| format!("{name} is not set"))?;
     let rule = format!("1 to {COUNT_MAX}");
     Reader::held("FILLS", fills, &rule, (1..=COUNT_MAX).contains(&fills))?;
-    // The hits are the word alone, as it is spelled, or a count in digits alone inside the bound: every other value is refused in words that state both.
-    let hits = match stated == Hits::EACH {
-        true => Some(Hits::Each),
-        false => (reader.number("HITS").ok())
+    let digits = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+    let hits = match stated.to_str() {
+        Some(Hits::EACH) => Some(Hits::Each),
+        Some(count) if digits(count) => (count.parse().ok())
             .filter(|count| (1..=COUNT_MAX).contains(count))
             .map(Hits::Drawn),
+        _ => None,
     };
     let rule = format!("{rule}, or the word {}", Hits::EACH);
-    let hits = hits.ok_or_else(|| Reader::refused("HITS", &stated, &rule))?;
+    let hits = hits.ok_or_else(|| Reader::refused("HITS", &stated.to_string_lossy(), &rule))?;
     let path = reader.path("WORKLOAD")?;
     let asked = reader.set("SHAPE")?;
     let asked = asked.map(|text| Reader::absolute("SHAPE", text));

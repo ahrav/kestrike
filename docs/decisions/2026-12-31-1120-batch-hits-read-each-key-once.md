@@ -17,6 +17,9 @@ for 45,000 keys the draws name every key only after about eleven gets a
 key in the mean. With the word the same proof takes one get a key, and
 a filled key that is not served cuts the run by its name.
 
+The checker holds the record's mode and its counts, and does not hold
+which keys the run read; the cases of the run hold that.
+
 This replaces no decision. The entry of 2026-12-15 in
 [Decisions](../DECISIONS.md) that commits the measure stands as
 written: no figure of a run is a target, a baseline or a limit.

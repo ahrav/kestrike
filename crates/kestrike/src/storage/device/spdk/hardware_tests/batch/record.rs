@@ -18,7 +18,7 @@ use super::requests::{Hits, Row};
 /// Every record's name starts with `PREFIX`.
 pub(super) const PREFIX: &str = "cell-batch.";
 
-/// The member that the record of a run with the word `each` holds beside the others, with that word: the run sent one get of each filled key, and its `hits` are its `fills`. The record of a run with a count of hits holds no such member.
+/// The member that the record of a run with the word `each` holds beside the others, with that word. A run of row `hit` with the word sent one get of each filled key, and a run of row `fill` sent no get, as with a count; the record of either states its `fills` as its `hits`. The record of a run with a count of hits holds no such member.
 pub(super) const HIT_KEYS: &str = "hit_keys";
 
 pub(super) fn name(run: &str, cycle: u64) -> String {
@@ -133,7 +133,7 @@ pub(super) fn line(
     format!("{record}\n")
 }
 
-/// What `judged` reads of a record: the row, the count of the row's own requests, the seed and the concurrency, the open ahead of the counted work, the two lines, and whether the record names the word `each` in its member [`HIT_KEYS`]. `count` is the record's `fills` for row `fill` and its `hits` for row `hit`. `count`, `seed` and `concurrency` are each `None` where the record holds no unsigned whole number for it, and a line is `None` where the record holds no string for it. A run with the word `each` reads each filled key once, so a record that names the word beside `hits` that are not its `fills` holds no count of either row.
+/// What `judged` reads of a record: the row, the count of the row's own requests, the seed and the concurrency, the open ahead of the counted work, the two lines, and whether the record names the word `each` in its member [`HIT_KEYS`]. `count` is the record's `fills` for row `fill` and its `hits` for row `hit`. `count`, `seed` and `concurrency` are each `None` where the record holds no unsigned whole number for it, and a line is `None` where the record holds no string for it. A run with the word `each` states its fills as its hits, whichever row it is: row `hit` sent one get of each filled key, and row `fill` sent none. So a record that names the word beside `hits` that are not its `fills` holds no count of either row. A null in the member's place reads as no member, as a null in a count's place reads as no count.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Read {
     pub(super) row: Row,
@@ -182,7 +182,7 @@ impl Text {
     }
 }
 
-/// The members of a record that the checker reads, decoded by their names and their types. The decoding refuses a record that repeats one of them, where a map of JSON values would keep the last, and takes no object in a number's or a string's place. The member [`HIT_KEYS`] is a string where the record holds it.
+/// The members of a record that the checker reads, decoded by their names and their types. The decoding refuses a record that repeats one of them, where a map of JSON values would keep the last, and takes no object in a number's or a string's place. The member [`HIT_KEYS`] is a string where the record holds it, and a null in its place decodes as an absent member.
 #[derive(Deserialize)]
 struct Stored {
     row: String,
@@ -205,7 +205,7 @@ struct Stored {
     work: Option<Text>,
 }
 
-/// `read` returns `None` for a text that is no JSON object with a row of `fill` or `hit`, the open's word and reason code as strings and its format version as an unsigned whole number, for an object that repeats a member the checker reads, and for an object whose member [`HIT_KEYS`] holds another value than the word `each`.
+/// `read` returns `None` for a text that is no JSON object with a row of `fill` or `hit`, the open's word and reason code as strings and its format version as an unsigned whole number, for an object that repeats a member the checker reads, and for an object whose member [`HIT_KEYS`] holds another value than the word `each`. A null in that member's place is no such value: the record reads as one with no such member.
 pub(super) fn read(text: &str) -> Option<Read> {
     let object = text.trim_start().starts_with('{');
     let stored: Stored = serde_json::from_str(text).ok().filter(|_| object)?;

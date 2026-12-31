@@ -314,26 +314,34 @@ fn the_record_of_a_run_with_a_count_of_hits_is_the_stored_line_byte_for_byte() {
     assert_eq!(line, COUNTED.replace("VERSION", &version));
 }
 
-/// The record of a run with the word `each` states the count of its fills as its hits and names the word in the member `hit_keys`, for either row, and holds every other member as the record of the same run with a count of 64 hits holds it. So a record that states the count of another run as its hits, or that lacks the member, fails here.
+/// The record of a whole run with the word `each` over 24 fills, at seed 7 and concurrency 8 and the harness's default shape, written out by hand as [`COUNTED`] is: its `BATCH` line states the 24 fills as the row's count, its `hits` are its `fills`, and the member `hit_keys` stands by its name between `format_version` and `hits`. `ROW`, `OPEN` and `VERSION` stand in the places of the row's word, of the open's word and of the open's format version.
+const EACH: &str = concat!(
+    r#"{"batch":"BATCH {\"row\": \"ROW\", \"seed\": 7, \"count\": 24, \"concurrency\": 8}","#,
+    r#""concurrency":8,"fills":24,"format_version":VERSION,"hit_keys":"each","hits":24,"open":"OPEN","#,
+    r#""reason_code":"Open","row":"ROW","seed":7,"#,
+    r#""shape":{"buffer_bytes":16384,"metadata_commands":1,"read_ahead":0,"read_commands":4,"read_ops":8,"table_depth":8},"#,
+    r#""shipped_tick":false,"work":"WORK 0a1b2c3d","#,
+    r#""workload":{"kind":"ebs","sha256":"5555555555555555555555555555555555555555555555555555555555555555"}}"#,
+    "\n",
+);
+
+/// The record of a run with the word `each` states the count of its fills as its hits and names the word in the member `hit_keys`, for either row: the line made of such a run's inputs and of the `BATCH` line it prints, which states the 24 fills, is the stored line [`EACH`], byte for byte. So a record that states another count as its hits, or that lacks the member, fails here.
 #[test]
 fn the_record_of_a_run_with_the_word_each_states_its_fills_as_its_hits_and_names_the_word() {
     let state = Path::new("/var/lib/kestrike/batch");
+    let version = crate::storage::recovery::BLOCK_VERSION.to_string();
     for (row, open) in [(Row::Hit, Opened::Warm), (Row::Fill, Opened::Cold)] {
-        let counted = judged_tests::given(row, state);
-        let mut each = counted.clone();
-        each.batch.hits = Hits::Each;
-        let open = opened(open);
-        let record = |given: &super::given::Given| -> Value {
-            let line = record::line(given, &open, (LINES[0], LINES[1]), true);
-            serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap()
-        };
-        let mut expected = record(&counted);
-        let stated = (&expected["fills"], &expected["hits"]);
-        assert_eq!(stated, (&24.into(), &64.into()), "{row:?}: the fixture");
-        assert_eq!(expected.get("hit_keys"), None, "{row:?}: a count's record");
-        expected["hits"] = 24.into();
-        expected["hit_keys"] = "each".into();
-        assert_eq!(record(&each), expected, "{row:?}");
+        let mut given = judged_tests::given(row, state);
+        given.batch.hits = Hits::Each;
+        let word = row.word();
+        let printed = format!(
+            "BATCH {{\"row\": \"{word}\", \"seed\": 7, \"count\": 24, \"concurrency\": 8}}"
+        );
+        let line = record::line(&given, &opened(open), (&printed, LINES[1]), false);
+        let stored = (EACH.replace("ROW", word))
+            .replace("OPEN", open.word())
+            .replace("VERSION", &version);
+        assert_eq!(line, stored, "{row:?}");
     }
 }
 

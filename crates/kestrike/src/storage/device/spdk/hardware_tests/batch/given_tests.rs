@@ -1411,7 +1411,7 @@ fn given_takes_neither_the_rate_the_durations_nor_the_seed_list() {
     assert_eq!(shaped(&first), shaped(&second));
 }
 
-/// A missing variable is refused by its name, and so is each value outside its form: an unknown row, among them a word that only starts as a row's word does, a seed that is no 64-bit number, a count of 0 or past its bound, more fills than the workload's population, a workload path that is relative, absent or no workload, and a workload or a manifest whose last name starts as a batch record's does, in any directory, or that stands at a name the cell keeps in the state directory. The hits are a count from 1 to 16777216 in digits alone or the word `each` as it is spelled: a count of 0 or past the bound, a count with a sign, the word in another case, with a space ahead of it or behind it, twice, or cut short, and the empty value are each refused in words that hold the variable's name, the value and both forms. The word gives a batch whose hits are each fill: a row `hit` of it counts the fills.
+/// A missing variable is refused by its name, and so is each value outside its form: an unknown row, among them a word that only starts as a row's word does, a seed that is no 64-bit number, a count of 0 or past its bound, more fills than the workload's population, a workload path that is relative, absent or no workload, and a workload or a manifest whose last name starts as a batch record's does, in any directory, or that stands at a name the cell keeps in the state directory. The hits are a count from 1 to 16777216 in digits alone or the word `each` as it is spelled: a count of 0 or past the bound, a count with a sign, the word in another case, with a space ahead of it or behind it, twice, or cut short, and the empty value are each refused in words that hold the variable's name, the value and both forms. The word gives a batch whose hits are each fill: a row `hit` of it counts the fills. A value that is no UTF-8 is refused in the same words, with its bytes shown as text, and not by a rule of its encoding. The variable is read once: where it reads one count at its first read and another at each later one, the batch holds the first.
 #[test]
 fn a_missing_or_refused_variable_is_named() {
     let named = |short: &str| format!("KESTRIKE_CELL_{short}");
@@ -1476,6 +1476,20 @@ fn a_missing_or_refused_variable_is_named() {
     );
     let fewer = Inputs::new("ebs").with("HITS", "each").with("FILLS", "5");
     assert_eq!(given_of(fewer).unwrap().count(), 5, "the fills' own count");
+    let raw = Inputs::new("ebs").with("HITS", OsStr::from_bytes(b"each\xff"));
+    let worded = format!("{}: each\u{fffd}: {hits}", named("HITS"));
+    assert_eq!(given_of(raw).err(), Some(worded), "a value of no UTF-8");
+    let inputs = Inputs::new("ebs");
+    let (fixed, reads) = (inputs.var(), std::cell::Cell::new(0u32));
+    let changing = |name: &str| match name {
+        "KESTRIKE_CELL_HITS" => {
+            reads.set(reads.get() + 1);
+            Some(OsString::from(if reads.get() == 1 { "7" } else { "9" }))
+        }
+        other => fixed(other),
+    };
+    let once = given(&changing, pair()).unwrap().batch.hits;
+    assert_eq!((once, reads.get()), (Hits::Drawn(7), 1), "one read");
 
     // The fills' own bound, over a workload whose population is past it, so the population's rule refuses no such count: one fill above the most keys of a pattern is refused by the count's rule alone.
     let inputs = Inputs::new("ebs");
