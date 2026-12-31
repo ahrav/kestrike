@@ -77,6 +77,24 @@ What a user of the lane reads differently:
   cannot be read. Each bound is the most bytes its reader accepts, and
   the reader takes one byte more to decide.
 
+The two cases of these bounds hold how much a read took, and not only
+what its caller sees. A read to the file's end that turned the file
+down by its length afterwards gave the census and the sweep the same
+answers, and it is the cure that the bounds keep out. So each case
+also reads a file of twice its bound and holds the bytes that reads
+returned to its thread, by the kernel's count for a thread (`rchar` of
+`/proc/thread-self/io`, through `returned_during` of
+`crates/kestrike-tools/src/hardware_host/within_tests.rs`), to the
+bound and one byte, with a page for the reads beside them. Reason: the
+count holds the census and the sweep themselves at the cost of two
+reads of a short record around the call. A file that has no end can
+stand at a marker's name through a link alone, which the sentinel's
+open does not follow, and a read that runs on at such a file ends in no
+failed assertion; a counting reader handed in would hold a helper and
+neither caller. A kernel built without task I/O accounting keeps no
+such count, and the cases fail there by name, as the two other case
+files of the crate that read the count do.
+
 This replaces, in the entry of 2026-12-30 in [Decisions](../DECISIONS.md)
 that opens "The hardware lane's tools make four reads of a run's
 files", the words "each open with `O_NONBLOCK` and ask the descriptor

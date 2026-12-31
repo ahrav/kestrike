@@ -18,7 +18,7 @@ use super::{
     MarkerError, mark_dead_supervisor, unmark_custody, unmark_sentinel, write_custody_marker,
 };
 use crate::hardware_host::probe::{alone, chosen, finished};
-use crate::hardware_host::within::{fifo, partner, released, within};
+use crate::hardware_host::within::{BESIDE, fifo, partner, released, returned_during, within};
 use crate::hardware_host::{held_custody, held_custody_strict};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
@@ -847,6 +847,11 @@ fn the_marker_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
 /// record with white space behind it, written as bytes, so a read to the file's end takes the
 /// longer one for its record: the case fails there for the missing bound and not for what the
 /// file holds. A sentinel of exactly the bound still gives its case.
+///
+/// A sentinel of twice the bound holds the read to its length, which the marker does not show:
+/// the reads of that call return the bound and one byte of the sentinel to the thread, with
+/// [`BESIDE`] for the boot identity. A read to the file's end that turns the sentinel down by
+/// its length afterwards writes the same marker and fails there.
 #[test]
 fn a_sentinel_is_read_within_its_own_bound_and_one_byte_past_it_names_no_case() {
     let bound = 32 << 10;
@@ -861,21 +866,32 @@ fn a_sentinel_is_read_within_its_own_bound_and_one_byte_past_it_names_no_case() 
         bytes.resize(length, b' ');
         crate::hit_gate::test_support::fitting(&sentinel, length);
         fs::write(&sentinel, bytes).expect("the sentinel is written");
-        let marked = mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot);
+        let (marked, read) = returned_during(|| {
+            mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot)
+        });
         assert_eq!(marked, None, "{length}: the marker is written");
         let marker = parsed(&custody.join(format!("supervisor-{supervisor}.json")));
-        marker.get("case").cloned()
+        (marker.get("case").cloned(), read)
     };
     assert_eq!(
-        case(1, bound),
+        case(1, bound).0,
         Some(string("the::case")),
         "a sentinel of the bound"
     );
     assert_eq!(
-        case(2, bound + 1),
+        case(2, bound + 1).0,
         None,
         "a sentinel one byte past the bound"
     );
+    let (named, read) = case(3, 2 * bound);
+    assert_eq!(named, None, "a sentinel of twice the bound");
+    if let Some(read) = read {
+        let bound = u64::try_from(bound).expect("the bound fits 64 bits");
+        assert!(
+            bound < read && read <= bound + 1 + BESIDE,
+            "the sweep's reads returned {read} bytes beside a sentinel of twice the bound"
+        );
+    }
 }
 
 /// The sweep writes the sentinel's `case` into the supervisor's marker twice, inside `custody`
