@@ -310,6 +310,45 @@ fn no_two_records_name_one_install() {
     }
 }
 
+/// A record beside the shipped ones, as `regenerate.sh` writes it for a core that no shipped
+/// record names, is the one record its own target line selects, and each shipped record is
+/// still the one its line selects. A copy of a shipped record under another name and at another
+/// include root is a second record of one install: that line then selects two, which the case
+/// above fails on and the build script refuses as several records. The records are made here
+/// and none is written. A selection that went by a record's name, or compared the lines with
+/// their include roots, selects one where the copy stands.
+#[test]
+fn a_local_record_is_selected_by_its_own_line_and_a_copy_of_a_shipped_one_is_a_second() {
+    let shipped = shipped();
+    let beside = |of: &Install, name: &str, target: String| Install {
+        record: of.record.with_file_name(name),
+        target,
+        ..of.clone()
+    };
+    let core = shipped[0]
+        .target
+        .replace("neoverse-v1", "a-core-of-no-record");
+    assert_ne!(core, shipped[0].target);
+    let mut held = shipped.clone();
+    held.push(beside(&shipped[0], "local-record", core));
+    for install in &held {
+        assert_eq!(
+            matching(&install.target, &held),
+            [install],
+            "{}",
+            install.target
+        );
+    }
+    let moved = shipped[0].target.replace(SHIPPED[0].1, "/elsewhere");
+    assert_ne!(moved, shipped[0].target);
+    held.push(beside(&shipped[0], "copy", moved));
+    let named: Vec<String> = matching(&shipped[0].target, &held)
+        .into_iter()
+        .map(name)
+        .collect();
+    assert_eq!(named, [SHIPPED[0].0, "copy"]);
+}
+
 /// The checkout holds each shipped record under its name, and the sanitized ones among them are
 /// the three that state the address sanitizer in their target lines.
 #[test]
