@@ -12,7 +12,7 @@ use super::revisions::raised;
 use super::{NAME, record, runbook};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::environ::{Environ, set};
-use crate::git::{GitError, caller_environ, git, is_object_id};
+use crate::git::{caller_environ, failed, is_object_id, output};
 use crate::ownership::{self, open_regular};
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
@@ -27,7 +27,7 @@ const REVISIONS_USAGE: &str = "usage: activation-records revisions [-h] --base R
 /// The most bytes of a record the tool takes: it reads one byte more to tell a longer file.
 const RECORD_LIMIT: u64 = 1 << 24;
 
-/// The most bytes of the runbook the tool takes from a commit.
+/// The most bytes of a runbook the tool takes from a commit.
 const RUNBOOK_LIMIT: u64 = 1 << 22;
 
 const fn option(names: &'static [&'static str], kind: Kind) -> Opt {
@@ -128,11 +128,87 @@ pub(super) fn launched(top: &Path) -> Result<Launch, String> {
     }
 }
 
-/// `stored` is what `git args` prints over the stored objects, whatever the repository says of
-/// replace refs.
-pub(super) fn stored(environ: &Environ, args: &[&str]) -> Result<String, String> {
+/// `stored_bytes` is what `git args` prints over the stored objects, whatever the repository says
+/// of replace refs.
+pub(super) fn stored_bytes(environ: &Environ, args: &[&str]) -> Result<Vec<u8>, String> {
     let args: Vec<&str> = STORED.iter().chain(args).copied().collect();
-    git(environ, &args).map_err(|error| error.to_string())
+    let ended = output(environ, &args).map_err(|error| error.to_string())?;
+    if ended.status.success() {
+        Ok(ended.stdout)
+    } else {
+        Err(failed(&args, &ended.stderr).to_string())
+    }
+}
+
+/// `stored` is [`stored_bytes`] as a text, for an answer of Git's own words.
+fn stored(environ: &Environ, args: &[&str]) -> Result<String, String> {
+    let printed = stored_bytes(environ, args)?;
+    String::from_utf8(printed).map_err(|error| error.utf8_error().to_string())
+}
+
+/// One entry of a commit's tree, as `git ls-tree -l` lists it: its mode, its type, its object, its
+/// size and its path from the tree's top.
+pub(super) struct Entry<'a> {
+    mode: &'a str,
+    kind: &'a str,
+    pub(super) object: &'a str,
+    size: &'a str,
+    pub(super) path: &'a [u8],
+}
+
+impl<'a> Entry<'a> {
+    /// `read` reads one record of the listing, with no line end: the four fields, then a tab and the
+    /// path. It is `None` for a record of another form.
+    pub(super) fn read(record: &'a [u8]) -> Option<Self> {
+        let tab = record.iter().position(|byte| *byte == b'\t')?;
+        let fields = std::str::from_utf8(&record[..tab]).ok()?;
+        let fields: Vec<&str> = fields.split_ascii_whitespace().collect();
+        let [mode, kind, object, size] = fields[..] else {
+            return None;
+        };
+        is_object_id(object).then_some(Self {
+            mode,
+            kind,
+            object,
+            size,
+            path: &record[tab + 1..],
+        })
+    }
+
+    /// `blob` is the bytes of the entry's object, a blob of at most [`RUNBOOK_LIMIT`] bytes that the
+    /// tree of `commit` lists. The object store is trusted for that blob: the bytes Git hands over
+    /// are held to neither the listed size nor the listed id.
+    ///
+    /// # Errors
+    ///
+    /// `blob` returns one sentence for an entry whose object is no blob, is absent from the store or
+    /// holds more bytes by its listed size, which is judged ahead of the read, and for a Git child
+    /// that fails.
+    pub(super) fn blob(&self, environ: &Environ, commit: &str) -> Result<Vec<u8>, String> {
+        let Self { object, .. } = self;
+        let path = String::from_utf8_lossy(self.path);
+        let absent = || Err(format!("the commit {commit} holds no text file {path}"));
+        if self.kind != "blob" {
+            return absent();
+        }
+        // Git lists no size for an object the store lacks, as a partial clone's can.
+        let Ok(size) = self.size.parse::<u64>() else {
+            return Err(format!(
+                "the object store holds no object {object}, which the commit {commit} lists at {path}"
+            ));
+        };
+        // The listing takes the entry's type from its mode. Git would peel a tag at a file's mode
+        // to the blob it points at, whose size the listing never gave.
+        if stored(environ, &["cat-file", "-t", object])? != "blob\n" {
+            return absent();
+        }
+        if size > RUNBOOK_LIMIT {
+            return Err(format!(
+                "{path} at the commit {commit} holds more than {RUNBOOK_LIMIT} bytes"
+            ));
+        }
+        stored_bytes(environ, &["cat-file", "blob", object])
+    }
 }
 
 /// `commit` is the id of the commit that `rev`, the value of the option `option`, names. `rev`
@@ -161,50 +237,24 @@ pub(super) fn commit(environ: &Environ, option: &str, rev: &str) -> Result<Strin
 /// with the text of [`PATH`] in its tree, its line ends as the blob holds them: the reader splits
 /// the lines itself. The entry at [`PATH`] is a regular file whose object is a blob of at
 /// most [`RUNBOOK_LIMIT`] bytes, and
-/// its text is read by the object id the commit's tree lists. The object store is trusted for
-/// that blob: the bytes Git hands over are held to neither the listed size nor the listed id.
+/// its text is read by the object id the commit's tree lists, by [`Entry::blob`].
 fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
     refuse_ignored_sigchld()?;
     let rev = revision("--commit", rev)?;
     let launch = launched(top)?;
     let environ = launch.environ();
-    let stored = |args: &[&str]| stored(environ, args);
     let commit = commit(environ, "--commit", rev)?;
     let absent = || format!("the commit {commit} holds no text file {PATH}");
-    // One line for the entry: its mode, its type, its object and its size, then a tab and the
-    // path. A symbolic link and a submodule carry other modes than a regular file's two.
-    let listed = stored(&["ls-tree", "-l", "--full-tree", &commit, "--", PATH])?;
-    let entry = listed.strip_suffix('\n').unwrap_or(&listed);
-    let (fields, path) = entry.split_once('\t').unwrap_or_default();
-    let fields: Vec<&str> = fields.split_ascii_whitespace().collect();
-    let (object, size) = match fields[..] {
-        ["100644" | "100755", "blob", object, size] if path == PATH && is_object_id(object) => {
-            (object, size)
-        }
-        _ => return Err(absent()),
+    // A symbolic link and a submodule carry other modes than a regular file's two.
+    let listing = ["ls-tree", "-l", "-z", "--full-tree", &commit, "--", PATH];
+    let listed = stored_bytes(environ, &listing)?;
+    let entry = listed.strip_suffix(b"\0").and_then(Entry::read);
+    let regular = |entry: &Entry<'_>| {
+        entry.path == PATH.as_bytes() && matches!(entry.mode, "100644" | "100755")
     };
-    // Git lists no size for an object the store lacks, as a partial clone's can.
-    let Ok(size) = size.parse::<u64>() else {
-        return Err(format!(
-            "the object store holds no object {object}, which the commit {commit} lists at {PATH}"
-        ));
-    };
-    // The listing takes the entry's type from its mode. Git would peel a tag at a file's mode
-    // to the blob it points at, whose size the listing never gave.
-    if stored(&["cat-file", "-t", object])? != "blob\n" {
-        return Err(absent());
-    }
-    if size > RUNBOOK_LIMIT {
-        return Err(format!(
-            "{PATH} at the commit {commit} holds more than {RUNBOOK_LIMIT} bytes"
-        ));
-    }
+    let entry = entry.filter(regular).ok_or_else(absent)?;
     // A text that is no UTF-8 is no text file; any other failure of the read is Git's to name.
-    let read = [STORED[0], STORED[1], "cat-file", "blob", object];
-    let text = git(environ, &read).map_err(|error| match error {
-        GitError::NotUtf8(_) => absent(),
-        failed => failed.to_string(),
-    })?;
+    let text = String::from_utf8(entry.blob(environ, &commit)?).map_err(|_| absent())?;
     Ok((commit, text))
 }
 

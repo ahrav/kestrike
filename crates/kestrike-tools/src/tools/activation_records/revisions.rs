@@ -7,13 +7,15 @@
 //! branch it lands on, while it stands above the fork point, so a comparison with the fork
 //! point would admit it.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::command::{commit, launched, revision, stored};
+use super::command::{Entry, commit, launched, revision, stored_bytes};
 use super::form::REVISION;
 use super::runbook::header_revision;
-use crate::git::{GitError, blob_bytes, merge_base};
+use crate::environ::Environ;
+use crate::git::merge_base;
 use crate::process::refuse_ignored_sigchld;
 use crate::readiness::RUNBOOKS;
 
@@ -23,16 +25,43 @@ fn reading(bytes: &[u8]) -> Result<u64, String> {
     header_revision(text)
 }
 
+/// `runbooks` holds each entry `RB-*.md` of the runbooks' directory in the listing `listed`, by
+/// its path, whatever its type is: a name that turns from a file into a directory stands in the
+/// listings of both commits.
+fn runbooks(listed: &[u8]) -> Result<BTreeMap<&[u8], Entry<'_>>, String> {
+    let mut found = BTreeMap::new();
+    for record in listed.split(|byte| *byte == 0).filter(|it| !it.is_empty()) {
+        let entry = Entry::read(record).ok_or_else(|| {
+            let record = String::from_utf8_lossy(record);
+            format!("git ls-tree prints a record of another form: {record:?}")
+        })?;
+        let name = entry.path.strip_prefix(RUNBOOKS.as_bytes());
+        let name = name.and_then(|name| name.strip_prefix(b"RB-"));
+        if name.is_some_and(|name| name.ends_with(b".md")) {
+            found.insert(entry.path, entry);
+        }
+    }
+    Ok(found)
+}
+
+/// `directory` is Git's listing of the runbooks' directory in the tree of `commit`, for
+/// [`runbooks`]. It is empty where the tree holds no such directory.
+fn directory(environ: &Environ, commit: &str) -> Result<Vec<u8>, String> {
+    let listing = ["ls-tree", "-l", "-z", "--full-tree", commit, "--", RUNBOOKS];
+    stored_bytes(environ, &listing)
+}
+
 /// `raised` holds each runbook that the commits of `base` and `head` both hold, with other bytes,
 /// to a revision at the head above the one at the base. It returns the pass's line, or one
 /// refusal for each runbook whose revision at the head is equal, lower or no number. A runbook
-/// that gives no number at the base admits every number at the head.
+/// that gives no number at the base admits every number at the head. It holds the bytes of one
+/// runbook at the two commits at a time, each within the bound of [`Entry::blob`].
 ///
 /// # Errors
 ///
 /// `raised` returns one sentence where the two commits give no comparison: a revision that names
-/// no single commit, a head that does not reach the base, an entry with no blob in the object
-/// store, and a Git child that fails.
+/// no single commit, a head that does not reach the base, a changed entry that [`Entry::blob`]
+/// refuses, and a Git child that fails.
 pub(super) fn raised(
     top: &Path,
     base: &OsStr,
@@ -44,37 +73,23 @@ pub(super) fn raised(
     let environ = launch.environ();
     let base = commit(environ, "--base", base)?;
     let head = commit(environ, "--commit", head)?;
-    let failed = |error: GitError| error.to_string();
-    let shared = merge_base(environ, &base, &head).map_err(failed)?;
+    let shared = merge_base(environ, &base, &head).map_err(|error| error.to_string())?;
     if shared.as_ref() != Some(&base) {
         return Err(format!(
             "the commit {head} does not reach the base {base}, so it is no result of a join onto it"
         ));
     }
-    // The filter keeps the paths that both trees hold, one whose entry changed its type among
-    // them, and `*` of the pathspec stops at a `/`.
-    let runbooks = format!(":(top,glob){RUNBOOKS}RB-*.md");
-    let listing = ["diff-tree", "-r", "-z", "--name-only", "--no-renames"];
-    let sides = ["--diff-filter=MT", &base, &head, "--", &runbooks];
-    let listed = stored(environ, &[&listing[..], &sides].concat())?;
-    let paths: Vec<&str> = listed.split_terminator('\0').collect();
-    let names = paths
-        .iter()
-        .flat_map(|path| [&base, &head].map(|commit| format!("{commit}:{path}")));
-    let texts = blob_bytes(environ, &names.collect::<Vec<_>>()).map_err(failed)?;
+    let (at_base, at_head) = (directory(environ, &base)?, directory(environ, &head)?);
+    let (at_base, at_head) = (runbooks(&at_base)?, runbooks(&at_head)?);
     let (mut changed, mut refusals) = (0_usize, Vec::new());
-    for (path, texts) in paths.iter().zip(texts.chunks(2)) {
-        let [Some(before), Some(after)] = texts else {
-            return Err(format!(
-                "the object store holds no blob for {path} at {base} or at {head}"
-            ));
-        };
-        // A change of the entry's mode alone leaves the bytes.
-        if before == after {
+    for (path, before) in at_base {
+        // One object is one text: a change of the entry's mode alone leaves the bytes.
+        let Some(after) = at_head.get(path).filter(|it| it.object != before.object) else {
             continue;
-        }
+        };
         changed += 1;
-        let (before, after) = (reading(before), reading(after));
+        let before = reading(&before.blob(environ, &base)?);
+        let after = reading(&after.blob(environ, &head)?);
         let above = match (&before, &after) {
             (_, Err(_)) => false,
             (Err(_), Ok(_)) => true,
@@ -87,6 +102,7 @@ pub(super) fn raised(
             Ok(number) => format!("`{REVISION}` reads {number}"),
             Err(reason) => reason,
         });
+        let path = String::from_utf8_lossy(path);
         refusals.push(format!(
             "{path}: at the head {after}, and at the base {base} {before}; a changed runbook \
              reads a number above its base's"

@@ -1145,3 +1145,52 @@ fn a_row_behind_the_block_that_ends_the_header_table_is_no_revision() {
         assert_eq!(said, refusal, "{block:?}");
     }
 }
+
+/// The name of a runbook that turns from a file into a directory, or back, stands in the trees of
+/// both commits. A comparison of files alone sees one file lost and another made, and says that
+/// no runbook changed.
+#[test]
+fn a_runbook_that_turns_into_a_directory_or_back_gives_no_comparison() {
+    let repo = Repo::new("activation-records-directory");
+    let file = repo.commit(&[(PATH, revised("42"))]);
+    repo.git(&["rm", "-q", PATH]);
+    let inner = format!("{PATH}/notes.md");
+    let directory = repo.commit(&[(inner.as_str(), "notes\n")]);
+    repo.git(&["rm", "-q", "-r", PATH]);
+    let back = repo.commit(&[(PATH, revised("43"))]);
+    let line = format!(
+        "activation-records: the revisions are unread: the commit {directory} holds no text file \
+         {PATH}\n"
+    );
+    for (base, head) in [(&file, &directory), (&directory, &back)] {
+        let run = revisions(&repo, &["--base", base, "--commit", head]);
+        let ended = (run.code, run.stdout.as_str(), run.stderr.as_str());
+        assert_eq!(ended, (Some(2), "", line.as_str()), "{base} to {head}");
+    }
+    let pass = format!("changed runbooks: 1; each reads a `Revision` above that of {file}\n");
+    assert_eq!(passed(revisions(&repo, &["--base", &file])), pass);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), back);
+}
+
+/// The word holds a changed runbook to the size bound of the word `check`, ahead of its read.
+#[test]
+fn a_changed_runbook_over_the_size_bound_is_unread_and_one_at_the_bound_is_compared() {
+    let repo = Repo::new("activation-records-revision-size");
+    let sized = |revision: &str, bytes: usize| {
+        let text = revised(revision);
+        let filled = "\n".repeat(bytes - text.len());
+        text + &filled
+    };
+    let base = repo.commit(&[(PATH, revised("42"))]);
+    let brim = repo.commit(&[(PATH, sized("43", 4_194_304))]);
+    let pass = format!("changed runbooks: 1; each reads a `Revision` above that of {base}\n");
+    assert_eq!(passed(revisions(&repo, &["--base", &base])), pass);
+    let over = repo.commit(&[(PATH, sized("44", 4_194_305))]);
+    let run = revisions(&repo, &["--base", &brim]);
+    let line = format!(
+        "activation-records: the revisions are unread: {PATH} at the commit {over} holds more than \
+         4194304 bytes\n"
+    );
+    let ended = (run.code, run.stdout.as_str(), run.stderr.as_str());
+    assert_eq!(ended, (Some(2), "", line.as_str()));
+}

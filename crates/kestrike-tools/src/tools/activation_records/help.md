@@ -179,8 +179,9 @@ and the base's commit. Its exit 1 prints one line on standard error for each run
 the head is equal, lower or no number: the file's path and what the row reads at both commits. Its
 exit 2 prints one line on standard error where the two commits give no comparison: a REV that holds
 a colon or names no single commit, a head that does not reach the base and so is no result of a
-join onto it, a runbook whose object is no blob or is absent from the store, Git that fails, and a
-start with SIGCHLD or SIGXFSZ as above.
+join onto it, a changed runbook whose entry at one of the two commits is no blob, such as a
+directory of its name, is absent from the store or holds more than 4194304 bytes, Git that fails,
+and a start with SIGCHLD or SIGXFSZ as above.
 
 A refused command line prints the usage and the refusal with the same status. A line of standard
 error holds at most 1024 characters of its sentence and the count of those left out, so a long
