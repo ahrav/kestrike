@@ -465,7 +465,7 @@ fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends
         client.turn(&mut || readings.next(), end).unwrap();
         let sent = frames(&client.net, 1).into_iter();
         let gets = sent.filter(|frame| frame.kind == Kind::Get);
-        asked = gets.map(|frame| frame.request).last().or(asked);
+        asked = gets.map(|frame| frame.request).next_back().or(asked);
         !ends.is_empty()
     });
     assert_eq!(ends, [(true, Outcome::Hit)]);
