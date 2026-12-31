@@ -49,16 +49,16 @@ impl ServingClock for Read {
 /// A case's commands on a thread of their own beside the serving owner of start `ordinal`. The end of the commands
 /// asks for the owner's clean stop. A raised `kill` ends its tenure as a kill does: the owner runs that turn to its
 /// end, with the pass held in it as before, so what stands is what a kill one turn later leaves.
-struct Client<'c> {
-    exercise: &'c Exercise,
-    acts: &'c Acts,
+pub(in super::super) struct Client<'c> {
+    pub(in super::super) exercise: &'c Exercise,
+    pub(in super::super) acts: &'c Acts,
     ordinal: u64,
-    kill: &'c AtomicBool,
+    pub(in super::super) kill: &'c AtomicBool,
     serving_us: &'c AtomicU64,
 }
 
 impl Client<'_> {
-    fn until(&self, what: &str, fits: impl Fn(&Record) -> bool) -> Record {
+    pub(in super::super) fn until(&self, what: &str, fits: impl Fn(&Record) -> bool) -> Record {
         let (base, begun) = (&self.exercise.base, Reading::now());
         loop {
             let record = Record::read(&base.state, base, self.ordinal).unwrap();
@@ -100,7 +100,7 @@ impl Client<'_> {
         assert_eq!((exit, out.as_str()), (0, ""), "the fill relays no instant");
     }
 
-    fn remote(&self) -> Clocked {
+    pub(in super::super) fn remote(&self) -> Clocked {
         remote(&self.exercise.base.state).unwrap()
     }
 
@@ -118,17 +118,21 @@ impl Client<'_> {
         keys.len()
     }
 
-    fn get(&self, remote: &mut Clocked, key: u64) -> Replied {
+    pub(in super::super) fn get(&self, remote: &mut Clocked, key: u64) -> Replied {
         self.sent(remote, (Op::Get, key, 0)).unwrap().replied
     }
 
-    fn sent(&self, remote: &mut Clocked, act: (Op, u64, u64)) -> Result<Reply, String> {
+    pub(in super::super) fn sent(
+        &self,
+        remote: &mut Clocked,
+        act: (Op, u64, u64),
+    ) -> Result<Reply, String> {
         let (op, key, version) = act;
         remote.call(asked(self.acts, Act { op, key, version }))
     }
 }
 
-fn run<T: Send>(
+pub(in super::super) fn run<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given, threaded): (u64, &Given, bool),
@@ -183,7 +187,7 @@ fn run<T: Send>(
 }
 
 /// Requires a hit under no judged error, at version 0 or `version`, with the bytes of `version`.
-fn hits(acts: &Acts, (key, version): (u64, u64), replied: &Replied) {
+pub(in super::super) fn hits(acts: &Acts, (key, version): (u64, u64), replied: &Replied) {
     let whole = match replied {
         Replied::Hit {
             judged_error: false,

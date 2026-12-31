@@ -19,6 +19,7 @@ use super::instants::{
     ASK_PERIOD_US, ASKED, Armed, BETWEEN, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record,
     Reuse, Turn, Watch, ask, earlier, given_late, ordering, same_stream, turned, watching,
 };
+use super::invalidation::Side;
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, rig, shape, tenured_by};
@@ -40,7 +41,7 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_nine_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_eleven_words_an_empty_word_is_none_and_another_word_is_refused() {
     let pass = Instant::Pass;
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
@@ -52,6 +53,11 @@ fn an_instant_is_one_of_nine_words_an_empty_word_is_none_and_another_word_is_ref
         ("publish-submitted", pass(PassStage::PublishSubmitted)),
         ("publish-committed", pass(PassStage::PublishCommitted)),
         ("late", Instant::Late),
+        ("invalidation-unwritten", Instant::Invalidation(Side::Ahead)),
+        (
+            "invalidation-committed-unanswered",
+            Instant::Invalidation(Side::Behind),
+        ),
     ];
     let text = |stage: PassStage| serde_json::to_string(&stage).unwrap();
     for (word, instant) in words {
@@ -112,7 +118,7 @@ fn the_leave_word_is_mutation_and_no_start_hands_it_to_its_unit() {
 }
 
 /// The session of [`named_first`] and of a [`still`] turn.
-const OWN: u64 = (7 << 32) + 1;
+pub(super) const OWN: u64 = (7 << 32) + 1;
 
 /// The checkpoint of the tenure's first Publish.
 fn named_first() -> Option<NamedCheckpoint> {
@@ -125,7 +131,11 @@ fn named_first() -> Option<NamedCheckpoint> {
 }
 
 /// A turn of an owner that serves, over `storage`, that publishes nothing.
-fn still(storage: &Storage<TestPlatform>, acts: Counts, held_invalidations: usize) -> Turn<'_> {
+pub(super) fn still(
+    storage: &Storage<TestPlatform>,
+    acts: Counts,
+    held_invalidations: usize,
+) -> Turn<'_> {
     Turn {
         now_us: 0,
         acts,

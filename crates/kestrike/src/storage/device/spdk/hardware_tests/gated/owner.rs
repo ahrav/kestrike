@@ -2426,7 +2426,10 @@ where
             // latches a failure.
             let started = match LANE_REFUSED.with(|refused| refused.replace(false)) {
                 true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
-                false => Lane::start(&gate, threads, client, storage, storage.recovery.cpus),
+                false => {
+                    super::instants::lane_starts(shard);
+                    Lane::start(&gate, threads, client, storage, storage.recovery.cpus)
+                }
             };
             if started.is_ok() {
                 LANE_STARTS.set(LANE_STARTS.get() + 1);
@@ -2479,6 +2482,12 @@ where
                     }
                     let (open, fresh, session) = accepted.get()?;
                     if scope.recovered.get().is_none() {
+                        let coverage = owner.coverage_mut().and_then(|fencing| fencing.coverage());
+                        let first =
+                            |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::First);
+                        if let Err(why) = super::instants::adopted(session.1, coverage, &first) {
+                            return Some(Exit::Fault(why));
+                        }
                         let recovery = match (open, restarting.get()) {
                             (Opened::Warm, Some(_)) => {
                                 let loaded = crate::host::serve::tests::loaded_record(owner);

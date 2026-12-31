@@ -327,9 +327,16 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 lost,
             }
         }
-        Job::Page { requests } => Done::Page {
-            replies: PageRequest::run_all(requests, client),
-        },
+        Job::Page { requests } => {
+            #[cfg(test)]
+            let page = requests.first().map(PageRequest::page);
+            #[cfg(test)]
+            reached(|| read_back(client, page).map(Point::PageAhead));
+            let replies = PageRequest::run_all(requests, client);
+            #[cfg(test)]
+            reached(|| read_back(client, page).map(Point::PageBehind));
+            Done::Page { replies }
+        }
         Job::Step {
             mut possible,
             read,
@@ -364,6 +371,10 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             holds,
         } => {
             let mut lost = LostTries::default();
+            #[cfg(test)]
+            let page = requests.first().map(PageRequest::page);
+            #[cfg(test)]
+            reached(|| read_back(client, page).map(Point::PageAhead));
             let (replies, (stepped, due)) = PageRequest::run_beside(requests, client, |client| {
                 client.again(holds, |client| {
                     checkpoint::suffix_step(
@@ -376,6 +387,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                     )
                 })
             });
+            #[cfg(test)]
+            reached(|| read_back(client, page).map(Point::PageBehind));
             Done::PageStep {
                 replies,
                 possible,
@@ -483,7 +496,12 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
     contain(run).unwrap_or(Done::Panicked)
 }
 
-/// A point of a capture pass, or of its Publish on the lane, that a test build's hook is told of.
+/// The number of the page that a page job's first request names, and the page as the lane's client read it at the
+/// point, `None` where that read failed.
+#[cfg(test)]
+pub(crate) type PageRead = &'static (u16, Option<crate::failover::records::CoveragePage>);
+
+/// A point of a capture pass, of its Publish on the lane, or of a page job, that a test build's hook is told of.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
@@ -500,6 +518,10 @@ pub(crate) enum Point {
     PublishSubmitted,
     /// The Publish's store write returned the committed record, which names this checkpoint.
     PublishCommitted(crate::failover::records::NamedCheckpoint),
+    /// The lane runs a page job, ahead of its requests' run.
+    PageAhead(PageRead),
+    /// The requests of a page job returned, whatever they returned, and the job's completion is not sent.
+    PageBehind(PageRead),
 }
 
 /// The hook of the pass takes the pass's point, `None` between two of them, and the checkpoint of this tenure that
@@ -522,6 +544,11 @@ thread_local! {
     /// The lane thread's hook. [`Lane::start`] takes it from the starting thread and hands it to the lane thread.
     pub(crate) static LANE_HOOK: std::cell::Cell<Option<LaneHook>> =
         const { std::cell::Cell::new(None) };
+    /// The shard whose coverage page the lane reads back at the two points of a page job, for a hook that takes them.
+    /// It crosses to the lane thread with [`LANE_HOOK`]. With none, a page job tells its hook no point and reads no
+    /// page back.
+    pub(crate) static LANE_PAGES: std::cell::Cell<Option<Shard>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Tells the lane thread's hook the point that `point` gives. A thread with no hook reads [`LANE_HOOK`] alone.
@@ -532,6 +559,18 @@ fn reached(point: impl FnOnce() -> Option<Point>) {
     {
         hook(point);
     }
+}
+
+/// Reads `page` of [`LANE_PAGES`]' shard through the lane's own client. The two reads of a hook that judges one page job
+/// stay allocated for the process's life.
+#[cfg(test)]
+fn read_back<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    page: Option<u16>,
+) -> Option<PageRead> {
+    let (shard, page) = LANE_PAGES.get().zip(page)?;
+    let read = client.read(Key::Page(shard, page)).ok();
+    Some(Box::leak(Box::new((page, read.map(Read::into_value)))))
 }
 
 pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
@@ -918,6 +957,8 @@ where
         #[cfg(test)]
         let hook = LANE_HOOK.take();
         #[cfg(test)]
+        let pages = LANE_PAGES.take();
+        #[cfg(test)]
         if crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get) {
             return Ok(Self::inline(client.take().expect(OFFERED), storage));
         }
@@ -931,6 +972,8 @@ where
             let _closed = Closed(&queue);
             #[cfg(test)]
             LANE_HOOK.set(hook);
+            #[cfg(test)]
+            LANE_PAGES.set(pages);
             // The sender drops before `_closed` marks the thread gone, so a poll that reads the mark finds the
             // channel disconnected once it is empty.
             let sender = sender;

@@ -71,6 +71,9 @@ impl Stage {
             Point::UnitsVerified => Self::UnitsVerified,
             Point::PublishSubmitted => Self::PublishSubmitted,
             Point::PublishCommitted(_) => Self::PublishCommitted,
+            Point::PageAhead(_) | Point::PageBehind(_) => {
+                unreachable!("a tenure of the pass has the lane read no page back")
+            }
         }
     }
 }
@@ -280,13 +283,19 @@ struct Taken {
     end: Option<u64>,
 }
 
+/// What an armed tenure's watch notes of the invalidations that the owner takes, for the [`Removal`] of its record.
+#[derive(Default)]
+pub(super) struct Removals {
+    sent: Option<Sent>,
+    taken: Option<Taken>,
+    acked: u64,
+}
+
 /// The pass of a tenure that was armed at `armed`, as the tenure's watch holds it on the owner's thread. Its drop
 /// ends a hold of the lane's thread, as [`Pass::end`] does.
 pub(super) struct Pass {
     gate: Arc<Gate>,
-    sent: Option<Sent>,
-    taken: Option<Taken>,
-    acked: u64,
+    removals: Removals,
     /// Whether the hold's one record was published, once that was tried.
     recorded: Option<bool>,
     /// The number of the ask that stood as the hold's record was written. An order up to it was given ahead of the
@@ -312,9 +321,7 @@ impl Pass {
         };
         Self {
             gate: Arc::new(gate),
-            sent: None,
-            taken: None,
-            acked: 0,
+            removals: Removals::default(),
             recorded: None,
             overtaken: 0,
             order: None,
@@ -386,10 +393,12 @@ impl Pass {
             None => {}
         }
     }
+}
 
+impl Removals {
     /// Notes on each turn the invalidation that the owner took. An INVALIDATE leaves the client no earlier than the
     /// turn behind its start, so the count at the flight's first turn holds none of it.
-    pub(super) fn note_removal(&mut self, turn: &Turn<'_>) {
+    pub(super) fn note(&mut self, turn: &Turn<'_>) {
         let act = (turn.acts.flight)
             .filter(|request| request.op == Op::Invalidate)
             .map(|request| (request.key, request.version));
@@ -433,6 +442,22 @@ impl Pass {
         }
     }
 
+    /// The invalidation that stands taken, for a turn whose journal is persisted below `persisted`.
+    pub(super) fn stated(&self, persisted: u64) -> Option<Removal> {
+        self.taken.as_ref().map(|taken| Removal {
+            key: taken.act.0,
+            version: taken.act.1,
+            persisted: taken.end.is_some_and(|end| end <= persisted),
+        })
+    }
+}
+
+impl Pass {
+    /// As [`Removals::note`].
+    pub(super) fn note_removal(&mut self, turn: &Turn<'_>) {
+        self.removals.note(turn);
+    }
+
     /// The record's member for a turn whose journal is persisted below `persisted`. At an instant of the lane it
     /// states the hold while the duties' read names no later checkpoint: one that they adopted shows a completion
     /// that no hold kept back.
@@ -440,11 +465,6 @@ impl Pass {
         let standing = self.gate.standing();
         let ahead = standing.ahead.or(standing.named);
         let moved = standing.named.filter(|named| Some(*named) != ahead);
-        let removal = self.taken.as_ref().map(|taken| Removal {
-            key: taken.act.0,
-            version: taken.act.1,
-            persisted: taken.end.is_some_and(|end| end <= persisted),
-        });
         let on_lane = standing.step == Step::Held && self.gate.armed.on_lane() && moved.is_none();
         let releases = self.order == Some(Order::Release);
         let point = standing.point.filter(|_| !releases);
@@ -459,7 +479,7 @@ impl Pass {
             },
             ahead,
             published: standing.committed.or(moved),
-            removal,
+            removal: self.removals.stated(persisted),
         }
     }
 }

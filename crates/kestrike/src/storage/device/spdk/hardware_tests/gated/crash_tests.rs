@@ -414,7 +414,11 @@ impl std::io::Write for Relayed<'_> {
 
 /// `driven` waits for the end of the watcher that flushed a matching relay, fill completion, or expiry of `SPAN`
 /// before setting `kill`.
-fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
+pub(super) fn driven(
+    exercise: &Exercise,
+    given: &Given,
+    kill: &AtomicBool,
+) -> ((i32, String), bool) {
     let instant = given.instant.expect("a fill at an instant");
     let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let mut out = Relayed::of(instant, &seen);
@@ -15426,5 +15430,5 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
 }
 
 mod ceiling;
-mod pass;
-mod point;
+pub(super) mod pass;
+pub(super) mod point;

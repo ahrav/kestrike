@@ -217,7 +217,7 @@ fn reuse(exercise: &Exercise) -> i32 {
     reusing(exercise, own_euid(), commands::remote, &mut clock_us)
 }
 
-fn check_with(
+pub(in super::super) fn check_with(
     exercise: &Exercise,
     plant: impl FnMut(Request, Replied) -> Replied,
 ) -> (i32, String) {

@@ -1,5 +1,6 @@
 //! The four commands of a crash with device writes outstanding on the gated owner. `fill` sends the cycle's pattern
-//! to the instant its start was armed with, or whole beside an instant of the capture pass, which it relays none of;
+//! to the instant its start was armed with, or whole beside an instant of the capture pass, which it relays none of,
+//! or through the first invalidation beside an instant of one ([`super::invalidation`]);
 //! `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
 //! next start until the recorded ranges are covered, and `check` judges the cycle. Behind a start that was armed
 //! with `late` the same commands run the exercise of a completion that arrives after its timeout, with the two
@@ -18,6 +19,9 @@
 //!   holds the takeover's records also where these rules pass the standing report through, and a verdict that holds here
 //!   can still be withheld there or fail as `check:overwrite` or `check:readback`. A cycle that these rules refuse with
 //!   no verdict has the takeover's records in its report and none of the takeover's rules.
+//! - REMOVAL-BEHIND: for a cycle with a start at an instant of an invalidation, `check` applies [`Shown::ruled`]
+//!   behind every rule below and ahead of the takeover's. It withholds every verdict of a cycle held at
+//!   `invalidation-unwritten`, the two standing failures among them, whose code the reason then names first.
 //! - ONE-REPORT: `check` holds the standing check's report in memory and publishes at most one report under
 //!   the final name `cell-check.<ordinal>`, behind its own judgment: the standing bytes for a cycle it passes
 //!   through; the report as the crash's rules return it for a cycle they judge, with its `result` or with none;
@@ -184,6 +188,7 @@ use super::commands::{demanded, usage};
 use super::hold::Removed;
 use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record, recorded};
+use super::invalidation::Shown;
 use super::late_completion::{self, Settled};
 use super::takeover::{self, Form, Taken, Taking};
 
@@ -849,7 +854,9 @@ fn stopping_short(
 /// the record behind the acknowledgment of half of the first fills, relays it once it stands and streams behind
 /// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
 /// owed. It does the same beside an instant of the pass, which it relays none of: the pass starts behind the fill,
-/// on another command's order. Where `given` leaves the pattern's end, it sends the acts that [`stopping_short`] does and
+/// on another command's order. Beside an instant of an invalidation it sends no act behind the first invalidation, and
+/// holds its connection by [`super::invalidation::sending`]. Where `given` leaves the pattern's end, it sends the acts
+/// that [`stopping_short`] does and
 /// waits for those. The watcher and the settlement take a record only under the session of the last start's open
 /// record.
 /// Behind a pattern or a stream that it sent whole, a fill at a held instant or behind its published ask waits
@@ -1115,11 +1122,20 @@ pub(super) fn filling_with<C: Call>(
                 return (0, Ok(()), Err(unstarted));
             }
         };
-        let standing = match given.leaves {
-            false => commands::filled(exercise, noting),
-            true => commands::filled_by(exercise, noting, |call, book, (.., session), acts| {
-                stopping_short(call, book, session, acts)
-            }),
+        let standing = match (given.leaves, given.instant.and_then(Instant::invalidation)) {
+            (false, None) => commands::filled(exercise, noting),
+            (true, _) => {
+                commands::filled_by(exercise, noting, |call, book, (.., session), acts| {
+                    stopping_short(call, book, session, acts)
+                })
+            }
+            (false, Some(_)) => {
+                commands::filled_by(exercise, noting, |call, book, (.., session), acts| {
+                    let relayed = || matches!(word.get(), Some(Word::Taken));
+                    let under = (session, base.limit_s);
+                    super::invalidation::sending((call, book), under, acts, relayed, now)
+                })
+            }
         };
         let behind = match (standing, instant) {
             (0, None) => noted.session().and_then(|session| {
@@ -1186,8 +1202,10 @@ pub(super) fn filling_with<C: Call>(
 /// ([`Interrupted::read`]), and `settle` refuses it of the start it runs behind, which was armed with `late`,
 /// so the two commands agree on it.
 pub(super) fn ranged_unheld(record: &Record, instant: Option<Instant>) -> bool {
-    let held = instant.is_some_and(|instant| instant.held() && instant.pass().is_none());
-    !record.ranges.is_empty() && !held
+    let on_write = |instant: Instant| {
+        instant.held() && instant.pass().is_none() && instant.invalidation().is_none()
+    };
+    !record.ranges.is_empty() && !instant.is_some_and(on_write)
 }
 
 /// The start that a cycle's last start stands behind, the interrupted one: its session, what it was armed with,
@@ -2003,8 +2021,8 @@ pub(super) struct Reads {
     pub(super) session: Option<u64>,
     pub(super) adopted: bool,
     refilled: Vec<(u64, u64, u64)>,
-    other: BTreeSet<u64>,
-    versions: BTreeMap<u64, u64>,
+    pub(super) other: BTreeSet<u64>,
+    pub(super) versions: BTreeMap<u64, u64>,
     ended_at: Option<u64>,
     keys: Option<u64>,
     owed: BTreeSet<u64>,
@@ -3028,7 +3046,8 @@ fn unpublished(exercise: &Exercise, start: u64, tapped: &Reads) -> bool {
 /// parked, that names no act in flight and counts no acknowledgment beyond the rows. A hold's record of that
 /// start that names no act in flight and counts one acknowledged act more than its session has rows leaves the
 /// invalidation in flight: the owner acknowledged an act whose row the kill cost the ledger. So does a hold's
-/// record of that start whose act in flight is that invalidation, by its word, its key and its version, an
+/// record of that start whose act in flight is that invalidation, by its word, its key and its version, also where
+/// its member of the page job alone names it, an
 /// answer to an
 /// ask, which is older than the cut, a record of another session, and an absent one: the owner may have
 /// applied the invalidation behind its last acknowledgment.
@@ -3099,6 +3118,11 @@ pub(super) fn in_flight(
                     start.ordinal, flight.op, flight.key, flight.version, act.key, act.version
                 ));
             }
+            // The wire's own wait can end the flight beside a held lane: the invalidation then stands in the
+            // record's member of the page job.
+            None if hold.page.is_some_and(|page| {
+                (page.removal.key, page.removal.version) == (act.key, act.version)
+            }) => {}
             None => {
                 parked |= hold.acked == written;
             }
@@ -5015,6 +5039,7 @@ fn concluded(
 ) -> i32 {
     let witnesses = (reads.session, reads.adopted);
     let read = read_start(exercise, sampled, witnesses, handed);
+    let shown = (read.as_ref().ok()).and_then(|read| Shown::of(&exercise.base, *read, reads));
     if let Ok(read) = &read
         && let Err(why) = takeover::judges(&exercise.base, *read, taking.map(|taking| taking.form))
     {
@@ -5022,7 +5047,12 @@ fn concluded(
     }
     let judgment = read.map_err(|why| (None, why)).and_then(|read| {
         let stood = (handed, printed);
-        let judged = judged(exercise, read, reads, stood, ledger).and_then(|judged| {
+        let judged = judged(exercise, read, reads, stood, ledger);
+        let judged = match &shown {
+            Some(shown) => shown.ruled(judged, || left(exercise, read, stood)),
+            None => judged,
+        };
+        let judged = judged.and_then(|judged| {
             let Some(taking) = taking else {
                 return Ok(judged);
             };
@@ -5067,6 +5097,9 @@ fn concluded(
             // A report names the start it judges, so a cycle whose judged start is unknown gets none.
             if let Some(read) = read {
                 let voided = voided(exercise, read, handed, &why).and_then(|mut report| {
+                    if let Some(shown) = &shown {
+                        shown.stated(&mut report);
+                    }
                     if let Some(taking) = taking {
                         Taken::of(exercise, read, taking).stated(&mut report);
                     }

@@ -3,7 +3,7 @@
 //!
 //! Invariants:
 //!
-//! - WORD-ADMITTED: an instant is one of the nine words of [`Instant`]; an empty word is no instant, and another
+//! - WORD-ADMITTED: an instant is one of the eleven words of [`Instant`]; an empty word is no instant, and another
 //!   word is refused ahead of any launch.
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
@@ -23,7 +23,9 @@
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner. This is the hold of a write instant. A hold at an instant of the pass
 //!   ([`super::pass`]) parks no thread of the owner and counts no device operation, and its record is published on
-//!   the first turn from that instant on whose try of the capture mutex succeeds, while the owner serves on.
+//!   the first turn from that instant on whose try of the capture mutex succeeds, while the owner serves on. So is
+//!   the record of a hold at an instant of an invalidation ([`super::invalidation`]), behind which the watch answers
+//!   no ask.
 //! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, for a record the
 //!   counts of failed tries in the pool's telemetry record and in the shards' reports, each with no lock, and a
 //!   hold reads, at
@@ -54,13 +56,16 @@ use super::super::cell::rules::Opening;
 use super::super::cell::said;
 use super::super::cell::state;
 use super::instant::Instant as State;
+use super::invalidation::{Adopted, Hold, Invalidation, PageWrite, Side};
 use super::late_completion::{self, Keeping, Late};
 use super::ops::Counts;
 use super::pass::{Order, Pass, Passing, Stage};
 use super::takeover::{Form, TAKEOVER};
+use crate::net::ownership::Shard;
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::page_coverage::Coverage;
 use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::{AllocationId, Storage, VolumeReport};
 
@@ -90,9 +95,10 @@ pub(crate) const ASK_PERIOD_US: u64 = 10_000;
 pub(crate) const ASKED: &str = "asked";
 
 /// The instant of a cycle's kill. The two held instants of a write park the owner, and a point parks it at the hold
-/// of the writes record; the five of a pass hold the pass or its Publish and leave the owner serving; `Streaming`
+/// of the writes record; the five of a pass hold the pass or its Publish and leave the owner serving; the two of an
+/// invalidation hold the store lane at its page job and leave the owner serving; `Streaming`
 /// and `Late` hold nothing and leave it serving. A record holds an instant as its word. Where a text of this module
-/// says *held instant* and names no pass, it means one of a write.
+/// says *held instant* and names neither pass nor invalidation, it means one of a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) enum Instant {
@@ -110,10 +116,12 @@ pub(crate) enum Instant {
     /// The cycle's kill stands behind a delay on the volume: the owner counts the commands whose terminal came
     /// later than its I/O timeout, and the tenure holds one round of `reuse` behind the pattern.
     Late,
+    /// The lane's thread stands at the page job of the pattern's first invalidation, on this side of its store call.
+    Invalidation(Side),
 }
 
 impl Instant {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::PayloadWrite,
         Self::SuffixWrite,
         Self::Streaming,
@@ -123,6 +131,8 @@ impl Instant {
         Self::Pass(Stage::PublishSubmitted),
         Self::Pass(Stage::PublishCommitted),
         Self::Late,
+        Self::Invalidation(Side::Ahead),
+        Self::Invalidation(Side::Behind),
     ];
 
     pub(crate) fn parse(word: &str) -> Option<Self> {
@@ -137,12 +147,14 @@ impl Instant {
             Self::Pass(stage) => stage.word(),
             Self::Point(state) => state.name(),
             Self::Late => "late",
+            Self::Invalidation(side) => side.word(),
         }
     }
 
     /// Whether this is the instant of a hold: each but `streaming`. The hold of a write parks the owner, and the
     /// owner's record states it at this instant's word. The hold of the pass parks no thread of the owner, and the
-    /// same record states it. A point's hold is stated by the trip record of the writes and not by the owner's.
+    /// same record states it, as it states the hold of an invalidation's page job. A point's hold is stated by the trip
+    /// record of the writes and not by the owner's.
     pub(crate) fn held(self) -> bool {
         !matches!(self, Self::Streaming | Self::Late)
     }
@@ -155,7 +167,16 @@ impl Instant {
             | Self::SuffixWrite
             | Self::Streaming
             | Self::Point(_)
-            | Self::Late => None,
+            | Self::Late
+            | Self::Invalidation(_) => None,
+        }
+    }
+
+    /// The side of the page job at which an instant of an invalidation holds the lane; `None` for every other instant.
+    pub(crate) fn invalidation(self) -> Option<Side> {
+        match self {
+            Self::Invalidation(side) => Some(side),
+            _ => None,
         }
     }
 
@@ -166,7 +187,8 @@ impl Instant {
             | Self::SuffixWrite
             | Self::Streaming
             | Self::Pass(_)
-            | Self::Late => None,
+            | Self::Late
+            | Self::Invalidation(_) => None,
         }
     }
 }
@@ -278,7 +300,7 @@ impl Given {
     /// # Errors
     ///
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
-    /// nine, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
+    /// eleven, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
     /// `MAX_PACE_MS`.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
@@ -985,12 +1007,16 @@ impl Outstanding {
     }
 
     /// The operations outstanding of the kind `instant` holds at; `None` for `streaming` and `late`, which hold
-    /// at none, and for an instant of the pass, which counts none.
+    /// at none, and for an instant of the pass or of an invalidation, which counts none.
     pub(crate) fn of_kind(&self, instant: Instant) -> Option<u64> {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            Instant::Streaming | Instant::Pass(_) | Instant::Point(_) | Instant::Late => None,
+            Instant::Streaming
+            | Instant::Pass(_)
+            | Instant::Point(_)
+            | Instant::Late
+            | Instant::Invalidation(_) => None,
         }
     }
 
@@ -1124,6 +1150,9 @@ pub(crate) struct Record {
     /// holds no such member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pass: Option<Passing>,
+    /// What a hold at an instant of an invalidation shows of the page job. No other record holds such a member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) page: Option<PageWrite>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) late: Option<Late>,
 }
@@ -1136,7 +1165,8 @@ impl Record {
     /// `read` returns [`recorded`]'s error, and an error for a record whose word and ask do not pair: an answer
     /// states [`ASKED`] with its ask's number, which is above 0, and a hold states a held instant's word with no
     /// number. It returns an error for a hold's record that states what no hold writes, as [`Record::held`]
-    /// reads it, for a record whose member of the pass no armed owner states ([`Record::passing`]), and for a
+    /// reads it, for a record whose member of the pass no armed owner states ([`Record::passing`]), for an answer that
+    /// states a page job, and for a
     /// record, an answer and a hold's alike, that counts more owed acts than acknowledged
     /// ones: the owner counts its owed acts among its acknowledged ones.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
@@ -1158,12 +1188,27 @@ impl Record {
                 "{} states a pass that no armed owner states",
                 record_name("instant", ordinal)
             )),
+            Some(record) if record.page.is_some() && record.ask.is_some() => Err(format!(
+                "{} states a page job beside an answer",
+                record_name("instant", ordinal)
+            )),
             Some(record) if record.owed > record.acked => Err(format!(
                 "{} counts more owed acts than acknowledged ones",
                 record_name("instant", ordinal)
             )),
             record => Ok(record),
         }
+    }
+
+    /// The hold at an instant of an invalidation that this record of start `start` shows, as [`Record::read`] admits it.
+    pub(super) fn hold(&self, start: u64) -> Option<Hold> {
+        let session = self.session;
+        let hold = |page| Hold {
+            start,
+            session,
+            page,
+        };
+        self.page.map(hold)
     }
 
     /// Whether the member `pass`, where the record holds one, is one that an armed owner of the record's session
@@ -1177,19 +1222,27 @@ impl Record {
     /// Whether the record states what a hold at its word writes: no reuse, since a tenure behind an earlier start
     /// arms no hold; an operation of the instant's kind outstanding; beside `suffix-write-outstanding` a persisted
     /// prefix below the head; and no range without a fill in flight. At an instant of the pass it is the pass at
-    /// that instant, as [`Passing::stands_at`] reads it; at an instant of a write the record states nothing of a
-    /// pass.
+    /// that instant, as [`Passing::stands_at`] reads it; at an instant of an invalidation it is the page job there, as
+    /// [`PageWrite::stands_at`] reads it, beside no range, no rise of the held extents and no pass; at an instant of a
+    /// write the record states nothing of a pass or of a page job.
     fn held(&self) -> bool {
         let Some(instant) = Instant::parse(&self.instant).filter(|instant| instant.held()) else {
             return false;
         };
         if let Some(stage) = instant.pass() {
-            return self.pass.is_some_and(|pass| pass.stands_at(stage));
+            return self.page.is_none() && self.pass.is_some_and(|pass| pass.stands_at(stage));
+        }
+        if let Some(side) = instant.invalidation() {
+            let alone = self.reuse.is_none() && self.pass.is_none() && self.ranges.is_empty();
+            let flight = self.in_flight.as_ref();
+            let stands = self.page.is_some_and(|page| page.stands_at(side, flight));
+            return stands && alone && self.unlisted_rise == 0;
         }
         let filling = (self.in_flight.as_ref()).is_some_and(|flight| flight.op == Op::Fill.word());
         let written = instant != Instant::SuffixWrite || self.journal.persisted < self.journal.head;
         self.reuse.is_none()
             && self.pass.is_none()
+            && self.page.is_none()
             && (self.outstanding.of_kind(instant)).is_some_and(|count| count > 0)
             && written
             && (self.ranges.is_empty() || filling)
@@ -1255,7 +1308,7 @@ impl Drop for Watching {
 }
 
 /// `watching` installs `watch` on the calling thread, the owner's, and arms the two seams of the pass there where
-/// the watch holds at one of the pass's instants.
+/// the watch holds at one of the pass's instants, and the lane's seam alone where it holds at one of an invalidation's.
 ///
 /// # Panics
 ///
@@ -1266,11 +1319,23 @@ pub(crate) fn watching(watch: Watch) -> Watching {
     if let Some(pass) = &watch.pass {
         pass.plant();
     }
+    if let Some(invalidation) = &watch.invalidation {
+        invalidation.plant();
+    }
     let late = watch.instant == Some(Instant::Late);
     WATCH.set(Some(watch));
     // An install that panics at the borrow of `WATCH` has left the watch and `LATE` as they stood.
     LATE.set(late);
     Watching(std::marker::PhantomData)
+}
+
+/// `lane_starts` has the lane that the calling thread starts next read back the coverage page of `shard` at its page
+/// jobs, where the thread's watch holds at an instant of an invalidation.
+pub(super) fn lane_starts(shard: Shard) {
+    let armed = |watch: &Watch| watch.invalidation.is_some();
+    if WATCH.with_borrow(|watch| watch.as_ref().is_some_and(armed)) {
+        crate::host::lane::LANE_PAGES.set(Some(shard));
+    }
 }
 
 /// `lane_ends` ends a hold of the store lane's thread by the calling thread's watch, ahead of the lane's join,
@@ -1280,7 +1345,31 @@ pub(super) fn lane_ends() {
         if let Some(pass) = watch.as_ref().and_then(|watch| watch.pass.as_ref()) {
             pass.end();
         }
+        if let Some(held) = watch.as_ref().and_then(|watch| watch.invalidation.as_ref()) {
+            held.end();
+        }
     });
+}
+
+/// `adopted` publishes the record of `coverage`, which the recovery of the calling thread's tenure of `session`
+/// adopted, where that tenure stands behind a hold at an instant of an invalidation. The owner calls it at its first
+/// serving turn, ahead of the socket's bind, so no request of the tenure changed the coverage.
+///
+/// # Errors
+///
+/// As [`Adopted::published`].
+pub(super) fn adopted(
+    session: u64,
+    coverage: Option<&Coverage>,
+    publish: &dyn Fn(&str, &[u8]) -> io::Result<()>,
+) -> Result<(), String> {
+    WATCH.with_borrow(|watch| match watch {
+        Some(watch) => watch.behind.as_ref().map_or(Ok(()), |hold| {
+            let by = (&watch.base, watch.ordinal, session);
+            Adopted::published(by, hold, coverage, publish)
+        }),
+        None => Ok(()),
+    })
 }
 
 #[cfg(test)]
@@ -1328,10 +1417,14 @@ pub(crate) struct Watch {
     base: Base,
     ordinal: u64,
     keys: u64,
-    /// The armed instant of a write or `streaming`. An instant of the pass is held in `pass`.
+    /// The armed instant of a write or `streaming`. An instant of the pass is held in `pass`, and one of an
+    /// invalidation in `invalidation`.
     instant: Option<Instant>,
     pass: Option<Pass>,
+    invalidation: Option<Invalidation>,
     earlier: Option<Earlier>,
+    /// The hold at an instant of an invalidation that the earlier start's record shows.
+    behind: Option<Hold>,
     park: Box<dyn FnMut()>,
     taken: u64,
     /// The journal end sampled on the turn of each acknowledgment, in the acknowledgments' order.
@@ -1374,6 +1467,7 @@ impl Watch {
         instant: Option<Instant>,
         park: Box<dyn FnMut()>,
     ) -> Result<Self, String> {
+        let mut behind = None;
         let earlier = match earlier(dir, base, ordinal)? {
             None => None,
             Some((before, opening)) => {
@@ -1389,6 +1483,7 @@ impl Watch {
                     return Err(format!("{name} names a range that is empty or reversed"));
                 }
                 let held = record.filter(|record| record.ask.is_none());
+                behind = held.as_ref().and_then(|record| record.hold(before));
                 let ranges = held.map(|record| record.ranges).unwrap_or_default();
                 Some(Earlier {
                     ordinal: before,
@@ -1397,14 +1492,21 @@ impl Watch {
             }
         };
         let stage = instant.and_then(Instant::pass);
-        let elsewhere = |instant: &Instant| instant.point().is_some() || instant.pass().is_some();
+        let side = instant.and_then(Instant::invalidation);
+        let elsewhere = |instant: &Instant| {
+            instant.point().is_some()
+                || instant.pass().is_some()
+                || instant.invalidation().is_some()
+        };
         Ok(Self {
             base: base.clone(),
             ordinal,
             keys,
             instant: instant.filter(|instant| !elsewhere(instant)),
             pass: stage.filter(|_| earlier.is_none()).map(Pass::new),
+            invalidation: side.filter(|_| earlier.is_none()).map(Invalidation::new),
             earlier,
+            behind,
             park,
             taken: 0,
             ends: Vec::new(),
@@ -1449,11 +1551,14 @@ impl Watch {
         if let Some(pass) = &mut self.pass {
             pass.note_removal(turn);
         }
+        if let Some(invalidation) = &mut self.invalidation {
+            invalidation.note(turn);
+        }
         if let Some(late) = &mut self.late {
             late.sampled((turn.refused)());
         }
         // An answer on the turn of a hold's record would replace that record.
-        if !self.hold(turn) && !self.pass_held(turn) {
+        if !self.hold(turn) && !self.pass_held(turn) && !self.page_held(turn) {
             self.asked(turn);
         }
     }
@@ -1477,6 +1582,31 @@ impl Watch {
         let published = self.published(turn, Cause::Held(Instant::Pass(stage)), journal);
         if let Some(pass) = &mut self.pass {
             pass.record(published, standing);
+        }
+        true
+    }
+
+    /// `page_held` is [`Watch::pass_held`] for the lane's hold at a page job: it publishes that hold's record on the
+    /// first such turn on which the owner's take of the invalidation is noted. From that one try on it returns `true`,
+    /// so no answer to an ask replaces the record.
+    fn page_held(&mut self, turn: &Turn<'_>) -> bool {
+        let held = self.invalidation.as_ref();
+        let Some((side, recorded)) = held.and_then(|held| Some((held.held()?, held.recorded)))
+        else {
+            return false;
+        };
+        if recorded {
+            return true;
+        }
+        let Some((journal, _)) = self.sampled(turn) else {
+            return false;
+        };
+        if turn.ending || (turn.stopped)() {
+            return false;
+        }
+        self.published(turn, Cause::Held(Instant::Invalidation(side)), journal);
+        if let Some(invalidation) = &mut self.invalidation {
+            invalidation.recorded = true;
         }
         true
     }
@@ -1625,6 +1755,7 @@ impl Watch {
         };
         let (ranges, unlisted_rise) = self.unpublished(turn);
         let reuse = self.reuse(turn);
+        let page = (self.invalidation.as_ref()).filter(|_| ask.is_none());
         let record = Record {
             form: FORM,
             run: self.base.run.clone(),
@@ -1647,6 +1778,7 @@ impl Watch {
             unlisted_rise,
             reuse,
             pass: (self.pass.as_ref()).map(|pass| pass.stated(journal.persisted)),
+            page: page.and_then(|held| held.stated(journal.persisted)),
             late: self.late.as_ref().map(Keeping::stated),
         };
         let name = record_name("instant", self.ordinal);
