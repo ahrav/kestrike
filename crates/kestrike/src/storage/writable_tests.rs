@@ -9890,6 +9890,42 @@ fn a_fill_that_a_refused_publication_ended_takes_no_lend_and_sends_no_command() 
 }
 
 #[test]
+fn a_fill_that_a_refused_publication_ended_refuses_a_copied_receive_as_closed_with_a_piece_owed() {
+    use super::publication::Kept;
+    for input in [1, SIXTEEN.0] {
+        let (storage, buffers) = sixteen_chunk_storage();
+        let (mut dev, mut fill, payload, packets, _pieces) =
+            sixteen_begun(&storage, &buffers, 36, SIXTEEN.0);
+        let input = &payload[..input];
+        let owed = fill.receive(&mut dev.volume, &input[..1], &mut ample_io());
+        assert_eq!(
+            owed,
+            Err(ReceiveError::Owed),
+            "premise: a live fill waits for the check of its first piece"
+        );
+        let refused = fill.publish_keeping(
+            &mut dev.volume,
+            (u64::MAX, None),
+            TRIES,
+            &mut budget(),
+            &mut Kept::Nothing,
+        );
+        assert_eq!(
+            refused.err(),
+            Some(FillPublishError::Incomplete),
+            "premise: the refusal ends the fill"
+        );
+        assert_eq!(
+            fill.receive(&mut dev.volume, input, &mut ample_io()),
+            Err(ReceiveError::Closed),
+            "{} bytes: no check of an ended fill can pass, so no wait for one ends",
+            input.len()
+        );
+        drop(packets);
+    }
+}
+
+#[test]
 fn a_fill_that_a_refused_publication_ended_counts_no_piece() {
     use super::publication::Kept;
     let (storage, buffers) = sixteen_chunk_storage();
