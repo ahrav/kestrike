@@ -31,13 +31,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::{Area, AreaRefusal};
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_worker! {
 mod kinds;
-}
-}
-}
 
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";

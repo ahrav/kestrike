@@ -352,6 +352,31 @@ fn path_attributes_in_macro_input_fail_the_scan() {
     }
 }
 
+/// A root's `beyond_*!` macro declares the modules of its input in the
+/// tree: the scan follows a `#[path]` module declared inside one, or inside
+/// two nested, to its file and reads the rule the file raises, as it does
+/// for the plain declaration. Read as any other macro, the same input fails
+/// the scan and leaves the file outside the declared module.
+#[test]
+fn a_roots_gate_declares_the_modules_of_its_input() {
+    let child = "pub fn run() { super::send(\"child rule\"); }";
+    let send = "fn send(rule: &str) { Failure::Violation(0, rule); }";
+    for gate in [
+        "crate::beyond_worker! { #[path = \"child.rs\"] mod real; }",
+        "crate::beyond_net! { crate::beyond_worker! { #[path = \"child.rs\"] mod real; } }",
+    ] {
+        let files = [
+            ("parent.rs".to_owned(), format!("{gate}\n{send}")),
+            ("child.rs".to_owned(), child.to_owned()),
+        ];
+        let corpus = syntax::Corpus::new(&files, false);
+        assert_eq!(corpus.modules["child.rs"], "parent/real/", "{gate}");
+        let report = corpus.scan();
+        assert_eq!(report.rules, [String::from("child rule")].into(), "{gate}");
+        assert!(report.failures.is_empty(), "{gate}: {report:?}");
+    }
+}
+
 /// A source that raises a rule the catalog lacks, a catalog that lacks a
 /// raised rule, and a catalog that holds a rule no source raises, each
 /// fail the comparison and name the rule.

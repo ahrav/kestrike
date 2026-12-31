@@ -133,6 +133,11 @@ fn path_names(path: &syn::Path) -> Vec<String> {
     path.segments.iter().map(|seg| name(&seg.ident)).collect()
 }
 
+/// Whether `path` names a root's `beyond_*!` macro of the crate root.
+fn root_gate(path: &syn::Path) -> bool {
+    matches!(path_names(path).as_slice(), [root, gate] if root == "crate" && gate.starts_with("beyond_"))
+}
+
 fn ends(path: &syn::Path, prefix: &str, last: &str) -> bool {
     let mut parts = path.segments.iter().rev();
     parts.next().is_some_and(|part| part.ident.unraw() == last)
@@ -762,6 +767,15 @@ impl<'ast> Visit<'ast> for Index {
             })
             .parse2(mac.tokens.clone())
         {
+            // A root's `beyond_*!` macro expands to its input or to nothing, and every
+            // root but the one it names compiles the input, so the input's items stand
+            // in the tree as written: the scan reads them in the macro's place.
+            if root_gate(&mac.path) {
+                for item in &items {
+                    self.visit_owned_item(item);
+                }
+                return;
+            }
             self.macro_names.push(path);
             for item in &items {
                 self.visit_item(item);

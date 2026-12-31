@@ -3300,14 +3300,12 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
     );
 }
 
-crate::beyond_library! {
 crate::beyond_net! {
 crate::beyond_failover! {
 crate::beyond_storage! {
 crate::beyond_worker! {
 #[path = "duties_capture_fallback_tests.rs"]
 mod fallback_tests;
-}
 }
 }
 }

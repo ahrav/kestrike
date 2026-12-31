@@ -46,143 +46,23 @@ mod search;
 mod tenure;
 mod verdict;
 
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod continuation_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod corrupted_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod custody_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod delivery_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod domain_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod drop_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod enumeration_tests;
-}
-}
-}
-}
 mod golden;
 pub(crate) mod guard_tests;
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod history_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod obligation_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod ownership_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod qualified_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod reach_guard_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod recovery_tests;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod tenure_golden;
-}
-}
-}
-}
-crate::beyond_net! {
-crate::beyond_failover! {
-crate::beyond_storage! {
-crate::beyond_worker! {
 mod vocabulary_tests;
-}
-}
-}
-}
 
 pub(crate) use self::action::ActionKind;
 pub(crate) use self::attempt::{PutOutcome, Serial};
