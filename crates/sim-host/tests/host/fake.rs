@@ -14,6 +14,27 @@ use serde_json::{Value, json};
 pub const CASE: &str = "SIM_HOST_FAKE";
 pub const NAMES: [&str; 4] = ["campaign", "aws", "git", "cargo"];
 
+/// Names, to the fake that [`launcher`]'s program started, the path that
+/// program was started under: the `campaign` of one build's tree.
+const LAUNCHED: &str = "SIM_HOST_LAUNCHED";
+
+/// The bytes of the program a case stores, installs and builds as
+/// `campaign`: a script that starts the link `bin/campaign` of the case
+/// [`CASE`] names, which is this executable under the fake's name, with
+/// the words it was given and its own path in [`LAUNCHED`]. Every store,
+/// fetch and digest of a build's `campaign` so carries these few bytes,
+/// and none carries this executable's.
+pub fn launcher() -> &'static [u8] {
+    static BYTES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BYTES
+        .get_or_init(|| {
+            format!(
+                "#!/bin/sh\n{LAUNCHED}=$0\nexport {LAUNCHED}\nexec \"${CASE}/bin/campaign\" \"$@\"\n"
+            )
+        })
+        .as_bytes()
+}
+
 pub const BACKLOG: &str = "backlog holds 64 failure pins without a resolved disposition at limit 64; dispose findings or raise backlog";
 
 static TERMINATED: AtomicBool = AtomicBool::new(false);
@@ -156,7 +177,8 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
         case,
         &json!({"event": "start", "command": command, "index": index, "t": now_ms(),
                 "boot_ms": boot_ms(),
-                "args": args, "program": std::env::args().next(),
+                "args": args,
+                "program": std::env::var(LAUNCHED).ok().or_else(|| std::env::args().next()),
                 "pid": std::process::id(), "parent": std::os::unix::process::parent_id()}),
     );
     let root = flag(args, "--root").map(PathBuf::from);
@@ -965,7 +987,11 @@ fn cargo(case: &Path, args: &[String]) -> u64 {
     fs::create_dir_all(&release).expect("the target directory");
     let program = release.join("campaign");
     let _ = fs::remove_file(&program);
-    std::os::unix::fs::symlink(std::env::current_exe().expect("this executable"), &program)
-        .expect("the built campaign");
+    fs::write(&program, launcher()).expect("the built campaign");
+    fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("the built campaign's mode");
     0
 }
