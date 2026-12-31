@@ -1298,9 +1298,9 @@ tests in the table. Use the full gate first if any deferred test reads
 or includes the changed file, directly or through a helper. Check
 directory scans, file digests and paths assembled at run time too.
 Tests that only compile or link the changed code can run after
-publication. The campaign supervisor's hardware tests link the tools
-crate, but one also reads the text of `hardware_lane.rs`. A change
-to that file needs the full gate first.
+publication. Every Rust file under `crates/*/src/` needs the full
+gate first. Deferred tests call `oracle::guard_tests::workspace`,
+which reads every `.rs` file under those directories.
 
 For each class record its exact paths, both profile digests,
 the comparison interval, full results,
@@ -1350,9 +1350,8 @@ memory checks. A filter can match several cases.
 
 These examples need the full gate first. Their other readers fall
 outside the filters above. Check the reserved tree even for a path
-absent from this table. A scan of literal names misses directory walks
-such as `oracle::guard_tests::workspace`, which reads Rust files under
-each crate's `src/`. Check the callers of such helpers too.
+absent from this table. A scan of literal names misses directory
+walks. Check the callers of helpers that walk the tree.
 
 | Input | Other readers |
 | --- | --- |
@@ -1363,11 +1362,7 @@ each crate's `src/`. Check the callers of such helpers too.
 | `crates/kestrike-tools/tests/measure_compare/` | Network host pair tests |
 | `crates/campaign-supervisor/README.md` | Hardware usage tests |
 | `crates/kestrike/clock-daemon/README.md` | Clock writer tests |
-| `crates/kestrike-tools/src/tools/hardware_lane.rs` | Campaign supervisor hardware parser test |
-| `prefix.rs` and `cleared.rs` under `crates/kestrike-tools/src/tools/native_install/` | `spdk-sys` selection tests |
-| `fio.rs`, `input.rs`, `samples.rs` and `tape.rs` under `crates/kestrike-tools/src/measure/` | io2 journal digest checks and the io2 characterization test for `fio.rs` |
-| `compiled.rs`, `environment.rs`, `executor.rs` and `mod.rs` under `crates/kestrike-tools/src/tools/baseline_executor/` | io2 journal digest checks |
-| `measure_judge.rs` and `measure_tape.rs` under `crates/kestrike-tools/src/tools/` | io2 journal digest checks and the io2 characterization test for `measure_judge.rs` |
+| Every `.rs` file under `crates/*/src/` | Workspace scans in `bind` (kind and supervision), `failover` (reach, reports and detach), `host` (serve labels) and `storage` (device acceptance, loss pairing and bootstrap deadlines) |
 
 Keep the worker's other build settings and thread limits. Only the
 remaining tests of other crates may wait. Record each result under its
@@ -1404,10 +1399,10 @@ Reconcile the queue with the first-parent history of `main` before every
 [locked push](#publishing-a-batch) and after any restart or lost reply.
 On readback of a short landing, start the full gate immediately on the
 reserved tip and base, even if a later batch has landed. Count each
-batch once against the limit on concurrent batches from reservation
-through its full result. Use the current limit in
+batch once from reservation through its full result. A landed batch
+awaiting that result still holds one of the six places set by
 [Landing](../DECISIONS.md#landing). The limit of three pending results
-applies to batches that have already landed.
+never adds places.
 
 Stop all ordinary pushes at three landed batches awaiting a full result,
 any red full result or an uncertain publication. A lost worker still
