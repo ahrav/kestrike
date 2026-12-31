@@ -71,10 +71,9 @@
 //! holds under the name.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::entry::object;
@@ -85,6 +84,7 @@ use crate::hardware_host::{self as hh, MappingsRead, MappingsRefusal};
 use crate::hardware_lane::{self as hl, CHANNEL, MAPPINGS_FORMAT, PATH_INPUTS};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::process::Interrupt;
 use crate::python::{repr, truthy};
 use crate::selector::parse_summaries;
@@ -807,16 +807,17 @@ fn named_mappings(path: &Value) -> Result<MappingsRead, MappingsRefusal> {
     }
 }
 
-/// `evidence_file` returns `Ok(None)` if `path.to_os()` fails. Otherwise it attempts one nonblocking
-/// open, and the digest reads through the returned descriptor. `evidence_file` returns `Ok(None)`
-/// for an opened nonregular file; a nonblocking FIFO read-open completes without waiting for a
-/// writer. After an open error, `evidence_file` returns `Ok(None)` if the metadata lookup by path
+/// `evidence_file` returns `Ok(None)` if `path.to_os()` fails. Otherwise it opens the path's pure
+/// form once through the crate's opener, [`open_regular`], and the digest reads through the
+/// returned descriptor. `evidence_file` returns `Ok(None)` for a path that holds no entry and
+/// for an entry that is no regular file; the opener waits for no writer of a FIFO. After an
+/// error of the opener, `evidence_file` returns `Ok(None)` if the metadata lookup by path
 /// fails or identifies a nonregular file.
 ///
 /// # Errors
 ///
-/// `evidence_file` returns the open error if metadata by path identifies a regular file. After a
-/// successful open, it propagates any error reading the opened file's metadata.
+/// `evidence_file` returns the opener's error, of its lookup, its open or its read of the
+/// opened file's status, if metadata by path identifies a regular file.
 fn evidence_file(path: &Text) -> io::Result<Option<File>> {
     let Some(path) = path.to_os() else {
         return Ok(None);
@@ -824,13 +825,12 @@ fn evidence_file(path: &Text) -> io::Result<Option<File>> {
     let path = PathBuf::from(OsString::from_vec(crate::paths::pure_bytes(
         path.as_bytes(),
     )));
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(&path);
-    match opened {
-        Ok(file) => Ok(file.metadata()?.is_file().then_some(file)),
-        Err(error) if std::fs::metadata(&path).is_ok_and(|status| status.is_file()) => Err(error),
+    match open_regular(&path) {
+        Ok(Opened::File(file)) => Ok(Some(file)),
+        Ok(Opened::Absent | Opened::Other) => Ok(None),
+        Err(error) if std::fs::metadata(&path).is_ok_and(|status| status.is_file()) => {
+            Err(error.into_error())
+        }
         Err(_) => Ok(None),
     }
 }

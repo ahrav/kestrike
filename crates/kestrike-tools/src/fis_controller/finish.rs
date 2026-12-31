@@ -1,11 +1,11 @@
 //! [`Episode::finish`] ends the case and judges the lane receipt. [`Episode::complete`] runs the
 //! watch and then [`Episode::finish`].
 //!
-//! The last `receipt: ` line in the case log names the receipt file. The scan opens the log with
-//! `O_NONBLOCK` and reads it only where its descriptor names a regular file, so a FIFO in the
-//! log's place holds no scan and names no receipt. The scan reads within [`CASE_LOG_BYTES`],
-//! and a longer log names no receipt. `read_receipt` opens the receipt once
-//! with `O_NONBLOCK` and reads through that descriptor only if it refers to a regular file. A path
+//! The last `receipt: ` line in the case log names the receipt file. The scan and `read_receipt`
+//! each open their file through the crate's opener, `ownership::open_regular`, which waits for
+//! no writer of a FIFO and gives a file only where its descriptor names a regular file, so a
+//! FIFO in the log's place holds no scan and names no receipt. The scan reads within
+//! [`CASE_LOG_BYTES`], and a longer log names no receipt. A receipt's path
 //! that names a FIFO, a device or a directory yields no readable receipt, as a missing file does,
 //! so the lane takes no credit, and the open of a FIFO returns without waiting for a writer. The
 //! read stops at the host module's budget of a receipt, and a longer file is no readable receipt:
@@ -22,9 +22,8 @@
 //! launch's identity, and a receipt that names another is inconclusive and disproves nothing. A
 //! credited receipt goes to the judge, which compares the four itself.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -43,6 +42,7 @@ use crate::hardware_host::RECEIPT_BYTES;
 use crate::hardware_lane::HELD;
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths;
 use crate::python::{equal, hexdigest, repr, str_of, truthy};
 use crate::text::{Text, text};
@@ -417,24 +417,20 @@ fn past(_: super::error::Error) -> Failure {
 /// one longer than this budget, and a receipt that cannot be read.
 const CASE_LOG_BYTES: usize = RECEIPT_BYTES;
 
-/// The text behind the last receipt line of the log at `log`. The log is opened without a wait
-/// for a FIFO's writer and scanned only where its descriptor names a regular file, through a
+/// The text behind the last receipt line of the log at `log`. The log is opened through
+/// [`opened`], without a wait for a FIFO's writer and only as a regular file, and scanned through a
 /// read that stops one byte past [`CASE_LOG_BYTES`]: a scan that took that byte read a log past
 /// its budget, of which no prefix is read as the log, and gives none. `close` takes
 /// the log's file once the scan has ended; a failed open, an entry that is no regular file, a
 /// failed scan or a failed close gives none.
 fn receipt_line(log: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Option<Text> {
-    let file = nonblocking(log).ok()?;
-    let regular = file.metadata().is_ok_and(|status| status.is_file());
+    let file = opened(log).ok()?;
     let past = u64::try_from(CASE_LOG_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
     let mut log = BufReader::new(file.take(past));
     let mut line = Vec::new();
-    let scanned = match regular {
-        true => last_receipt(&mut log, &mut line),
-        false => Ok(None),
-    };
+    let scanned = last_receipt(&mut log, &mut line);
     let log = log.into_inner();
     let within = log.limit() > 0;
     close(log.into_inner()).ok()?;
@@ -685,20 +681,32 @@ fn other_launch(names: &[Value; 4], launch: Option<&Value>) -> Option<Text> {
     NAMED.into_iter().zip(names).find_map(differs)
 }
 
-/// `regular_closed` opens `path` through [`nonblocking`] and passes the opened file to
+/// `regular_closed` opens `path` through [`opened`] and passes the opened file to
 /// `read_checked` with the budget of a receipt, [`RECEIPT_BYTES`].
 fn regular_closed(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
-    read_checked(nonblocking(path)?, RECEIPT_BYTES, close)
+    read_checked(opened(path)?, RECEIPT_BYTES, close)
 }
 
-/// `nonblocking` opens `path` for reading with `O_NONBLOCK | O_NOCTTY`, so the FIFO open returns
-/// without waiting for a writer and a terminal's open leaves the process's controlling terminal
-/// as it was. The caller asks the descriptor what it opened.
-fn nonblocking(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
+/// The regular file at `path`, open for reading, through the crate's opener, [`open_regular`]:
+/// the open of a FIFO waits for no writer, a terminal's open leaves the process's controlling
+/// terminal as it was, and the opener gives no file of an entry that is no regular file, which
+/// it does not open where its lookup of the path finds that, and closes where the opened
+/// descriptor shows it. So a caller's close takes a regular file alone.
+///
+/// # Errors
+///
+/// `ENOENT` for a path the opener finds absent, an error of the kind `InvalidInput` for an
+/// entry that is no regular file, and the opener's own error else.
+fn opened(path: &Path) -> io::Result<File> {
+    match open_regular(path) {
+        Ok(Opened::File(file)) => Ok(file),
+        Ok(Opened::Absent) => Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        Ok(Opened::Other) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        )),
+        Err(error) => Err(error.into_error()),
+    }
 }
 
 /// `read_checked` checks the type of `file`'s descriptor before reading and rejects nonregular
