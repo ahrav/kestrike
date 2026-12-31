@@ -7745,3 +7745,215 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
     state::publish(dir, &name, standing.as_bytes()).unwrap();
     (refused.to_vec(), reread, (another, rewritten))
 }
+
+/// The session of a second start in the scripted cases: the next session above [`SESSION`] that a tenure
+/// activates, since an activated epoch is even.
+const NEXT_SESSION: u64 = SESSION + 2;
+
+/// The keys that one pass of `reuse` reads over the pattern of five keys, each with its last filled version, in
+/// the order of their last rows: the keys 0 and 2, which the pattern fills once, and the keys 1, 3 and 4, which
+/// it fills a second time behind their invalidation.
+const ROUND: [(u64, u64); 5] = [(0, 1), (2, 1), (1, 2), (3, 2), (4, 2)];
+
+/// A cycle of five keys with no owner, as a fill that ended whole leaves it: start 1, which was given `given`,
+/// opened under [`SESSION`], and the pattern record stands beside a ledger of the pattern's acts under that
+/// session. A scripted connection and a scripted owner's record stand in for the owner from there.
+fn filled_by_no_owner(given: &Given) -> Cycle {
+    let cycle = Cycle::of(5);
+    cycle.started(1, given);
+    opened(&cycle, 1, SESSION);
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let (pattern, _) = commands::patterned(exercise, WORKLOAD).unwrap();
+    state::publish(dir, commands::PATTERN, pattern.as_bytes()).unwrap();
+    let mut book = Book::create(dir, &exercise.header()).unwrap();
+    for act in cycle.acts.steps() {
+        book.append(act.op, act.key, act.version, SESSION).unwrap();
+    }
+    drop(book);
+    assert_eq!(
+        filled(&cycle.ledger()),
+        ROUND,
+        "premise: the keys of a pass"
+    );
+    cycle
+}
+
+/// The record that the owner of start `ordinal`, which opened under `session`, states in answer to ask `ask`
+/// with the triple `held` outstanding: its payload writes, its metadata commands and its table's commands.
+fn held_record((ordinal, session): (u64, u64), ask: u64, held: (u64, u64, u64)) -> Record {
+    let stated = asked_record(Some(ask), 0, Some(counted_late(0, 0, false)));
+    let mut record = serde_json::to_value(stated).unwrap();
+    (record["ordinal"], record["session"]) = (ordinal.into(), session.into());
+    let (payload_writes, metadata_commands, table_commands) = held;
+    record["outstanding"] = json!({
+        "payload_writes": payload_writes, "metadata_commands": metadata_commands,
+        "table_commands": table_commands,
+    });
+    serde_json::from_value(record).unwrap()
+}
+
+/// The reuse record of a pass behind start `ordinal`, which stands behind the interrupted start `earlier`, as
+/// a case states one by hand: the keys it read, in order, the count of its exact hits, the count of the
+/// refills that the owner acknowledged, `None` behind a start that was not armed with `late`, and the keys
+/// whose refill the owner left with no acknowledgment.
+fn round_record(
+    (ordinal, earlier): (u64, Option<u64>),
+    keys: &[u64],
+    (exact, acked): (u64, Option<u64>),
+    unacked: &[u64],
+) -> Reused {
+    let mut record = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": ordinal, "earlier": earlier,
+        "read": keys.len(), "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0,
+        "covered": 0, "unacked": unacked,
+    });
+    if let Some(acked) = acked {
+        record["acked"] = acked.into();
+    }
+    serde_json::from_value(record).unwrap()
+}
+
+/// Case 7: the judge over the records of a cycle in the form `killed` whose first tenure's `reuse` took the
+/// owner's record inside its pass, as rows of `ruled`. The pattern is four fills, of the keys 0 to 3, which
+/// the owner's record counts as acknowledged and owed at its ask. The pass took that record at its first
+/// refill, had three refills acknowledged behind it and was cut at the fourth, so the ledger holds three rows
+/// of the first session above the record's count of acknowledged acts. The judged start's pass then refilled
+/// each of the four keys under its own session.
+#[test]
+fn the_judge_reads_a_writer_s_cycle_by_the_record_that_its_settle_record_names_and_by_the_writes_that_record_holds()
+ {
+    use super::super::cell::ledger::{Ledger, Line};
+    let cut = round_record((1, None), &[0, 1, 2, 3], (4, Some(3)), &[]);
+    let judged = round_record((2, Some(1)), &[0, 1, 2, 3], (4, Some(4)), &[]);
+    let acknowledged = cut.keys[..3].iter().map(|key| (*key, SESSION));
+    let rows = (0..4).map(|key| (key, SESSION)).chain(acknowledged);
+    let rows = rows.chain(judged.keys.iter().map(|key| (*key, NEXT_SESSION)));
+    let lines = (0..).zip(rows).map(|(seq, (key, session))| Line {
+        seq,
+        op: Op::Fill,
+        key,
+        version: 1,
+        session,
+    });
+    let ledger = Ledger {
+        lines: lines.collect(),
+        ..no_rows()
+    };
+    assert_eq!(
+        ledger.lines.len(),
+        11,
+        "premise: four acts and seven refills"
+    );
+    let opens = [(1, SESSION), (2, NEXT_SESSION)];
+    let stream = Stream {
+        acts: 4,
+        refilled: 4,
+        written: 4,
+    };
+    // The owner's record that the pass took, which answers ask 2 with a payload write outstanding; the same
+    // answer with a command of the table alone; and the answer to a third ask, behind the taken one.
+    let taken = held_record((1, SESSION), 2, (1, 0, 1));
+    let idle = held_record((1, SESSION), 2, (0, 0, 1));
+    let later = held_record((1, SESSION), 3, (1, 0, 1));
+    // The settle record of the form `killed` over ask 2 and the digest of the record that answered it.
+    let over = |record: &Record| interrupted(Some(record.clone()), Some((Form::Killed, 2))).settled;
+    let rule = |record: &Record, settled: Option<Settled>| {
+        let cycle = Interrupted {
+            settled,
+            ..interrupted(Some(record.clone()), None)
+        };
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let missed = std::collections::BTreeSet::new();
+        let (report, verdict) = ruled(
+            (std::slice::from_ref(&cycle), &opens),
+            Some(&judged),
+            (&ledger, stream, None),
+            &missed,
+            (result, report),
+        );
+        let verdict = verdict.map(|result| result["ok"].clone());
+        let members = ["settle", "held_payload_writes", "held_metadata_commands"];
+        (verdict, members.map(|member| report[member].clone()))
+    };
+    assert_eq!(
+        rule(&taken, over(&taken)),
+        (Ok(json!(true)), [json!("killed"), json!(1), json!(0)]),
+        "the taken record with its settle record: the cycle passes, and the report states the form and the \
+         one payload write that the record holds"
+    );
+    let unstated = "start 1 was armed with late and no settle stated the cycle's form";
+    assert_eq!(
+        rule(&taken, None).0,
+        Err(unstated.to_owned()),
+        "the same records with no settle record, as a pass that no kill cut leaves them"
+    );
+    let unheld = "the record of start 1 counts 0 payload writes and 0 metadata commands outstanding at the \
+                  settle's ask, ahead of the kill";
+    assert_eq!(
+        rule(&idle, over(&idle)).0,
+        Err(unheld.to_owned()),
+        "a record that names a command of the table alone"
+    );
+    let replaced = "the record of start 1 answers ask Some(3), and its settle took ask 2";
+    assert_eq!(
+        rule(&later, over(&taken)).0,
+        Err(replaced.to_owned()),
+        "a second ask answered behind the taken one replaces the record that the settle record names"
+    );
+}
+
+/// Case 7, the row of a pass that ended at a hit with other bytes, through `judged` over the records of such a
+/// cycle. The first tenure's pass took the owner's record at its first refill, had two refills acknowledged
+/// and ended at the hit of its third key, key 1, with other bytes: it left its reuse record with the key under
+/// `other` and no settle record, since no kill cut it. The second start opened and its pass refilled each of
+/// the five keys. The standing check of that start passes. The hit fails the cycle with `check:1`, ahead of
+/// the rule on a start that no settle record states.
+#[test]
+fn a_hit_with_other_bytes_in_the_first_start_s_reuse_record_fails_a_cycle_that_no_settle_record_states()
+ {
+    let given = late(TIMEOUT_US);
+    let cycle = filled_by_no_owner(&given);
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let publish = |kind: &str, ordinal: u64, text: String| {
+        state::publish(dir, &record_name(kind, ordinal), text.as_bytes()).unwrap();
+    };
+    // The eleven acts of the pattern are acknowledged and owed at the first refill's ask.
+    let mut taken = held_record((1, SESSION), 1, (1, 0, 1));
+    (taken.acked, taken.owed) = (11, 11);
+    publish("instant", 1, line(&taken));
+    let mut first = round_record((1, None), &[0, 2, 1], (2, Some(2)), &[]);
+    first.other = vec![1];
+    publish("reuse", 1, line(&first));
+    cycle.started(2, &given);
+    opened(&cycle, 2, NEXT_SESSION);
+    let second = round_record((2, Some(1)), &[0, 2, 1, 3, 4], (5, Some(5)), &[]);
+    publish("reuse", 2, line(&second));
+    // A row behind each acknowledged refill: two of the first session, five of the second.
+    let refills = [(0, 1, SESSION), (2, 1, SESSION)].into_iter();
+    let refills = refills.chain(ROUND.map(|(key, version)| (key, version, NEXT_SESSION)));
+    let (_, mut book) = Book::open(dir, &exercise.header()).unwrap().unwrap();
+    for (key, version, session) in refills {
+        book.append(Op::Fill, key, version, session).unwrap();
+    }
+    drop(book);
+    let result = json!({"ok": true, "reason_code": "opened warm"});
+    let handed = Handed {
+        name: record_name("check", 2),
+        text: commands::check_report(exercise, 2, &result, 0),
+    };
+    let printed = format!("RESULT {result}\nCLOCK {}\n", json!({"source": "none"}));
+    let (ledger, _held) = Book::open(dir, &exercise.header()).unwrap().unwrap();
+    let none = Reads::default();
+    let ruling = judged(exercise, 2, &none, (&handed, &printed), &ledger);
+    let (report, verdict) = ruling
+        .unwrap()
+        .expect("a judgment behind an interrupted start");
+    let failed = verdict.map(|(result, _)| (result["ok"].clone(), result["reason_code"].clone()));
+    assert_eq!(
+        (failed, &report["no_result"], report.get("settle")),
+        (Ok((json!(false), json!("check:1"))), &Value::Null, None),
+        "the hit that the first start's reuse record names fails the cycle, and no rule on the settle \
+         record withholds the result: {report}"
+    );
+}
