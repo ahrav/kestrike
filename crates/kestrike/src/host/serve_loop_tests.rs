@@ -1497,7 +1497,8 @@ enum Flight {
     /// A GET's read, which the device ends with Reservation Conflict in the round of the takeover: its terminal and
     /// the first Report that shows the standby holding complete in one poll.
     Beside,
-    /// A GET's read, which the device ends with Reservation Conflict one round ahead of that Report.
+    /// A GET's read, which the device ends with Reservation Conflict in the round of the takeover too, one poll ahead
+    /// of that Report: the registry holds the tenure's Report back through the poll that reads the status.
     Ahead,
 }
 
@@ -1506,15 +1507,16 @@ enum Flight {
 /// second the rest of two milliseconds, so the Report that the second round's poll sends is judged one round later,
 /// inside its deadline, and the window is held through the cut. Behind them the client sends a GET, unless
 /// `flight` holds nothing, and the device holds its read. C, the record's standby, then takes the volume over and
-/// preempts, and the device ends the held read with Reservation Conflict where `flight` places it. 2,000 rounds
-/// behind the takeover, 200 ms, the tenure is asked to stop. Returns the first cause the tenure's authority recorded,
-/// whether a GET's read was at the device behind the cut, the tenure's exit, the lines of the GETs that
+/// preempts with the read still held, and the device ends the read with Reservation Conflict in that round; `flight`
+/// places the first Report that shows the standby holding. 2,000 rounds behind the takeover, 200 ms, the tenure is
+/// asked to stop. Returns the first cause the tenure's authority recorded with whether the takeover had run by
+/// then, whether a GET's read was at the device behind the cut, the tenure's exit, the lines of the GETs that
 /// completed, and the read gate's refusal at the cut's last round.
 fn cut_off_from_its_store(
     flight: Flight,
     cut: u64,
 ) -> (
-    Option<Cause>,
+    Option<(Cause, bool)>,
     bool,
     Exit,
     Vec<String>,
@@ -1526,7 +1528,7 @@ fn cut_off_from_its_store(
         let (registry, media) = (stage.registry.clone(), stage.media.clone());
         let start = stage.rounds.turn.get();
         let since = Cell::new(0);
-        let (mut sent, mut ended, mut taken) = (None, false, None);
+        let (mut sent, taken) = (None, Cell::new(None));
         let (held, first, gate) = (Cell::new(false), Cell::new(None), Cell::new(None));
         let served = stage.serve(
             |rounds, turn, stop| {
@@ -1539,13 +1541,15 @@ fn cut_off_from_its_store(
                     }
                     return;
                 }
-                if let Some(at) = taken {
+                if let Some(at) = taken.get() {
+                    // The Report that waited through the poll of the status goes out ahead of the teardown's drain.
+                    registry.borrow_mut().budget = None;
                     if turn >= at + 2_000 {
                         stop.store(true, Ordering::Release);
                     }
                     return;
                 }
-                if flight != Flight::Nothing && !ended {
+                if flight != Flight::Nothing {
                     if !read_held(rounds, &mut sent) {
                         return;
                     }
@@ -1556,13 +1560,11 @@ fn cut_off_from_its_store(
                         scripted.expect("the held read takes the conflict");
                     }
                     rounds.frozen.set(false);
-                    ended = true;
-                    if flight == Flight::Ahead {
-                        return;
-                    }
                 }
                 take_over(&registry, &media, &store);
-                taken = Some(turn);
+                taken.set(Some(turn));
+                // The tenure's Report waits at the registry through the next poll, which so reads the status alone.
+                registry.borrow_mut().budget = (flight == Flight::Ahead).then_some(0);
             },
             |owner, now| {
                 if since.get() < VIEWED {
@@ -1572,7 +1574,8 @@ fn cut_off_from_its_store(
                     gate.set(Some(owner.authority_report().refusal));
                 }
                 if first.get().is_none() {
-                    first.set(owner.authority_report().withdrawal);
+                    let cause = owner.authority_report().withdrawal;
+                    first.set(cause.map(|cause| (cause, taken.get().is_some())));
                 }
             },
         );
@@ -1590,6 +1593,7 @@ fn cut_off_from_its_store(
 /// ends as a rerun: the run behind the cut of 600 seconds. Where that status and the first such Report complete in
 /// one poll, and where no command is in flight, the first cause is the Report's: the recorded holder's hold,
 /// under which the tenure keeps polling and ends only at its stop; those two runs follow a cut of two seconds.
+/// In each of the three the takeover had run when the first cause was recorded.
 /// No GET completes in any of the three. A tenure whose window needed a view would hold no
 /// read at the device behind the cut, and one whose window lapsed in the cut and opened again behind it would
 /// refuse a read at the cut's last round; one that applied a command's terminal ahead of the Report of its poll would
@@ -1607,19 +1611,23 @@ fn a_tenure_cut_off_from_its_store_for_600_seconds_withdraws_on_a_held_read_s_st
         Some(None),
         "the read gate admits at the cut's last round"
     );
-    assert_eq!(cause, Some(Cause::Status(Deposing::Conflict)));
+    assert_eq!(
+        cause,
+        Some((Cause::Status(Deposing::Conflict), true)),
+        "the first cause, and that the takeover had run by then"
+    );
     assert!(matches!(exit, Exit::Rerun(_)), "{exit:?}");
     assert!(lines.is_empty(), "no GET completed: {lines:?}");
     let (cause, held, exit, lines, gate) = cut_off_from_its_store(Flight::Beside, SHORT_CUT_ROUNDS);
     assert!(held);
     assert_eq!(gate, Some(None));
-    assert_eq!(cause, Some(Cause::RecordedHolder));
+    assert_eq!(cause, Some((Cause::RecordedHolder, true)));
     assert_eq!(exit, Exit::Stopped);
     assert!(lines.is_empty(), "no GET completed: {lines:?}");
     let (cause, held, exit, _, gate) = cut_off_from_its_store(Flight::Nothing, SHORT_CUT_ROUNDS);
     assert!(!held);
     assert_eq!(gate, Some(None));
-    assert_eq!(cause, Some(Cause::RecordedHolder));
+    assert_eq!(cause, Some((Cause::RecordedHolder, true)));
     assert_eq!(exit, Exit::Stopped);
 }
 
