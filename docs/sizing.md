@@ -80,10 +80,11 @@ start with objects of 1,000 bytes on 64 GiB rests:
 | 4,000,000 | 3,995,998 | 3,987,480 | 3,987,900 | 3,995,968 |
 
 An owner that is sent `keys_max` objects evicts the rest, and each of those
-costs a client a read of the source. The plan of the table below maps no
-device and holds 1,638 slots for removals, or 98 where it has no small
-places. Its most keys leave no slots above them, so an owner of 1,048,576
-entries or more rests `keys_max` less 2,598 objects there.
+costs a client a read of the source. The table below is of a start on a
+mapped `ebs` device that states no rate, which holds 10,058 slots for
+removals beside its share. Its most keys leave no slots above them, so an
+owner of 1,048,576 entries or more rests `keys_max` less 11,018 objects
+there.
 
 Size `keys_max` for the smallest objects that the volume may come to hold.
 A count sized for larger objects leaves the units past the last slot empty
@@ -104,7 +105,7 @@ come on top of it.
 it costs the owner's host.
 
 ```sh
-kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817671 --object-bytes 20000
+kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817671 --object-bytes 20000 --kind ebs
 ```
 
 The command builds the plan of the three values and opens no device. Its
@@ -119,13 +120,15 @@ volume of each kind carries over a full table of these keys, by the unit
 commands of its passes alone. For a sizing that the plan refuses it prints the plan's refusal and
 exits 1. It holds every other key of an owner's configuration at the values
 of an owner of one client, so its exit status 0 judges the three values
-alone. Without `--kind` its plan is of a volume of kind `ebs`, with no mapped
-device. An owner's start plans on the kind that its host's mappings file records
-(`Plan::of` in `crates/kestrike/src/host/plan.rs`), whose command table and
-queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` give
-`--kind` with that word: the command then prints the figures of a start on
-that kind, and refuses the volume's two rates, which such a start refuses as
-well. For kind `hdd` a last line `queue` gives the most writes that the owner
+alone. An owner's start plans on the kind that its host's mappings file records
+(`Plan::starting` in `crates/kestrike/src/host/plan.rs`), whose command table,
+queue pairs and room for removals are that kind's, so give `--kind` with the
+owner's word, `ebs`, `nvme` or `hdd`: the command then prints the figures of a
+start on a mapped device of that kind, and on `nvme` and `hdd` it refuses the
+volume's two rates, which such a start refuses as well. Without `--kind` its
+plan is of a volume of kind `ebs` with no mapped device, which no start lays
+out: its first line ends `device=none`, and its line `rest` counts more objects
+than an owner rests. For kind `hdd` a last line `queue` gives the most writes that the owner
 holds open (`open_writes`), and that count on a host whose EBS controller gives
 a queue pair 64 entries (`open_writes_at_64_entries`). With `--config FILE` in the place of the
 values, the command reads an owner's configuration and the mappings file of its
@@ -168,11 +171,16 @@ rate without the other and exits 2.
 
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
-`object_bytes`. One key more is refused at the engine budget. The counts
+`object_bytes`. One key more is refused at the engine budget. The table is
+of a new volume's start on a mapped `ebs` device, as the command prints it
+with `--kind ebs`. The counts
 are those of an owner on the device kind `ebs` with no stated rate, which
 holds 4 puts in all. Each row is of a new volume, whose delta region follows
 its keys: at these counts a volume of 16 GiB to 256 GiB lays out 65,539 delta
-blocks, and one of 4 GiB or of 1 TiB 16,387.
+blocks, and one of 4 GiB or of 1 TiB 16,387. A volume that was formatted with
+16,387 delta blocks where a new one lays out 65,539 keeps its region and
+49,152 units more for its objects: its owner's start plans by the volume's
+record, and no form of the command prints its figures.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -377,12 +385,12 @@ and again stays below nine tenths of its objects.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 424,986 | 169,684 | 49,898 | 13,390 |
-| 16 GiB | 1,831,881 | 1,829,283 | 789,542 | 232,137 | 62,557 |
-| 20 GiB | 1,830,688 | 1,828,090 | 999,280 | 293,825 | 79,203 |
-| 64 GiB | 1,817,671 | 1,815,073 | 1,815,073 | 972,390 | 262,307 |
-| 256 GiB | 1,760,939 | 1,758,341 | 1,758,341 | 1,758,341 | 1,061,310 |
-| 1 TiB | 1,533,878 | 1,531,280 | 1,531,280 | 1,531,280 | 1,531,280 |
+| 4 GiB | 1,834,944 | 399,144 | 159,348 | 46,858 | 12,569 |
+| 16 GiB | 1,831,881 | 1,820,863 | 756,276 | 222,353 | 59,916 |
+| 20 GiB | 1,830,688 | 1,819,670 | 966,014 | 284,041 | 76,562 |
+| 64 GiB | 1,817,671 | 1,806,653 | 1,806,653 | 962,606 | 259,667 |
+| 256 GiB | 1,760,939 | 1,749,921 | 1,749,921 | 1,749,921 | 1,058,670 |
+| 1 TiB | 1,533,878 | 1,522,860 | 1,522,860 | 1,522,860 | 1,522,860 |
 
 - **Under the absent `engine_bytes` the plan admits a `keys_max` under two
   million, and a lower one on a larger volume.** The storage's memory, with
@@ -409,7 +417,7 @@ and again stays below nine tenths of its objects.
   behind 0.7 gets an object, nine tenths behind 2.3 and 99 in 100 behind 4.6.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
-  64 GiB on the count is `keys_max` less 2,598, and the rest of the volume
+  64 GiB on the count is `keys_max` less 11,018, and the rest of the volume
   stays empty.
 - **A plan holds the keys to no rate of the journal.** An `engine_bytes` above
   the absent one admits more keys, and an owner of that many can lie past the
@@ -429,19 +437,20 @@ and again stays below nine tenths of its objects.
   largest object is 253,888 bytes the allowance reaches that value from
   887,168 payload units on. Above the allowance the plan holds the units that
   the volume's stated rate fills in 172 ms, and at most one part in 32 of the
-  payload. This table's plan maps no device and states no rate, and holds
-  1,638 units there. The low-unit mark holds
+  payload. This table's start maps an `ebs` device and states no rate, and
+  holds 167,968 units there, what 4,000,000,000 bytes a second fill in 172 ms,
+  at most one part in 16 of the payload. The low-unit mark holds
   both free, so
   the counts of the table where the units bind are lower by it. At that
-  value the mark is 8,822 units, of which 6,931 are the allowance and 1,638
+  value the mark is 175,152 units, of which 6,931 are the allowance and 167,968
   the units of the rate, so its
   larger part is held for removed objects and not for a free run.
-- **An owner's start rests fewer objects than the table.** It plans over its
-  mapped device and keeps the room for removals that the device's kind asks,
+- **A start on another kind, or under stated bytes, rests other counts than
+  the table.** It keeps the room for removals that its device's kind asks,
   or the volume's stated bytes. At 1,831,821 keys on 16 GiB with objects of
   1,000 bytes 1,820,803 rest on `ebs` with no stated rate, 1,812,705 on
-  `nvme` and 1,820,773 on `hdd`, where the table's plan rests 1,829,223 at
-  those keys.
+  `nvme` and 1,820,773 on `hdd`, where the command with no `--kind`, whose
+  plan maps no device, prints 1,829,223.
 - **A volume as large as a drive plans.** The warm load's guard holds one
   bit for each object slot and each unit of 4 KiB, and the start's
   allowance counts it in the recovery's input bytes and in the slot's
@@ -2447,8 +2456,8 @@ a few objects fewer than it held, 20 of 20,000 bytes at the most keys on
 16 GiB, and its maintenance evicts down to the mark.
 
 On `hdd` the low-unit mark is 22,169 units, so up to 289 fewer objects of
-253,888 bytes rest on its volume than the table above gives where both lay
-out as many delta blocks. A new `hdd` volume of more keys lays out more of
+253,888 bytes rest on its volume than the command with no `--kind` prints
+where both lay out as many delta blocks. A new `hdd` volume of more keys lays out more of
 them and rests fewer again: 3,115 fewer at 300,000 keys on 64 GiB. The
 smallest volume of whole MiB that plans at 1,024 keys and that
 `object_bytes` is 41 MiB, where 20 MiB plan on `ebs`.
@@ -2593,8 +2602,9 @@ more than the kind's least, and where the owner can seal more blocks than that
 ([What a region carries](#what-a-region-carries)). Every other
 table and figure of this page for an EBS volume is of a volume of 16,387
 blocks, but for those of a new volume at the most keys of its size: the table
-of the objects that rest, the table of a start's allowance, and the figures of
-an owner of 1,817,671 keys on 64 GiB. On 64 GiB of `ebs` with objects of 1,024
+of the objects that rest and the figures of an owner of 1,817,671 keys on
+64 GiB, which are of a start on a mapped `ebs` device, and the table of a
+start's allowance, whose `ebs` column no mapped device moves. On 64 GiB of `ebs` with objects of 1,024
 bytes and no rate stated the
 three regions compare so:
 
@@ -4184,7 +4194,7 @@ second:
 objects of 2,048 bytes takes 5,000 changes a second, and a feature store
 of 400,000,000 objects of 200 bytes takes 2,000. By their keys they take
 28 and 219 owners on volumes of 16 GiB, where an owner rests `keys_max` less
-2,598 objects. Each row spreads the workload evenly over its owners. The two
+2,598 objects by the command with no `--kind`. Each row spreads the workload evenly over its owners. The two
 last columns give the time with no answer, in 100 of the time, where the
 device answers a read command in 1 ms and in 10 ms.
 
@@ -4265,11 +4275,11 @@ gives.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,815,073
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,806,653
 of them, so the workload takes 111 owners with every slot full and no room
 for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,125,120 objects, under 4 percent of the workload.
+1 TiB rest 6,091,440 objects, under 4 percent of the workload.
 
 - **Hosts.** 23 hosts leave 8 roles free. A shard's owner and its standby
   stand on hosts of two colors, so where the hosts have two colors each color
@@ -4305,7 +4315,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   one tenure. Where each tenure takes each block once, as behind a write of
   its metadata area that ended without a success the device posted, and one
   client fills it behind the log's opening, an owner of
-  1,815,073 objects takes at least 28 tenures over its 65,539 delta blocks,
+  1,806,653 objects takes at least 28 tenures over its 65,539 delta blocks,
   and 29 where each rolls 1,024 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each

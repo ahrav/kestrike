@@ -76,6 +76,16 @@ fn new_volume(volume: u64, keys: u64, object: u64) -> Result<Sizing, Refused> {
     Sizing::of(volume, keys, object, ENGINE_BYTES, None)
 }
 
+/// The figures of an owner's start on a new volume over a mapped `ebs` device that states no rate.
+fn ebs_start(volume: u64, keys: u64, object: u64) -> Result<Sizing, Refused> {
+    let config = configured(volume, keys, object, ENGINE_BYTES).expect("the sizing configures");
+    let mapped = crate::host::recover_reach_tests::mapped(DeviceKind::Ebs);
+    Sizing::planned(
+        &config,
+        Plan::starting(&config, CpuSet::empty(), Some(&mapped))?,
+    )
+}
+
 fn new_plan(config: &Config) -> Plan {
     Plan::starting(config, CpuSet::empty(), None).expect("the configuration plans a new volume")
 }
@@ -520,17 +530,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
     for (volume, counts) in &volumes {
         let (keys, rests) = (counts[0], &counts[1..]);
         for (object, stated) in objects.iter().zip(rests) {
-            assert_eq!(most_keys(*volume, *object), keys, "{volume} {object}");
-            let sizing = new_volume(*volume, keys, *object).expect("the table's sizing plans");
+            let admitted = |keys| ebs_start(*volume, keys, *object).is_ok();
+            assert_eq!(largest(admitted, 1024, 1 << 32), keys, "{volume} {object}");
+            let sizing =
+                ebs_start(*volume, keys, *object).expect("the table's sizing plans at a start");
             assert_eq!(sizing.rest, *stated, "{volume} {object}");
             assert!(sizing.rest <= keys);
-            let above = new_volume(*volume, keys + 1, *object).unwrap_err();
+            let above = ebs_start(*volume, keys + 1, *object).unwrap_err();
             assert!(above.refusal.contains("EngineBudgetExceeded"), "{above}");
         }
     }
     let laid = |blocks: u64| {
         let rows = volumes.iter().filter(move |(volume, counts)| {
-            new_volume(*volume, counts[0], 4096).unwrap().delta_blocks == blocks
+            ebs_start(*volume, counts[0], 4096).unwrap().delta_blocks == blocks
         });
         rows.map(|(volume, _)| volume / GIB).collect::<Vec<_>>()
     };
@@ -538,15 +550,39 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (laid(delta), laid(65_539)),
         (vec![4, 1024], vec![16, 20, 64, 256])
     );
+    page.states(
+        "The table is of a new volume's start on a mapped `ebs` device, as the command prints it with `--kind ebs`.",
+    );
     page.states(&format!(
         "Each row is of a new volume, whose delta region follows its keys: at these counts a volume of 16 GiB \
          to 256 GiB lays out 65,539 delta blocks, and one of 4 GiB or of 1 TiB {}.",
         grouped(delta)
     ));
+    // A volume of the shorter region lays out the same slots and that many fewer units ahead of its payload.
+    let fewer_blocks = 65_539 - delta;
+    let row = configured(64 * GIB, most_keys(64 * GIB, 20_000), 20_000, ENGINE_BYTES).unwrap();
+    let shorter = super::super::Form {
+        most: 16_384,
+        top: false,
+    };
+    let shorter = Plan::laid(&row, shorter).expect("the shorter region lays out");
+    let longer = ebs_start(64 * GIB, row.keys_max, 20_000).unwrap().layout;
+    assert_eq!(
+        (shorter.units + fewer_blocks, shorter.entries),
+        (longer.units, longer.entries)
+    );
+    page.states(&format!(
+        "A volume that was formatted with {} delta blocks where a new one lays out 65,539 keeps its region and {} \
+         units more for its objects: its owner's start plans by the volume's record, and no form of the command \
+         prints its figures.",
+        grouped(delta),
+        grouped(fewer_blocks)
+    ));
     page.states(&format!(
         "Every other table and figure of this page for an EBS volume is of a volume of {} blocks, but for those \
-         of a new volume at the most keys of its size: the table of the objects that rest, the table of a \
-         start's allowance, and the figures of an owner of {} keys on 64 GiB.",
+         of a new volume at the most keys of its size: the table of the objects that rest and the figures of an \
+         owner of {} keys on 64 GiB, which are of a start on a mapped `ebs` device, and the table of a start's \
+         allowance, whose `ebs` column no mapped device moves.",
         grouped(delta),
         grouped(most_keys(64 * GIB, 20_000))
     ));
@@ -562,7 +598,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         super::super::FREE_SLOTS_MOST as u64,
     );
     let spared = u64::from(super::super::SPARE);
-    let rated = 1_638_u64;
+    // A mapped `ebs` start with no stated rate holds the slots of the objects of 68,400 bytes that 4,000,000,000
+    // bytes a second retire in 172 ms.
+    let rated = 4_000_000_000_u64 * 172 / 1_000 / 68_400;
+    assert_eq!(rated, 10_058);
     let floor = |keys: u64| spared.max(((keys + spared) / share).min(most) + rated);
     let slots_leave = |keys: u64| keys + spared - floor(keys);
     let binding = |units: bool| {
@@ -588,9 +627,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(most)
     ));
     page.states(&format!(
-        "The plan of the table below maps no device and holds {} slots for removals, or 98 where it has no small \
-         places. Its most keys leave no slots above them, so an owner of {} entries or more rests `keys_max` less \
-         {} objects there.",
+        "The table below is of a start on a mapped `ebs` device that states no rate, which holds {} slots for \
+         removals beside its share. Its most keys leave no slots above them, so an owner of {} entries or more \
+         rests `keys_max` less {} objects there.",
         grouped(rated),
         grouped(share * most),
         grouped(fewer)
@@ -650,21 +689,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(EXTENT_PAYLOAD - 64),
         grouped(super::super::ALLOWANCE_SHARE * (full + 1))
     ));
-    page.states(
-        "Above the allowance the plan holds the units that the volume's stated rate fills in 172 ms, and at most one \
-         part in 32 of the payload. This table's plan maps no device and states no rate, and holds 1,638 units there.",
-    );
-    let wide = planned(&configured(1024 * GIB, 1024, EXTENT_PAYLOAD - 64, ENGINE_BYTES).unwrap());
-    let marks = wide.storage.volume().maintenance.expect("watermarks");
+    // A mapped `ebs` start that states no rate keeps the units that 4,000,000,000 bytes a second fill in 172 ms.
+    let kept_units = 4_000_000_000_u64 * 172 / 1_000 / 4_096;
     page.states(&format!(
-        "At that value the mark is {} units, of which {} are the allowance and 1,638 the units of the rate",
+        "Above the allowance the plan holds the units that the volume's stated rate fills in 172 ms, and at most one \
+         part in 32 of the payload. This table's start maps an `ebs` device and states no rate, and holds {} units \
+         there, what 4,000,000,000 bytes a second fill in 172 ms, at most one part in 16 of the payload.",
+        grouped(kept_units)
+    ));
+    let wide = configured(1024 * GIB, 1024, EXTENT_PAYLOAD - 64, ENGINE_BYTES).unwrap();
+    let wide = mapped_plan(&wide, DeviceKind::Ebs);
+    let marks = wide.storage.volume().maintenance.expect("watermarks");
+    assert_eq!(marks.retired_units - kept_units, full + 1);
+    page.states(&format!(
+        "At that value the mark is {} units, of which {} are the allowance and {} the units of the rate",
         grouped(marks.low_units),
-        grouped(marks.retired_units - 1_638)
+        grouped(marks.retired_units - kept_units),
+        grouped(kept_units)
     ));
 
-    let example = new_volume(64 * GIB, most_keys(64 * GIB, 20_000), 20_000).unwrap();
+    let example = ebs_start(64 * GIB, most_keys(64 * GIB, 20_000), 20_000).unwrap();
     page.states(&format!(
-        "kestrike-inspect plan --volume-bytes {} --keys-max {} --object-bytes 20000",
+        "kestrike-inspect plan --volume-bytes {} --keys-max {} --object-bytes 20000 --kind ebs",
         64 * GIB,
         most_keys(64 * GIB, 20_000)
     ));
@@ -2488,7 +2534,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ((23, 11), (32, 32, 32), 4_349 + kept)
     );
     assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050 + kept));
-    let unmapped = shared.expect("the table's plan has watermarks");
+    let unmapped = shared.expect("the plan with no device has watermarks");
     page.states(&format!(
                 "The counts are those of an owner on the device kind `ebs` with no stated rate, which holds {} puts \
          in all.",
@@ -3026,7 +3072,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let starts = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(start_rests);
     page.states(&format!(
         "At 1,831,821 keys on 16 GiB with objects of 1,000 bytes {} rest on `ebs` with no stated rate, {} on \
-         `nvme` and {} on `hdd`, where the table's plan rests {} at those keys.",
+         `nvme` and {} on `hdd`, where the command with no `--kind`, whose plan maps no device, prints {}.",
         grouped(starts[0]),
         grouped(starts[1]),
         grouped(starts[2]),
@@ -3317,18 +3363,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         kept(&classed(fewer + 1), None)
     ));
     let most = configured(16 * GIB, most_keys(16 * GIB, 20_000), 20_000, ENGINE_BYTES).unwrap();
+    let mapped = crate::host::recover_reach_tests::mapped(DeviceKind::Ebs);
     let bare = Plan::with_free(
         &most,
         CpuSet::empty(),
-        None,
+        Some(&mapped),
         super::super::Form {
-            most: super::super::AskedRegion::of(&most, None).region,
+            most: super::super::AskedRegion::of(&most, Some(&mapped)).region,
             top: false,
         },
         None,
     );
     let bare = rest(&bare.expect("the plan with no small put").storage);
-    let fewer = bare.unwrap() - rest(&new_plan(&most).storage).unwrap();
+    let fewer = bare.unwrap() - rest(&mapped_plan(&most, DeviceKind::Ebs).storage).unwrap();
     page.states(&format!(
         "The low-unit mark of a plan with small puts stands higher by their units and their retired \
          allowance, so a volume that such a plan opens again rests a few objects fewer than it held, \
@@ -3347,16 +3394,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert!((least_hdd..least_hdd + 64).all(|mib| plans(mib, DeviceKind::Hdd)));
     let large_objects = configured(64 * GIB, 300_000, 253_888, None).unwrap();
     let hdd_rests = rest(&mapped_plan(&large_objects, DeviceKind::Hdd).storage).unwrap();
-    let table_rests = new_volume(64 * GIB, 300_000, 253_888).unwrap().rest;
+    let bare_rests = new_volume(64 * GIB, 300_000, 253_888).unwrap().rest;
     page.states(&format!(
         "On `hdd` the low-unit mark is {} units, so up to {} fewer objects of 253,888 bytes rest on its \
-         volume than the table above gives where both lay out as many delta blocks. A new `hdd` volume of more keys \
+         volume than the command with no `--kind` prints where both lay out as many delta blocks. A new `hdd` volume of more keys \
          lays out more of them and rests fewer again: {} fewer at 300,000 keys on 64 GiB. The smallest volume of \
          whole MiB that plans at 1,024 keys and that `object_bytes` is {least_hdd} MiB, where {least_ebs} MiB plan \
          on `ebs`.",
         grouped(hdd.2),
         (hdd.2 - unmapped) / 63,
-        grouped(table_rests - hdd_rests)
+        grouped(bare_rests - hdd_rests)
     ));
     let lowered = |queue: u32| {
         let driver = crate::storage::DriverGrant {
@@ -4898,7 +4945,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(example.rest.div_ceil(example.delta_blocks - margin)),
         grouped(margin)
     ));
-    let four = 4 * new_volume(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000)
+    let four = 4 * ebs_start(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000)
         .unwrap()
         .rest;
     page.states(&format!(
@@ -5628,7 +5675,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let by_keys = |(objects, _): (u64, u64)| objects.div_ceil(resting);
     page.states(&format!(
         "A session store of {} objects of {} bytes takes {} changes a second, and a feature store of {} objects of \
-         200 bytes takes {}. By their keys they take {} and {} owners on volumes of 16 GiB, where an owner rests `keys_max` less {} objects.",
+         200 bytes takes {}. By their keys they take {} and {} owners on volumes of 16 GiB, where an owner rests `keys_max` less {} objects \
+         by the command with no `--kind`.",
         grouped(session.0),
         grouped(2_048),
         grouped(session.1),
