@@ -262,12 +262,19 @@ fn judgments(client: &Client<'_>, stands: &Record, answer: &str) {
         "hit" => fails("check:persisted-removal-served"),
         _ => passes(),
     };
-    for persisted in [removal.persisted, true, false] {
-        placed(persisted, held);
+    let holds = |persisted: bool| {
         let (verdict, pass) = judged(exercise);
         let expected = if persisted { served.clone() } else { passes() };
         assert_eq!(verdict, expected, "{answer} beside persisted {persisted}");
+        assert_eq!(pass["stage"], held.word());
         assert_eq!(pass["removal"], stated(persisted));
+    };
+    // The records as the owner and the recovery left them.
+    holds(removal.persisted);
+    // The case plants the record's place of the removal, each with the stage of the hold.
+    for persisted in [true, false] {
+        placed(persisted, held);
+        holds(persisted);
     }
     // A key that the scan of the check asks for in no request.
     for persisted in [true, false] {
