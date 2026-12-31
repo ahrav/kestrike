@@ -30,6 +30,7 @@ use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{self, Block};
+use crate::storage::recovery::suffix_tests::widest;
 use crate::storage::recovery::{next_session, session_at};
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::client;
@@ -654,13 +655,16 @@ fn format_faulting(
     control: &SimControl,
     faulted: impl FnMut(usize, (Operation, u64, u32)) -> bool,
 ) -> Vec<((u64, u32), Vec<u8>)> {
-    format_reporting(volume, control, DeviceStatus::Kernel(-5), faulted)
+    format_reporting(volume, control, (DeviceStatus::Kernel(-5), false), faulted)
 }
 
+/// `format_reporting` formats `volume`, has the device answer each command that `faulted` picks with `status` and no byte moved, and drives the start to its end. It returns the range and the bytes of each write.
+///
+/// The planted turn: if `turned` is true, it turns `checks` off in the survey behind the clear. A start that zeroed then reads the region once more, which writes nothing, writes its roots and opens, so one start writes the zeros, the roots and the suffix.
 fn format_reporting(
     volume: &mut TestVolume<'_, '_>,
     control: &SimControl,
-    status: DeviceStatus,
+    (status, turned): (DeviceStatus, bool),
     mut faulted: impl FnMut(usize, (Operation, u64, u32)) -> bool,
 ) -> Vec<((u64, u32), Vec<u8>)> {
     volume
@@ -679,6 +683,9 @@ fn format_reporting(
                 sent.push(((command.1, command.2), bytes));
             }
             seen += 1;
+        }
+        if turned && let Phase::Survey { checks, .. } = &mut volume.metadata.phase {
+            *checks = false;
         }
         control.tick(64);
         let ended = volume.storage().is_closed();
@@ -979,7 +986,7 @@ fn a_survey_read_reports(status: DeviceStatus, reads: usize) {
     let probes = commands(&control).len();
     let failed = (SMALL_AT + 2 * 16_384, 16_384);
     let fails = |n, command| n < 6 + reads && command == (Operation::Read, failed.0, failed.1);
-    let sent = format_reporting(&mut volume, &control, status, fails);
+    let sent = format_reporting(&mut volume, &control, (status, false), fails);
     assert_eq!(sent, [(failed, vec![0; 16_384])], "{status:?}");
     let mut expected = survey_reads();
     expected.splice(3..3, vec![expected[2]; reads - 1]);
@@ -1128,21 +1135,18 @@ struct Loaded {
     found: Option<Result<(), LookupError>>,
 }
 
-/// The device holds the first volume's clear command across the drop. The fixture copies the second tenure's suffix block to LSN 0, where the held clear writes zeros if `lands` is true. The store certifies `certified` suffix blocks.
+/// The device holds the first volume's clear command across the drop. The fixture copies the second tenure's suffix block, which records the removal of [`REMOVED`], to LSN 0, where the held clear writes zeros if `lands` is true. The store certifies `certified` suffix blocks.
 fn loaded_behind_a_held_clear(certified: u64, lands: bool) -> Loaded {
     let store = media(MEDIA);
     let first = warm::block_unit(0) as usize * UNIT as usize;
-    let (dropped_storage, dropped_buffers) = (warm::storage(1), arena_with(4, 9));
-    let authority = ServingAuthority::fixture_under(session_at(2, 1)).laid_out(warm::layout());
+    let parts: Parts = (warm::storage(1), arena_with(4, 9));
     let earlier = block(
         BlockWrite::Atomic,
         session_at(2, 1).shard(),
         session_at(2, 1).get(),
     );
     store.borrow_mut()[first..first + UNIT as usize].copy_from_slice(&earlier[..]);
-    let (mut dropped, old) = attach_under(&dropped_storage, &dropped_buffers, &store, authority)
-        .expect("the cold attach admits");
-    assert_eq!(run(&mut dropped, &old, 64), MetadataOutcome::Unformatted);
+    let (mut dropped, old) = unformatted(&parts, &store, session_at(2, 1));
     dropped
         .format_from(fixture_format)
         .expect("two invalid roots");
@@ -1249,7 +1253,7 @@ fn a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_l
 
 const PUBLISHED: u8 = 5;
 
-/// The load of a tenure whose one suffix block stands serves the object that the block's record names.
+/// The one suffix block of the tenure stands, and the lookup finds the object that it publishes. No tenure wrote the unit of the checkpoint that the record names, so the load restores from the suffix alone.
 const WHOLE: Loaded = Loaded {
     refused: false,
     tails: 0,
@@ -1280,79 +1284,68 @@ fn unformatted<'p>(
     (volume, control)
 }
 
-/// The device answers the start's first zero write with an error and moves none of its bytes. The helper drives the start to its end and returns that attempt.
-///
-/// The planted turn: if `turned` is true, the helper turns `checks` off in the survey behind the clear. The start then reads the region once more, which writes nothing, writes its roots and opens, so one start writes the zeros, the roots and the suffix.
-fn zeroed_behind_a_failed_attempt(
-    volume: &mut TestVolume<'_, '_>,
-    control: &SimControl,
-    turned: bool,
-) -> Attempt {
-    volume
-        .format_from(fixture_format)
-        .expect("two invalid roots");
-    let mut failed = None;
-    for _ in 0..128 {
-        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
-        if failed.is_none()
-            && let Some(&(token, (Operation::Write, start, _))) = accepted(control).last()
-        {
-            let bytes = control.submitted(token).expect("pending");
-            failed = Some(Attempt { start, bytes });
-            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-        }
-        if turned && let Phase::Survey { checks, .. } = &mut volume.metadata.phase {
-            *checks = false;
-        }
-        control.tick(64);
-        let ended = volume.storage().is_closed();
-        if ended || volume.metadata_outcome() == MetadataOutcome::Open {
-            break;
-        }
-    }
-    failed.expect("a zero write")
-}
-
-/// A cold open zeroes the unit of LSN 0 behind one failed attempt. The tenure that `writer` names then publishes one object, whose suffix block takes that unit, and a successor loads the tenure's record. The store certifies `certified` blocks of the one.
+/// A cold open zeroes the unit of LSN 0 behind one attempt that the device answers with an error and moves no byte of. The tenure that `writer` names then publishes one object, whose suffix block takes that unit, and a successor loads the tenure's record. The store certifies `certified` blocks of the one.
 fn loaded_behind_a_failed_zero_write(certified: u64, writer: Writer) -> Loaded {
     let store = media(MEDIA);
     let unit = u64::from(warm::block_unit(0));
     let reads_zero = || unit_of(&store, unit).iter().all(|&byte| byte == 0);
     let turned = writer != Writer::Next;
-    let own = warm::predecessor_session();
-    let (shard, session) = (own.shard(), own.get());
-    let zeroing = session_at(3, if turned { 3 } else { 2 });
-    let taken = block(BlockWrite::Atomic, shard, zeroing.get());
-    put(&store, unit, &taken);
+    let zeroing = || match writer {
+        Writer::Next => session_at(3, 2),
+        Writer::Zeroed { .. } => warm::predecessor_session(),
+    };
+    let (shard, own) = (zeroing().shard(), zeroing().get());
+    put(&store, unit, &block(BlockWrite::Atomic, shard, own));
     let parts: [Parts; 2] = std::array::from_fn(|_| (warm::storage(1), arena_with(4, 9)));
-    let suffix = Suffix {
+    let suffix = |session, certified, end| Suffix {
         session,
         start: 0,
         certified,
-        end: 1,
+        end,
+    };
+    let opens = |storage: &Storage<TestPlatform>, own| {
+        let open = (warm::SUFFIX_LIMITS, &warm::layout());
+        let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard), open, own, 0));
+        assert_eq!(opened, Ok(true), "the suffix opens");
     };
 
-    let (mut volume, mut control) = unformatted(&parts[0], &store, zeroing);
-    let mut storage = &parts[0].0;
-    let failed = zeroed_behind_a_failed_attempt(&mut volume, &control, turned);
+    let (mut volume, mut control) = unformatted(&parts[0], &store, zeroing());
+    let mut writes = 0;
+    let first = |_, (operation, ..): (Operation, u64, u32)| {
+        writes += u32::from(operation == Operation::Write);
+        operation == Operation::Write && writes == 1
+    };
+    let report = (DeviceStatus::Kernel(-5), turned);
+    let sent = format_reporting(&mut volume, &control, report, first);
     let zeros = (unit * UNIT, 4_096);
-    assert_eq!((failed.start, failed.bytes.len()), (zeros.0, 4_096));
+    assert_eq!(sent[0], (zeros, vec![0; 4_096]), "the failed attempt");
+    let failed = Attempt {
+        start: zeros.0,
+        bytes: sent[0].1.clone(),
+    };
     assert!(reads_zero(), "the retry of the failed zero write landed");
     if turned {
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
         let order = [zeros, zeros, ROOTS[0], ROOTS[1]];
         assert_eq!(written(&control), order, "premise: the planted turn");
     } else {
+        let storage = volume.storage();
         assert!(volume.zeroed() && storage.is_closed(), "the start ended");
         put(&store, unit, &[USED; 4_096]);
         control.land_attempt(&failed);
         assert!(reads_zero(), "the failed attempt's zeros landed");
+        opens(storage, suffix(own, 0, 8));
+        let appended = storage.with_suffix(|log| log.append(0, &widest()).is_ok());
+        assert_eq!(
+            appended,
+            Ok(true),
+            "premise: the ended start's log has blocks to write"
+        );
         let bootstrapping = MetadataOutcome::Bootstrapping;
         ended_ahead_of_its_roots(&mut volume, &control, (&store, bootstrapping));
         assert_eq!(written(&control), [zeros; 2], "no root and no suffix block");
         drop(volume);
-        (volume, control) = unformatted(&parts[1], &store, own);
-        storage = &parts[1].0;
+        (volume, control) = unformatted(&parts[1], &store, warm::predecessor_session());
         volume
             .format_from(fixture_format)
             .expect("two invalid roots");
@@ -1361,15 +1354,10 @@ fn loaded_behind_a_failed_zero_write(certified: u64, writer: Writer) -> Loaded {
     }
 
     bootstrap(&mut volume, &control);
-    let open = (warm::SUFFIX_LIMITS, &warm::layout());
-    let fresh = Suffix {
-        certified: 0,
-        ..suffix
-    };
-    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard), open, fresh, 0));
-    assert_eq!(opened, Ok(true), "the tenure's suffix opens");
+    let (storage, session) = (volume.storage(), warm::predecessor_session().get());
+    opens(storage, suffix(session, 0, 1));
     let key = warm::object_key(PUBLISHED);
-    let object = (&key, &content(PUBLISHED)[..]);
+    let object = (&key, &[PUBLISHED; 40][..]);
     let (_, filled) = warm::fill_beside(storage, &mut volume, &control, &key, object);
     assert_eq!(filled, Ok(()), "the tenure publishes one object");
     for _ in 0..64 {
@@ -1381,7 +1369,8 @@ fn loaded_behind_a_failed_zero_write(certified: u64, writer: Writer) -> Loaded {
         assert!(reads_zero(), "the failed attempt's zeros landed");
     }
     drop(volume);
-    let records = warm::shard_store_with(warm::named(), false, 4, (0, &[suffix]));
+    let recorded = [suffix(session, certified, 1)];
+    let records = warm::shard_store_with(warm::named(), false, 4, (0, &recorded));
     loaded_by_a_successor(&records, &store, &key)
 }
 
