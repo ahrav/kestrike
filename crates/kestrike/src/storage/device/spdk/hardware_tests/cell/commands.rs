@@ -2791,14 +2791,26 @@ pub(crate) fn submitted(
     Err(unopened.into_iter().chain(unwound.err()).collect())
 }
 
+/// `stop_command` reads its base once and hands that base to [`stop_by`] and, through the kind, to
+/// [`ebs_stop`]: the stop resolves the configured state path at that read alone.
 pub(crate) fn stop_command(var: Var<'_>) -> i32 {
-    stop_of(var, &|binder, _| ebs_stop(var, binder))
+    let caller = (0, (own_euid(), &Host::system()));
+    let base = match Reader(var).stop_base() {
+        Ok(base) => base,
+        Err(reason) => return usage(&reason),
+    };
+    let mut units = Systemd::new(base.limit_s);
+    let kind: Kind<'_> = &|binder, _| ebs_stop(&base, binder);
+    stop_by(&base, caller, kind, &mut units, &mut clock_us)
 }
 
-pub(crate) fn ebs_stop(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
+/// `ebs_stop` holds the mappings file of the binder's state directory to the identity record that stands
+/// there for `base`, the base that its caller admitted. It reads through the binder's directory alone and
+/// resolves no path of its own, so a state path that another entry takes behind the caller's hold changes
+/// nothing that it reads.
+pub(crate) fn ebs_stop(base: &Base, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let recorded = super::binding::stop_serial(binder.state_dir())?;
-    let base = Reader(var).stop_base()?;
-    let held = identity_serial(binder.state_dir(), &base);
+    let held = identity_serial(binder.state_dir(), base);
     match (recorded, held) {
         (Some(recorded), Ok(held)) if recorded != held => {
             Err("the mappings file records another device than the state directory's".to_owned())
@@ -3222,6 +3234,13 @@ pub(crate) fn remote(
 /// The pattern record binds the run and cycle to a seed, key count, and SHA-256 digest of the workload bytes.
 pub(crate) const PATTERN: &str = "cell-pattern";
 
+/// The refusal of a fill of a cycle whose pattern record stands, which the cell's fill and the crash exercise's
+/// fill tell. A fill writes that record behind its connection and ahead of its first act, and a row only
+/// behind an acknowledgment: where the record stands, an earlier fill connected, whichever fill it was, and
+/// its owner may have acknowledged an act of which that fill wrote no row.
+pub(crate) const PATTERN_STANDS: &str = "the cycle's pattern record stands: an earlier fill connected, and the \
+     owner may count one acknowledgment more than the ledger holds rows";
+
 /// `patterned` returns the pattern record of `exercise` with the SHA-256 digest of `workload`, and whether that
 /// record stands in the state directory.
 pub(crate) fn patterned(exercise: &Exercise, workload: &[u8]) -> Result<(String, bool), String> {
@@ -3337,6 +3356,13 @@ pub(crate) fn filled_line<C: Call>(
 }
 
 /// `acts` receives the last start's open record, its ordinal and that record's session as `(open, last, session)`.
+///
+/// Where the cycle's pattern record stands, `filled_by` exits 2 with [`PATTERN_STANDS`] and sends no act of the
+/// pattern: at
+/// its read of the record ahead of its connection, behind its refusal of a ledger that holds acts, and once
+/// more under the book that it holds, which finds a record that another fill wrote behind the first look.
+/// The second pattern of a returned host, for which [`super::returned::second`] hands the book, is sent over
+/// the standing record.
 pub(crate) fn filled_by<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
@@ -3368,10 +3394,10 @@ pub(crate) fn filled_by<C: Call>(
             };
             historied(&pattern, &empty, &opening, exercise.event, (peered, None))?;
         }
-        patterned(exercise, &workload)?;
-        Ok((pattern, last, opening, workload, follows))
+        let (_, stands) = patterned(exercise, &workload)?;
+        Ok((pattern, last, opening, workload, (follows, stands)))
     });
-    let (pattern, last, opening, workload, follows) = match read {
+    let (pattern, last, opening, workload, (follows, stands)) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -3381,10 +3407,12 @@ pub(crate) fn filled_by<C: Call>(
     if let Err(why) = unended(&exercise.base, last) {
         return failed(&why);
     }
-    if follows.is_none()
-        && let Err(reason) = blank(&exercise.base.state, &exercise.header())
-    {
+    let first = follows.is_none();
+    if first && let Err(reason) = blank(&exercise.base.state, &exercise.header()) {
         return usage(&reason);
+    }
+    if first && stands {
+        return usage(PATTERN_STANDS);
     }
     let dir = exercise.base.state.as_path();
     let filled = connect(exercise, &pattern, &opening).map_err(|error| (1, error));
@@ -3392,17 +3420,20 @@ pub(crate) fn filled_by<C: Call>(
         let said = super::said::Deferred::begin();
         let admitted = roomed(&exercise.base, "fill", FILL_RESERVE)?;
         let held = follows.map_or_else(|| blank_book(dir, &exercise.header()), Ok);
-        let written = held.and_then(|book| {
-            let (record, standing) = patterned(exercise, &workload)?;
+        let written = held.map_err(|error| (1, error)).and_then(|book| {
+            let (record, standing) = patterned(exercise, &workload).map_err(|error| (1, error))?;
+            if standing && first {
+                return Err((2, PATTERN_STANDS.to_owned()));
+            }
             if !standing {
                 state::publish(dir, PATTERN, record.as_bytes())
-                    .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
+                    .map_err(|error| (1, format!("the pattern record: {:?}", error.kind())))?;
             }
             Ok(book)
         });
         drop(admitted);
         drop(said);
-        let mut book = written.map_err(|error| (1, error))?;
+        let mut book = written?;
         let session = opening.session.ok_or("the open record names no session");
         session
             .map_err(str::to_owned)

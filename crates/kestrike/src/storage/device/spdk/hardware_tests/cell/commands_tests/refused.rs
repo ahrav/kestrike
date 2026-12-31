@@ -43,6 +43,8 @@ fn one_host() -> Option<Cell> {
 fn served(refilled: bool) -> Option<(Cell, Mem)> {
     let cell = one_host()?;
     let mut mem = Mem::new();
+    // The fill is the cycle's first and writes the pattern record itself: behind one that stands it sends nothing.
+    cell.pattern_withdrawn();
     assert_eq!(cell.fill(&mut mem), 0);
     if refilled {
         let (key, version) = asked();
@@ -495,6 +497,7 @@ fn fill_refuses_a_refused_successor_s_record_ahead_of_its_connect() {
     };
     let record = recorded(&cell, &SERVED);
     let mut cell = successor(cell, &record);
+    cell.pattern_withdrawn();
     let mut mem = Mem::new();
     let before = tree(cell.dir());
     assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0));

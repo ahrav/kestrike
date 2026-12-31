@@ -7542,7 +7542,9 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 /// owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
 /// is the same history with the entry away, which is admitted and replays: every fact of the reading passes, and the
-/// check then fails on the held unit alone, since these records state no hold ([`WHOLE`]).
+/// check then fails on the held unit alone, since these records state no hold ([`WHOLE`]). One kind of the
+/// seventeen reaches no reading at the check: the instant record is a crash exercise's, and the check exits 2
+/// with no line over a state directory that holds one.
 #[test]
 fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     use super::super::cell::commands::{refusal as refused_open, took_record};
@@ -7582,10 +7584,20 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
         let (result, _) = checked(dir, None, &passing_cell());
         (result["ok"].clone(), result["reason_code"].clone())
     };
-    let (whole, unread) = (
-        (json!(WHOLE.0), json!(WHOLE.1)),
-        (json!(false), json!(UNREAD)),
-    );
+    // The check over the standing entry: `check:reading`, and for the instant record the exit 2 with no line.
+    let unjudged = |dir: &Path, kind: &str| match kind {
+        "instant" => {
+            let (var, cell, mut out) = (words(dir, None), passing_cell(), Vec::new());
+            let ended = check_by(&var, own_euid(), celled(dir, &cell), &mut out);
+            assert_eq!(
+                (ended, out.len()),
+                (2, 0),
+                "{kind}: a crash exercise's record"
+            );
+        }
+        _ => assert_eq!(check(dir), (json!(false), json!(UNREAD)), "{kind}"),
+    };
+    let whole = (json!(WHOLE.0), json!(WHOLE.1));
     let first = Armed::First(HELD);
     for at in 0..ROWS {
         // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
@@ -7634,7 +7646,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
         let why = report.observed.unread.expect("the reason");
         let ahead = "the start 1 entered a tenure ahead of the start 2";
         assert!(why.contains(ahead), "{kind}: {why}");
-        assert_eq!(check(dir), unread, "{kind}");
+        unjudged(dir, kind);
         std::fs::remove_file(&entry).unwrap();
         let report = read(dir);
         assert_eq!(
@@ -7659,7 +7671,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
         let why = report.observed.unread.expect("the reason");
         let behind = "the start 2 entered a tenure behind the record";
         assert!(why.contains(behind), "{kind}: {why}");
-        assert_eq!(check(dir), unread, "{kind}");
+        unjudged(dir, kind);
         std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
         let report = read(dir);
         assert_eq!(

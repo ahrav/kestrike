@@ -1723,6 +1723,19 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
             "{other}: {refused}"
         );
     }
+    // The reader takes a record of at most the text limit's bytes. The record padded to that limit is read
+    // whole and is another text than its writer's one line; one byte more is an entry that it cannot read.
+    let limit = super::super::cell::state::TEXT_LIMIT;
+    let padded = |bytes: usize| {
+        let spaces = " ".repeat(bytes - whole.len());
+        format!("{}{spaces}\n", whole.trim_end())
+    };
+    publish("cell-armed.1", &padded(limit));
+    let refused = Armed::read(&dir, &base, 1).unwrap_err();
+    assert_eq!(refused, "cell-armed.1 is no record", "{limit} bytes");
+    publish("cell-armed.1", &padded(limit + 1));
+    let refused = Armed::read(&dir, &base, 1).unwrap_err();
+    assert_eq!(refused, "cell-armed.1: InvalidData", "one byte more");
     // A stream is read as armed inside the domain the variables' reader admits: rounds above 0 and a pace of at
     // most the longest.
     let longest = format!("\"pace_ms\":{MAX_PACE_MS}");

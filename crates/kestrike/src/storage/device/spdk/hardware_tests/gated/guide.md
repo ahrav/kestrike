@@ -1792,7 +1792,29 @@ the check with no hold and no reading, the cell's pass standing as an event chec
 the case reads no instant's word, so a word that ends a gated `start`
 there, by the crash's reader, which knows no arm, ends no `check`. A `cell-writes` of another instant
 than the check's word, which a `start` under that word refuses with 2, is judged here: it reads
-`check:reading`. Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
+`check:reading`.
+
+Behind its read of the two words the case opens the state directory by the cell's own rule, under either
+arm and with an instant's word or none, and lists four kinds of records through that descriptor:
+`cell-armed.<ordinal>`, `cell-instant.<ordinal>`, `cell-reuse.<ordinal>` and `cell-ask.<ordinal>`, which a
+crash exercise's commands and an owner that such a command asks leave; the ask stands alone where a start
+was cut ahead of its owner's answer. Where one stands, the case exits 2 ahead of the
+cell's check, so it opens no ledger, refills no key, publishes no report and prints no line, and its
+refusal names the
+record and `storage::device::spdk::hardware_tests::gated::crash::check`, the case that judges such a
+cycle: the rules here know no miss that a recovery owes, and a pass over such a cycle would state nothing
+of that recovery. A listing that does not read ends the case with 2 as well: an entry at such a name that
+is no regular file, and a name under such a prefix with no ordinal. A word that the case refuses ends it
+ahead of this listing, with that word's own refusal, which names no record. A directory that the case
+cannot open is left to the cell's check, whose own admission refuses it. The cell's check opens the state
+directory itself, so the case lists the four kinds once more from inside that check, in the directory
+that the cell's check holds: behind that check's open of the ledger and ahead of its first request. A
+record that stands there, or a listing that does not read, ends the case with 2 and no line as well: no
+key is refilled and no report is published, also where the first look opened no directory. That no such
+record stands shows nothing of
+the cycle.
+
+Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
 with nothing printed where the cell's output holds no one `RESULT` line and one `CLOCK` line or its result is
 no object with a format version and a verdict, and where a line does not print. The cell's report
 `cell-check.<ordinal>` keeps the cell's object.
@@ -2018,6 +2040,20 @@ A crash exercise has four cases of its own, in `storage::device::spdk::hardware_
 started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
 to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands. Beside
 an instant of the capture pass it relays none, as "The instants of a capture pass" states.
+A `fill` is not retried. A fill writes the cycle's pattern record behind its connection and ahead of its
+first act, and a ledger row only behind an acknowledgment, so where that record stands an earlier fill
+connected, and the owner may count one acknowledgment more than the ledger holds rows. A `fill` of such a
+cycle exits 2 and sends no act of the pattern, whichever fill wrote the record and whatever the kind of
+the cycle: the
+cell's standing `fill` and this exercise's `fill` refuse it with the same words. Where the ledger already
+holds an act, the standing `fill` refuses that ledger first, in the words of that refusal; this exercise's
+second `fill`, of a successor, refuses an empty ledger in its own words, that the ledger holds no act of
+the first pattern, ahead of its look at the pattern record. A fill that finds the
+pattern record of an earlier fill and no act in the ledger is refused also behind a generation change. The
+standing `fill` reads the
+record ahead of its connection and once more under the ledger's lock behind it, where it finds a record that
+another fill wrote meanwhile. The second `fill` of a returned host alone is sent over a standing record, as
+"The zone loop's cases" states it.
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
 On a host with no IOMMU a killed tenure stands under the stop mark of its boot, and the release then leaves
 the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a signalled unit that ended, and
@@ -2093,8 +2129,12 @@ cycle of the exercise above: the reading of its second start under `event` with 
 verdict under `control` and with no instant.
 `storage::device::spdk::hardware_tests::gated::crash::check` judges a crash exercise's cycle: it runs the
 cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
-`cell-check.<ordinal>` anew with more members under the same name and form. A cycle of a crash form that
-`gated::commands::check` judged is no crash result, whatever it prints; a verdict takes the right case's
+`cell-check.<ordinal>` anew with more members under the same name and form. `gated::commands::check`
+refuses such a cycle: where its state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>`,
+`cell-reuse.<ordinal>` or `cell-ask.<ordinal>`, it exits 2 and names `gated::crash::check`, as "The case
+check" states. A cycle
+that it does not refuse is not shown to be a cycle of the exercise above by that: a crash exercise leaves
+those records only as far as it ran, so a verdict takes the right case's
 exit 0 and that invocation's `RESULT`. The rule of the instant's word is `gated::commands::check`'s
 alone. Under `event`, set or by default, that case judges the reading under a state's word, prints the
 cell's verdict with the word unset or empty, and exits 2 for a crash's word and for a word of neither
