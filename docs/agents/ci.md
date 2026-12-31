@@ -1341,11 +1341,18 @@ gate on the same base, tip, tree, heads, profile and inputs. Accept
 only the replacement worker's complete record. A known failure cannot
 be treated as a worker loss.
 
-On failure the driver sets a shared hold and tells
-the build lead. Apply [the lane evidence rules](#lane-evidence-and-flaky-tests).
-For a repair, the build lead and hold owner must record the failure,
-the exact repair and its full pass before releasing that repair alone
-through the lock. Keep every failed tip ineligible for use.
+On failure the driver sets a shared hold and tells the build lead.
+Keep the first record. Apply [the lane evidence rules](#lane-evidence-and-flaky-tests).
+
+- For a proven host fault, the build lead and hold owner record the
+  cause and the correction. Assign a healthy worker to the original
+  reservation and repeat the full gate with the same inputs. Only
+  after both owners record the full pass and link it to the failure
+  can they clear that hold and count the tip as passed. An unexplained
+  failure or a test that passes on a repeat alone gives no such proof.
+- For a faulty change, the build lead and hold owner must record the
+  failure, the exact repair and its full pass before releasing that
+  repair alone through the lock. Keep the faulty tip ineligible for use.
 
 Resume ordinary pushes only with the log reconciled, no unresolved
 failures or holds and fewer than three pending. Advance
