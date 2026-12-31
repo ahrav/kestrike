@@ -2304,7 +2304,8 @@ const FORMER_WAIT_US: u64 = 1_000_000;
 const HANDSHAKE: &str = "the former host answered a handshake and served no request";
 
 /// The object of the `FORMER` line, for the one request to the former owner alone: the GET's `end`
-/// (`hit`, `miss`, `mismatch`, `part`, `refused` or `silent`), the owner's `status` for a refusal, the
+/// (`hit`, `miss`, `mismatch`, `part`, `refused`, `silent` or `unsent`), the owner's `status` for a
+/// refusal, the
 /// session's state (`opened`, or `opening` or `failed` at the limit), and [`HANDSHAKE`] where a session
 /// opened and the GET had a refusal or no answer. No listener and the limit are one observation for
 /// this client, silence: its transport has no connect that a host could refuse.
@@ -2318,16 +2319,19 @@ fn former_line((end, status, session): &(&str, Option<String>, &str)) -> String 
 }
 
 /// `found`, or the failure `check:former-served:<end>` where `found` passed and the former owner
-/// answered the one GET with a hit, a miss, a mismatch or a part of an object. A refusal and silence
+/// answered the one GET with a hit, a miss, a mismatch or a part of an object, and the failure
+/// `check:former-unsent` where the client's own side refused the GET, which then asked that owner
+/// nothing. A refusal and silence
 /// pass, behind a session that opened as with none: the answer to a handshake is the transport's and
 /// serves no request. A check that failed another rule keeps that rule's fact.
 fn former_judged(end: &str, found: Checked) -> Checked {
-    match found.ok && matches!(end, "hit" | "miss" | "mismatch" | "part") {
-        true => Checked::failed(
-            found.open,
-            &format!("former-served:{end}"),
-            found.first_hit_us,
-        ),
+    let fact = match end {
+        "hit" | "miss" | "mismatch" | "part" => format!("former-served:{end}"),
+        "unsent" => "former-unsent".to_owned(),
+        _ => return found,
+    };
+    match found.ok {
+        true => Checked::failed(found.open, &fact, found.first_hit_us),
         false => found,
     }
 }
@@ -2336,7 +2340,8 @@ fn former_judged(end: &str, found: Checked) -> Checked {
 /// [`FORMER_WAIT_US`]: its end and, for a refusal, the owner's status. A GET that ended behind bytes
 /// that were handed out is a part, whoever ended it: the client hands out fragments in their order, so
 /// a later fragment above a missing first one is no part. An end with no byte handed out that the
-/// client's own clock or its session's end decided is silence.
+/// client's own clock or its session's end decided is silence, and a GET that the client's own side
+/// refused is `unsent`: it never left.
 fn asked<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
@@ -2344,7 +2349,7 @@ fn asked<'m, D: Datagrams<'m>>(
 ) -> (&'static str, Option<String>) {
     let now = pump.now_us();
     let Ok(id) = client.get(key(0), 0, BODY_CAP as u32, now, FORMER_WAIT_US) else {
-        return ("silent", None);
+        return ("unsent", None);
     };
     let fetched = fetch(client, id, pump);
     let counts = client.fetch_report().outcomes;
@@ -4151,6 +4156,18 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
         let failed = Checked::failed(passed.open, &format!("former-served:{end}"), None);
         assert_eq!(former_judged(end, passed.clone()), failed);
     }
+    // A GET that the client's own side refused was never sent: it is no silence, and fails the check.
+    simulated_over(1, &[], |mut client, pump| {
+        let now = pump.now_us();
+        while client
+            .get(key(0), 0, BODY_CAP as u32, now, FORMER_WAIT_US)
+            .is_ok()
+        {}
+        assert_eq!(asked(&mut client, pump, &load), ("unsent", None));
+        drop(client.close(pump.now_us()));
+    });
+    let unsent = Checked::failed(passed.open, "former-unsent", None);
+    assert_eq!(former_judged("unsent", passed.clone()), unsent);
     let other = Checked::failed(passed.open, "miss", None);
     assert_eq!(former_judged("hit", other.clone()), other);
     let refused = Some("Contended".to_owned());
