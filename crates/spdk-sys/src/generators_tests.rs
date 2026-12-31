@@ -670,14 +670,16 @@ fn readers(dir: &Path) -> Vec<OsString> {
 
 /// [`readers`] opens no entry but a regular file whose name opens with no dot. Beside a source of
 /// two reads, of which one is broken over lines, stand a source that sets the variable for a
-/// child, an editor's lock, a link that names no file, a link to the first source, a directory
-/// and a FIFO with no writer, each named as a source is.
+/// child, a file of the same text under a hidden name, an editor's lock, a link that names no
+/// file, a link to the first source, a directory and a FIFO with no writer, each named as a
+/// source is.
 #[test]
 fn the_read_of_the_output_directory_is_counted_in_regular_sources_alone() {
     let dir = scratch("readers");
     let twice = "env!(\"OUT_DIR\"); std::env::var_os(\n    \"OUT_DIR\",\n)";
     fs::write(dir.join("twice.rs"), twice).unwrap();
     fs::write(dir.join("sets.rs"), ".env(\"OUT_DIR\", out)").unwrap();
+    fs::write(dir.join(".hidden.rs"), twice).unwrap();
     symlink("user@host.1", dir.join(".#twice.rs")).unwrap();
     symlink("absent", dir.join("dangling.rs")).unwrap();
     symlink("twice.rs", dir.join("linked.rs")).unwrap();
