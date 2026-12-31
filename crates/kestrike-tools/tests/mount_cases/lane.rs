@@ -683,19 +683,19 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 #[test]
-fn a_list_that_is_not_fifty_six_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_fifty_eight_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..55], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[55]);
+    let with = |last: &str| [&cases[..57], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[57]);
     let rows = [
         (
-            cases[..55].to_vec(),
-            "MOUNT_CASE lists 55 cases that mount, not fifty-six".to_owned(),
+            cases[..57].to_vec(),
+            "MOUNT_CASE lists 57 cases that mount, not fifty-eight".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 57 cases that mount, not fifty-six".to_owned(),
+            "MOUNT_CASE lists 59 cases that mount, not fifty-eight".to_owned(),
         ),
         (
             with(&cases[1]),

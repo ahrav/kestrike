@@ -399,8 +399,7 @@ TLC_MEASURED_SECONDS=6300
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
 # The cases of the ordinary suite whose bodies the workspace lane requires outside the hold, one a line and each once.
-# Each of them mounts. Other cases of the suite mount as well and are not listed: held, they pass without their bodies.
-# The first hides a process behind a `hidepid` procfs in namespaces of its own.
+# Each of them mounts. The first hides a process behind a `hidepid` procfs in namespaces of its own.
 # The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
@@ -415,6 +414,8 @@ MOUNT_CASE=(
   bind::shown_ids_tests::a_cover_detached_between_the_pin_and_the_table_s_read_is_refused
   bind::identity_real_mounts_tests::a_lookup_through_a_descriptor_link_to_a_file_a_later_mount_hides_is_refused
   bind::identity_real_mounts_tests::a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry
+  bind::identity_real_mounts_tests::a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry
+  bind::identity_real_mounts_tests::an_entry_whose_parent_step_enters_a_mount_on_the_root_directory_is_refused
   bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
   soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
   soak::receipt::tests::a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes
