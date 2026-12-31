@@ -1796,16 +1796,17 @@ pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     })
 }
 
-/// `refusal_line` formats the tenure's GET refusal counts by cause, or returns `None` while every count is
-/// zero:
+/// `refusal_line` formats the tenure's GET refusal counts by cause and its count of rounds short of room, or
+/// returns `None` while every count is zero:
 ///
 /// ```text
-/// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> followers <n> volume <volume>
+/// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> followers <n> short_of_room <n> volume <volume>
 /// ```
 ///
 /// `g` and `a` identify the tenure's generation and epoch. `busy`, `peer`, `table` and `reads` are the fields
 /// of [`PressureRefusals`], `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport), and
-/// `followers` is [`ParkedReport::refused`](crate::net::ParkedReport::refused).
+/// `followers` is [`ParkedReport::refused`](crate::net::ParkedReport::refused). `short_of_room` counts no refusal:
+/// it is [`OwnerReport::short_of_room`](crate::net::OwnerReport::short_of_room).
 pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Option<String> {
@@ -1817,8 +1818,9 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         reads,
     } = report.refused_pressure;
     let deadline = report.refused_deadline;
-    let followers = owner.report().parked.refused();
-    if [busy, peer, table, reads, deadline, followers] == [0; 6] {
+    let owned = owner.report();
+    let (followers, short_of_room) = (owned.parked.refused(), owned.short_of_room);
+    if [busy, peer, table, reads, deadline, followers, short_of_room] == [0; 7] {
         return None;
     }
     let (generation, epoch) = owner.authority_report().tenure;
@@ -1826,7 +1828,7 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let volume = owner.tenure().active();
     Some(format!(
         "get-refusals g {generation} a {epoch} busy {busy} peer {peer} table {table} reads {reads} deadline \
-         {deadline} followers {followers} volume {}",
+         {deadline} followers {followers} short_of_room {short_of_room} volume {}",
         volume.as_str()
     ))
 }

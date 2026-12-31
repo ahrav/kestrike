@@ -50,7 +50,7 @@ fn stated(scene: &mut Scene<'_, '_>, causes: Causes) {
     } = causes;
     let line = format!(
         "get-refusals g {} a {} busy {busy} peer {peer} table {table} reads {reads} deadline {deadline} \
-         followers {followers} volume {}",
+         followers {followers} short_of_room 0 volume {}",
         generation.get(),
         epoch.get(),
         scene.owner.tenure().active().as_str()

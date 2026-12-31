@@ -515,6 +515,8 @@ pub struct OwnerReport {
     pub discarded: u64,
     /// Frames that failed to encode or tag, or that the transport failed.
     pub failed: u64,
+    /// Data rounds that ended ahead of a frame for which the transport stated no room ([`Datagrams::send_room`]).
+    pub short_of_room: u64,
     /// Maintenance calls the storage ran.
     pub maintained: u64,
     /// Maintenance calls the storage refused.
@@ -9012,6 +9014,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             }
             // A frame past the transport's room ends the batch ahead of its send sequence and its tag, and stays with its caller.
             if !unsent.take(&frame.payload) {
+                report.short_of_room += 1;
                 more = false;
                 break;
             }

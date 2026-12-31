@@ -951,6 +951,16 @@ fn a_round_stages_no_frame_that_the_port_has_no_descriptor_for() {
     let sequences: Vec<u64> = c.tapped_chains().iter().map(sequence).collect();
     assert!(sequences.is_sorted_by(|a, b| a + 1 == *b), "{sequences:?}");
     assert_eq!(c.owner.transport().report().exhausted, 0);
+    let short = c.owner.report().short_of_room;
+    assert!(
+        short > 0,
+        "the owner counts the rounds that the port cut short"
+    );
+    let line = crate::host::serve::refusal_line(&c.owner).expect("a count above zero has a line");
+    assert!(
+        line.contains(&format!(" followers 0 short_of_room {short} volume ")),
+        "{line}"
+    );
 }
 
 #[test]

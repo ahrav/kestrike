@@ -1862,6 +1862,7 @@ where
                         "received": base.received,
                         "run_fragments": base.run_fragments,
                         "sent": base.sent,
+                        "short_of_room": base.short_of_room,
                         "requests": serve.requests,
                         "completed": serve.completed,
                         "published": put.published,
