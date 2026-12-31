@@ -1,6 +1,5 @@
 [
   "a-captured-address-release-cannot-replay-refuses-the-eni",
-  "a-checkpoint-unit-that-passes-its-crc-but-fails-its-content-check-adds-no-row",
   "a-controller-that-changed-between-the-two-checks-is-not-moved",
   "a-coverage-store-regression-withdraws-serving-authority",
   "a-deposing-status-is-never-retried",
@@ -65,16 +64,12 @@
   "release-unbinds-a-guarded-device-only-from-vfio-pci",
   "restart-crash-at-each-step",
   "restart-device-failure-holds",
-  "retained-bootstrap-rebases-before-it-serves",
   "route-identity-merge-verified",
-  "sequence-block-order-verified",
   "serve-chunk-spans-at-most-the-cores-windows",
   "serve-search-exhausts-its-completed-held-bound",
   "serve-search-exhausts-its-nightly-bound",
   "serve-search-exhausts-its-prefinal-ack-bound",
   "serve-search-exhausts-its-pull-request-bound",
-  "serving-incarnation-gates-metadata-and-custody",
-  "session-from-the-shard-record-never-reissues",
   "session-replacement-keeps-the-put-charge",
   "settling-a-retired-volume-refuses-while-the-shard-record-names-it-active",
   "six-term-ledger-verified",
@@ -94,8 +89,6 @@
   "unit-zero-verdict-requests-no-replacement",
   "v3-body-codec-symbolic-fields",
   "v3-whole-body-tag-and-version-refusal",
-  "volume-loss-provisions-only-on-isolated-permanent-loss",
   "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery",
-  "worker-campaigns-replay-bundles-and-trees-in-fresh-processes",
-  "write-counts-tile-extent-gate-publish"
+  "worker-campaigns-replay-bundles-and-trees-in-fresh-processes"
 ]

@@ -468,7 +468,7 @@ fn the_bootstrap_decision_follows_the_probes_of_both_slots() {
     }
 }
 
-/// A continuation root keeps its older history generation through the block's last eight bytes, an equal one writes zero there, and a nonzero history at or above the generation, or beside a nonzero sequence, is refused.
+/// A continuation root keeps every byte of its older history generation in the block's last eight bytes, an equal one writes zero there, and a nonzero history at or above the generation, or beside a nonzero sequence, is refused.
 #[test]
 fn a_continuation_root_carries_its_history_in_the_block_trailer() {
     let crc = Crc32c::detect();
@@ -477,12 +477,19 @@ fn a_continuation_root_carries_its_history_in_the_block_trailer() {
         sequence: 0,
         ..golden(9..10)
     };
-    let bytes = block(FORMAT, &continuation, Slot::A);
-    assert_eq!(bytes[4088..], 6u64.to_le_bytes());
-    assert_eq!(
-        decode(crc, LAYOUT, &bytes, Slot::A),
-        Ok((FORMAT, continuation))
-    );
+    let wide = Root {
+        generation: 0x0807_0605_0403_0204,
+        history: 0x0807_0605_0403_0201,
+        ..continuation.clone()
+    };
+    for (root, trailer) in [
+        (continuation, [6, 0, 0, 0, 0, 0, 0, 0]),
+        (wide, [1, 2, 3, 4, 5, 6, 7, 8]),
+    ] {
+        let bytes = block(FORMAT, &root, Slot::A);
+        assert_eq!(bytes[4088..], trailer);
+        assert_eq!(decode(crc, LAYOUT, &bytes, Slot::A), Ok((FORMAT, root)));
+    }
     assert_eq!(block(FORMAT, &golden(9..10), Slot::A)[4088..], [0; 8]);
     let sequenced = Root {
         history: 6,

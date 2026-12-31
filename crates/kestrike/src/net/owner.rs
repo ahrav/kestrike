@@ -1180,45 +1180,61 @@ mod authority_tests {
     #[test]
     fn a_reply_queued_before_expiry_or_withdrawal_sends_nothing() {
         for withdrawn in [false, true] {
-            let storage = storage(8);
-            let buffers = arena(8);
-            let receive = pool();
-            let (_client, end, _net) = network(64, 8400, 13, [Faults::default(); 2]);
-            let (mut owner, _control) = start(&storage, &buffers, &receive, &[], vec![end]);
-            let reply = Bootstrap {
-                tenure: None,
-                peer: PeerId(0),
-                kind: Kind::Challenge,
-                owner_nonce: [1; 16],
-                client_nonce: [2; 16],
-                epoch: 1,
-                caps: owner.config.caps,
-                sequence: 1,
-            };
-            assert!(owner.reply(reply));
-            assert!(matches!(owner.send_replies(0), ReplyRound::Left(..)));
-            assert_eq!(owner.report.sent, 1);
-            assert!(owner.reply(reply));
-            assert_eq!(owner.waiting, 1);
-            owner.volume.authority_event(if withdrawn {
-                Event::Withdraw(Cause::Planned)
-            } else {
-                Event::Expire { now: 0 }
-            });
-            assert_eq!(
-                owner.authority_report().state,
-                if withdrawn {
-                    State::Withdrawn
-                } else {
-                    State::Serving
-                }
-            );
-            assert_eq!(owner.send_replies(0), ReplyRound::Refused);
-            assert_eq!(
-                owner.report.sent, 1,
-                "ResponseInIncarnation: the queued reply stays unsent"
-            );
+            a_queued_reply_stays_unsent(withdrawn, false);
         }
+    }
+
+    /// A volume that serves a later tenure behind its withdrawal, with the queue kept, sends the reply of the withdrawn one.
+    #[test]
+    #[should_panic(expected = "ResponseInIncarnation: the queued reply stays unsent")]
+    fn negative_control_a_tenure_served_behind_a_withdrawal_sends_the_queued_reply() {
+        a_queued_reply_stays_unsent(true, true);
+    }
+
+    /// Queues a reply, withdraws the tenure or lets its window expire, and judges the next round: it sends nothing. `resumed` is the wrong form: the withdrawn volume serves a later tenure ahead of that round.
+    fn a_queued_reply_stays_unsent(withdrawn: bool, resumed: bool) {
+        let storage = storage(8);
+        let buffers = arena(8);
+        let receive = pool();
+        let (_client, end, _net) = network(64, 8400, 13, [Faults::default(); 2]);
+        let (mut owner, _control) = start(&storage, &buffers, &receive, &[], vec![end]);
+        let reply = Bootstrap {
+            tenure: None,
+            peer: PeerId(0),
+            kind: Kind::Challenge,
+            owner_nonce: [1; 16],
+            client_nonce: [2; 16],
+            epoch: 1,
+            caps: owner.config.caps,
+            sequence: 1,
+        };
+        assert!(owner.reply(reply));
+        assert!(matches!(owner.send_replies(0), ReplyRound::Left(..)));
+        assert_eq!(owner.report.sent, 1);
+        assert!(owner.reply(reply));
+        assert_eq!(owner.waiting, 1);
+        owner.volume.authority_event(if withdrawn {
+            Event::Withdraw(Cause::Planned)
+        } else {
+            Event::Expire { now: 0 }
+        });
+        assert_eq!(
+            owner.authority_report().state,
+            if withdrawn {
+                State::Withdrawn
+            } else {
+                State::Serving
+            }
+        );
+        if resumed {
+            owner.volume.serve_later_tenure();
+        }
+        let round = owner.send_replies(0);
+        assert_eq!(
+            owner.report.sent, 1,
+            "ResponseInIncarnation: the queued reply stays unsent"
+        );
+        assert_eq!(round, ReplyRound::Refused);
     }
 
     #[test]
