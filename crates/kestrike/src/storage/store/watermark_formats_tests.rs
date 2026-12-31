@@ -1406,7 +1406,9 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
                 .record(&theirs)
                 .unwrap(),
         }
-        let stood = inode(&other);
+        // The other party's file, held open across the reload: while the descriptor is open its inode number
+        // is given to no other file.
+        let party = std::fs::File::open(&other).unwrap();
         let (from, to, mut done) = (other.clone(), path.clone(), false);
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
@@ -1436,17 +1438,17 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
             false => "theirs",
         };
         assert_eq!(
-            (left, inode(kept) == stood, stands(&staged)),
+            (left, laid(kept, &party), stands(&staged)),
             (
                 match cause {
                     Some(_) => [published, "nothing"],
                     None => ["format 2", published],
                 },
-                true,
+                Some((true, 1)),
                 false
             ),
-            "{row}: the bytes at the path and at the displaced name, whether the other party's file keeps its \
-             inode, the staging name"
+            "{row}: the bytes at the path and at the displaced name, whether the name that keeps the other \
+             party's file links the file laid, with its one name, the staging name"
         );
         let loaded = log.load().map_err(|error| error.kind());
         let ours = unobserved(&committed());
@@ -1487,7 +1489,9 @@ fn two_files_published_at_the_path_inside_one_converting_reload_refuse_it_as_not
         .record(&theirs)
         .unwrap();
     put(&second, &later);
-    let stood = [inode(&first), inode(&second)];
+    // Each party's file, held open across the reload: while a descriptor is open the file's inode number is
+    // given to no other file.
+    let parties = [&first, &second].map(|path| std::fs::File::open(path).unwrap());
     // The record makes two exchanges, the publication's and the swap back: ahead of each, the next party's
     // file is renamed over the path.
     let (mut published, to) = ([first.clone(), second.clone()].into_iter(), path.clone());
@@ -1519,17 +1523,18 @@ fn two_files_published_at_the_path_inside_one_converting_reload_refuse_it_as_not
         "the reload's kind, and whether its text names the second entry"
     );
     let left = (
-        (inode(&path) == stood[0], held(&path, &bytes)),
+        (laid(&path, &parties[0]), held(&path, &bytes)),
         (
-            inode(&displaced) == stood[1],
+            laid(&displaced, &parties[1]),
             std::fs::read(&displaced).unwrap() == later,
         ),
         stands(&staged),
     );
     assert_eq!(
         left,
-        ((true, "theirs"), (true, true), false),
-        "the first party's file at the path, the second party's at the displaced name, the staging name"
+        ((Some((true, 1)), "theirs"), (Some((true, 1)), true), false),
+        "the first party's file at the path, the second party's at the displaced name, each by whether the \
+         name links the file laid, with its one name, and by its bytes; the staging name"
     );
     let loaded = log.load().map_err(|error| error.kind());
     assert_eq!(loaded.as_ref(), Ok(&theirs), "a load of the path");
@@ -1833,7 +1838,9 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
                 put(name, file);
             }
         }
-        let stood = files[2].map(|_| inode(&displaced));
+        // The file laid at the displaced name, held open across the open: while the descriptor is open its
+        // inode number is given to no other file.
+        let entry = files[2].map(|_| std::fs::File::open(&displaced).unwrap());
         let opened = std::fs::File::open(&directory).unwrap();
         let mut log = FileLog::new(path.clone()).unwrap();
         let kept = log.swept(opened.as_fd()).1.len();
@@ -1863,8 +1870,12 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
             log.record(&expected).unwrap();
             assert_eq!(image(), [new, none, none], "{what}: behind a record");
         } else {
-            let stands = files[2].map(|_| inode(&displaced));
-            assert_eq!(stands, stood, "{what}: the displaced name's file");
+            let stands = entry.as_ref().map(|entry| laid(&displaced, entry));
+            assert_eq!(
+                stands,
+                entry.as_ref().map(|_| Some((true, 1))),
+                "{what}: whether the displaced name links the file laid there, with its one name"
+            );
         }
         for name in &names {
             std::fs::remove_file(name).ok();
@@ -4107,7 +4118,9 @@ fn a_log_restored_during_a_reload_stands_at_the_displaced_name_and_refuses_each_
     let (older, newer) = (marked(3), marked(4));
     put(&path, &older);
     put(&restored, &newer);
-    let stood = inode(&restored);
+    // The restored log, held open across the starts: while the descriptor is open its inode number is given
+    // to no other file.
+    let party = std::fs::File::open(&restored).unwrap();
     let start = || {
         let held = std::fs::File::open(&directory).unwrap();
         let mut log = FileLog::new(path.clone()).unwrap();
@@ -4118,9 +4131,9 @@ fn a_log_restored_during_a_reload_stands_at_the_displaced_name_and_refuses_each_
                 .contains("the displaced name \"mark.displaced\"");
             (error.kind(), named)
         });
-        let stands = displaced.exists() && inode(&displaced) == stood;
+        let links = laid(&displaced, &party);
         let bytes = [&path, &displaced].map(|name| std::fs::read(name).ok());
-        (kept, refused, stands, bytes, staged.exists())
+        (kept, refused, links, bytes, stands(&staged))
     };
     let (from, to, mut once) = (restored.clone(), path.clone(), true);
     let restore = move |step| {
@@ -4131,10 +4144,16 @@ fn a_log_restored_during_a_reload_stands_at_the_displaced_name_and_refuses_each_
     let (first, _) = scripted_run(&[], restore, start);
     let later = [start(), start()];
     std::fs::remove_dir_all(&directory).unwrap();
-    let left = || (true, [Some(older.clone()), Some(newer.clone())], false);
+    let left = || {
+        (
+            Some((true, 1)),
+            [Some(older.clone()), Some(newer.clone())],
+            false,
+        )
+    };
     let row = |kind| {
-        let (stands, bytes, staged) = left();
-        (0, Err((kind, true)), stands, bytes, staged)
+        let (links, bytes, staged) = left();
+        (0, Err((kind, true)), links, bytes, staged)
     };
     assert_eq!(
         first,
@@ -4145,8 +4164,8 @@ fn a_log_restored_during_a_reload_stands_at_the_displaced_name_and_refuses_each_
         later,
         [row(AlreadyExists), row(AlreadyExists)],
         "each later start: (the entries its sweep keeps; its refusal, and whether the text names the displaced \
-         name; whether the restored log stands there by its inode; the bytes at the log's name and at the \
-         displaced name; whether a staging entry stands)"
+         name; whether the displaced name links the restored log, with its one name; the bytes at the log's \
+         name and at the displaced name; whether a staging entry stands)"
     );
 }
 

@@ -10291,7 +10291,11 @@ fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_wat
     let bytes = fs::read(state.join("soak-store/watermark")).unwrap();
     fs::write(&displaced, bytes).unwrap();
     let covered = volume_session(&mut lock, "vol-0a").map(drop);
-    let cleared = !displaced.exists();
+    // Whether the entry is gone, with no link followed: a link whose target is gone is an entry.
+    let cleared = match fs::symlink_metadata(&displaced) {
+        Ok(_) => false,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    };
     drop(lock);
     remove(&state);
     let named = "soak watermark: the displaced name \"watermark.displaced\" holds an entry";

@@ -518,6 +518,16 @@ fn laid(path: &Path, held: &fs::File) -> Option<(bool, u64)> {
     Some((same, held.nlink()))
 }
 
+/// Whether `path` names an entry, with no link followed: a link whose target is gone is an entry, which
+/// `Path::exists` reads as none.
+fn stands(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => panic!("the look at {}: {error}", path.display()),
+    }
+}
+
 #[test]
 fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_watermark_lacks() {
     use std::os::unix::fs::OpenOptionsExt;
@@ -591,8 +601,8 @@ fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_wa
     let mut log = State::open(&path).unwrap().log().unwrap();
     let converted = log.reload().map(drop).map_err(|error| error.kind());
     assert_eq!(converted, Ok(()), "beside a watermark of the same marks");
-    assert!(!displaced.exists(), "the reload removed its second copy");
-    assert!(!path.join("watermark.tmp").exists());
+    assert!(!stands(&displaced), "the reload removed its second copy");
+    assert!(!stands(&path.join("watermark.tmp")));
 }
 
 /// An empty watermark under a header of format version 4, a version this build does not read.

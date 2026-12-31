@@ -4,10 +4,10 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::Unconfirmed;
+use super::fixture::laid;
 use super::held_directory::{EXCHANGE_ERRNO, HeldDirectory};
 use super::mappings::{CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, Mappings};
 use super::record_step::{RecordStep, Scripted, scripted_run};
@@ -51,9 +51,10 @@ enum Seam {
     Unlink(i32),
 }
 
-/// The file a name links behind the write, told by its inode: the file the caller read, the other writer's
-/// file, a second writer's file, the entry that stood at the displaced name ahead of the write, or a file of
-/// none of those inodes that
+/// The file a name links behind the write, told by a descriptor the row holds on each file it lays: the file
+/// the caller read, the other writer's
+/// file, a second writer's file, the entry that stood at the displaced name ahead of the write, or a file that
+/// is none of those and
 /// holds the written bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Links {
@@ -67,10 +68,6 @@ enum Links {
 
 fn kind(errno: i32) -> ErrorKind {
     std::io::Error::from_raw_os_error(errno).kind()
-}
-
-fn inode(path: &Path) -> Option<u64> {
-    fs::symlink_metadata(path).ok().map(|meta| meta.ino())
 }
 
 /// The steps a published write of this form reaches behind its link.
@@ -152,11 +149,14 @@ fn ran(row: &Row<'_>) -> Seen {
         fs::write(&displaced, TAKEN).unwrap();
     }
     let read = fs::File::open(&record).unwrap();
+    // Each file the row lays, held open across the write: while a descriptor is open the file's inode number
+    // is given to no other file, so a name that links a held file's device and inode links that file.
+    let held = |path: &Path| fs::File::open(path).ok();
     let known = [
-        (inode(&record), Links::Read, READ),
-        (inode(&other), Links::Stood, STOOD),
-        (inode(&second), Links::Second, SECOND),
-        (inode(&displaced), Links::Taken, TAKEN),
+        (held(&record), Links::Read, READ),
+        (held(&other), Links::Stood, STOOD),
+        (held(&second), Links::Second, SECOND),
+        (held(&displaced), Links::Taken, TAKEN),
     ];
     match row.seam {
         Seam::No => {}
@@ -192,11 +192,22 @@ fn ran(row: &Row<'_>) -> Seen {
         CLEANUP_LOOK_ERRNO.take(),
         CLEANUP_UNLINK_ERRNO.take(),
     );
+    // Whether a name links an entry, with no link followed: a link whose target is gone is an entry.
+    let stands = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => panic!("{}: the look at {}: {error}", row.what, path.display()),
+    };
     let links = |path: &Path| {
-        let Some(found) = inode(path) else {
+        if !stands(path) {
             return Links::Nothing;
+        }
+        let linked = |file: &Option<fs::File>| {
+            let file = file.as_ref();
+            file.and_then(|file| laid(path, file))
+                .is_some_and(|(same, _)| same)
         };
-        let file = known.iter().find(|(inode, ..)| *inode == Some(found));
+        let file = known.iter().find(|(file, ..)| linked(file));
         let (links, bytes) = file.map_or((Links::Written, WRITTEN), |(_, links, bytes)| {
             (*links, *bytes)
         });
@@ -209,7 +220,7 @@ fn ran(row: &Row<'_>) -> Seen {
         links
     };
     let left = (links(&record), links(&displaced));
-    let staged = staging.exists();
+    let staged = stands(&staging);
     fs::remove_dir_all(dir).unwrap();
     let refusal = written.err().map(|error| {
         let part = row.refusal.map_or("", |(.., part)| part);
