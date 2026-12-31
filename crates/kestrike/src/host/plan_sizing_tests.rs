@@ -3632,10 +3632,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
          region holds its row"
     ));
     page.states(&format!(
-        "A plan on a rotating disk whose delta region holds {} blocks or more lets {} sealed blocks await their \
-         write, where a plan on an EBS volume lets {queue}, and {sent} where both of its rates are stated",
-        grouped(threshold),
+        "A plan on a rotating disk whose delta region holds 8,192 blocks or more lets {} sealed blocks await their \
+         write, and {} where it holds {} or more, where a plan on an EBS volume lets {queue}, and {sent} where both \
+         of its rates are stated",
+        grouped(bounds_at(Some(Hdd), 4_096).limits.queue_blocks as u64),
         hdd.limits.queue_blocks,
+        grouped(threshold),
     ));
     page.states(
         "On the plan's simulated disk, which answered each command in 3,356 microseconds, 7,150 fills a second \
@@ -4746,6 +4748,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (long, short, unit) = (u64::from(pool.buffer_len), u64::from(nvme), IO_UNIT as u64);
     let recovery = plan.storage.volume().recovery;
     let share = recovery.io;
+    let local = configured(64 * GIB, 1_024, 1_024, None).expect("the sizing configures");
+    let part = mapped_plan(&local, DeviceKind::Nvme).recovery_share();
     // The pool holds a buffer for each of the 16 reads a warm load keeps outstanding at the most, and the plan
     // funds two windows of them, 24 output bytes for each input byte.
     let funded = recovery.output_bytes / 24 / pool.buffer_len as usize;
@@ -4790,17 +4794,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     assert_eq!(
         (
-            large * 1_000 / share.bytes,
-            16 * long * 1_000_000 / share.bytes
+            large * 1_000 / part.bytes,
+            16 * short * 100_000 / part.bytes
         ),
-        (2_731, 62_500)
+        (916, 1_048)
     );
     page.states(&format!(
-        "a part of {} MiB a second admits the {} bytes in 2.7 s. Sixteen commands keep up with that part on a \
-         device that answers {} bytes inside 62.5 ms",
-        share.bytes >> 20,
+        "A share that its host divides over more than one owner charges these reads. The plan divides one on `nvme` \
+         alone, where an owner's part of {} bytes a second admits the {} bytes in 0.9 s. Sixteen commands keep up \
+         with that part on a device that answers {} bytes inside 10.4 ms",
+        grouped(part.bytes),
         grouped(large),
-        grouped(long)
+        grouped(short)
     ));
     let (journal, commands) = (delta * unit, (delta * unit).div_ceil(long));
     let (longest, longest_commands) = (262_147 * unit, (262_147 * unit).div_ceil(long));
@@ -5357,15 +5362,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(4_000 * 262_144),
         grouped(4_000)
     ));
-    let parted = |objects: u64| read(objects).0 + longest <= 60 * share.bytes;
+    let parted = |objects: u64| read(objects).0 + longest <= 60 * part.bytes;
     assert_eq!(
-        (eight * 1_000 / share.bytes, twenty * 1_000 / share.bytes),
-        (11_909, 29_773)
+        (eight * 1_000 / part.bytes, twenty * 1_000 / part.bytes),
+        (3_996, 9_990)
     );
     page.states(&format!(
-        "Under a share that its host divides, the same bytes go over the part: 11.9 s and 29.8 s at a part of \
-         {} MiB a second, and past the 60 seconds from {} objects on.",
-        share.bytes >> 20,
+        "Under a share that its host divides, the same bytes go over the part: 4.0 s and 10.0 s at a part of {} \
+         bytes a second, and past the 60 seconds from {} objects on.",
+        grouped(part.bytes),
         grouped(largest(parted, most, 1 << 32) + 1)
     ));
     page.states("up to 4 in a load on either device");
@@ -5390,10 +5395,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let ends = delta - margin;
     let paced_s = ends / 6;
     page.states(&format!(
-        "**The changes that end a tenure that takes each block once:** {}, one for each delta block ahead of the \
-         roll's {}, where each change takes a block of its own.",
+        "**The changes that end a tenure that takes each block once:** {} over a region of {}, one for each delta \
+         block ahead of the roll's {}, where each change takes a block of its own, and {} over one of {}.",
         grouped(ends),
-        grouped(margin)
+        grouped(delta),
+        grouped(margin),
+        grouped(65_539 - margin),
+        grouped(65_539)
     ));
     page.states(
         "A rate of changes adds no owner to that count by an owner's restarts: a tenure takes each delta block and \
@@ -5554,8 +5562,41 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Whether the device answers in 1 ms or in 10 ms, the count by keys answers nothing for under 1 in 100 of the \
          time on both workloads.",
     );
+    let region = |residents: u64, object: u64| {
+        let config = configured(16 * GIB, residents + (small - resting), object, 4 * GIB);
+        crate::failover::records::delta_blocks(
+            &new_plan(&config.expect("the sizing configures")).layout(),
+        )
+    };
+    let of = |workload: (u64, u64), owners: u64, object: u64| {
+        let (residents, tenure, _) = owner(workload, owners);
+        let blocks = region(residents, object);
+        (blocks, tenure * (blocks - margin) / ends)
+    };
+    let rows = [
+        of(session, of_session, 2_048),
+        of(feature, by_keys(feature), 200),
+        of(session, 44, 2_048),
+        of(session, 56, 2_048),
+        of(feature, 300, 200),
+    ];
+    assert_eq!(
+        rows.map(|(blocks, _)| blocks),
+        [65_539, 65_539, delta, delta, delta],
+        "the region of the two counts by keys and of the rows beside them"
+    );
+    page.states(&format!(
+        "Each row is over a region of {} blocks. The owners of the two counts by keys hold more keys than the plan \
+         gives that region: over their own {} blocks their tenures last {} s and {} s, and their shares are a fourth \
+         of the row's.",
+        grouped(delta),
+        grouped(65_539),
+        tenths(rows[0].1, us),
+        grouped(rows[1].1 / us)
+    ));
     let at_the_rate = |owners: u64| {
-        let (residents, tenure, _) = owner(session, owners);
+        let (residents, _, _) = owner(session, owners);
+        let (_, tenure) = of(session, owners, 2_048);
         let bytes = read(residents).0;
         let reads_us = bytes * us / 125_000_000;
         (
@@ -5566,7 +5607,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let ((reads_s, dark_28), (_, dark_44)) = (at_the_rate(of_session), at_the_rate(44));
     page.states(&format!(
         "at 125,000,000 bytes a second the session store's owner of {of_session} reads for {reads_s} s and answers nothing \
-         for {dark_28} in 100 of the time, and its owner of 44 for {dark_44}."
+         for {dark_28} in 100 of the time over its own region, and its owner of 44 for {dark_44}."
     ));
     let (ran, slot) = (773_u64, owner(session, by_keys(session)).2);
     assert!(

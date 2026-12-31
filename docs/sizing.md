@@ -1334,7 +1334,7 @@ answers that lasts `window_us` always ends so, and a shorter one can: in
 the runs below, under a window of 10 s and a Report period of 1 s, the
 owner served for the first 9.1 s of the stretch. Behind the window's end the owner's
 entry goes on reading `serving`, with the refusal `report-timeout`; the
-owner answers each read `OwnerUnavailable` and keeps its tenure and its
+owner sends no answer, so a get ends at its client, and it keeps its tenure and its
 state, and the first Report that returns inside the deadline opens the
 window again
 ([A serving owner whose Report has aged past the bound](runbooks/failover/RB-route-device.md#a-serving-owner-whose-report-has-aged-past-the-bound)).
@@ -2987,8 +2987,9 @@ every reach:
   more blocks than its pass gives back. On an EBS volume a command that takes
   every sealed block and has room for one more takes the open one along once
   that block has waited its interval and its pace. A
-  plan on a rotating disk whose delta region holds 1,024 blocks or more
-  lets 256 sealed blocks await their write, where a plan on an EBS
+  plan on a rotating disk whose delta region holds 8,192 blocks or more
+  lets 1,100 sealed blocks await their write, and 256 where it holds 1,024
+  or more, where a plan on an EBS
   volume lets 8, and 32 where both of its rates are stated. There a pass's command goes only where the
   recovery share holds its own charge and 16 blocks more (JOURNAL-ROOM in
   `crates/kestrike/src/storage/volume/metadata.rs`). At a load above what
@@ -3633,9 +3634,10 @@ of commands times the answer time, over sixteen, and no less than its bytes
 over the volume's rate: for the 700 commands 0.04 s where the device answers
 262,144 bytes in 1 ms, 0.44 s where it takes 10 ms, and 0.2 s at the least at
 1,000,000,000 bytes a second. A share that its host divides over more than one
-owner charges these reads, and a part of 64 MiB a second admits the
-183,328,768 bytes in 2.7 s. Sixteen commands keep up with that part on a
-device that answers 262,144 bytes inside 62.5 ms, so the charge lengthens the
+owner charges these reads. The plan divides one on `nvme` alone, where an
+owner's part of 200,000,000 bytes a second admits the 183,328,768 bytes in
+0.9 s. Sixteen commands keep up with that part on a
+device that answers 131,072 bytes inside 10.4 ms, so the charge lengthens the
 read on such a device and leaves it as it is on a slower one. A region of
 16,387 delta blocks adds at most 67,121,152 bytes in 257 commands of the same
 kind, and one of 262,147 blocks 1,073,754,112 in 4,097. The
@@ -3650,8 +3652,8 @@ bytes in 7,623 commands, 0.5 s and 4.8 s. A volume of 1,000,000,000 bytes a
 second takes 0.8 s and 2.0 s at the least. With the 4,097 commands of the
 longest delta region, full, behind it, at 10 ms a command the two reads pass the 60 seconds
 that the agent gives a restart from 241,155,687 objects on. Under a share that
-its host divides, the same bytes go over the part: 11.9 s and 29.8 s at a part
-of 64 MiB a second, and past the 60 seconds from 29,556,573 objects on.
+its host divides, the same bytes go over the part: 4.0 s and 10.0 s at a part of
+200,000,000 bytes a second, and past the 60 seconds from 109,369,100 objects on.
 
 `host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_sixteen_at_a_time`
 holds the commands' count and the sixteen outstanding for 131,072 objects on a
@@ -4111,9 +4113,9 @@ the terms' values. An owner that meets no such write pays none of it.
 
 **The terms.**
 
-- **The changes that end a tenure that takes each block once:** 15,363, one
-  for each delta block ahead of the roll's 1,024, where each change takes a
-  block of its own.
+- **The changes that end a tenure that takes each block once:** 15,363 over
+  a region of 16,387, one for each delta block ahead of the roll's 1,024,
+  where each change takes a block of its own, and 64,515 over one of 65,539.
 - **The slots:** they end no such tenure. The capture ceiling starts a pass
   once a quarter of the delta blocks stands above the tenure's checkpoint,
   and four such passes span the region
@@ -4161,6 +4163,10 @@ The first five rows are the session store's and the last three the feature
 store's. Whether the device answers in 1 ms or in 10 ms, the count by keys
 answers nothing for under 1 in 100 of the time on both workloads. The read
 commands are the checkpoint slot's, and the restarts an hour are those at 1 ms.
+Each row is over a region of 16,387 blocks. The owners of the two counts by
+keys hold more keys than the plan gives that region: over their own 65,539
+blocks their tenures last 361.3 s and 7,064 s, and their shares are a fourth
+of the row's.
 
 **The runs behind the rule.** An owner on a build whose tenure took each
 block once, under the values of a plan whose roll
@@ -4191,8 +4197,8 @@ gives.
 - The answer time is that of a command with sixteen out. Where the volume's
   bytes a second are the limit, the read takes the slot's bytes over that rate:
   at 125,000,000 bytes a second the session store's owner of 28 reads for 1.43
-  s and answers nothing for 1.63 in 100 of the time, and its owner of 44 for
-  0.67.
+  s and answers nothing for 0.39 in 100 of the time over its own region, and
+  its owner of 44 for 0.67.
 - A change takes a block of its own where one client's changes come a round
   trip apart. Changes that share a block lengthen the tenure, and an
   eviction that takes a block of its own shortens it.
