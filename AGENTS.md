@@ -207,12 +207,8 @@ Beside the section, three rules hold:
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   A pass prints nothing and exits 0. How you read a finding of a run by hand stands under
-  [The pre-push rows](docs/agents/chaos.md#the-pre-push-rows). At a tip with a contract, shared inputs are the
-  tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
-  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
-  run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,
-  `crates/kestrike-tools/tests/chaos_recorded/` and `crates/kestrike-tools/tests/chaos_contract_streams/`,
-  the four supervisor tables below, and all paths covered by `frozen_paths` in that tip's `chaos/project.yaml`. After a change to
+  [The pre-push rows](docs/agents/chaos.md#the-pre-push-rows), as do the shared inputs at a tip with a contract, the
+  tools crate's sources among them. After a change to
   any shared input, run the validator where the tip holds the ledger and
   `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
   For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
@@ -311,7 +307,10 @@ Beside the section, three rules hold:
   the readiness word tables cut a step and a field through its `step_span`
   and `field_span`. No hook row starts either command, and the cases are
   compiled on Linux alone: on another host the commands select no case, so
-  run them on a Linux host before the push.
+  run them on a Linux host before the push. After a join that changes a
+  `docs/runbooks/failover/RB-*.md`, run
+  `bash scripts/tool.sh activation-records revisions --base REV`, with `REV`
+  the commit the join lands on; it exits 1 on a `Revision` not above that one's.
 - Before pushing a change to `docs/durability-guarantees.md` or
   `docs/storage-assumptions.md`, run
   `bash scripts/tool.sh record-places pinned`, which must exit 0, and

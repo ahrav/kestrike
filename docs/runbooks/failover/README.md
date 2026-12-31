@@ -369,6 +369,11 @@ word takes it first.
 - A change of an alarm row's `runbook`, `severity` or `route`, of an operator
   entry point an index entry anchors, or of a label a row reads, revises the
   runbook in the same change and raises its revision.
+- A merge that joins two changes of one runbook sets its Revision above
+  the number of both sides, also where both sides hold the same number and
+  Git joins the two rows with no conflict. A text that cites a number that
+  the merge sets anew takes the new one in the same change. A merge made by
+  hand on a branch runs no check of this rule.
 - A commit that adds, removes or re-routes a row edits the `alarms` of the
   entries it touches; `check` refuses an entry whose `alarms` are not exactly
   the rows that name it.

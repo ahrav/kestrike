@@ -326,6 +326,19 @@ the same command's output at the ref's base, as the hook does: a finding that
 the base's output lacks is the change's, you still report a finding that both
 print, and an incomplete comparison is no pass.
 
+The chaos rule of `AGENTS.md` runs the validator and the judges' cases after a
+change to any shared input. At a tip with a contract, shared inputs are the
+tools crate's sources and build inputs and the files in the harness and judge
+digests, including the launcher, manifests, lockfile, Cargo configuration,
+toolchain file and workflow pin, the ledger and project, the checked claim
+`chaos/READINESS.md`, and run, receipt and fixture data under `chaos/runs/`,
+`chaos/receipts/`, `chaos/tests/`,
+`crates/kestrike-tools/tests/chaos_recorded/` and
+`crates/kestrike-tools/tests/chaos_contract_streams/`, the four supervisor
+tables below, and all paths covered by `frozen_paths` in that tip's
+`chaos/project.yaml`. The four supervisor tables are the files under
+`crates/campaign-supervisor/` that the same rule names.
+
 With `git config --local core.hooksPath .githooks`, the pre-push hook runs
 three rows on the pushed tips that need them: the contract check
 (`bash scripts/tool.sh chaos-validate-contract` with the arguments above)

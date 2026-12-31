@@ -9542,6 +9542,13 @@ records with `"outcome": "timeout"`, without a class:
   The launcher builds the tool and scans the checked-out tree on every run,
   including a cache hit. Closing a pull request cancels its pending or
   running scan through the same concurrency group and starts no runner.
+  No workflow and no hook holds a failover runbook's row `Revision` above the
+  branch that a change lands on. An author, a reviewer or the lander of a join
+  that changes a runbook runs
+  `bash scripts/tool.sh activation-records revisions --base REV` on the
+  join's commit, with `REV` the commit that the join lands on, as its first
+  parent. The command exits 1 with one line for each changed `RB-*.md` whose
+  row does not stand above the one at `REV`; `-h` states its limits.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
   legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new
