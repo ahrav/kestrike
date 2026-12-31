@@ -15,11 +15,11 @@ entry's day, the entry keeps its words and gains a sentence at its end
 that opens "Amended" with its date. A count that was true on the entry's
 day stays, and no entry's decision changes.
 
-Eight of the ten changed entries end with a sentence that opens "This
-entry changed on", which another change wrote. The reading held each of
-those sentences against the history as well and changed no word of one;
-where such an entry gains a sentence of this reading, it stands behind
-that one.
+Eight of the ten changed entries ended, as the reading found them, with
+a sentence that opens "This entry changed on", which another change
+wrote. The reading held each of those sentences against the history as
+well and changed no word of one; where such an entry gains a sentence of
+this reading, it stands behind that one.
 
 One entry states a rule that the tree falls short of, the entry of
 2026-12-25 that opens "The owner's unit file is paired with the runbook
