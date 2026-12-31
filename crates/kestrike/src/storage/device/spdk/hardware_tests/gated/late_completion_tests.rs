@@ -3751,9 +3751,10 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
     );
 
     // The count of acknowledged refills is held to the ledger's fills under the judged start's session. A credit
-    // is bound to its own key: the credited keys are the exact hits whose refill the record does not name as
-    // left with no acknowledgment. A cycle whose ledger holds such a fill of fewer of them than the record
-    // counts is no result, and the reason names both counts.
+    // is bound to its own key: the credited keys are the first keys of the record's list, as many as it counts
+    // refills acknowledged, that it names neither missed nor unanswered nor left with no acknowledgment. A cycle
+    // whose ledger holds such a fill of fewer of them than the record counts is no result, and the reason names
+    // both counts.
     let uncredited = |verdict: &Result<(Value, Value), String>, (counted, held): (u64, u64)| {
         verdict.as_ref().is_err_and(|why| {
             why.contains(&format!("counts {counted} refills acknowledged"))
