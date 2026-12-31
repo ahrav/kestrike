@@ -106,6 +106,9 @@ pub(crate) struct ClientWrites {
 }
 
 impl ClientWrites {
+    /// The most tags a count takes. Each stands below [`UNTAGGED`], so the commands of a set that no upload has named are charged to no client.
+    pub(crate) const TAGS_MOST: u32 = UNTAGGED as u32;
+
     pub(crate) const fn bytes(clients: u16, tags: u32) -> usize {
         tags as usize * size_of::<u16>() + clients as usize * size_of::<u32>()
     }

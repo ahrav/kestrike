@@ -169,7 +169,8 @@ impl PutConfig {
             && self.ahead_large <= self.ahead.min(1) * self.window.min(u32::from(u8::MAX))
             && (self.commands > 0 || !joins)
             && (self.puts == 0
-                || self.commands > 0
+                || slots <= ClientWrites::TAGS_MOST
+                    && self.commands > 0
                     && self.get_backlog > 0
                     && self.write_share_covers(write_cap, peers)
                     && self.command_bytes >= segment_len
