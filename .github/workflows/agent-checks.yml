@@ -1141,13 +1141,14 @@ jobs:
         with:
           persist-credentials: false
       - name: This attempt's Quint shards
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
         with:
           pattern: >-
             quint-shard-*-${{ github.run_id
             }}-${{ github.run_attempt }}
           path: ${{ steps.prepare.outputs.path }}/shards
           merge-multiple: false
+          digest-mismatch: error
       - name: Pinned toolchain
         if: always() && steps.checkout.outcome == 'success'
         run: >-
@@ -1291,11 +1292,12 @@ jobs:
         if: >-
           always() && (github.event_name != 'pull_request' ||
           github.event.pull_request.head.repo.full_name == github.repository)
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
         with:
           pattern: >-
             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: lanes
+          digest-mismatch: error
       - name: Every selected lane credited its declared domain
         if: >-
           always() && (github.event_name != 'pull_request' ||

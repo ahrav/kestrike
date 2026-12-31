@@ -1099,10 +1099,7 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     // names the Quint judge asks there.
     let download = keyed_step(join, "This attempt's Quint shards");
     assert_eq!(sorted(download.names()), ["name", "uses", "with"]);
-    assert_eq!(
-        download.get("uses"),
-        "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
-    );
+    assert_eq!(download.get("uses"), DOWNLOAD);
     assert_eq!(
         members(download.get("with"), 10).iter().collect::<Vec<_>>(),
         [
@@ -1111,7 +1108,8 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
                 "quint-shard-*-${{ github.run_id }}-${{ github.run_attempt }}"
             ),
             ("path", "${{ steps.prepare.outputs.path }}/shards"),
-            ("merge-multiple", "false")
+            ("merge-multiple", "false"),
+            ("digest-mismatch", "error")
         ]
     );
     // Where the gate judges the lane a second time, it reads the join's artifact, so the
@@ -1599,10 +1597,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
     // The download merges no artifact, so the pinned action gives each of several matched
     // artifacts a directory of its name under `lanes`, where the aggregate reads the lanes.
     let download = keyed_step(gate, "This attempt's lane evidence");
-    assert_eq!(
-        download.get("uses"),
-        "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
-    );
+    assert_eq!(download.get("uses"), DOWNLOAD);
     assert_eq!(
         members(download.get("with"), 10).iter().collect::<Vec<_>>(),
         [
@@ -1610,7 +1605,8 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
                 "pattern",
                 "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}"
             ),
-            ("path", "lanes")
+            ("path", "lanes"),
+            ("digest-mismatch", "error")
         ]
     );
     // The step holds its guard and its command and no other key, so the runner's own shell
@@ -1627,6 +1623,55 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         "bash scripts/tool.sh verify-receipts aggregate --lanes lanes \
          --event \"$GITHUB_EVENT_NAME\" --revision \"$GITHUB_SHA\" \
          --run \"$GITHUB_RUN_ID\" --run-attempt \"$GITHUB_RUN_ATTEMPT\"\n"
+    );
+}
+
+/// Release 8.0.0 of the download action, by its commit, which each download step pins: the oldest
+/// release whose step fails where the SHA-256 of a downloaded archive differs from the digest
+/// that the artifact store gives for its artifact. The release ahead of it warns there and
+/// passes the step, and it reads no input that asks for more.
+const DOWNLOAD: &str = "actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3";
+
+/// Each step of the two workflows that downloads an artifact feeds a judge that credits or the
+/// gate, so each uses the release [`DOWNLOAD`] and sets that release's input `digest-mismatch`
+/// to `error`: behind its last download the action then fails the step where an archive's
+/// digest differed, and the step rests on no default of the action. The action compares an
+/// archive only where the store gives a digest for its artifact, so the setting fails no step
+/// over an artifact that the store lists without one.
+#[test]
+fn each_download_step_fails_where_an_archive_differs_from_the_digest_the_store_gives() {
+    let mut places = Vec::new();
+    for path in [WORKFLOW, HARDWARE_WORKFLOW] {
+        for (job, body) in workflow_jobs(&read(path)).iter() {
+            for step in workflow::steps(body).expect("the job's steps read") {
+                let uses = step.find("uses").unwrap_or("");
+                if !uses.starts_with("actions/download-artifact@") {
+                    continue;
+                }
+                let name = step.find("name").unwrap_or(uses).to_owned();
+                assert_eq!(uses, DOWNLOAD, "{job}: {name}");
+                assert_eq!(
+                    members(step.find("with").unwrap_or(""), 10).find("digest-mismatch"),
+                    Some("error"),
+                    "{job}: {name}"
+                );
+                places.push((job.to_owned(), name));
+            }
+        }
+    }
+    // The two downloads are the Quint join's, of its shards, and the gate's, of the lanes'
+    // evidence. A run that found no download would hold nothing, and a further download enters
+    // this list with the setting.
+    let places: Vec<(&str, &str)> = places
+        .iter()
+        .map(|(job, name)| (job.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("quint", "This attempt's Quint shards"),
+            ("rust-gate", "This attempt's lane evidence")
+        ]
     );
 }
 
