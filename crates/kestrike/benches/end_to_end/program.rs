@@ -61,7 +61,9 @@
 //! that is not written whole and for a run's sentence that the error stream does not take
 //! where the status would be 0; and 2 for a fault of the words, of the core limit, of an input,
 //! of a child that was not made or of a start that was refused and not contained. Among the
-//! driver's stops at status 1 is an open of the saturation's span that got no answer, under
+//! driver's stops at status 1 is a read-back of other bytes, also where a read-back of its
+//! turn was no hit: the driver gives the other bytes as that turn's stop, in whichever order
+//! the two were decided. Another is an open of the saturation's span that got no answer, under
 //! `load` as well: its sentence is `the run stopped ahead of saturation: ` and the reason.
 //! Behind such an open the driver flushes the samples file, and a flush that fails is the
 //! run's stop in that one's place, with its own sentence, which names the file's fault.
@@ -165,7 +167,7 @@ use super::adapter::{Adapter, Hosted, Statuses};
 use super::driver::{Stop, drive};
 use super::page::{self, Children};
 use super::plan::Plan;
-use super::samples::{Cause, FORM, Pair, Patches, Phase};
+use super::samples::{FORM, Pair, Patches};
 use super::settings::Settings;
 use super::tape::Tape;
 
@@ -444,14 +446,8 @@ pub(super) fn ran<H: Hosted>(
             }
             Err(error) => (1, Some(format!("the samples file is not synced: {error}"))),
         },
-        // Under `load` a read-back that is no hit is the exercise's own end.
-        Err(
-            stop @ Stop::Failed {
-                phase: Phase::ReadBack,
-                cause: Cause::Miss | Cause::Refused | Cause::Error,
-                ..
-            },
-        ) if order.load => (0, Some(stop.to_string())),
+        // Under `load` a read-back that was not served is the exercise's own end.
+        Err(stop) if order.load && stop.unserved() => (0, Some(stop.to_string())),
         // An open of the saturation's span that got no answer stopped the run ahead of the
         // span, under `load` as well.
         Err(stop) => (1, Some(sentence(&stop, adapter.unopened()))),

@@ -49,7 +49,11 @@
 //! At a hit whose bytes differ from its key's content, and at a read-back that is no hit, the
 //! driver stops. It takes the other decisions of that turn, whose requests ended with it, writes
 //! the opening line and the rows of the open phase that have ended, then the failed line of the
-//! first such decision, and no closing line. A request that stops the run gets no row.
+//! turn's stop, and no closing line. The turn's stop is the first such decision of the turn, but
+//! that a read-back that missed, was refused or failed yields to every other stop of its turn,
+//! in whichever order the client hands the two over: a read-back whose bytes differ shows wrong
+//! content, which a read-back that only was not served does not. A request that stops the run
+//! gets no row.
 //!
 //! The load stops the same way at a fill that ends refused or failed past the load's allowance.
 //! The driver counts, ahead of the load, the fills the tape plans for each body size, and in the
@@ -125,6 +129,21 @@ pub enum Stop {
     /// client's interface or at the saturation's budget leaves a file with neither last line,
     /// and the run ends with this stop in that one's place.
     Write(io::Error),
+}
+
+impl Stop {
+    /// Whether the stop is a read-back that missed, was refused or failed: a read-back that
+    /// was not served, and no hit of other bytes. It yields to every other stop of its turn.
+    pub(super) fn unserved(&self) -> bool {
+        matches!(
+            self,
+            Stop::Failed {
+                phase: Phase::ReadBack,
+                cause: Cause::Miss | Cause::Refused | Cause::Error,
+                ..
+            }
+        )
+    }
 }
 
 impl From<io::Error> for Stop {
@@ -333,8 +352,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     ///
     /// # Errors
     ///
-    /// The first stop of [`Run::settle`] among the turn's decisions, behind the turn's other
-    /// decisions.
+    /// The turn's stop, behind the turn's other decisions: the first stop of [`Run::settle`]
+    /// among them, but that a read-back that was not served, as [`Stop::unserved`] reads it,
+    /// yields to every other stop of the turn, one handed over behind it among them.
     pub(super) fn turn(
         &mut self,
         phase: Phase,
@@ -345,12 +365,16 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         self.client.poll(&mut decided);
         self.turns += 1;
         let end_us = self.now();
-        let (mut missed, mut stopped) = (Vec::new(), Ok(()));
+        let (mut missed, mut stopped) = (Vec::new(), Ok::<(), Stop>(()));
         for one in decided.drain(..) {
             match self.settle(phase, flights, one, end_us, rows) {
                 Ok((at, Outcome::Miss)) if phase == Phase::Steady => missed.push(at),
                 Ok(_) => {}
-                Err(stop) => stopped = stopped.and(Err(stop)),
+                // The stop the turn keeps stands, but an unserved read-back yields to another.
+                Err(stop) => match &stopped {
+                    Err(kept) if !kept.unserved() || stop.unserved() => {}
+                    _ => stopped = Err(stop),
+                },
             }
         }
         self.decided = decided;

@@ -11501,6 +11501,7 @@
             "tools::measure_drive::cases::bytes_tests::control_a_comparison_that_is_a_constant_false_fails_the_stop_check",
             "tools::measure_drive::cases::bytes_tests::the_first_of_two_differing_hits_of_one_turn_is_the_run_s_failed_line",
             "tools::measure_drive::cases::read_back_tests::a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fill_is_not",
+            "tools::measure_drive::cases::read_back_tests::a_read_back_of_other_bytes_outranks_a_read_back_of_its_turn_that_is_no_hit",
             "tools::measure_drive::cases::read_back_tests::a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_steady_phase",
             "tools::measure_drive::cases::read_back_tests::control_a_read_back_whose_comparison_is_a_constant_false_fails_the_stop_check",
             "tools::measure_drive::cases::read_back_tests::every_acknowledged_steady_fill_is_read_back_once_and_the_closing_line_counts_them",

@@ -639,6 +639,41 @@ fn under_load_another_stop_and_a_line_not_written_whole_each_end_at_status_1() {
     assert_eq!(ended, (1, Some(said)));
 }
 
+/// Under `load` a read-back of other bytes ends the run at status 1 also where a read-back of
+/// its turn is no hit. The plan's concurrency is 2, so the read-backs of keys 8 and 9, the
+/// tape's first two new keys, are admitted in one pass and decided in one turn, key 8's
+/// first. One of the two misses; the fill of the other is published and stores nothing, so
+/// its read-back is a complete get of no byte, which differs from the key's content at offset
+/// 0. Whichever key holds which fault, the run's sentence and the file's failed line are the
+/// differing key's, at status 1. A driver that keeps the first stop of a turn ends the run
+/// with the miss of key 8 ahead of the other bytes of key 9, at status 0, as the exercise's
+/// own end.
+#[test]
+fn under_load_a_read_back_of_other_bytes_ends_at_status_1_whatever_misses_in_its_turn() {
+    let dir = scratch("outranked");
+    for (missed, wrong) in [(8, 9), (9, 8)] {
+        let samples = dir.0.join(format!("samples-{wrong}"));
+        let double = serving(&[Some(true)]);
+        let missing = Step::End((Outcome::Missing, None, Some(0), None));
+        let published = Step::End((Outcome::Published, None, Some(0), None));
+        let empty = Step::End((Outcome::Complete, None, Some(0), None));
+        {
+            let script = &mut double.0.borrow_mut().script;
+            script.insert(missed, [Step::Store, Step::Store, missing].into());
+            script.insert(wrong, [Step::Store, published, empty].into());
+        }
+        let ended = ran(double, &ordered(true, &samples), None, &mut Vec::new());
+        let said =
+            format!("the run stopped in read_back at the GET of key {wrong}: differs at offset 0");
+        assert_eq!(ended, (1, Some(said)), "a miss of key {missed}");
+        let file = fs::read_to_string(&samples).expect("the run created its samples file");
+        let failed = format!(
+            "{{\"failed\":{{\"phase\":\"read_back\",\"key\":{wrong},\"why\":\"differs\",\"offset\":0}}}}"
+        );
+        assert_eq!(file.lines().last(), Some(&failed[..]));
+    }
+}
+
 /// A run's sentence that the error stream does not take leaves no status 0. Under `load` a
 /// read-back that is no hit ends at 0 with the driver's sentence, which is the one word of
 /// that stop: on a stream that takes it the status stays 0 and the stream holds the program's

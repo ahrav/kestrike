@@ -1,7 +1,9 @@
 //! Every acknowledged steady fill is read back once behind the steady phase and
 //! compared as a hit, and the closing line's `read_back` is their count. A read-back whose bytes
 //! differ, that misses, is refused or fails ends the run with a failed line of the phase
-//! `read_back`, and a read-back the client answers `busy` is offered again in its place. The
+//! `read_back`, and a read-back the client answers `busy` is offered again in its place. Where
+//! one turn decides a read-back that is no hit and one whose bytes differ, the run's stop and
+//! its failed line are the differing one's. The
 //! control runs the driver compiled beside a comparison that is a constant false
 //! and shows the check fire.
 
@@ -330,6 +332,42 @@ fn a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_s
                 (&failed, &clean.lines[..ahead]),
                 "{change:?}"
             );
+        }
+    }
+}
+
+/// A read-back that is no hit yields to every other stop of its turn. The first two read-backs
+/// are admitted in one pass and decided in one turn, the first behind the steady phase: one
+/// misses and the other comes back with a wrong byte at offset 1. The run's stop and the
+/// file's failed line are the wrong byte's, whichever of the two keys holds which fault, in
+/// the order of admission and in its reverse. Both planted decisions reach the driver, which
+/// takes no turn behind the turn of a stop, so one turn handed both over. A driver that keeps
+/// the first stop of a turn ends the run at the miss wherever the client hands the miss over
+/// first, and a caller that takes a missed read-back as its exercise's own end then passes
+/// over the wrong byte.
+#[test]
+fn a_read_back_of_other_bytes_outranks_a_read_back_of_its_turn_that_is_no_hit() {
+    let case = Case::new();
+    let misses = misses(&case);
+    assert!(misses.len() >= 2 && CONCURRENCY >= 2, "{misses:?}");
+    // A missed key's read-back is its GET behind its GETs of the steady phase.
+    let read_back = |asked: &Asked| case.steady_gets_of(asked.key, case.steady.len());
+    for (missed, wrong) in [(misses[0], misses[1]), (misses[1], misses[0])] {
+        for reversed in [false, true] {
+            let unserved = Rig::get(missed.key, read_back(&missed), Change::To(Decision::Miss));
+            let mut rig = unserved.and_get(wrong.key, read_back(&wrong), Change::Flip(1));
+            rig.reversed = reversed;
+            let (file, ended) = case.run(&mut rig, drive);
+            let order = format!("a miss of {} reversed {reversed}", missed.key);
+            assert_eq!(rig.changed, 2, "{order}: both decisions reached the driver");
+            assert_eq!(rig.changed_at, Some(rig.calls), "{order}");
+            let stopped = matches!(
+                ended,
+                Err(Stop::Failed { phase: Phase::ReadBack, key, cause: Cause::Differs(1) })
+                    if key == wrong.key
+            );
+            assert!(stopped, "{order}: {ended:?}");
+            stops_at(&file, "read_back", wrong.key, 1);
         }
     }
 }
