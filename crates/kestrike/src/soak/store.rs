@@ -144,9 +144,13 @@ const PRIVATE_WATERMARK: &str = "where the file is this store's own watermark, g
 const WRITER: &str = "run the binary that wrote it; the log stands as it was written";
 
 /// The step behind the record writer's refusal over an entry at the watermark's displaced name. The writer's
-/// text tells the move of that entry and the condition of the move, and names no place for the entry; in a
-/// soak store the place is outside the store directory, whose entries a reset removes.
-const MOVED_OUT: &str = "move that entry, under the condition above and no other, to a place outside the store directory: a lab build's reset removes every entry of the store directory, one moved aside inside it among them";
+/// text tells the move of that entry and the condition of the move, and names no place for the entry. In a
+/// soak store the step is the one a reset's refusal over such an entry gives, less the reset's own run: under
+/// the writer's condition, a rename to an unused name on the store's file system, outside the store
+/// directory, whose every entry a lab build's reset removes, and in a place that reset does not empty, and a
+/// sync of both directories, so the move is on the device ahead of the next open. An open that refuses over
+/// the entry runs no reset, and the step tells none.
+const MOVED_OUT: &str = "under the condition above and no other, rename that entry to an unused name on the store's file system, outside the store directory and in a place that a lab build's reset does not empty, and sync the store directory and the directory of the new name";
 
 pub(super) const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 

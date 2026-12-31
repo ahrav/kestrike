@@ -10383,8 +10383,10 @@ fn a_first_run_seeds_no_watermark_beside_a_log_at_the_displaced_name_that_holds_
 /// The store's open over an entry at the watermark's displaced name that its reload keeps, a log of marks
 /// the watermark lacks: the reload refuses over the entry, and the open's line holds the record writer's
 /// refusal, which tells the move of the entry only once the record is shown to hold what its owner last
-/// wrote and names no place for it, with the store's step behind it: under that condition the entry goes to
-/// a place outside the store directory, since a reset removes the store directory's entries. The reload
+/// wrote and names no place for it, with the store's step behind it. Under that condition the step is the
+/// one a reset's refusal over such an entry gives, less the reset's own run: a rename to an unused name on
+/// the store's file system, outside the store directory and in a place that a lab build's reset does not
+/// empty, and a sync of both directories. The reload
 /// meets the entry on two roads, and the line ends in the step on both: beside a watermark of format 2 the
 /// move of the conversion's file finds the name taken, and beside a watermark of format 3 the link of the
 /// reload's copy does. The step follows that refusal alone. A link of a conversion's staging file that
@@ -10431,9 +10433,9 @@ fn the_store_s_open_over_a_taken_displaced_name_sends_the_moved_entry_out_of_the
             step.to_owned(),
         )
     });
-    let step = "move that entry, under the condition above and no other, to a place outside the store \
-                directory: a lab build's reset removes every entry of the store directory, one moved aside \
-                inside it among them";
+    let step = "under the condition above and no other, rename that entry to an unused name on the store's \
+                file system, outside the store directory and in a place that a lab build's reset does not \
+                empty, and sync the store directory and the directory of the new name";
     assert_eq!(
         told,
         [(true, true, step.to_owned()), (true, true, step.to_owned())],
