@@ -9,10 +9,11 @@
 //! - FENCE-BEFORE-USE: a tenure adopts a page's blocked set only from the acknowledged success of its own write that
 //!   set or confirmed its fence on that page. A read showing the tenure's own fence can only come from its own
 //!   write whose reply was lost, so the fence step writes the page again before adopting it. [`Fencing::coverage`]
-//!   answers only once every page is fenced. The fence keeps nothing of a page it read and did not fence: a tenure
-//!   holds the store to one value a version for a page from the acknowledged success of its fence write on
-//!   ([`Fencing::reread`]), and until then the store client's watermark alone holds each read of the page, to its
-//!   version and its fence.
+//!   answers only once every page is fenced. The fence keeps no value and no version of a page it read and did not
+//!   fence: a tenure holds the store to one value a version for a page from the acknowledged success of its fence
+//!   write on ([`Fencing::reread`]), and until then the store client's watermark alone holds each read of the page,
+//!   to its version and its fence. What the fence keeps of such a page across passes is a place in a pass's order
+//!   (FENCE-TURN), and a pass acts on a page only as that pass read it.
 //! - CARRY-FORWARD: a coverage write an earlier tenure submitted either commits before a successor's fence
 //!   commits, and the fence's read carries its entry, or fails its version condition. So every INVALIDATE an
 //!   earlier tenure acknowledged is in a successor's coverage once the successor fenced every page.
@@ -88,15 +89,22 @@
 //!   bounds how many of the pages it read a pass writes, never which pass may
 //!   write. A pass that read every unfenced page and left none of format 1 ends that, and the passes carry by the
 //!   page limit again.
-//! - FENCE-TURN: a pass of [`Fencing::fenced`] chooses its pages from an order, taken round from a place of it:
+//! - FENCE-TURN: a pass of [`Fencing::fenced`] chooses its pages from a place of an order on, going round it:
 //!   the unfenced pages in page order, or under the reading of every unfenced page (PLACEMENT) the pages the pass
-//!   read, those of format 1 ahead of the others. The place is the first page until a pass that left pages out of
-//!   its choice fences none of the pages it chose and leaves the page limit as it was. The next pass would then
-//!   choose the same pages, so the place moves behind them and that pass chooses others. A store that keeps
-//!   throttling the writes of some pages therefore keeps no start from the pages it would take, and each page a
-//!   start gains renews the time it waits for one. The place moves no write: each write stays conditioned on the
-//!   version its own pass read, and under the reading of every unfenced page the reads, each page's check and
-//!   the hold of PLACEMENT stand ahead of the choice.
+//!   read, those of format 1 ahead of the others. The place is the first page until a pass stalls: it left pages
+//!   out of its choice, fenced none of the pages it chose and left the page limit as it was. The next pass would
+//!   choose the same pages, so its choice begins behind the last page the stalled pass chose in the order,
+//!   whatever kept the pages unfenced and whichever pages that pass reads. The place returns to the first page
+//!   where the reading of every unfenced page begins or ends, since the order changes there, and behind a pass
+//!   under that reading that fenced a page, so that a page of format 1 that a stalled pass left behind is offered
+//!   first again; where such a page is still throttled, each gain costs a pass more that offers it. Behind every
+//!   other pass the place stands, a pass that changed the page limit among them: while the limit changes in every
+//!   pass, each choice begins where the last did. A page's turn comes only while the fence starts passes: a page
+//!   that lies more passes behind the place than [`FENCE_SPAN_US`] holds with no page gained is not offered again
+//!   in that start, and a start can end unresolved that ended fenced while every pass offered the lowest pages.
+//!   The place names a page and keeps nothing the page held: each write stays conditioned on the version its own
+//!   pass read, and under the reading of every unfenced page the reads, each page's check and the hold of
+//!   PLACEMENT stand ahead of the choice.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -1947,7 +1955,14 @@ struct Passed {
     /// The pages the call read and checked and left unwritten, since its write width was spent; `unfenced` counts
     /// them.
     deferred: usize,
+    /// Where the width left pages unwritten, the last page the call chose in the round of its order.
+    ended: Option<Place>,
 }
+
+/// A page's place in the order a fence pass chooses from: whether the page is stored in another format than
+/// format 1, then its number. The pages of format 1 so stand ahead of the others, each group in page order; a pass
+/// that carries by the page limit reads no format ahead of its choice and takes every page for the first group.
+type Place = (bool, u16);
 
 impl Passed {
     fn progress(self) -> Progress {
@@ -2364,12 +2379,13 @@ impl Fencing {
         // lowers `whole`, and the passes carry by `most` again.
         let mut most = fencing.known.len();
         let mut whole = false;
-        // `turn` is the place of its order at which a pass begins its choice. The order is the unfenced pages in
-        // page order, and under `whole` the pages the pass read, those of format 1 ahead of the others and each
-        // group in page order; the choice goes round it. Behind a pass that left pages out of its choice and
-        // fenced none, the next pass would choose the same pages where the page limit stands as it was, so `turn`
-        // moves behind them: a throttle that stays on some pages leaves the others their writes.
-        let mut turn = 0;
+        // `turn` is the last page that a stalled pass chose, a place in the order a pass chooses from: the
+        // unfenced pages in page order, and under `whole` the pages the pass read, those of format 1 ahead of the
+        // others and each group in page order. A pass's choice begins behind `turn` and goes round the order, from
+        // the first page while there is none. A pass stalls where it left pages out of its choice, fenced none
+        // and left the page limit as it was: the next pass would choose the same pages, so it begins behind them.
+        // A pass that changed the limit moves no place, since the next pass chooses by another limit.
+        let mut turn: Option<Place> = None;
         // A write of this start was throttled or failed its condition.
         let mut pressed = false;
         let groups = |pages: usize| (pages as u64).div_ceil(AT_ONCE as u64);
@@ -2380,7 +2396,10 @@ impl Fencing {
                 true => unfenced.collect(),
                 false => {
                     // The choice goes round: the pages it takes behind the last unfenced page are the lowest ones.
-                    let (from, most) = (turn % left, most.min(left));
+                    let behind =
+                        |last: u16| unfenced.clone().take_while(|&page| page <= last).count();
+                    let from = turn.map_or(0, |(_, last)| behind(last) % left);
+                    let most = most.min(left);
                     let round = (from + most).saturating_sub(left);
                     let lowest = unfenced.clone().take(round);
                     lowest
@@ -2412,6 +2431,12 @@ impl Fencing {
             let began = whole;
             let rose = passed.prefixed && !whole;
             whole = passed.prefixed || (whole && !passed.every);
+            // The order changes with `whole`, so a place in the one names no page of the other. Behind a gain
+            // under `whole` the choice begins at the first page again: the pages of format 1 that a stalled pass
+            // left behind are offered first, since each of them holds every pass to the whole read.
+            if whole != began || (began && fencing.fenced > before) {
+                turn = None;
+            }
             // Failed reads narrow `most` while it bounds a pass's reads. They say nothing of the store's writes, so
             // where no write of the start was held, the first pass that writes under `whole` offers every page.
             if rose && !pressed {
@@ -2468,8 +2493,17 @@ impl Fencing {
             }
             // A narrower limit asks a part of the pass's pages again, and a wider one asks others beside them.
             let left_out = passed.deferred + left - carried.len();
-            if most == limit && fencing.fenced == before && left_out > 0 {
-                turn += carried.len().min(width);
+            if most == limit && fencing.fenced == before && left_out > 0 && whole == began {
+                turn = match began {
+                    true => passed.ended,
+                    // The round ends at the highest page at or below `turn` where the choice went round, and at
+                    // the highest page the pass carried otherwise.
+                    false => {
+                        let round = |&&page: &&u16| turn.is_some_and(|(_, last)| page <= last);
+                        let ended = carried.iter().rev().find(round).or(carried.last());
+                        ended.map(|&page| (false, page))
+                    }
+                };
             }
             let wait = match passed.unread {
                 0 => FENCE_PACE_US,
@@ -2723,7 +2757,7 @@ impl Fencing {
         if usize::from(page) >= self.known.len() {
             return Err(Withdraw::NoPage { page });
         }
-        self.fence_pages(client, &[page], usize::MAX, 0)
+        self.fence_pages(client, &[page], usize::MAX, None)
             .map(Passed::progress)
     }
 
@@ -2753,7 +2787,7 @@ impl Fencing {
             return Err(withdraw);
         }
         let pages: Vec<u16> = (0..).take(self.known.len()).collect();
-        self.fence_pages(client, &pages, usize::MAX, 0)
+        self.fence_pages(client, &pages, usize::MAX, None)
             .map(Passed::progress)
     }
 
@@ -2763,8 +2797,8 @@ impl Fencing {
     /// other fence refuses the page as [`Withdraw::Malformed`].
     /// The first page that withdraws ends the reads: [`Client::read_until`] reads a group of pages at a time, and no
     /// group is read behind the one that held that page. The step then writes `width` of the read pages back: in
-    /// their order, the pages of format 1 ahead of the others and each group in page order, the `width` pages from
-    /// place `turn` on, taken round the order,
+    /// their order, the pages of format 1 ahead of the others and each group in page order, the `width` pages that
+    /// follow `turn`, going round the order, and its first `width` pages where `turn` is `None`,
     /// each with the tenure's session as its fence, in format 2, by an exact-version compare-and-swap on its read
     /// version; it drops the other reads, and a later call reads those pages again. Where
     /// a page read in this call is stored in format 1 and a page of the shard is neither fenced nor read in this
@@ -2785,7 +2819,7 @@ impl Fencing {
         client: &mut Client<S, L>,
         pages: &[u16],
         width: usize,
-        turn: usize,
+        turn: Option<Place>,
     ) -> Result<Passed, Withdraw> {
         debug_assert!(
             pages.is_sorted_by(|page, next| page < next),
@@ -2850,27 +2884,44 @@ impl Fencing {
         }
         // The hold stands ahead of the width: the pass read every page it may write beside. Where the width leaves
         // read pages unwritten, the pass's order holds the pages of format 1 ahead of the others, each group in page
-        // order, and the pass writes the `width` pages from place `turn` of it on, taken round, all of them sent in
-        // page order: at place 0 a pass at a narrow width stores in format 2 the pages that hold every pass to the
-        // whole read, and not the lowest pages again.
+        // order, and the pass writes the `width` pages that follow `turn`, going round the order, all of them sent
+        // in page order: from the first page a pass at a narrow width stores in format 2 the pages that hold every
+        // pass to the whole read, and not the lowest pages again.
         let every = self.fenced + basis.len() == self.known.len();
         let deferred = basis.len().saturating_sub(width);
-        let of_format_1 = (basis.iter())
-            .filter(|(_, read)| read.value().format == PageFormat::Prefix)
-            .count();
         // The width left a page of format 1 that the pass read unwritten.
         let mut beyond = false;
+        let mut ended = None;
         if deferred > 0 {
-            let (places, from) = (basis.len(), turn % basis.len());
-            let (mut first, mut others) = (0, of_format_1);
-            basis.retain(|(_, read)| {
-                let (place, prefix) = match read.value().format {
-                    PageFormat::Prefix => (&mut first, true),
-                    PageFormat::Hashed => (&mut others, false),
+            // The round has four parts, in this order: the pages of format 1 behind `turn`, the other pages behind
+            // it, then the pages of format 1 up to `turn` and the other pages up to it. A part's pages keep their
+            // page order, and a page's place in the round is its part's first place and its count in the part.
+            let part = |page: u16, read: &Read<CoveragePage>| {
+                let other = match read.value().format {
+                    PageFormat::Prefix => false,
+                    PageFormat::Hashed => true,
                 };
-                let chosen = (*place + places - from) % places < width;
-                *place += 1;
-                beyond |= prefix && !chosen;
+                let behind = turn.is_none_or(|last| (other, page) > last);
+                (usize::from(!behind) * 2 + usize::from(other), other)
+            };
+            let mut places = [0; 4];
+            for (page, read) in &basis {
+                places[part(*page, read).0] += 1;
+            }
+            let mut next = [0; 4];
+            for at in 1..4 {
+                next[at] = next[at - 1] + places[at - 1];
+            }
+            let mut last = 0;
+            basis.retain(|(page, read)| {
+                let (part, other) = part(*page, read);
+                let place = next[part];
+                next[part] += 1;
+                let chosen = place < width;
+                beyond |= !other && !chosen;
+                if chosen && place >= last {
+                    (last, ended) = (place, Some((other, *page)));
+                }
                 chosen
             });
         }
@@ -2892,6 +2943,7 @@ impl Fencing {
             unread,
             every,
             deferred,
+            ended,
             ..Passed::default()
         };
         for ((page, _), written) in basis.iter().zip(written) {

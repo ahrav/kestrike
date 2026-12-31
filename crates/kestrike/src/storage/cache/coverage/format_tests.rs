@@ -440,7 +440,7 @@ fn a_page_beyond_the_write_width_refuses_the_shard_ahead_of_any_write() {
     let (mut client, requests) = counted(&store);
     let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
     let opened = requests.seen();
-    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1, 0);
+    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1, None);
     assert_eq!(passed.map(|_| ()), Err(Withdraw::Placement { page: 2 }));
     assert_eq!(
         requests.seen(),
@@ -452,31 +452,80 @@ fn a_page_beyond_the_write_width_refuses_the_shard_ahead_of_any_write() {
 
 /// The hold asks every page the pass read, not the pages its width lets it write. The shard holds an empty page
 /// of format 2, one of format 1 and a third whose read returns no value. A pass at a width of one read a format-1
-/// page beside an unread one, so it is held and writes nothing. A hold that asked only the one page the width
-/// would write, page 0 in page order, would store it while page 2 can still refuse the shard.
+/// page beside an unread one, so it is held and writes nothing, wherever its choice begins. From the first page of
+/// its order the one page the width would write is page 1, the page of format 1. Behind page 1 it is page 0, of
+/// format 2: a hold that asked only the page the width would write would store page 0 there, while page 2 can
+/// still refuse the shard. A width that took its pages in plain page order would choose page 0 from the first
+/// page too.
 #[test]
 fn a_pass_at_a_narrow_width_is_held_by_a_format_1_page_it_would_not_write() {
-    let pages = [
-        stored(2, earlier().get(), false, &[]),
-        stored(1, earlier().get(), false, &[]),
-        stored(2, earlier().get(), false, &[]),
-    ];
+    for turn in [None, Some((false, 1))] {
+        let pages = [
+            stored(2, earlier().get(), false, &[]),
+            stored(1, earlier().get(), false, &[]),
+            stored(2, earlier().get(), false, &[]),
+        ];
+        let (store, record) = planted(&pages);
+        let (mut client, requests) = counted(&store);
+        let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
+        let opened = requests.seen();
+        for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+            store.schedule(arm);
+        }
+        let passed = fencing
+            .fence_pages(&mut client, &[0, 1, 2], 1, turn)
+            .unwrap();
+        assert!(
+            passed.held_back && passed.prefixed && !passed.every,
+            "{turn:?}"
+        );
+        assert_eq!(
+            (passed.written, passed.unread, passed.unfenced),
+            (0, 1, 3),
+            "{turn:?}"
+        );
+        assert_eq!(
+            requests.seen(),
+            (opened.0 + 3, opened.1),
+            "no write went out behind {turn:?}"
+        );
+        assert_as_planted(&store, &pages, "a width of one");
+    }
+}
+
+/// A pass that its width cuts takes its pages round the order from behind the place. The shard holds five empty
+/// pages, pages 1 and 3 in format 1, and the pass reads all five at a width of two. The order is pages 1 and 3 and
+/// then pages 0, 2 and 4; behind page 2 the round goes page 4, page 1, page 3, page 0, page 2. So the pass writes
+/// page 4 and, round the end of the order, page 1, and sends them in page order; pages 0, 2 and 3 stand as planted,
+/// and page 3, of format 1 and unwritten, keeps the passes to the whole read. A choice that ended at the end of
+/// the order would write page 4 alone; one that began at the first page would write pages 1 and 3, and one that
+/// took the pages behind the place in page order would write pages 3 and 4.
+#[test]
+fn a_cut_pass_behind_a_place_takes_its_width_round_the_end_of_the_order() {
+    let formats = [2, 1, 2, 1, 2];
+    let pages = formats.map(|format| stored(format, earlier().get(), false, &[]));
     let (store, record) = planted(&pages);
     let (mut client, requests) = counted(&store);
     let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
     let opened = requests.seen();
-    for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
-        store.schedule(arm);
-    }
-    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1, 0).unwrap();
-    assert!(passed.held_back && passed.prefixed && !passed.every);
-    assert_eq!((passed.written, passed.unread, passed.unfenced), (0, 1, 3));
+    let passed = fencing
+        .fence_pages(&mut client, &[0, 1, 2, 3, 4], 2, Some((true, 2)))
+        .unwrap();
     assert_eq!(
-        requests.seen(),
-        (opened.0 + 3, opened.1),
-        "no write went out"
+        (passed.written, passed.deferred, passed.unfenced),
+        (2, 3, 3)
     );
-    assert_as_planted(&store, &pages, "a width of one");
+    assert!(passed.prefixed && passed.every && !passed.held_back);
+    assert_eq!(passed.ended, Some((false, 1)), "the round's last choice");
+    assert_eq!(requests.seen(), (opened.0 + 5, opened.1 + 2));
+    let fenced = stored(2, later().get(), false, &[]);
+    for at in [1, 4] {
+        assert_eq!(held(&store, at), (fenced.clone(), 2), "page {at}");
+    }
+    for at in [0, 2, 3] {
+        let planted = pages[usize::from(at)].clone();
+        assert_eq!(held(&store, at), (planted, 1), "page {at}");
+    }
 }
 
 /// A store that applies every parked write ahead of the first write it is handed, so a write that an earlier
