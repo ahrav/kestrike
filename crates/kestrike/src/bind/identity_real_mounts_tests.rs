@@ -109,7 +109,7 @@ fn rooted(root: &Path) -> Result<String, i32> {
 /// the case fails. The scratch directory is removed where the wait returns
 /// and where it panics.
 fn outcome_of(started: Instant, layout: impl FnOnce(&str) -> i32) -> i32 {
-    let root = Scratch(own_dir(
+    let root = MountPoint(own_dir(
         &crate::scratch::temp_base(euid()),
         "bind-real-mounts",
         0o700,
@@ -130,9 +130,9 @@ fn outcome_of(started: Instant, layout: impl FnOnce(&str) -> i32) -> i32 {
 /// directory stays empty there, since a copy makes every file of its
 /// layout behind the mount it makes on the directory in a mount namespace
 /// of its own, so the removal is that of an empty directory.
-struct Scratch(PathBuf);
+struct MountPoint(PathBuf);
 
-impl Drop for Scratch {
+impl Drop for MountPoint {
     fn drop(&mut self) {
         let _ = fs::remove_dir(&self.0);
     }
