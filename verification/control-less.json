@@ -63,7 +63,6 @@
   "release-unbinds-a-guarded-device-only-from-vfio-pci",
   "restart-crash-at-each-step",
   "restart-device-failure-holds",
-  "retained-bootstrap-rebases-before-it-serves",
   "route-identity-merge-verified",
   "sequence-block-order-verified",
   "serve-chunk-spans-at-most-the-cores-windows",

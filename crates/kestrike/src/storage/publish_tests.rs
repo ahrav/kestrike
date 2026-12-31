@@ -1766,11 +1766,11 @@ fn the_start_hint_routes_the_same_and_changes_no_bucket() {
 const WHOLE: usize = 7;
 
 /// Three restored bindings for the keys 1 to 3: each routes by its key's
-/// word under the [`spread`] seam and names its own identity.
+/// word under the [`spread`] seam and names its own slot and an incarnation above 1.
 fn bindings() -> [Pair; 3] {
     std::array::from_fn(|n| Pair {
         fingerprint: spread(&key(n as u8 + 1)),
-        tag: (n as u64) << 32 | 1,
+        tag: (n as u64) << 32 | (n as u64 + 2),
     })
 }
 

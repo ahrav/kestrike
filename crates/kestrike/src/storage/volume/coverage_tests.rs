@@ -82,7 +82,7 @@ const CLOSED: Advanced = (Err(CoverageError::Closed), 5);
 /// An advance refuses zero, a regression and a closed admission with the applied position unchanged. One storage
 /// is offered `[0, 5, 5, 4, 5, 4]`, is closed and is offered 6: the position reads 0 after the refused zero and 5
 /// after every advance from the first to 5 on, the regression refused once is refused again after another advance
-/// to 5, and the close refuses 6.
+/// to 5, and the close refuses 6. A second storage takes a position of 33 bits whole.
 #[test]
 fn advance_refusals_leave_the_applied_position() {
     assert_eq!(
@@ -92,6 +92,17 @@ fn advance_refusals_leave_the_applied_position() {
         ],
         "zero, the regression, offered again after another advance to 5, and the closed admission are each \
          refused with the position unchanged"
+    );
+    let high = 1 << 32;
+    assert_eq!(
+        advances(&[5, high, high - 1], high + 1),
+        [
+            ADVANCED,
+            (Ok(Advance::Advanced), high),
+            (Err(CoverageError::Regressed { applied: high }), high),
+            (Err(CoverageError::Closed), high),
+        ],
+        "a position above 32 bits is applied whole"
     );
 }
 
@@ -135,7 +146,8 @@ fn the_epoch_word_counts_each_registration_until_its_release() {
 /// A retirement that finds the pool gate held parks through `abandon`, which stores its epoch in the slot's
 /// position word and keeps its registration counted. With a volume attached, service's first gate-held sighting
 /// of the park retires the slot, ends the registration in that hold and reports the slot as awaiting; `drain`,
-/// which certifies before each service call, then returns it once no right remains.
+/// which certifies before each service call, then returns it once no right remains. The other resident then
+/// retires with the gate free, and `abandon` itself ends that registration.
 #[test]
 fn a_parked_retirement_keeps_its_registration_until_service_converts_its_park() {
     let storage = storage_with(|_| {});
@@ -176,4 +188,10 @@ fn a_parked_retirement_keeps_its_registration_until_service_converts_its_park() 
     drain(&storage);
     assert_eq!(state(&storage, ids[0]), Some(SlotState::Free));
     assert_eq!(counts(&storage), (0, 0), "every registration ended once");
+    invalidate(&storage, &key(2)).unwrap();
+    assert_eq!(
+        (state(&storage, ids[1]), counts(&storage)),
+        (Some(SlotState::Retired), (0, 0)),
+        "a retirement that takes the free gate ends its registration ahead of any service"
+    );
 }
