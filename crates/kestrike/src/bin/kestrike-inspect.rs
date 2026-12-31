@@ -13,7 +13,7 @@
 //! kestrike-inspect owners [--locks <dir>]
 //! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
 //!     [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
-//! kestrike-inspect plan --config <file>
+//! kestrike-inspect plan --config <file> [--owner <k>]
 //! kestrike-inspect --version
 //! ```
 //!
@@ -1266,7 +1266,7 @@ mod plan_word {
     use super::bind_words::{options, refused, text};
     use super::format_words::put;
 
-    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+    const PLAN: &str = "give plan --config <file> [--owner <k>], or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key, and on nvme and hdd the bytes of the tables of shared tail pages beside it; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
@@ -1274,7 +1274,8 @@ mod plan_word {
   for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
-  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
+  --config takes an owner's configuration file and no option but --owner; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
+  --owner is the number of one owner of a configuration that states several, from 0; the plan is then of that owner's range of the device, and the number is the one that the run's own lines put ahead as owner <k>: without --owner a configuration of several owners is refused
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
@@ -1334,9 +1335,9 @@ mod plan_word {
         )
     }
 
-    /// The line of the plan that an owner's start makes of the configuration at `path`: `Err` holds the refusal's
-    /// words and whether the plan is what refused.
-    fn started(path: &OsString) -> Result<String, (bool, String)> {
+    /// The line of the plan that an owner's start makes of the configuration at `path`, of its owner `owner` where that
+    /// is given: `Err` holds the refusal's words and whether the plan is what refused.
+    fn started(path: &OsString, owner: Option<u8>) -> Result<String, (bool, String)> {
         let path = Path::new(path);
         let config = Config::load(path)
             .map_err(|refused| (false, format!("--config {path:?}: {refused:?}")))?;
@@ -1352,8 +1353,17 @@ mod plan_word {
                 format!("the mappings of {:?} record no volume", config.state),
             )
         })?;
-        let plan = Plan::starting(&config, CpuSet::empty(), Some(&mapped))
-            .map_err(|refused| (true, refused.to_string()))?;
+        let plan = match owner {
+            None => Plan::starting(&config, CpuSet::empty(), Some(&mapped)),
+            Some(index) => Plan::of_owner(&config, CpuSet::empty(), Some(&mapped), index),
+        };
+        let plan = plan.map_err(|refused| match (owner, config.owners.checked_sub(1)) {
+            (None, Some(last @ 1..)) => {
+                let named = format!("--owner <k> gives the plan of one owner, 0 to {last}");
+                (true, format!("{refused}; {named}"))
+            }
+            _ => (true, refused.to_string()),
+        })?;
         let short = plan.short_open_writes().map_or_else(String::new, |short| {
             format!(" open_writes_at_64_entries={short}")
         });
@@ -1380,13 +1390,25 @@ mod plan_word {
             "--volume-bytes-per-sec",
             "--kind",
             "--config",
+            "--owner",
         ];
         let values = match options(names, args) {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
-        if let [None, None, None, None, None, None, None, Some(path)] = &values {
-            return match started(path) {
+        if let [None, None, None, None, None, None, None, Some(path), owner] = &values {
+            let numbered = |given: &OsString| {
+                let number = count(names[8], given, 0)?;
+                u8::try_from(number).map_err(|_| {
+                    format!("{} needs an owner's number, 0 to {}", names[8], u8::MAX - 1)
+                })
+            };
+            let owner = owner.as_ref().map(numbered);
+            let owner = match owner.transpose() {
+                Ok(owner) => owner,
+                Err(message) => return refused(format!("{message}; {PLAN}")),
+            };
+            return match started(path, owner) {
                 Ok(line) => put("plan", &line, 0),
                 Err((true, refusal)) => put("plan", &format!("{refusal}\n"), 1),
                 Err((false, sentence)) => refused(sentence),
@@ -1401,10 +1423,11 @@ mod plan_word {
             bytes,
             kind,
             None,
+            None,
         ] = values
         else {
             return refused(format!(
-                "--volume-bytes, --keys-max and --object-bytes are required, or --config alone; {PLAN}"
+                "--volume-bytes, --keys-max and --object-bytes are required with no --owner, or --config with --owner or alone; {PLAN}"
             ));
         };
         let rates = match (iops, bytes) {

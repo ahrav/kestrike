@@ -23,8 +23,8 @@ use crate::host::lane::Plane;
 use crate::host::link::{Status, StatusCell};
 use crate::host::owner_body::Tenure;
 use crate::host::owners::{Over, Owned};
-use crate::host::plan::INTERVALS;
 use crate::host::plan::tests::{cpus, shared_by};
+use crate::host::plan::{INTERVALS, Plan};
 use crate::host::provision::tests::{init, reset};
 use crate::host::range_process::{Finished, Pace, Process, Way, driven};
 use crate::host::several::tests::UNCONTAINED;
@@ -334,6 +334,8 @@ pub(crate) struct Seen {
     pub(crate) over: Over,
     pub(crate) held: Vec<usize>,
     pub(crate) said: Vec<String>,
+    /// The lines offered to the standard output of the process.
+    offered: Vec<String>,
     statuses: [Vec<Status>; 2],
     pub(crate) finished: Finished,
 }
@@ -436,6 +438,11 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
         }
         lines.lock().unwrap().push(line);
     };
+    let shown: Mutex<Vec<String>> = Mutex::default();
+    let offered = |line: String| {
+        shown.lock().unwrap().push(line);
+        true
+    };
     let bind = |_: u32| Ok(None);
     let permitted: Vec<u32> = (0..12).collect();
     let ready = readying(world, &world.setup.state, &permitted);
@@ -483,6 +490,7 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
             out: &out,
             err: &err,
             said: &said,
+            offered: &offered,
             pause: &std::thread::sleep,
         }),
         leaks: world.leaks,
@@ -586,6 +594,7 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
         over,
         held,
         said: lines.lock().unwrap().clone(),
+        offered: shown.lock().unwrap().clone(),
         statuses: statuses.into_inner(),
         finished,
     }
@@ -641,6 +650,63 @@ fn two_owners_of_one_drive_each_come_to_live_and_a_stop_of_all_ends_both_clean()
                 "owner {owner}: the relay's cell takes the status of the turn that read the stop"
             );
             assert!(seen.stopped(owner, &planned.range), "{:#?}", seen.said);
+        }
+    });
+}
+
+/// A record of a measured run reads each owner's own shape and counts. A run that wrote either line for one owner alone, under
+/// another owner's number, or once a look, fails here.
+#[test]
+fn each_owner_of_a_drive_says_its_shape_once_and_its_counts_once_behind_its_number() {
+    let name = "each_owner_of_a_drive_says_its_shape_once_and_its_counts_once_behind_its_number";
+    in_a_child(name, || {
+        let world = World::new(2);
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert_eq!(seen.proven(), Some(Way::Asked), "{:#?}", seen.said);
+        let mut shapes = seen.offered.clone();
+        shapes.sort();
+        let drive = world.drive.nvme.as_ref();
+        let planned = [0, 1].map(|owner| {
+            let plan = Plan::of_owner(&world.config, cpus(), drive, owner).expect("a range plans");
+            format!(
+                "owner {owner}: shape={} body_check_threads={} volume_iops=unstated volume_bytes_per_sec=unstated",
+                plan.run_bounds(),
+                plan.body_checkers()
+            )
+        });
+        assert_eq!(shapes, planned);
+        for owner in 0..2 {
+            let opening = format!("owner {owner}: tenure: ");
+            let counts: Vec<&str> = (seen.said.iter())
+                .filter_map(|line| line.strip_prefix(&opening))
+                .collect();
+            let [counts] = counts[..] else {
+                panic!("owner {owner} says its counts once: {:#?}", seen.said);
+            };
+            let read = |field: &str| {
+                let (name, count) = field.split_once('=').expect("a named count");
+                (name.to_owned(), count.parse::<u64>().ok())
+            };
+            let read: Vec<(String, Option<u64>)> = counts.split(' ').map(read).collect();
+            let names = [
+                "views",
+                "view_age_most_us",
+                "following_reads",
+                "kept_reads",
+                "undated_fills",
+                "journal_waits",
+                "page_waits",
+            ];
+            assert!(read.iter().map(|(name, _)| &**name).eq(names), "{counts}");
+            assert!(
+                read[0].1 >= Some(1),
+                "owner {owner} read its records: {counts}"
+            );
+            let last = read[2..].iter().map(|(_, count)| *count);
+            assert!(
+                last.eq([Some(0); 5]),
+                "its shutdown read each count: {counts}"
+            );
         }
     });
 }

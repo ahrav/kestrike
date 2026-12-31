@@ -14,6 +14,7 @@ use super::incarnation::{Announce, Composition, Device, Ending, Opening, Serving
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Status, StatusCell};
 use super::owner_body::{Report, Tenure};
+use super::owner_lines::{Counted, Under};
 use super::panic_note::{self, Mark};
 use super::plan::{Hosted, Plan};
 use super::range_tenure::{self, Stuck};
@@ -71,6 +72,8 @@ pub struct Given<'p, P, C> {
     pub out: &'p Handoff,
     pub err: &'p Handoff,
     pub said: &'p (dyn Fn(String) + Sync),
+    /// Offers a line to the standard output of the process and returns whether it was taken.
+    pub offered: &'p (dyn Fn(String) -> bool + Sync),
     pub pause: &'p (dyn Fn(Duration) + Sync),
 }
 
@@ -181,6 +184,8 @@ impl Statuses<'_> {
 #[derive(Default)]
 struct Told {
     checked: u64,
+    shaped: bool,
+    counted: Option<Counted>,
     noted: DeviceNotes,
     rolling: Option<StrayedRoll>,
     stopped: Option<StoppedFills>,
@@ -515,6 +520,10 @@ where
                             say(&"the drive's holder took no format of the first range's roots");
                         }
                     });
+                    if !told.shaped {
+                        let under = Under::of(owner, &lease.plan.grant());
+                        told.shaped = (given.offered)(format!("owner {}: {under}", lease.owner));
+                    }
                     told.turned(owner, duties, say);
                     let end = duties.observed().store.as_ref().and_then(CycleEnd::of)?;
                     cycle.set(Some(end));
@@ -539,12 +548,16 @@ where
                     left,
                     client,
                     unpublished,
+                    counted,
                     ..
                 },
             port,
             proof,
             stuck,
         } = ended;
+        if let Some(told) = told.counted {
+            say(&told.ended(counted));
+        }
         let (exit, left) = turns.ended(exit, left);
         let lived = Lived {
             exit,
@@ -662,6 +675,7 @@ impl Told {
         D: crate::storage::Disk,
         T: crate::net::Datagrams<'a>,
     {
+        self.counted.get_or_insert_default().sample(owner, duties);
         let strayed = duties.strayed_roll(owner);
         if strayed != self.rolling {
             self.rolling = strayed;
