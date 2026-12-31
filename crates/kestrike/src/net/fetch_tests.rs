@@ -3803,7 +3803,7 @@ fn every_namespace_taking_method_refuses_another_namespace() {
 
 type CrossedCall<'p, 'c> = Box<dyn FnOnce(&mut FetchCore<'p>, &mut ClientRequests<'p>) + 'c>;
 
-/// Calls each namespace-taking method of `ours.core` with `theirs.requests`.
+/// Calls each method of `ours.core` that takes a namespace and that the product can call with `theirs.requests`: the table's rows, and `poll` behind them. The row `destined` names their live GET by its session's epoch, its wire ID and its key, so a `destined` without the check would return their request and an offset. The helpers of the test build have no row: `check_timers`, which holds the check, and `attempts`, `seed_attempts` and `holds_next`, which hold none, since no path of the product calls them.
 fn cross_every_call<'p>(
     pool: &'p PacketPool<'_>,
     ours: &mut Fetcher<'p>,
@@ -3819,7 +3819,7 @@ fn cross_every_call<'p>(
     });
     let ask = ask.expect("the GET");
     let hit = hit_for(&ask.header, 4 * 8192);
-    let calls: [(&str, CrossedCall<'p, '_>); 22] = [
+    let calls: [(&str, CrossedCall<'p, '_>); 23] = [
         (
             "fetch",
             Box::new(|core, requests| {
@@ -3836,6 +3836,16 @@ fn cross_every_call<'p>(
             "wants",
             Box::new(|core, requests| {
                 core.wants(requests, SESSION, &hit);
+            }),
+        ),
+        (
+            "destined",
+            Box::new(|core, requests| {
+                let named = Header {
+                    epoch: SESSION.epoch,
+                    ..hit
+                };
+                let _ = core.destined(requests, SESSION.peer, &named);
             }),
         ),
         (

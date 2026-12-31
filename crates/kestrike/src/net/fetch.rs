@@ -1123,6 +1123,7 @@ impl<'p> FetchCore<'p> {
         peer: PeerId,
         header: &Header,
     ) -> Option<(RequestId, u64)> {
+        self.check_pair(requests);
         let id = requests.route(peer, header.request, Operation::Get)?;
         let fetch = requests.fetch(id)?;
         let manifest = manifest_of(header);
