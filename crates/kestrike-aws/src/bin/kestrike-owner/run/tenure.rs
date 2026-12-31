@@ -48,10 +48,12 @@
 //!   shard's record names the owner by its host's number, and the owner's mappings, its assignment and its
 //!   watermark log stand in one state directory. The reader of the reread configuration loads the file once
 //!   and refuses, ahead of the plan, a file that names another table or Region than the one the tenure
-//!   serves over, a file that names another host than the serving one, a file that names another state
+//!   serves over, a file that names another host than the serving one, a file that names another instance
+//!   for its own host, a file that names another state
 //!   directory, and a file whose settings the store client does not take ([`reread`]). So no roll ends a
 //!   tenure for a start that would find no record of the volume in the file's table, that would hold the
 //!   volume under another host's number than the one the shard's record names its owner, that would read
+//!   its listing with another instance in the host's place, that would read
 //!   another directory's mappings, assignment and watermark log, or none, or whose open of the table would
 //!   refuse the file. The refusals are of the reread file alone: they hold nothing of what that table's
 //!   records or either directory state, the two directories are compared as the two configurations hold
@@ -127,7 +129,7 @@ use std::convert::Infallible;
 use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -305,22 +307,25 @@ pub(crate) enum Parking {
 
 /// The reader's judgment of the configuration file at `path`, reread while an owner serves over the table
 /// and the Region, under the host's number and from the state directory of `serving` (TABLE-STAYS). The
-/// file is loaded once, and the one loaded configuration meets five judgments in this order: the refusal
+/// file is loaded once, and the one loaded configuration meets six judgments in this order: the refusal
 /// of a file that names another table or Region, the refusal of a file that names another host, the
+/// refusal of a file that names another instance for its own host (its `attachment`, which the loader
+/// holds equal to the own `host.<n>` line), the
 /// refusal of a file that names another state directory, the store client's settings for the file
 /// (`table::settings`), which the next start's open of the table builds its client from and whose refusal
 /// is given as it reads, and the plan of a start with no record (`plan::judged`), in that plan's words.
 /// The state directories are compared as the loader holds them, the paths of the two files' `state`
 /// values by their components, so two texts that differ by a separator at the end are one directory and
-/// a link to the serving directory is another. The reader's own three lines name the serving table,
-/// Region, host and state directory and no value of the reread file.
+/// a link to the serving directory is another. The reader's own four lines name the serving table,
+/// Region, host, instance and state directory and no value of the reread file.
 pub(crate) fn reread(
     path: &Path,
     cpus: CpuSet,
     mapped: &NvmeBinding,
-    serving: &(String, String, Host, PathBuf),
+    serving: &Config,
 ) -> Result<(), String> {
-    let (table, region, host, state) = serving;
+    let (table, region) = (&serving.table, &serving.region);
+    let (host, state) = (&serving.host, &serving.state);
     let file = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
     if (&file.table, &file.region) != (table, region) {
         return Err(format!(
@@ -333,6 +338,13 @@ pub(crate) fn reread(
             "the file names another host than the serving owner's, {}: the shard's record names the \
              serving host its owner, and the next start would hold the volume under the file's number",
             host.get()
+        ));
+    }
+    if file.attachment != serving.attachment {
+        return Err(format!(
+            "the file names another instance for its own host than the serving owner's, {}: the next \
+             start's listing would name the file's instance in its place",
+            serving.attachment.as_str()
         ));
     }
     if file.state != *state {
@@ -823,8 +835,7 @@ where
     )
     .rereading(&mut dataplane.transport);
     let file = path.to_path_buf();
-    let (table, state) = (config.table.clone(), config.state.clone());
-    let serving = (table, config.region.clone(), config.host, state);
+    let serving = config.clone();
     let reads = std::thread::Builder::new().spawn(move || {
         let placed = cpus.apply_current();
         reader.run(|| match &placed {
