@@ -71,7 +71,7 @@ fn camel_case(member: &str) -> String {
 fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &str); 30] = [
+    let rows: [(&[&str], Value, &str, &str); 34] = [
         (
             &["name"],
             json!("US-EAST-1A"),
@@ -89,6 +89,31 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             json!(0),
             "Bounds(Zero(RetryMax))",
             "`owner.retry_max` must be above 0",
+        ),
+        (
+            &["owner", "registrant_max"],
+            json!(0),
+            "Bounds(Zero(RegistrantMax))",
+            "`owner.registrant_max` must be above 0",
+        ),
+        (
+            &["owner", "report_deadline"],
+            json!(0),
+            "Bounds(Zero(ReportDeadline))",
+            "`owner.report_deadline` must be above 0",
+        ),
+        (
+            &["owner", "report_period"],
+            json!(0),
+            "Bounds(Zero(ReportPeriod))",
+            "`owner.report_period` must be above 0",
+        ),
+        (
+            &["owner", "window"],
+            json!(34),
+            "Bounds(WindowTooShort { window: 34, needed_above: 35 })",
+            "`owner.window`, 34, must be above 35: the larger of `owner.report_period` and \
+             `owner.report_deadline`, plus `owner.report_deadline` and `owner.clock_error`",
         ),
         (
             &["owner", "window"],
