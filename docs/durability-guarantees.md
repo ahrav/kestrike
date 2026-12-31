@@ -1196,7 +1196,7 @@ successor installs or serves: on the two roads of a transfer on which INSERTs ca
 recovery loads them from the certified suffix, and that membership holds no such entry; and a member that the
 load's reading or sample alone judges expired installs and reads expired. Here `omitted` is one total that
 names no key and no single cause, not an audit of single objects. Saturation alone is no invalidation of a key
-that no INVALIDATE named. The decision of 2026-12-30 in `docs/DECISIONS.md` that opens
+that no INVALIDATE named. The decision of 2026-12-17 in `docs/DECISIONS.md` that opens
 "The omission of an eligible checkpoint member on a saturated coverage page" leaves that gap open.
 `quint/README.md`, the suffix model's `HandoffCutIsExact`:
 "The recovery after a planned transfer loads exactly the membership at the withdrawal", the exit's checkpoint
