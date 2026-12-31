@@ -369,34 +369,48 @@ fn an_exit_at_another_tenure_than_a_row_s_own_is_no_exit_of_that_row_or_of_its_c
     assert_eq!(flying(&gate, &mut world).1, 0);
     cancel_received(&mut world, &handoff);
     assert_eq!(flying(&gate, &mut world).1, 0);
-    world.entry(handoff.shard.0.get()).tenure = tenure(&handoff, 1);
+    world.entry(handoff.shard.0.get()).tenure = tenure(&handoff, 0, 1);
     assert_eq!(gate.handover().abandoned(), [handoff]);
     assert_eq!(flying(&gate, &mut world).1, 1);
 }
 
-fn tenure(action: &Action, bumps: u32) -> Option<(ShardGeneration, ActivatedEpoch)> {
-    let (_, generation, attempts) = action.shard;
+/// The admitted tenure of `action`, moved by `generations` and by `attempts`.
+fn tenure(
+    action: &Action,
+    generations: i64,
+    attempts: i32,
+) -> Option<(ShardGeneration, ActivatedEpoch)> {
+    let (_, generation, admitted) = action.shard;
+    let generation = generation.get().checked_add_signed(generations);
+    let count = admitted.checked_add_signed(attempts);
     Some((
-        generation,
-        ActivatedEpoch::new((attempts + bumps) * 2).unwrap(),
+        ShardGeneration::new(generation.unwrap()).unwrap(),
+        ActivatedEpoch::new(count.unwrap() * 2).unwrap(),
     ))
 }
 
+/// The moves of [`tenure`] to a tenure beside the admitted one: one attempt above it, one attempt below it, and one
+/// generation below it at the admitted attempts.
+const BESIDE: [(i64, i32); 3] = [(0, 1), (0, -1), (-1, 0)];
+
 #[test]
 fn a_withdrawal_on_an_entry_at_another_tenure_is_no_handling_of_a_transfer() {
-    let mut world = World::new();
-    let mut gate = gate();
-    let command = handoff(&world, 1, 7);
-    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
-    world.later(20);
-    world.complete(&action);
-    world.departed[0].1.tenure = tenure(&action, 1);
-    tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(gate.unreleased().count(), 1);
-    world.departed[0].1.tenure = tenure(&action, 0);
-    world.later(20);
-    tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(gate.unreleased().count(), 0);
+    for at @ (generations, attempts) in BESIDE {
+        let mut world = World::new();
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        world.complete(&action);
+        world.departed[0].1.tenure = tenure(&action, generations, attempts);
+        tick(&mut gate, &mut world, Vec::new());
+        let kept = (gate.unreleased().count(), gate.halt());
+        assert_eq!(kept, (1, None), "{at:?}");
+        world.departed[0].1.tenure = tenure(&action, 0, 0);
+        world.later(20);
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.unreleased().count(), 0, "{at:?}");
+    }
 }
 
 #[test]
@@ -406,7 +420,7 @@ fn a_refusal_on_an_entry_at_another_tenure_is_no_refusal_of_a_transfer() {
     let command = handoff(&world, 1, 7);
     let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
     let refused = VolumeEntry {
-        tenure: tenure(&action, 1),
+        tenure: tenure(&action, 0, 1),
         exit: exit(action.id, ExitStatus::Restarting(Restart::TransferRefused)),
         ..world.entries[&action.shard.0]
     };
@@ -428,11 +442,11 @@ fn a_resume_on_an_entry_at_another_tenure_is_no_resume_of_a_restart() {
     let restart = first.admitted[0];
     assert_eq!(admitted_pairs(&first), [(1, 1)]);
     world.entry(1).exit = exit(restart.id, resumed());
-    world.entry(1).tenure = tenure(&restart, 1);
+    world.entry(1).tenure = tenure(&restart, 0, 1);
     world.later(20);
     tick(&mut gate, &mut world, Vec::new());
     assert!(!gate.resumed(restart.id));
-    world.entry(1).tenure = tenure(&restart, 0);
+    world.entry(1).tenure = tenure(&restart, 0, 0);
     world.later(20);
     tick(&mut gate, &mut world, Vec::new());
     assert!(gate.resumed(restart.id));
@@ -574,7 +588,7 @@ fn a_request_that_ended_by_its_host_s_terminated_instance_leaves_the_flight_unde
     let draining = VolumeEntry {
         volume: action.volume,
         shard: action.shard.0,
-        tenure: tenure(&action, 0),
+        tenure: tenure(&action, 0, 0),
         exit: exit(action.id, ExitStatus::Draining),
         volume_state: Some(crate::failover::records::VolumeState::Retired),
         ..bare("vol-0a", RecordedRole::Owner)

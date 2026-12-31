@@ -1222,8 +1222,9 @@ enum Latched {
 }
 
 /// - Handled: a fresh report of the transfer's outgoing owner showed an exit under the action's operation id as
-///   withdrawn, waiting or exited on an entry of the shard whose withdrawal reads the planned cause. A withdrawal of
-///   its tenure for another cause can yield the same labels on a pending request and is no such reading.
+///   withdrawn, waiting or exited on an entry of the shard at the admitted tenure, whose withdrawal reads the
+///   planned cause. A withdrawal of that tenure for another cause can yield the same labels on a pending request and
+///   is no such reading.
 /// - Recovered: a tick read the target at the tenure of its own bump by a completed lineage recovery
 ///   ([`graded`]); the transfer or a takeover write from the admitted tenure could have named the target owner
 ///   one attempt below, with another host's recorded pair still holding the device at the restart's first report.
@@ -6508,8 +6509,9 @@ fn named_ahead(action: &Action, observation: &Observation<'_>) -> bool {
     named || handled(exits(action, observation)) || handled(ended_exits(action, observation))
 }
 
-/// Whether the action host's fresh report holds, on one entry of the action's shard, the action's exit as
-/// withdrawn, waiting or exited and the planned cause as that entry's withdrawal.
+/// Whether the action host's fresh report holds, on one entry of the action's shard, the action's exit at the
+/// admitted tenure as withdrawn, waiting or exited beside the planned cause of that exit's withdrawal. Its callers
+/// hand it the exits of [`exits`] or of [`ended_exits`], which read that tenure alone.
 fn handled(mut exits: impl Iterator<Item = ShownExit>) -> bool {
     let planned = Some(crate::failover::report::Withdrawal::Planned);
     exits.any(|(exit, cause)| {
