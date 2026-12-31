@@ -830,13 +830,16 @@ mod formats {
     use kestrike::version;
 
     const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...
-  each file holds sets as format-set prints them, none, one or several
+  each file of listed and compare and each --printed file of built holds sets as format-set prints them, none, one or several
   listed prints each entry of its file
   compare prints one verdict for each set of the printed file, behind that set's digest line: equal where every listed entry of the set's digest holds the set's rows, absent where the listed file holds no entry of that digest, and otherwise differs with the first family that differs and the side that holds it; a listed entry whose digest no printed set states gets no line
   compare says nothing of whether two builds' sets are compatible, which format-compare answers
-  exit 0: listed printed its file, or compare printed equal for each set of a printed file that holds one or more
-  exit 1: compare printed another verdict, or its printed file holds no set
-  exit 2: an argument, a file that cannot be read as text or that its reader refuses, or a report that cannot be written";
+  built reads a build record, the file that the tool build-record writes of one build, and computes the SHA-256 of each --laid file
+  built prints the record's SHA-256 and revision; each output's line of the record with one verdict, by the --laid file whose last name is the output's: equal where the SHA-256 of that file is the line's executable-sha256, differs with the digest computed, unread where the file cannot be opened as a regular file or is not read whole, each with the file's path, and missing where no --laid file has that name; unrecorded for each --laid file of no output's name; one verdict for each set of each --printed file, as compare gives it against the record's sets; and the counts laid=, the outputs that read equal of all outputs, and printed=, the record's sets that an equal set of a --printed file states of all its sets
+  built says nothing of the record's source: a record carries no signature
+  exit 0: listed printed its file, or compare printed equal for each set of a printed file that holds one or more; built printed equal for each output, unrecorded for no --laid file, and equal for each set of every --printed file, each of which holds one or more
+  exit 1: compare printed another verdict, or its printed file holds no set; built printed another verdict, the unread of a --laid file that it cannot read among them, which is no refusal at exit 2, or a --printed file holds no set
+  exit 2: an argument, a file of sets or a build record that cannot be read as text or that its reader refuses, or a report that cannot be written";
 
     /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
     /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
