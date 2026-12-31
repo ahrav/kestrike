@@ -1634,7 +1634,7 @@ impl<'p> FetchCore<'p> {
             .any_with(&self.releases.marks, |slot| self.has_frame(requests, slot))
     }
 
-    /// The earliest retry or deadline [`tick`](Self::tick) acts on, or `None` with no live request waiting on a timer.
+    /// The time of [`tick`](Self::tick)'s next work: the lesser of the least slot timer, a live request's deadline, retry or wait's end, and the floor under the times of the final ACKs that still wait, which is at most the earliest of those times, so a `tick` at it may do no more than raise the floor. `None` with no live request waiting on a timer and no final ACK waiting.
     pub fn deadline(&self, requests: &ClientRequests<'_>) -> Option<u64> {
         self.check_pair(requests);
         let timer = self.timers.least(requests.table().high_water() as usize);
