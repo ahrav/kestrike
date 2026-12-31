@@ -1951,8 +1951,9 @@
     `the watermark file is not a regular file of this user with mode 0600` or
     `the watermark file lost its last name while the start read it`; and behind a line whose cause, behind the path
     of the state directory, opens with `invalid data`, `entity not found`,
-    `the record's name links another file` or `the record's name links no entry`, alone or with more words behind
-    it. The directory ran before
+    `the record's name links another file` or `the record's name links no entry`, alone or with more words
+    behind it. Any other line that names neither a failed check of the directory nor a failed publish takes the
+    same act. The directory ran before
     and holds no `watermark`, or the repair would put another `watermark` file in place: keep the unit stopped and
     follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file). Restoring a `watermark`
     file is that step's act, with its two approvals, and no part of this step. Never run `init` over a directory
