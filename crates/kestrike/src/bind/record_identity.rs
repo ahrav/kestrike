@@ -19,7 +19,8 @@ pub struct RecordIdentity {
 impl RecordIdentity {
     /// `parse` reads the text of an identity, its parts in any order. It returns `None` for a key outside the
     /// three or given twice, a value outside its key's grammar, a volume with no address and an address with no
-    /// volume. A volume's ID reads in either form, and the identity holds its `vol-` form.
+    /// volume. A volume's ID reads in either form, and the identity holds its `vol-` form, the one that a bind
+    /// records. A record that holds the other form is one of another identity under either spelling.
     pub fn parse(text: &str) -> Option<Self> {
         let (mut volume, mut bdf, mut eni) = (None, None, None);
         for part in text.split(',') {
@@ -39,6 +40,11 @@ impl RecordIdentity {
             controller: volume.zip(bdf),
             eni,
         })
+    }
+
+    /// Whether the identity is one of a record that holds an ENI.
+    pub fn names_eni(&self) -> bool {
+        self.eni.is_some()
     }
 
     pub(super) fn of(record: &Mappings) -> Self {

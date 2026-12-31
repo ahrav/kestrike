@@ -1664,7 +1664,12 @@ impl Host {
     /// included, is part of the value. `None` for an unreadable file, a
     /// file of more than [`ATTRIBUTE_BYTES`] bytes or bytes outside UTF-8.
     pub(super) fn attribute(path: &Path) -> Option<String> {
-        let mut text = Self::bounded(File::open(path).ok()?, ATTRIBUTE_BYTES)?;
+        Self::attribute_in(File::open(path).ok()?)
+    }
+
+    /// As [`attribute`](Self::attribute), of a file that is open.
+    pub(super) fn attribute_in(file: File) -> Option<String> {
+        let mut text = Self::bounded(file, ATTRIBUTE_BYTES)?;
         if text.ends_with('\n') {
             text.pop();
         }

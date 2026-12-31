@@ -17,8 +17,9 @@ kestrike-bind format-set
 <eni>     --eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...
 
 <identity> is nvme.volume=<id>,nvme.bdf=<address>,eni.id=<id>, each value as
-the record prints it: the first two for a record of a controller alone, and
-the last for a record of an ENI alone.
+the record printed it at the read on which the release was approved: the first
+two for a record of a controller alone, and the last for a record of an ENI
+alone.
 ```
 
 `--state-dir` names the state directory, `/run/kestrike` where the option
@@ -1321,8 +1322,9 @@ network address refuses the bind with `routes`.
 
 Arguments are read as OS strings. `--wc-manifest`, `--state-dir` and
 `--other-state-dir` take any path the OS can name, its bytes passed
-through unchanged; option names and the `--volume`, `--kind`, `--serial`,
-`--eni` and `--peer` values must be UTF-8 and match their grammar: a
+through unchanged; option names and the `--volume`, `--record`, `--kind`,
+`--serial`, `--eni` and `--peer` values must be UTF-8 and match their
+grammar, which for `--record` is stated below: a
 `vol-` or `vol` volume ID (with `--serial`, followed by 1 to 17
 lowercase hexadecimal digits), `ebs`, `nvme` or `hdd`, 1 to 20 characters
 from `!` to `~` other than `=`, an `eni-` ENI ID, an IPv4 peer. `--kind`
@@ -1932,7 +1934,8 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   zeros or a group address, the broadcast address among them; and
   `eni.next_hops` for a next hop under such a MAC and for a second MAC
   under one hop address, which is a peer's own address inside the ENI's
-  subnet and the subnet's router for every peer outside it. So the tool
+  subnet and the subnet's router for every peer outside it; and `eni.bdf`
+  for an ENI at the PCI address of the record's controller. So the tool
   can refuse a record of its own `format` that an earlier build
   admitted, as the paragraph on installing another build states below.
   `Instance`: a record of another instance. `Version`: a
@@ -1952,9 +1955,10 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   listing of the state directory; at a bind with no `--earlier-boot`, where the record is
   another owner's, the remedy withholds the host and escalates, since
   that step crosses one state directory; a release that names a volume
-  with `--volume` is sent to the escalation, since this build could not
-  compare a volume from the record whose format it refused, and its
-  remedy names no build and no step.
+  with `--volume`, or its record's identity with `--record`, is sent to
+  the escalation, since this build could not compare either with the
+  record whose format it refused, and its remedy names no build and no
+  step.
   `Boot`, at a release and at a
   bind with `--earlier-boot`: a record of an earlier boot of this
   instance that the command kept, as stated below.
@@ -1986,11 +1990,16 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   recorded one as the record holds it.
 - `Unidentified(<device>)`: at a release with `--record`, a recorded
   device is not shown to be the one that the record names, as stated
-  below: a controller on `nvme` that is not shown to carry the recorded
-  serial, or a device on `vfio-pci` or on no driver under a record of
-  format 4. The cause says what the release read in the place of the
-  identity: the address at which the controller of the recorded volume
-  stands, another serial, or why the look for that controller ended.
+  below. The cause says what the release read in the place of the
+  identity: a recorded serial that is not the one of the record's own
+  volume; the address that the look for the controller of the recorded
+  volume gave, where it is another than the recorded one; why that look
+  ended; another serial on the PCI function that the release holds open;
+  no serial of a controller on that function, whose file could not be
+  read or whose class name led to another function; or a device read on
+  `vfio-pci` or on no driver under a record that states no mark for it.
+  The release refuses the last again for as long as the device stands so
+  under that record.
 - `Unmarked { bdf: .. }`: at a bind, the tool read no inode number of
   the function's directory at `/sys/bus/pci/devices/<address>`, the mark
   that the record states for each device. The bind wrote no record and
@@ -2170,17 +2179,17 @@ A release with `--volume <id>` names the volume it expects the record to
 name, in either form of the ID. Behind its checks of the record's
 instance and boot and ahead of every device lock, the release compares
 that ID, in its `vol-` form, with the volume the record names. Where the
-record names that volume, the release goes on as one with no `--volume`
-does: it restores a record of this boot and clears a record of an earlier
+record names that volume, the release goes on as one with neither
+`--volume` nor `--record` does: it restores a record of this boot and clears a record of an earlier
 boot. Where the record names another volume, or none, as the record of an
 ENI alone does, the release refuses with
 `OtherVolume { expected: .., recorded: .. }`, which prints the expected ID
 in the `vol-` form and the recorded volume as the record holds it, or
 `None`, keeps the record byte for byte, takes no device lock, reads
 no record of an `--other-state-dir`, writes no driver file and runs no
-command. Every release with `--volume` takes the state directory's lock
-ahead of its read, and so does every release with none in a directory
-that holds a `bind.lock` or an entry at `mappings`. The taking removes a
+command. Every release with `--volume` or `--record` takes the state
+directory's lock ahead of its read, and so does every release with neither
+in a directory that holds a `bind.lock` or an entry at `mappings`. The taking removes a
 whole or empty staging file of the
 directory's records whatever `--volume` names, so a release that then
 refuses has made that removal. When the named release's locked read
@@ -2244,11 +2253,15 @@ A release with `--record <identity>` names the identity of the record it
 was licensed for: the volume and the PCI address of the record's
 controller and the ID of its ENI, as
 `nvme.volume=<id>,nvme.bdf=<address>,eni.id=<id>`. Copy each value from the
-record's own line of that key. A volume's ID is `vol-`, or `vol`, and
-hexadecimal digits, an address is `dddd:bb:dd.f` in lowercase, and an
-ENI's ID is `eni-` and hexadecimal digits. The digits of an ID keep their
-case. A record can hold a volume or an ENI by a text outside these forms,
-and no `--record` names it. A record of a controller alone is named by
+record's own line of that key at the read on which the release was approved,
+and give the same values at every retry: an identity copied from the record
+that stands at the retry names whatever record that is. A volume's ID is
+`vol-`, or `vol`, and hexadecimal digits, an address is `dddd:bb:dd.f` in
+lowercase, and an ENI's ID is `eni-` and hexadecimal digits. The digits of an
+ID keep their case. The bare `vol` form is another spelling of the `vol-`
+form, which a bind records, and names no record that holds the bare form. A
+record can hold a volume or an ENI by a text outside these forms, and no
+`--record` names it. A record of a controller alone is named by
 the first two, which stand together or not at all, and a record of an ENI
 alone by the last. The parts stand in any order, each once. Another text
 exits 2 with the usage line. `--record` beside `--volume`, `--detached`, an
@@ -2262,36 +2275,53 @@ command names, is another record. The refusal stands where that of
 byte, takes no device lock, writes no driver file and runs no command. The
 release takes the state directory's lock ahead of its read, and where that
 read finds no `mappings` it refuses with `Mappings(Io(..))` of kind
-`NotFound`, as one with `--volume` does.
+`NotFound`, or of the kind of the sync of the directory where that sync
+fails.
 
-The comparison is of the three keys and of nothing else. A later bind of
-the same devices leaves a record of the same identity, so a release that
-is meant to clear the record of an earlier boot can meet one of this boot,
-and it then restores that record's devices. Where the record of an earlier
-boot is meant, read the record's `boot` once more directly ahead of the
-release, and start no bind in that directory between the read and the
-release.
+The comparison is of the three keys and of nothing else. The option names no
+boot: that the record was written in an earlier boot, or in this one, is not
+shown by it, and the operator reads that from the record's `boot` before he
+approves the release. A later bind of the same devices at the same addresses
+leaves a record of the same identity, so a release that is meant to clear
+the record of an earlier boot can meet one of this boot, and it then restores
+that record's devices. So keep every other bind, release and client start off
+the directory from that read until the release has returned, those of a unit
+that starts by itself among them, and put no other record there. For a disk
+whose serial the bind's `--serial` gave, the volume is a name that the
+operator chose, and the serial is not compared: two such disks bound under
+one name at one address have one identity.
 
 Over a record of this boot, a release with `--record` also holds each
-device that it is to restore to the recorded identity, behind its other
-checks and ahead of its first driver write. The driver that the device
-stands on tells what can be read. A controller on `nvme` shows its serial,
-and the controller of the recorded serial has to stand at the recorded
-address. The release reads that serial on the PCI function that it holds
-open and restores. An ENI on `ena` shows its MAC, which every release
-compares and
-refuses with `Network`. On `vfio-pci` and on no driver a device shows
-neither: the mark that a record of format 5 states, which every release
-compares, then stands for the identity, and under a record of format 4,
-which states none, the release refuses. Each of these refusals but that of
-the MAC is `Unidentified(<device>)`. Each keeps the record and writes no
-driver file for any device of the record; a `Network` that the release
-answers later, at its network step, stands behind its driver writes. An
-address that the release passes over, as stated above for
-a function that left the host and for one of another mark, is asked
+device that it is to restore to the recorded identity, ahead of its first
+driver write. A volume whose serial follows from its ID has to stand in the
+record with that serial. The driver that the device stands on tells what else
+can be read. A controller on `nvme` shows its serial: the look for the
+controller of the recorded volume has to give the recorded address, and the
+release then reads the serial once more on the PCI function that it holds
+open there. An ENI on `ena` shows its MAC. On `vfio-pci` and on no driver a
+device shows neither: the mark that a record of format 5 states then stands
+for the identity, and under a record of format 4, which states none, the
+release refuses. These refusals are `Unidentified(<device>)`, and they stand
+behind every other check that precedes the first driver write. The MAC and
+the mark are compared by every release, with `--record` and without, earlier
+among those checks: another MAC is `Network`. Each of these refusals keeps
+the record and writes no driver file for any device of the record; a
+`Network` that the release answers later, at its network step, stands behind
+its driver writes. An address that the release passes over, as stated above
+for a function that left the host and for one of another mark, is asked
 nothing. The clear of a record of an earlier boot writes no driver, so it
 compares the record alone and asks no device for its serial or its MAC. A
-release without `--record` holds a device to none of this.
+release without `--record` compares no serial with the one that a device
+shows and restores a device under a record of format 4 by its address, its
+PCI IDs and its driver.
+
+The release writes the driver files of a device by its PCI address, as every
+release does, and the kernel looks the address up at each write. The release
+compares the address with the function that it holds open ahead of each write,
+so a function that took the address ahead of a comparison takes no write
+behind it. One that takes the address between a comparison and its write takes
+that write. So attach and detach nothing on the host from the start of the
+release until it has returned.
 
 A bind with `--earlier-boot` binds again, behind a reboot, the devices
 that the record of an earlier boot names. The record is the bind's one

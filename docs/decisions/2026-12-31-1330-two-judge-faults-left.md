@@ -3,20 +3,26 @@
 **The measuring case of the kind io2 takes its owner lock by the state
 path's name, ahead of its comparison with the admitted directory.** The
 tenure is still refused, so no measure of the kind runs over the other
-directory. Ahead of the comparison the kind's steps can have lifted a stop
-mark that stands in the other directory and started the environment, which
-the refusal then ends. The fault needs a writer that replaces the directory
-at the state path between the admission and the tenure of one measure. The
-two other tenures compare first.
+directory. Ahead of the comparison the taking of the lock can have swept
+staging files of the other directory and put a cell's set-aside record back at
+a free `mappings` name there, and the kind's steps can have lifted a stop mark
+that stands there, written the controller's disable that such a mark asks for,
+and started the environment. The refusal tries to end the environment and
+keeps the error of that end beside its own. The rest stays as it was written.
+The fault needs a writer that replaces the directory at the state path between
+the admission and the tenure of one measure. The other measures, which take
+their tenure through `tenures_by`, compare first.
 
 It is left because its cure changes `io2/stand.rs`, which calls
 `Steps::bound` of `cell/measure.rs`, or the signature of that function,
 which `io2/admission.rs` implements. Both files of `io2` are sealed inputs
-of the kind. A measured run counts only
-where every sealed input reads equal between its commit and the tip, so
-the change would take the count from every run under the present seal.
-The cure is owed at the kind's next seal, whatever the reason of that
-seal.
+of the kind. A run of the seal builds the sealed files from its own commit,
+and a file that moved since stands with its later digest in the table `LATER`
+of `io2_journal/sealed_tests.rs`, as the entries of 2026-12-27 and 2026-12-29
+on that table in [Decisions](../DECISIONS.md) say. So the change would take the
+count from no run. It would leave the repaired executor with no run of its
+own, and a figure stands for an executor behind such runs alone. The cure is
+owed at the kind's next seal, whatever the reason of that seal.
 
 **The Kani adapter of the pinned `formal` build takes each line of a
 check's output that opens with `CBMC` and a digit as a report of the

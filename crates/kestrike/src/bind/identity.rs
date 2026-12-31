@@ -744,14 +744,20 @@ impl Host {
         matched.ok_or(IdentityError::NotFound)
     }
 
-    /// The serial that the controller of the class entry `name` states, where `function` is its PCI function, and
+    /// The serial that the controller of `namespace` states, where `function` is its PCI function, and
     /// `None` otherwise or where one of the two cannot be read. Both are read below one open directory of the
-    /// controller, so a controller that takes the name behind the open supplies neither.
-    pub(super) fn serial_on(&self, name: &str, function: &HeldDirectory) -> Option<String> {
+    /// controller, so a controller that takes the name behind the open supplies neither. The serial is the text of
+    /// a regular file on the mount of that directory: a pipe at its name blocks no read, and a file mounted there
+    /// supplies none.
+    pub(super) fn serial_on(&self, namespace: &str, function: &HeldDirectory) -> Option<String> {
+        let (name, _) = character_names(namespace)?;
         let entry = self.sys.join("class/nvme").join(name);
         let controller = HeldDirectory::duplicate(self.held(&entry).ok()?.as_fd()).ok()?;
         let device = controller.target_metadata(OsStr::new("device")).ok()?;
-        let serial = Self::identity_field(&controller.anchored().join("serial"))?;
+        let serial = controller
+            .regular_placed(OsStr::new("serial"), false)
+            .ok()?;
+        let serial = Self::unpadded(Self::attribute_in(serial)?);
         function.is(&device).ok()?.then_some(serial)
     }
 
@@ -763,9 +769,12 @@ impl Host {
     /// leading whitespace and a tab or no-break space before the padding
     /// included. `None` for an unreadable file or bytes outside UTF-8.
     fn identity_field(path: &Path) -> Option<String> {
-        let mut field = Self::attribute(path)?;
+        Self::attribute(path).map(Self::unpadded)
+    }
+
+    fn unpadded(mut field: String) -> String {
         field.truncate(field.trim_end_matches(' ').len());
-        Some(field)
+        field
     }
 
     /// Refuses a namespace that is the root or boot device or in any use:
