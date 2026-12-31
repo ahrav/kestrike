@@ -2372,9 +2372,8 @@ object's place (`Duties::needed` in `crates/kestrike/src/host/duties.rs`).
 A step sends at most
 one write, which raises the certified end, the reserved end or both: the
 certified end to the suffix's durable prefix, where that prefix passed it,
-and the reserved end, where the head came
-within the margin of it or the step certifies because 1,024 blocks stand
-uncertified (`suffix_step` in
+and the reserved end with every raise of the certified end, and without one
+where the head came within the margin of it (`suffix_step` in
 `crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
 checkpoint the owner publishes as well, and writes only where it finds blocks
 to certify or room to reserve. A handoff or a publication that comes due makes

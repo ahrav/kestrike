@@ -1,4 +1,5 @@
-//! Starts of an owner whose power cut came `LEFT` blocks before the end of its delta region.
+//! Starts of an owner behind a power cut: one that came `LEFT` blocks before the end of the delta region, and three in
+//! a row over the smallest region, each ahead of the tenure's first checkpoint.
 
 use super::*;
 use crate::storage::test_platform::{LOADS, plant_checkpoint, plant_journal, replayed_live};
@@ -310,4 +311,92 @@ fn a_start_behind_a_log_cut_at_the_end_of_its_region_takes_each_record_ahead_of_
              {words}"
         );
     });
+}
+
+/// A tenure's log starts at the reserved end of the one before it, so a cut gives up the blocks between that one's head
+/// and its reserved end. Over the smallest region that a plan makes, three tenures in a row are cut ahead of their
+/// first checkpoint, each once a step certified its 28 PUTs and its INVALIDATE. Each sends its PUTs from its first turn
+/// on. Each start is warm, and neither those tenures nor the one behind them refuses a PUT or leaves the INVALIDATE
+/// unanswered.
+///
+/// A step that counts its 64 blocks from the reserved end, and not from the head, leaves that end at 192 behind the
+/// first of them, and not at 136.
+#[test]
+fn three_cuts_ahead_of_a_checkpoint_over_the_smallest_region_leave_each_start_warm_with_no_put_refused()
+ {
+    const PUTS: u32 = 28;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 64,
+        volume_bytes: 1 << 27,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let region = delta_blocks(&plan.layout());
+    assert_eq!((region, plan.suffix.step), (259, 64), "premise");
+    let mut volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1_024];
+    let (mut next, mut start) = (0_u32, 0_u64);
+    for life in 0..5 {
+        let named = volume.shard().checkpoint;
+        let (mut upload, mut published, mut sent, mut answered) = (None, 0_u32, false, false);
+        let mut cut = None::<(Volume, Suffix, bool)>;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            let log = round.storage.with_suffix(|log| {
+                let settled = log.idle() && log.recorded().certified == log.head();
+                (log.is_open(), settled, log.recorded())
+            });
+            let (open, settled, own) = log.expect("the log");
+            if cut.is_some() {
+                return;
+            }
+            let client = &mut round.clients[0];
+            if published < PUTS {
+                let key = (turning_key(next), 0);
+                if let Some(end) = put(client, &mut upload, key, &object, round.now).0 {
+                    assert_eq!(end, UploadOutcome::Published, "tenure {life}, PUT {next}");
+                    (published, next) = (published + 1, next + 1);
+                }
+                return;
+            }
+            sent = sent || client.invalidate(turning_key(next - 1), 0, 0).is_ok();
+            answered |= client.take_invalidated().is_some();
+            let checkpoint = volume.shard().checkpoint;
+            let done = match life {
+                0 => open && checkpoint.is_some(),
+                _ => answered,
+            };
+            if done && settled {
+                round.control.cut(7);
+                cut = Some((volume.copied(), own, checkpoint == named));
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let role = match life {
+            0 => Role::Fresh,
+            _ => Role::Restart,
+        };
+        let stepping = Stepping {
+            store_us: 20_000,
+            ..LAB
+        };
+        let held = (role, &volume);
+        let (_, warm) = tenure_under(
+            &plan,
+            config.volume_bytes,
+            held,
+            (1, Some(stepping)),
+            script,
+        );
+        let (behind, own, unpublished) = cut.expect("the tenure answers its requests");
+        assert_eq!(warm, life > 0, "tenure {life}");
+        if life > 0 {
+            assert_eq!(own.start, start, "premise: tenure {life} starts there");
+        }
+        if (1..4).contains(&life) {
+            assert!(unpublished, "premise: tenure {life} named no checkpoint");
+            assert_eq!(own.end, region.min(own.certified + 64), "tenure {life}");
+        }
+        (volume, start) = (behind, own.end);
+    }
 }

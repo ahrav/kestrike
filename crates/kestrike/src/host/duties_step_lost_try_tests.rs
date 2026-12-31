@@ -342,12 +342,12 @@ enum Then {
     Poisons,
 }
 
-/// One FILL's record is written and durable and the head lies outside the margin of the reserved end, so a step
-/// certifies the durable prefix and extends nothing. The capture mutex is taken once the store committed that
-/// write and held until the submitting turn returned: the store holds the certified end 24 and the reserved end
-/// 31, and the log the certified end 23 with room left for one PUT's record and no bound near, so the log shows no
-/// need. The case sends the step on the second turn that finds the record durable and the lane idle, so
-/// `Duties::needed` has sampled the log as the FILL left it and no turn behind the step samples it again: the
+/// One FILL's record is written and durable and the head lies outside the margin of the reserved end, so the log
+/// needs no step, and one that goes certifies the durable prefix and raises the reserved end in the same write. The
+/// capture mutex is taken once the store committed that write and held until the submitting turn returned: the store
+/// holds the certified end 24 and the reserved end 32, and the log the certified end 23 and the reserved end 31 with
+/// room left for one PUT's record and no bound near, so the log shows no need. The case sends the step on
+/// the second turn that finds the record durable and the lane idle, so `Duties::needed` has sampled the log as the FILL left it and no turn behind the step samples it again: the
 /// pool's count then reads the tries of the owed apply alone. The case holds the mutex across `held` turns from
 /// the adopting one on, and behind them does what `then` names. Returns what the case read, the rise of the
 /// pool's count of lost tries across each turn behind the step, from the adopting one on, and the lane's counts
@@ -448,33 +448,34 @@ fn certification_lost_beside(paged: bool, held: u32, then: Then) -> (Seen, Vec<u
             "a poisoned capture mutex gives the stop no count of its pending records"
         );
     });
-    let certification = LostTries {
+    let both = LostTries {
         certification: 1,
+        extension: 1,
         ..LostTries::default()
     };
     assert_eq!(
-        seen.counted, certification,
-        "premise: the step lost the apply of its certified end and no other try"
+        seen.counted, both,
+        "premise: the step lost the two applies of its one write and no other try"
     );
     let behind = seen.behind.expect("premise: a step certified");
     assert_eq!(
         (behind.store, behind.log, behind.room),
-        ((24, 31), (23, 31), 1),
-        "premise: behind the lost apply the store holds the certified end 24 and the log 23, under the reserved \
-         end 31, and the log's room takes one PUT's record, so the log shows no need"
+        ((24, 32), (23, 31), 1),
+        "premise: behind the lost applies the store holds the certified end 24 and the reserved end 32, and the \
+         log 23 and 31, and the log's room takes one PUT's record, so the log shows no need"
     );
     (seen, pool, lane)
 }
 
 /// A step's certified end whose apply lost its try, where the log shows no need: on the turn that adopts the
-/// step the log's certified end stands at the store's, with no step of the period and no need between. The stale
-/// certified end leaves no reservation short here: the room ends at the reserved end 31, which lies below the
-/// certified end plus the allowance of 16 blocks at 23 and at 24.
+/// step the log's certified and reserved ends stand at the store's, with no step of the period and no need between.
+/// The stale ends leave no reservation short here: the room ends at the reserved end 31, which lies below the
+/// certified end plus the allowance of 16 blocks at 23, and takes the next PUT's record.
 #[test]
 fn a_step_whose_certification_lost_the_capture_mutex_lands_the_certified_end_on_the_turn_that_adopts_it()
  {
     let (seen, pool, _) = certification_lost(0, Then::Lands);
-    landed(&seen, |store, log| log.0 < store.0 && log.1 == store.1);
+    landed(&seen, |store, log| log.0 < store.0 && log.1 < store.1);
     assert_eq!(
         pool,
         [0],
@@ -485,9 +486,9 @@ fn a_step_whose_certification_lost_the_capture_mutex_lands_the_certified_end_on_
 /// A step that shares its lane job with a page write owes as a step that leaves alone does. The history is the
 /// one of the lost certification above with one INVALIDATE held on the turn that sends the step: the turn's page
 /// request and the step leave in one lane job, the store takes the page's write and then the record's, and the
-/// plant takes the mutex at the record's commit, so the step's apply of the certified end 24 loses its try while
-/// the log holds 23 under the reserved end 31. On the turn that adopts that job's completion the log's certified
-/// end stands at the store's, 24. Duties that owe an end only at the completion of a step that left alone leave
+/// plant takes the mutex at the record's commit, so the step's applies of the certified end 24 and the reserved end
+/// 32 lose their tries while the log holds 23 and 31. On the turn that adopts that job's completion the log's ends
+/// stand at the store's. Duties that owe an end only at the completion of a step that left alone leave
 /// the log at 23 on that turn, and the check fails.
 #[test]
 fn a_page_step_whose_certification_lost_the_capture_mutex_lands_the_certified_end_on_the_turn_that_adopts_it()
@@ -498,7 +499,7 @@ fn a_page_step_whose_certification_lost_the_capture_mutex_lands_the_certified_en
         Some((true, true, 1)),
         "premise: the turn that sent the step left a page write and the step under way in one lane job"
     );
-    landed(&seen, |store, log| log.0 < store.0 && log.1 == store.1);
+    landed(&seen, |store, log| log.0 < store.0 && log.1 < store.1);
     assert_eq!(
         pool,
         [0],
@@ -510,12 +511,12 @@ fn a_page_step_whose_certification_lost_the_capture_mutex_lands_the_certified_en
 /// turn behind it, so the try that makes the lost apply again loses on both. The certified end stays owed across
 /// the two and stands in the log on the third turn, with the mutex free. Each held turn's lost try raises the
 /// pool's count by one and the try that lands raises nothing, and none adds to the lane's counts, which hold the
-/// step's one lost certification.
+/// step's two lost applies.
 #[test]
 fn a_certified_end_whose_apply_and_two_repeats_lost_the_capture_mutex_lands_on_the_turn_behind_them()
  {
     let (seen, pool, lane) = certification_lost(2, Then::Lands);
-    landed(&seen, |store, log| log.0 < store.0 && log.1 == store.1);
+    landed(&seen, |store, log| log.0 < store.0 && log.1 < store.1);
     assert_eq!(
         (pool, lane),
         (vec![1, 1, 0], seen.counted),
@@ -530,7 +531,7 @@ fn a_certified_end_whose_apply_and_two_repeats_lost_the_capture_mutex_lands_on_t
 #[should_panic(expected = "the log's certified and reserved ends stand at the store's")]
 fn negative_control_duties_that_drop_an_owed_end_at_a_lost_repeat_fail_the_check() {
     let (seen, ..) = certification_lost(1, Then::Drops);
-    landed(&seen, |store, log| log.0 < store.0 && log.1 == store.1);
+    landed(&seen, |store, log| log.0 < store.0 && log.1 < store.1);
 }
 
 /// A poisoned capture mutex ends the debt. The mutex is held across the turn that adopts the step, so the
@@ -542,13 +543,14 @@ fn negative_control_duties_that_drop_an_owed_end_at_a_lost_repeat_fail_the_check
 #[test]
 fn a_poisoned_capture_mutex_ends_the_debt_of_a_certified_end_so_no_later_turn_tries_for_it() {
     let (_, pool, lane) = certification_lost(1, Then::Poisons);
-    let certification = LostTries {
+    let both = LostTries {
         certification: 1,
+        extension: 1,
         ..LostTries::default()
     };
     assert_eq!(
         (pool, lane),
-        (vec![1, 0, 0, 0], certification),
+        (vec![1, 0, 0, 0], both),
         "the held adopting turn lost the owed apply's try, the try under the poisoned mutex raised nothing, and \
          the two turns behind it, on which every try at the suffix entry reads as lost, tried nothing"
     );

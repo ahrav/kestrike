@@ -4351,6 +4351,84 @@ fn a_retired_slot_waiting_for_its_block_is_visited_once_until_the_prefix_moves()
     assert!(!service().pending, "nothing is left to return");
 }
 
+/// A step that certifies raises the reserved end in the same write, `step` blocks past the head of its sample, and the
+/// reserved end stands no further past the head behind any step. A step with nothing to certify leaves the reserved
+/// end until the head lies within `margin` blocks of it.
+///
+/// Two wrong forms fail. One raises the reserved end within the margin alone: behind the first step the end stands at
+/// the 5 blocks of the open, for 6. One raises it in a step that certifies nothing: the record behind the second step
+/// then holds 7.
+#[test]
+fn a_step_that_certifies_raises_the_reserved_end_in_the_same_write_and_one_with_nothing_to_certify_does_not()
+ {
+    let storage = atomic(storage(1));
+    let (records, mut possible) = named_store();
+    let mut host = client(&records);
+    let record = super::super::super::store::Key::Shard(shard());
+    let read = host.read::<ShardRecord>(record).unwrap();
+    let own = Own::of(read.value());
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 5,
+        margin: 2,
+    };
+    let (mut read, opened) = open_suffix_under_refused_bounds(
+        &mut host,
+        &mut possible,
+        (read, own),
+        (&storage, &[]),
+        bounds,
+    )
+    .0
+    .unwrap();
+    assert!(opened);
+    let remove = Record::Remove {
+        identity: super::super::super::recovery::delta::Identity {
+            key: key(1),
+            allocation: 1,
+            session: predecessor_session().get(),
+            version: 1,
+        },
+        cause: Cause::Evict,
+    };
+    let commits = || records.0.borrow().commit_count(&record);
+    // Each row appends a block, with its write or without, and names the certified end, the reserved end and the
+    // commits of the step behind it.
+    let rows = [
+        (true, (1, 6), 1),
+        (false, (1, 6), 0),
+        (true, (3, 8), 1),
+        (true, (4, 9), 1),
+    ];
+    for (row, (writes, ends, commit)) in rows.into_iter().enumerate() {
+        let head = storage
+            .with_suffix(|log| {
+                log.append(1, &remove).expect("a block below both ends");
+                log.seal_cut();
+                while writes && let Some((lsn, _)) = take(log) {
+                    log.written(lsn);
+                }
+                log.head()
+            })
+            .unwrap();
+        assert_eq!(head, row as u64 + 1, "premise: a block a row");
+        let before = commits();
+        let stepped = suffix_step_under_refused_bounds(
+            &mut host,
+            &mut possible,
+            (read, own),
+            &storage,
+            bounds,
+        );
+        read = stepped.0.expect("the store takes the step");
+        let kept = read.value().ancestry.as_slice()[0];
+        assert_eq!((kept.certified, kept.end), ends, "row {row}");
+        assert_eq!(commits() - before, commit, "row {row}: the step's writes");
+        let log = storage.with_suffix(|log| log.recorded()).unwrap();
+        assert_eq!((log.certified, log.end), ends, "row {row}: the log's ends");
+    }
+}
+
 /// The store step clamps every extension to the log's capacity, so the store never refuses one; the
 /// durable prefix is certified whatever the extension does, and the handoff signal rises once the head nears
 /// `start + J`.

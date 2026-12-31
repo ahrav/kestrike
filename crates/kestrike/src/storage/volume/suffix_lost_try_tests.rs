@@ -76,6 +76,12 @@ fn holding(
 /// Appends removal `n` to the log as a block of its own and lands that block's write, so the durable prefix
 /// follows the head.
 fn append(storage: &Storage<TestPlatform>, n: u8) {
+    seal(storage, n);
+    land(storage);
+}
+
+/// Appends removal `n` to the log as a sealed block of its own, whose write has yet to land.
+fn seal(storage: &Storage<TestPlatform>, n: u8) {
     let remove = Record::Remove {
         identity: Identity {
             key: key(n),
@@ -88,10 +94,17 @@ fn append(storage: &Storage<TestPlatform>, n: u8) {
     let appended = storage.with_suffix(|log| {
         log.append(1, &remove).expect("the reservation admits it");
         log.seal_cut();
+    });
+    appended.expect("the capture mutex is free");
+}
+
+/// Lands the write of the log's oldest sealed block.
+fn land(storage: &Storage<TestPlatform>) {
+    let landed = storage.with_suffix(|log| {
         let (lsn, _) = take(log).expect("the sealed block");
         log.written(lsn);
     });
-    appended.expect("the capture mutex is free");
+    landed.expect("the capture mutex is free");
 }
 
 /// The certified and the reserved end of `suffix`.
@@ -117,7 +130,7 @@ fn stored(read: &Read<ShardRecord>) -> (u64, u64) {
 /// The writes a step applies to the log behind their commits.
 #[derive(Debug, Clone, Copy)]
 enum Applied {
-    /// A certification alone: the head lies outside the margin of the reserved end, so no extension is due.
+    /// A certification alone: the reserved end stands `step` blocks past the head ahead of the step.
     Certified,
     /// A certification and an extension, both due in one step.
     CertifiedAndExtended,
@@ -170,9 +183,32 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     .unwrap();
     assert!(opened, "{applied:?}: premise: the log opened");
     match applied {
-        // Head 1 and durable 1 over the reservation [0, 2): the certified end 0 is due, and the reserved end 2
-        // where the head lies within the margin of it.
-        Applied::Certified | Applied::CertifiedAndExtended => append(storage, 1),
+        // Head 1 and durable 1 over the reservation [0, 2): the certified end 0 and the reserved end 2 are due.
+        Applied::CertifiedAndExtended => append(storage, 1),
+        // A step over head 1 with no durable block raises the reserved end to 3 alone. The block lands behind it, so
+        // the certified end 0 is due and the reserved end is not.
+        Applied::Certified => {
+            seal(storage, 1);
+            let raising = SuffixBounds {
+                margin: 1,
+                ..bounds
+            };
+            let raised = suffix_step_under_refused_bounds(
+                &mut host,
+                &mut possible,
+                (read, own),
+                storage,
+                raising,
+                lost,
+            );
+            raised.0.expect("the store commits the reserved end");
+            assert_eq!(
+                logged(storage),
+                (0, 3),
+                "{applied:?}: premise: the reserved end alone rose"
+            );
+            land(storage);
+        }
         // A Publish whose cut reached the reserved end 2 drops the tenure's suffix from the record.
         Applied::Continued => {
             append(storage, 1);
@@ -242,7 +278,7 @@ fn lost_then_landed(applied: Applied, hold: bool) {
                 certification: 1,
                 ..LostTries::default()
             };
-            (tried, (0, 2), (1, 2), 1)
+            (tried, (0, 3), (1, 3), 1)
         }
         Applied::CertifiedAndExtended => {
             let tried = LostTries {

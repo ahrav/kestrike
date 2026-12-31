@@ -1230,7 +1230,7 @@ const BY_NEED: Plan = Plan {
     ..Plan::of(3_000, 30)
 };
 
-const NEED_SEEDS: [u64; 3] = [1, 5, 6];
+const NEED_SEEDS: [u64; 3] = [2, 5, 6];
 
 fn failed_once_holds(base: &Base, seed: u64) {
     let loaded: Vec<u64> = (base.slot.iter().copied())

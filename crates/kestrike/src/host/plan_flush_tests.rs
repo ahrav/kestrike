@@ -1170,10 +1170,10 @@ fn a_block_write_that_stands_for_300_milliseconds_holds_puts_ahead_of_their_byte
 }
 
 /// A restart behind a tenure whose reserved end stands within a step of its capacity. The `nvme` plan of 4,096 keys
-/// holds a region of 16,387 blocks and reserves 2,048 at a step, 1,024 ahead of its reserved end. One client's PUTs
-/// take a block each, so with the head 13,800 blocks above the cut `c` the record's last suffix ends at
-/// `c + 15,360`: a whole step from there ends at `c + 17,408`, past the capacity `c + 16,387`, and the store
-/// refuses such a reservation. The next tenure asks the 1,027 blocks that the capacity leaves, its log opens, and
+/// holds a region of 16,387 blocks, and each step that certifies reserves 2,048 past the head. One client's PUTs
+/// take a block each, so with the head 13,000 blocks above the cut `c` the record's last suffix ends at
+/// `c + 15,048`: a whole step from there ends at `c + 17,096`, past the capacity `c + 16,387`, and the store
+/// refuses such a reservation. The next tenure asks the 1,339 blocks that the capacity leaves, its log opens, and
 /// the first PUT is published and an INVALIDATE of a resident is acknowledged ahead of every pass. A tenure that
 /// asks the whole step opens with its log closed: the PUT ends failed for object pressure, and the INVALIDATE
 /// waits until a pass has published.
@@ -1181,7 +1181,7 @@ fn a_block_write_that_stands_for_300_milliseconds_holds_puts_ahead_of_their_byte
 fn a_restart_whose_predecessor_reserved_within_a_step_of_the_capacity_opens_its_journal_and_takes_a_put_and_an_invalidate_at_once()
  {
     const KEYS: u64 = 8;
-    const BEHIND: u64 = 13_800;
+    const BEHIND: u64 = 13_000;
     let (config, plan, volume) = drive_plan();
     let region = crate::failover::records::delta_blocks(&plan.layout());
     assert_eq!(region, 16_387);
@@ -1235,6 +1235,13 @@ fn a_restart_whose_predecessor_reserved_within_a_step_of_the_capacity_opens_its_
         reserved + 2_048 > cut + region && cut + region - reserved >= 1_024,
         "premise: a whole step from the reserved end {reserved} passes the capacity of the cut {cut}, which \
          leaves the margin and more, with the head at {head}"
+    );
+    let kept = volume.shard().ancestry.as_slice().last().copied();
+    assert_eq!(
+        kept.map(|kept| kept.end - head),
+        Some(2_047),
+        "the start behind this clean stop reads the blocks of one step past the head, less the one written since that \
+         step, and the plan's bound is 2,048"
     );
     let last = 1 + (sent - 1) / KEYS;
     let named = capture_of(&volume);

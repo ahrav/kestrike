@@ -271,7 +271,12 @@ fn span(lengths: Lengths) -> Seen {
                 if since >= WORK && until.is_some() && next > Some(now + ROUND_US) {
                     jump.set(next);
                 }
-                let ended = slow && now >= from.unwrap_or(switched) + lengths.span_us;
+                // The stage's teardown waits for the journal's last block with no bound, and the block waits for the
+                // completion of a pass's unit command, which no duty takes behind the stop.
+                let writes = (duties.capture.as_ref())
+                    .is_some_and(|capture| matches!(capture.pass, Pass::Writing { .. }));
+                let spanned = now >= from.unwrap_or(switched) + lengths.span_us;
+                let ended = slow && spanned && !writes;
                 exit.or(ended.then_some(Exit::Stopped))
             },
         );

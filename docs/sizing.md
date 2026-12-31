@@ -2927,7 +2927,10 @@ every reach:
   and of 64 in the smallest region. A start reads those blocks beside
   its replay: 2,048 blocks are 8,388,608 bytes, read at the device's
   pace, and in 42 ms under a part of 200 MB a second where owners divide a
-  drive. On a rotating disk the wider bound
+  drive. Each step that certifies leaves the reserved end the whole 2,048
+  blocks past the head of its sample. A start behind a crash or a clean stop
+  of an owner with few changes reads close to that many past the head, on
+  every kind. On a rotating disk the wider bound
   changes nothing of what a cut takes: a sealed block's command is due 215
   milliseconds behind the block's first record at the latest, and the next
   start reads each written block above the certified end.

@@ -1480,10 +1480,10 @@ struct Sampled {
 /// One store step of an open suffix, run off the publication path: tells the log whether `read` still names a
 /// checkpoint or a suffix of another tenure (`SuffixLog::inherits`), raises the log's capacity to the floor `read`
 /// settles, records a continuation of the tenure's suffix from the cut when a Publish whose cut reached the reserved
-/// end dropped it and the cut lies below the tenure's bound (`SuffixLog::bound`), certifies the durable prefix once it passed the certified end, then records a reserved end
-/// `bounds.step` blocks past the head, at most the capacity, once the head lies within `bounds.margin` of the
-/// reserved end; each write reaches the log only after the store committed it, so the log never admits past what
-/// the store records. When certification and reservation are both due, one record write raises both ends.
+/// end dropped it and the cut lies below the tenure's bound (`SuffixLog::bound`), certifies the durable prefix once it passed the certified end and, in the same record write, raises the reserved end to
+/// `bounds.step` blocks past the head, at most the capacity. A step with nothing to certify raises the reserved end so
+/// once the head lies within `bounds.margin` of it. Each write reaches the log only after the store committed it, so
+/// the log never admits past what the store records.
 /// When a dropped suffix's cut reaches the tenure's bound, the step returns `read` unchanged.
 /// The step returns the last committed read or the first [`WriteRefused`]. On refusal, earlier writes remain committed, and the log refuses appends at its reserved and certified ends.
 /// The step returns the signals the log raised before the writes alongside either result.
@@ -1608,9 +1608,17 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         let (head, durable) = SUBMITTED
             .with(std::cell::Cell::take)
             .unwrap_or((head, durable));
+        let suffix = log.recorded();
+        // BOTH-ENDS: a step that certifies writes the shard record in any case, so it raises the reserved end wherever
+        // `bounds.step` blocks past the head lie above it. The log then has that many blocks, and not `bounds.margin`,
+        // to last through the store calls that the lane runs ahead of the next step.
+        let margin = match durable > suffix.certified {
+            true => bounds.step,
+            false => bounds.margin,
+        };
         Some(Ok(Sampled {
-            suffix: log.recorded(),
-            extension: log.extension_at((head, durable), bounds.step, bounds.margin),
+            suffix,
+            extension: log.extension_at((head, durable), bounds.step, margin),
             durable,
             due: SuffixDue {
                 handoff: log.handoff_due(bounds.margin),
