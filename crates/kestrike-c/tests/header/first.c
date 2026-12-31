@@ -143,7 +143,10 @@ int main(void)
 	client.fetch_retry_us = KESTRIKE_FETCH_RETRY_US_DEFAULT;
 	client.fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
 	client.fetch_window = 64;
-	/* At least `fetch_window`, at most the receive buffers less `reserve`. */
+	/*
+	 * At least `fetch_window`, and for the clients together at most the
+	 * receive buffers less `reserve`: the checks at load hold both.
+	 */
 	client.fetch_boxes = 64;
 	client.upload_retry_us = 10000;
 	client.upload_attempts = 5;

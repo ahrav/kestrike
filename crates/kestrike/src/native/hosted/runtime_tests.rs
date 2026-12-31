@@ -56,10 +56,10 @@ use crate::net::owner_tests::FOUR_SLOTS;
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
-    ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
-    EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
-    PacketPool, Payload, PeerId, Received, Releases, SessionObserved, SessionState, Sessions,
-    ShardRoutes, SourceSlot, SourcesError, Status,
+    ClientConfigField, ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig,
+    EndpointConfigError, EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind,
+    Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, Releases, SessionObserved,
+    SessionState, Sessions, ShardRoutes, SourceSlot, SourcesError, Status,
 };
 use crate::storage::{
     Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec,
@@ -1322,22 +1322,18 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
                 Err(error) => assert_eq!((at > 0, error), (true, StartError::Started), "{stage:?}"),
             }
         }
-        // The driver's stage: the request driver's build refuses fetch boxes above the receive view's data capacity, on the polling thread, and the port goes back to the ordered release with its proof. Boxes below one fetch window reach no stage: the configuration's checks refuse them ahead of the reservation.
+        // The driver's stage: an engine client's first check refuses an upload retry interval of zero, which no check of the configuration judges, inside the request driver's build, on the polling thread, and the port goes back to the ordered release with its proof. Fetch boxes reach no stage: the configuration's checks refuse them ahead of the reservation below one fetch window, and together above the receive pool's count less the reserve.
         let scene = Scripted::new();
         let mut unheld = config();
-        let (receive, reserve) = {
-            let dataplane = unheld.dataplane.config();
-            (dataplane.receive, dataplane.reserve)
-        };
-        unheld.clients[0].fetch.boxes = receive - reserve + 1;
+        unheld.clients[0].upload.retry_us = 0;
         let refused = scene.start(unheld, None, None).err();
         let Some(StartError::Stage(refusal)) = refused else {
             panic!("the driver's stage refuses the start: {refused:?}");
         };
-        // The line of the refusal the start returned words the request driver's own refusal under the driver's stage.
+        // The line of the refusal the start returned words the engine client's own refusal under the request driver's build and the driver's stage.
         assert_eq!(
             refusal.to_string(),
-            "the stage Driver refused: the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve`; the release ran to its end"
+            "the stage Driver refused: the engine client refused its build: the upload retry interval, `clients.upload.retry_us`, is zero; the release ran to its end"
         );
         let StageRefusal {
             stage,
@@ -1345,8 +1341,9 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
             release,
             times,
         } = *refusal;
-        let boxes = DriverError::Boxes;
-        assert_eq!((stage, cause), (Stage::Driver, Failure::Driver(boxes)));
+        let interval = ClientError::Config(ClientConfigField::UploadRetryUs);
+        let interval = Failure::Driver(DriverError::Client(interval));
+        assert_eq!((stage, cause), (Stage::Driver, interval));
         assert_eq!(
             times.len(),
             bringup_tests::UP.len(),
@@ -1356,6 +1353,13 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
         let steps = scene.steps();
         let function = (steps.clears(), steps.function());
         assert_eq!(function, (0, Some(QUIET)), "the port's own stop");
+        // The driver's stage stands behind the point where the environment spends the process's one start, so the corrected value reads `Started` in the same process.
+        let again = scene.start(config(), None, None).err();
+        assert_eq!(
+            again,
+            Some(StartError::Started),
+            "behind the driver's stage"
+        );
     });
 }
 
@@ -1840,17 +1844,47 @@ fn budget_s_refusal(cause: &Failure) -> Option<EngineBudgetExceeded> {
     }
 }
 
-/// The end record's word for a refusal at the runtime's memory stage is `Memory`, by its written name. With the whole held at load no short budget of a start reaches that stage, so the case hands the program's own naming a refusal of that stage as the body gives it; the program's case of fetch boxes past the receive pool's data capacity reads `Driver` the same way through a start.
+/// The end record's word for a refused stage is the stage's written name, for each stage a start can name: `Thread`, `Memory` and `Driver` of the runtime's own, and each of the bring-up's sixteen by its own name, with no stage of the runtime's around it. The words are written here, one beside each stage. With the whole held at load no short budget of a start reaches the memory stage, and with the clients' fetch boxes held to the receive pool at load the program's words give no refusal of the driver's stage, so the case hands the program's own naming a refusal of each stage as the body gives it, the driver's with an engine client's refusal of an upload retry interval of zero, for which the program has no word.
+///
+/// The case rejects a naming that writes another stage's word for a stage, as `Memory` for the driver's; one that writes a stage of the bring-up under the runtime's name for it, as `Dataplane(View)`; and one that reads a stage of the runtime's own as no stage, `unstarted`.
 #[test]
-fn a_refusal_at_the_runtime_s_memory_stage_reads_memory_as_the_end_record_s_word() {
+fn a_refused_stage_reads_its_written_name_as_the_end_record_s_word() {
     let exceeded = EngineBudgetExceeded {
         limit: 1,
         used: 1,
         requested: 1,
     };
-    let release = Ok(ReleaseReport::default());
-    let refused = StartError::stage(Stage::Memory, Failure::Budget(exceeded), release, vec![]);
-    assert_eq!(super::failed_at(&refused), "Memory");
+    let word = |stage: Stage, cause: Failure| {
+        let release = Ok(ReleaseReport::default());
+        super::failed_at(&StartError::stage(stage, cause, release, vec![]))
+    };
+    let interval = ClientError::Config(ClientConfigField::UploadRetryUs);
+    let interval = Failure::Driver(DriverError::Client(interval));
+    assert_eq!(word(Stage::Driver, interval), "Driver");
+    assert_eq!(word(Stage::Memory, Failure::Budget(exceeded)), "Memory");
+    assert_eq!(word(Stage::Thread, Failure::Budget(exceeded)), "Thread");
+    let written = [
+        "Arena",
+        "Environment",
+        "Registration",
+        "CallerAttach",
+        "PortAttach",
+        "Map",
+        "Verify",
+        "CallerCheck",
+        "View",
+        "HeaderPool",
+        "PayloadPool",
+        "ReceivePool",
+        "PortStart",
+        "Stations",
+        "Wire",
+        "Burst",
+    ];
+    for (stage, written) in bringup_tests::UP.into_iter().zip(written) {
+        let named = word(Stage::Dataplane(stage), Failure::Budget(exceeded));
+        assert_eq!(named, written, "{stage:?}");
+    }
 }
 
 /// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition. A start that a stage refuses because its charge passes the sum, by the budget's own refusal with the sum as its limit, panics with words of its own, which the negative controls expect; every other refusal, a refused thread among them, panics with other words, so a control passes only where the sum was short of what the start charges.

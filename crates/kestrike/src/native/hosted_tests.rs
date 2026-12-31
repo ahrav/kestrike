@@ -170,6 +170,8 @@ const NINE_PAGES: [&str; 3] = [
     "packet-receive:34x16384",
     "packet-header:8x4096",
 ];
+/// [`POOLS`] for a start of two owners: under the words' one request slot each owner's client asks 32 fetch boxes, and the load holds the two together to the receive pool's count less the reserve of 2, so the pool holds 66.
+const POOLS_OF_TWO: [&str; 3] = [POOLS[0], "packet-receive:66x16384", POOLS[2]];
 const UNIT_BUDGET: (&str, &str) = ("--engine-bytes", "67108864");
 
 /// A mappings' directory of a case's own: a fresh entry of the checked
@@ -264,10 +266,10 @@ fn start_behind(mut words: Vec<OsString>, more: &[&str]) -> (Kind, Start) {
     }
 }
 
-/// The start that [`words`] name for `owner` with a second owner behind it: `standby` as a further `--peer`, and [`STANDBY_ENDPOINT`] as a further `--endpoint`.
+/// The start that [`words`] name for `owner` with a second owner behind it, over [`POOLS_OF_TWO`]: `standby` as a further `--peer`, and [`STANDBY_ENDPOINT`] as a further `--endpoint`.
 fn start_of_two(step: &str, state: &Path, owner: &str, standby: &str) -> (Kind, Start) {
     let second = ["--peer", standby, "--endpoint", STANDBY_ENDPOINT];
-    start_behind(words(step, state, owner), &second)
+    start_behind(words_over(step, state, owner, &POOLS_OF_TWO), &second)
 }
 
 /// The fixture's inventory with a next hop for [`STANDBY`]'s address beside the one it records. Both addresses stand outside the inventory's subnet, so each hop is the subnet's router, under the one MAC the fixture records for it: the strict read of a mappings file refuses a second MAC for one hop address.
@@ -565,7 +567,10 @@ fn run_scene(
     };
     let prepare = {
         let scene = Arc::clone(&scene);
+        // The scripted stages hold the receive ring's bound and the reserve to what they are given: the words' own.
+        let sizes = (start.config().receive, start.reserve);
         move |process: &Process| {
+            process.script.sized.set(Some(sizes));
             process.script.fail.set(fail);
             process.script.plant.set(plant);
             process.script.function.set(scene.function);
@@ -3086,6 +3091,12 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         fits(13) && !fits(14),
         "the driver's rule on a client's boxes"
     );
+    // The load's own answer to a configuration: none, or its refusal's kind as printed. The load asks the driver's rule with the receive pool's count less the reserve, so boxes past it read `Boxes`.
+    let loaded = |hosted: super::hosted::Config| {
+        let refused = hosted.validate().map(drop);
+        refused.map_err(|refused| format!("{refused:?}"))
+    };
+    let boxed = || Err("Boxes".to_owned());
     for stated in [
         "bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and",
         "receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes",
@@ -3112,13 +3123,12 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         let hosted = words.hosted(&credential());
         assert_eq!(hosted.clients.len(), 2, "a client for each owner");
         let boxes: u32 = hosted.clients.iter().map(|client| client.fetch.boxes).sum();
-        let fit = crate::net::driver::boxes_fit(&hosted.clients, data as u32);
-        (hosted.validate().is_ok(), boxes, fit)
+        (loaded(hosted), boxes)
     };
     assert_eq!(
         [2, 6, 7].map(of_two),
-        [(true, 128, true), (true, 384, true), (true, 448, false)],
-        "the unit's budget holds both clients, and their boxes fit to 6 slots"
+        [(Ok(()), 128), (Ok(()), 384), (boxed(), 448)],
+        "the unit's budget holds both clients, and the load takes their boxes to 6 slots"
     );
     for stated in [
         "`--pool read-response:16x16384` in the place of the unit's eight, which the ten",
@@ -3158,16 +3168,12 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     assert_eq!([1_024, 2_040, 2_047].map(ring), [512; 3]);
     assert_eq!([2_048, 3_592].map(ring), [1_024; 2]);
     let kept = |slots: u32, receive: u32| {
-        let hosted = sized((slots, start.reserve), receive, start.budget).hosted(&credential());
-        assert!(
-            hosted.clone().validate().is_ok(),
-            "{slots} slots under the unit's budget"
-        );
-        crate::net::driver::boxes_fit(&hosted.clients, receive - start.reserve)
+        loaded(sized((slots, start.reserve), receive, start.budget).hosted(&credential()))
     };
-    assert!(
-        kept(45, 2_040) && !kept(45, 2_039) && !kept(46, 2_047),
-        "45 slots are the most of a pool whose ring stays at 512"
+    assert_eq!(
+        [kept(45, 2_040), kept(45, 2_039), kept(46, 2_047)],
+        [Ok(()), boxed(), boxed()],
+        "45 slots are the most of a pool whose ring stays at 512, and the unit's budget holds them"
     );
     let batch = client.batch;
     assert!(
@@ -6732,11 +6738,12 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// record names a peer. The start is sized for both clients. Under one
 /// request slot and a reserve of 2, each client's 32 fetch boxes ask 64
 /// receive buffers beside the reserve: a `packet-receive` pool of 66 comes
-/// up, and one of 65 is refused by the request driver's build as `Boxes`,
-/// so its end record's `failed` reads `Driver`. Two `read-response`
+/// up, and one of 65 is refused at load by the configuration's check of
+/// the clients' boxes together, as `Boxes`, ahead of every stage, so its
+/// end record's `failed` reads `unstarted`. Two `read-response`
 /// buffers, one source slot for each client, come up. A start that built
-/// one client for its two peers is refused ahead of every stage, and one
-/// that sized its boxes for one client comes up over 65.
+/// one client for its two peers is refused ahead of every stage as well,
+/// and one that sized its boxes for one client comes up over 65.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -6812,10 +6819,10 @@ fn a_start_of_an_owner_and_its_standby_comes_up_where_its_pools_hold_both_client
     assert!(!ok && !reported, "65 receive buffers: {said:?}");
     assert_eq!(
         value(&record(&state, "end"), "failed"),
-        "Driver",
+        "unstarted",
         "{said:?}"
     );
-    let boxes = |line: &String| line.contains("Boxes");
+    let boxes = |line: &String| line.contains("Config(Boxes)");
     assert!(said.iter().any(boxes), "{said:?}");
     let _ = std::fs::remove_dir_all(&state);
 }
@@ -6829,7 +6836,9 @@ fn a_start_of_an_owner_and_its_standby_comes_up_where_its_pools_hold_both_client
 /// port whose source ports pass the port numbers, a relative hugepage
 /// directory, a budget of one byte, which the entries' debit passes, a
 /// budget of two owners one byte below what their configuration charges, no
-/// `read-response` pool, one `read-response` buffer for two owners, and a
+/// `read-response` pool, one `read-response` buffer for two owners, two
+/// request slots, whose 64 fetch boxes are more than the 32 receive
+/// buffers the reserve leaves, and a
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
@@ -6851,7 +6860,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 14] = [
+    let rows: [(&str, Words, &str, &str); 15] = [
         ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
         (
             "one peer with two identifiers",
@@ -6878,12 +6887,18 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         (
             "two owners over one read-response buffer",
             Box::new(|state| {
-                let pools = ["read-response:1x16384", POOLS[1], POOLS[2]];
+                let pools = ["read-response:1x16384", POOLS_OF_TWO[1], POOLS[2]];
                 let second = ["--peer", STANDBY, "--endpoint", STANDBY_ENDPOINT];
                 start_behind(words_over("serve", state, ROUTED, &pools), &second)
             }),
             "unstarted",
             "Config(Sources)",
+        ),
+        (
+            "two request slots, whose 64 fetch boxes pass the 32 receive buffers the reserve leaves",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--slots", "2")])),
+            "unstarted",
+            "Config(Boxes)",
         ),
         (
             "two owners under a budget one byte below what their configuration charges",
@@ -6945,7 +6960,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         (
             "receive buffers whose room passes an mbuf's",
             Box::new(|state| {
-                let pools = [POOLS[0], "packet-receive:8x131072", POOLS[2]];
+                let pools = [POOLS[0], "packet-receive:34x131072", POOLS[2]];
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
             "unstarted",
@@ -7020,25 +7035,6 @@ fn failed_with(changed: &[(&str, &str)]) -> (String, Vec<String>) {
 /// [`failed_with`] for `budget` as the words' engine budget.
 fn failed_under(budget: usize) -> (String, Vec<String>) {
     failed_with(&[("--engine-bytes", &budget.to_string())])
-}
-
-/// A start that a stage of the runtime's own refuses reads that stage in
-/// its end record. With the whole held at load a short budget does not
-/// reach those stages, so the case takes a refusal the checks do not
-/// hold: two request slots ask for more fetch boxes than the receive
-/// pool's data capacity, which the request driver's build refuses as
-/// `Boxes` behind the checks. The end record's `failed` reads `Driver`,
-/// by its written name.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_start_the_driver_s_build_refuses_for_its_fetch_boxes_reads_driver_in_its_end_record() {
-    let (failed, said) = failed_with(&[("--slots", "2")]);
-    assert_eq!(failed, "Driver", "{said:?}");
-    let boxes = |line: &String| line.contains("Boxes");
-    assert!(said.iter().any(boxes), "{said:?}");
 }
 
 /// The words' budget holds the program's own client behind the stages:

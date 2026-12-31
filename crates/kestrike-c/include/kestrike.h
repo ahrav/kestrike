@@ -265,7 +265,10 @@ extern "C" {
  * `contained <id>` and its line feed to fit one frame of 4096 bytes
  */
 #define KESTRIKE_START_CONFIG_SUPERVISOR 125
-/* a client's `fetch_boxes` */
+/*
+ * a client's `fetch_boxes`: below its `fetch_window`, or the clients'
+ * `fetch_boxes` together above the receive pool's count less `reserve`
+ */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES 126
 /*
  * The polling thread: the operating system refused it, or refused it the
