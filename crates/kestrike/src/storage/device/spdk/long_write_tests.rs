@@ -510,13 +510,30 @@ fn an_hdd_whose_queue_is_short_of_the_table_s_parts_cuts_reads_and_fills_and_a_l
     assert_eq!(sectors, [512; 4], "four parts of one transfer");
 }
 
+/// A driver behind a queue of `entries`, and memory of its own for each of `most` tokens. Every place is named ahead of
+/// the first command, since no reference to the bytes of a command that is out may be formed.
+fn placed(
+    name: &str,
+    entries: u32,
+    most: usize,
+) -> (Vec<u8>, SpdkDisk<'static, Scripted>, Vec<DmaRange>) {
+    const LONGEST: usize = 4 * TRANSFER as usize;
+    let mut bytes = vec![0u8; most * LONGEST];
+    let disk = hdd_over(name, limits(48, entries), &mut bytes);
+    let places = (bytes.chunks_exact_mut(LONGEST).enumerate())
+        .map(|(nth, place)| {
+            DmaRange::new(NonNull::from(place).cast(), nth * LONGEST, LONGEST as u32)
+        })
+        .collect();
+    (bytes, disk, places)
+}
+
 /// `laid` returns each command's part sizes or refusal reason in submission order.
 fn laid(name: &str, entries: u32, commands: &str) -> Vec<Result<Vec<u32>, RefusalReason>> {
-    let mut bytes = backing();
-    let mut disk = hdd_over(name, limits(48, entries), &mut bytes);
-    let first = lay(&mut disk, commands, &mut bytes);
+    let (_bytes, mut disk, places) = placed(name, entries, commands.len());
+    let first = lay(&mut disk, commands, &places);
     all_end(&mut disk, &first, 1);
-    let second = lay(&mut disk, commands, &mut bytes);
+    let second = lay(&mut disk, commands, &places);
     assert_eq!(second, first, "{name}: every place came back");
     last_parts_behind(&second);
     all_end(&mut disk, &second, 48);
@@ -563,11 +580,11 @@ fn last_parts_behind(taken: &[Result<Vec<u32>, RefusalReason>]) {
 fn lay(
     disk: &mut SpdkDisk<'_, Scripted>,
     commands: &str,
-    bytes: &mut [u8],
+    places: &[DmaRange],
 ) -> Vec<Result<Vec<u32>, RefusalReason>> {
     (0..)
         .zip(commands.chars())
-        .map(|(raw, command)| one(disk, raw, command, bytes))
+        .map(|(raw, command)| one(disk, raw, command, places))
         .collect()
 }
 
@@ -575,7 +592,7 @@ fn one(
     disk: &mut SpdkDisk<'_, Scripted>,
     raw: u64,
     command: char,
-    bytes: &mut [u8],
+    places: &[DmaRange],
 ) -> Result<Vec<u32>, RefusalReason> {
     enum Sends {
         Read,
@@ -593,11 +610,13 @@ fn one(
         'j' | 'u' => (Sends::Maintenance, 4 * TRANSFER),
         other => panic!("no command is named {other}"),
     };
-    let (device, memory) = range(0, len, bytes);
+    let (device, place) = (DeviceRange::new(0, len).unwrap(), places[raw as usize]);
+    let memory = DmaRange::new(place.addr(), place.offset(), len);
     let token = CommandToken::from_raw(raw);
     let before = SCRIPT.with_borrow(|script| script.submits.len());
     disk.write_lane(matches!(sends, Sends::Fill).then_some((raw as u32, 0)));
-    // SAFETY: The caller's allocation outlives the driver, and the scripted native layer records only an address.
+    // SAFETY: No other token has this place. Its allocation outlives the driver, nothing refers to its bytes while the
+    // command is out, and the scripted native layer records only an address.
     let taken = unsafe {
         match sends {
             Sends::Read => disk.submit_read(token, device, memory),
@@ -740,23 +759,22 @@ fn a_get_of_one_command_or_two_counts_once_at_a_short_queue_so_no_place_is_kept_
 
 #[test]
 fn a_get_with_one_part_left_at_a_short_queue_counts_once_until_that_part_ends() {
-    let mut bytes = backing();
-    let mut disk = hdd_over("last-part", limits(48, 64), &mut bytes);
-    let gets = lay(&mut disk, "rrrrrrrr", &mut bytes);
+    let (_bytes, mut disk, places) = placed("last-part", 64, 17);
+    let gets = lay(&mut disk, "rrrrrrrr", &places);
     assert_eq!(gets, vec![parts(&[128; 4]); 8]);
     last_parts_behind(&gets);
     assert_eq!(pick(&mut disk, 24), [], "one part of each get is out");
-    for raw in 100..107 {
-        let fill = one(&mut disk, raw, 'w', &mut bytes);
+    for raw in 8..15 {
+        let fill = one(&mut disk, raw, 'w', &places);
         assert_eq!(fill, parts(&[128; 4]), "fill {raw}");
     }
     let full = Err(RefusalReason::QueueFull);
-    let eighth = one(&mut disk, 107, 'w', &mut bytes);
+    let eighth = one(&mut disk, 15, 'w', &places);
     assert_eq!(eighth, full, "12 places are the journal's and a pass's");
     assert_eq!(tokens(&mut disk, 1), [0], "the first get ended");
-    let eighth = one(&mut disk, 107, 'w', &mut bytes);
+    let eighth = one(&mut disk, 15, 'w', &places);
     assert_eq!(eighth, full, "that place is the next get's");
-    let next = one(&mut disk, 108, 'r', &mut bytes);
+    let next = one(&mut disk, 16, 'r', &places);
     assert_eq!(next, parts(&[512]), "the next get");
 }
 

@@ -45,7 +45,7 @@ pub(super) const HOLD_WAIT_US: u64 = 25;
 /// With `hold_full` enabled and [`Company::Waits`], a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
 pub(super) const HOLD_FULL_US: u64 = 1_000;
 
-/// FULL-TIME: the balance of a volume's score of full time. A turn that begins with the volume full adds the time since the turn before it `FULL_PART - 1` times, each other turn takes that time away once, and one turn counts [`FULL_STEP_US`] at the most. So the score rises while more than one part in `FULL_PART` of the counted time begins full, falls under that part and keeps its place at it.
+/// FULL-TIME: the balance of a volume's score of full time. A turn that begins with the volume full adds the time since the turn before it `FULL_PART - 1` times, each other turn takes that time away once, and one turn counts [`FULL_STEP_US`] at the most. So where neither 0 nor [`FULL_MOST_US`] cuts a turn short, the score rises while more than one part in `FULL_PART` of the counted time begins full, falls under that part and keeps its place at it.
 pub(crate) const FULL_PART: u64 = 5;
 
 /// The score from which a large fill leaves in one command (WHOLE-WHERE-FULL). A burst that fills the places for less leaves each body its parts.
