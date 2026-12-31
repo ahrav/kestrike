@@ -785,7 +785,8 @@ fn a_mutation_needs_the_rows_of_a_fill_that_left_it_an_instant_it_knows_and_both
         refused(&ledger(acts, sent, by), &format!("{sent} rows by {by}"));
     }
     // One row ahead of the last, of as many as a fill leaves.
-    let wrong: [(&str, fn(&mut Line)); 3] = [
+    type Wrong = fn(&mut Line);
+    let wrong: [(&str, Wrong); 3] = [
         ("key", |row| row.key += 1),
         ("version", |row| row.version += 1),
         ("session", |row| row.session += 1),
