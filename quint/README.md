@@ -420,7 +420,12 @@ The scheduled lane runs the cases in eight shard jobs, and its `quint` job
 judges every raw artifact into one receipt, the join. A case's shard is the
 last byte of the SHA-256 of its name modulo eight.
 
-The count of eight comes from one run of two shards beside each other on one
+The count of eight comes from what two shards take against the shard
+deadline. On hosts of 64 cores the registry of 3,870 cases at `a856559db33e`
+ran whole in two shards, and the longer one ended at 75 percent of the
+deadline. On a 16-core host, by the CI guide's reckoning, and on the host of
+a forecast two shards reach or pass it, and a registry that grows passes it
+sooner. The forecast is one run of two shards beside each other on one
 x86-64 host at `795d8e46fdd5`, whose registry holds 3,885 cases. The run
 measured 650 cases, and the rest are forecast from earlier runs. Against the
 deadline of 600 minutes a shard, the two shards come to 646 and 593 minutes,
@@ -499,13 +504,18 @@ cases build `kestrike`'s library tests, which link the pinned SPDK install, so
 each shard host also holds the install that "Prerequisite install" in
 `crates/spdk-sys/src/lib.rs` describes, and each shard's shell sets
 `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig` where it stands outside
-`/usr/local`. Install the tools next, then mint the name and start the eight
-shards together:
+`/usr/local`. Next install the Quint tools and then the TLC tools, mint the
+name and start the eight shards together. Where the TLC tools' cache entry is
+absent or differs, their install needs `GH_TOKEN`, which must grant read
+access to the TLA+ tools release asset (locally,
+`export GH_TOKEN=$(gh auth token)`) and which the lane sends to
+`https://api.github.com/` alone:
 
 ```sh
 export STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
 rustup toolchain install "${STABLE:?}" --profile minimal
 EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
+EVIDENCE=TOOLS bash scripts/rust-lane.sh tlctools
 name=$(bash scripts/tool.sh judge-quint host-run)
 for index in 0 1 2 3 4 5 6 7; do
   QUINT_HOST_RUN=$name EVIDENCE=DIR$index bash scripts/rust-lane.sh quint "$index" &
@@ -529,7 +539,7 @@ start the last of them inside those 605 minutes. The tools come first
 because two shards that both find the tool
 cache empty, or an entry that differs from its declaration, would both
 install into one staging directory.
-The TLC tools come first as well, by
+The TLC tools come first as well, by the block's
 `EVIDENCE=TOOLS bash scripts/rust-lane.sh tlctools`: each shard checks their
 cache entry ahead of its cases, and `tlc_install` of `scripts/rust-lane.sh`
 installs an absent or differing entry, under `GH_TOKEN`, through one staging

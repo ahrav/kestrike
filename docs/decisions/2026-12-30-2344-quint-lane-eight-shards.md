@@ -9,7 +9,17 @@ its name, modulo the count of shards (`shard_cases` of
 `crates/kestrike-tools/src/judge_quint/registry.rs`). A shard's runner
 has 600 minutes, its step 640 and its job 665.
 
-Reason: two shards no longer end inside the 600 minutes. One run of two
+Reason: the 600 minutes no longer hold two shards on every host. On
+hosts of 64 cores two shards ended at 75 percent of the deadline; on a
+16-core host, by the CI guide's reckoning, and on the host of a forecast
+they reach or pass it; and a registry that grows passes it sooner. The
+whole run: the registry of 3,870 cases at `a856559db33e` ran on 30
+December 2026, two shards beside each other on one host of 64 cores, on
+two such hosts, and the longer shard took 447 and 440 minutes. The
+reckoning: by the minutes that 16 cores and 64 cores took at
+`b047608e677d`, that shard comes to about 595 minutes on a 16-core host,
+99 percent of the deadline, and no shard of that registry has run on 16
+cores. The forecast: one run of two
 shards beside each other on one x86-64 host at `795d8e46fdd5`, whose
 registry holds 3,885 cases, measured 650 cases, and the rest are
 forecast from earlier runs. The two shards come to 646 and 593 minutes,
@@ -30,8 +40,9 @@ Rejected:
   cases in the entry of 2026-12-28 and holds 3,885 at `795d8e46fdd5`, so
   four shards would meet the deadline again soon.
 - A longer limit. The entries of 2026-12-28 and 2026-12-29 raised it
-  from 360 minutes to 410 and then to 600, and the registry outgrew each
-  within two days. A limit that holds 881 minutes is more than half a
+  from 360 minutes to 410 and then to 600. Within two days of each the
+  registry outgrew 410 and, by the readings above, reaches or passes
+  600. A limit that holds 881 minutes is more than half a
   day a shard.
 - A split by measured seconds. The rule reads a case's name and the
   count of shards alone, so at one count every host and every commit
@@ -44,8 +55,9 @@ Rejected:
   between 123 and 195 minutes, so a balanced split buys no margin that
   the deadline needs.
 
-Limits. The figures are one run on one host, with 650 cases measured
-and the rest forecast. No run in eight shards has been made. The
+Limits. The forecast is one run on one host, with 650 cases measured
+and the rest forecast, and the figure for 16 cores is reckoned. No run
+in eight shards has been made. The
 figures for four shards are sums of the table and no measurement. A
 stored run in two shards earns credit at the commit it was made at
 alone, as every stored run does: the judge holds a run to the tools

@@ -2707,11 +2707,13 @@ when the step's test selection or the nightly pin changes.
   its own, and no shard of this registry has run on 16 cores. A registry with
   more cases passes the deadline on that host in two shards, by the same
   reckoning.
-  The eight shards come from one run of two shards beside each other on one
+  The eight shards come from that run with its reckoning and from a forecast:
+  one run of two shards beside each other on one
   x86-64 host at `795d8e46fdd5`, whose registry holds 3,885 cases. The run
   measured 650 cases, and the rest are forecast from earlier runs. The two
   shards come to 646 and 593 minutes, and to 881 and 788 minutes with the
-  ratios measured so far applied to the cases still to run. Shard 0 passes
+  ratios measured so far applied to the cases still to run. On that host
+  shard 0 passes
   the deadline by either figure and shard 1 by the second, and a shard that
   the deadline cuts off ends the lane red. By the same table the eight shards
   hold 490, 498, 477, 457, 505, 546, 471 and 441 cases and take 166, 155,
