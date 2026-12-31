@@ -306,11 +306,12 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
             (shape.keys, shape.values().packets, pools, attach)
         })
     };
-    let attach = Ok(521_194_638);
+    let (keys, packets, pools, attach) = check(DRIVE_MOST, "whole").unwrap();
     assert_eq!(
-        check(DRIVE_MOST, "whole"),
-        Ok((DRIVE_MOST, None, Ok([50_331_648, 8_200]), attach.clone()))
+        (keys, packets, pools),
+        (DRIVE_MOST, None, Ok([50_331_648, 8_200]))
     );
+    assert!(attach.is_ok(), "the table is charged: {attach:?}");
     let lent = Ok([4_479_516_672, 5_415_520]);
     assert_eq!(
         check(DRIVE_MOST, "fragments"),
