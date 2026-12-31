@@ -191,7 +191,11 @@ fn document(
     let ran = make_temp_dir(&format!("{TOOL}-"), root)
         .map_err(|error| crash(format!("{SHOWN} cannot start: {error}")))
         .and_then(|directory| {
-            let held = File::open(&directory).map_err(|error| Fault::system(&directory, &error))?;
+            let held = File::open(&directory).map_err(|error| {
+                // The directory was made just now and is empty: its removal takes nothing else.
+                let _ = fs::remove_dir(&directory);
+                Fault::system(&directory, &error)
+            })?;
             let mut made: Made = vec![(directory.clone(), held)];
             let ran = staged(starts, &directory, catalog, inventory, &mut made);
             for (path, held) in made.iter().rev() {

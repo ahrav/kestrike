@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::fs::Mode;
+use rustix::process::{geteuid, umask};
+
 use super::census::{CENSUS, judged};
 use super::starts::{AT_CLOSE, Starts};
 use super::starts_tests::stand_in;
@@ -392,7 +395,11 @@ fn role_of_a_census() {
         _ => {}
     }
     let starts = Starts::of(Path::new("/bin/sh"), &scratch.join("supervisor"));
+    let unread = (mode == "unopened").then(|| umask(Mode::RUSR));
     let result = census(&starts, &std::env::temp_dir());
+    if let Some(before) = unread {
+        umask(before);
+    }
     let (hup, int, term) = (
         action(libc::SIGHUP),
         action(libc::SIGINT),
@@ -566,6 +573,23 @@ fn a_signal_inside_the_start_stops_the_tool_and_ends_the_verifier_behind_its_cle
         assert!(left(&role.until("supervisor.tool")), "the tool runs on");
         assert_eq!(role.temporaries(), Vec::<String>::new());
     }
+}
+
+/// A umask that takes the owner's read bit lets the census make its staging directory and refuses
+/// the open of it. The census ends with the fault of that open and leaves no directory. A process
+/// that passes permission checks opens the directory and gives the census's answer.
+#[test]
+fn a_staging_directory_that_does_not_open_is_removed() {
+    let mut role = Role::start("unopened", EMPTY);
+    let status = role.ended();
+    assert!(status.success(), "{status:?}\n{}", role.shown());
+    let result = role.result();
+    assert_eq!(
+        result[0].starts_with("Err("),
+        !geteuid().is_root(),
+        "{result:?}"
+    );
+    assert_eq!(role.temporaries(), Vec::<String>::new());
 }
 
 /// The verifier alone holds the write end of the supervisor's standard input, so a SIGKILL of
