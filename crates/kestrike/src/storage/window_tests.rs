@@ -1114,6 +1114,7 @@ fn laid_volume(
         engine_budget: (1 << 28).max(keys << 8),
         body_cap: 253_888,
         metadata_cap: Some(64),
+        lease_limit: 512,
         volume,
         ..storage_config(slots)
     };

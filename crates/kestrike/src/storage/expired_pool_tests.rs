@@ -799,6 +799,36 @@ fn a_long_walk_leaves_each_eviction_the_looks_that_two_leased_residents_at_the_t
     drop(ended);
 }
 
+/// The oldest resident ended under its lease and the 299 behind it live on under theirs, so the first victim is the 301st.
+/// The call funds the visits of the scan for ended members and of the eviction, each of 301 residents, and less than one
+/// pass over the slots.
+#[test]
+fn a_long_walk_leaves_an_eviction_the_looks_that_300_leased_residents_at_the_tail_take() {
+    const LEASED: usize = 300;
+    let storage = full_where_one_ends((IO_UNIT as u32, false), 0);
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (0..LEASED)
+        .map(|n| reader.lookup(&numbered(n), RETRIES, &mut work()).unwrap())
+        .collect();
+    storage.platform.ticks(&[Some(ENDS_S * SECOND_NS)]);
+    lay(&storage, RESIDENTS, 100, u64::MAX);
+    let steps = storage.maintain_steps(1) + 3 * LEASED * crate::storage::evict::SELECT_PER_VISIT;
+    let call = storage.maintain(&mut WorkBudget::new(steps));
+    let Ok(Maintained::Open(report)) = call else {
+        panic!("an open call: {call:?}");
+    };
+    assert!(
+        report.expiry.visited > LEASED + 32,
+        "premise: a walk behind the scan of the queue's tail: {report:?}"
+    );
+    assert_eq!(
+        report.evicted, 1,
+        "the call has its victim behind the leased residents. A walk that leaves an eviction 256 looks where eight \
+         members at the tail showed no victim ends the call ahead of it: {report:?}"
+    );
+    drop(leases);
+}
+
 fn the_walk_gets_short_and_long_again(join: (u32, bool)) {
     const LEASED: usize = 4_000;
     let storage = full_where_one_ends(join, LEASED);

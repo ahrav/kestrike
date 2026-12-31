@@ -62,8 +62,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
-    Commit, EvictError, Kept, Retained, SELECT_MIN, SELECT_PER_VISIT, Victim, funded_visits,
-    pay_visits, prefetch_retirement_lines, retention, takes_at_once,
+    Commit, EvictError, HAND_PASS, Kept, Retained, SELECT_MIN, SELECT_PER_VISIT, Victim,
+    funded_visits, pay_visits, prefetch_retirement_lines, retention, takes_at_once,
 };
 use super::maintain::PREDICATE_READ;
 use super::os::Platform;
@@ -381,8 +381,6 @@ const PEEK: usize = 8;
 
 const FEW: usize = 4;
 
-const LOOKS: usize = 256;
-
 const NEAR: u64 = 1_000_000_000;
 
 /// The hand that names no member.
@@ -445,7 +443,7 @@ impl Hands {
             return WALK;
         }
         let before = report.visited;
-        let passed = passed_ahead(tables, live, (lacking, from), report).unwrap_or(LOOKS);
+        let passed = passed_ahead(tables, live, (lacking, from), report).unwrap_or(HAND_PASS);
         let peeked = report.visited - before;
         share(funded.saturating_sub(peeked + passed)).max(WALK)
     }
