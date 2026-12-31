@@ -475,17 +475,17 @@ pub fn absent_patches(listings: &[(&str, &str)]) -> Vec<&'static str> {
 const DEBUG: &str = "debug";
 
 /// `absent` lists missing patch files. For a nonempty `absent`, only a build-script `PROFILE`
-/// of [`DEBUG`] yields `Ok`.
+/// of [`DEBUG`] yields `Ok`. The line ends with the remedy of the patch checks: a build from
+/// this checkout into another prefix, with the options of the refused install's own build.
 pub fn lacking(absent: &[&str], profile: &str, prefix: &str) -> Result<Option<String>, String> {
     if absent.is_empty() {
         return Ok(None);
     }
     let line = std::format!(
         "the install under {prefix} lacks {} of this checkout's native/patches; a release build \
-         stops on an absent patch and a debug build goes on; build the install from this \
-         checkout with crates/spdk-sys/native/install.sh build PREFIX, and name it by \
-         SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig",
-        absent.join(", ")
+         stops on an absent patch and a debug build goes on; {}",
+        absent.join(", "),
+        rebuilt(prefix)
     );
     match profile {
         DEBUG => Ok(Some(line)),

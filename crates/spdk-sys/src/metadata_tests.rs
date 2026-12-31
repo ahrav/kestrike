@@ -711,8 +711,14 @@ fn an_install_without_a_marked_patch_stops_every_profile_but_debug_by_the_patch_
             "eal_memalloc_set_page_hold",
         ),
     ];
-    const ACT: &str = "crates/spdk-sys/native/install.sh build PREFIX, and name it by \
-                       SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+    // The remedy the patch checks share. One that named the bare build alone, as this line
+    // did, sends the builder of a sanitized or a portable install to a build of another kind.
+    const ACT: &str = "; build the install again with crates/spdk-sys/native/install.sh build \
+                       PREFIX into a new, empty PREFIX, since the script refuses \
+                       /opt/kestrike/spdk as occupied, and set SPDK_PKG_CONFIG_PATH to \
+                       PREFIX/lib/pkgconfig; give that build each option the refused install's \
+                       own build took, --enable-asan and --target-arch among them: a build \
+                       without them gives an install of another kind";
     let listing = |archive: &str, without: &str, more: &str| {
         let mut records = std::format!("/opt/kestrike/spdk/lib/lib{archive}.a[member.o]:\n");
         for (_, of, symbol) in ROWS {
