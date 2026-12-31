@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::Thread;
 use std::time::Duration;
 
@@ -63,17 +63,16 @@ static TAKERS: Mutex<BTreeMap<String, Thread>> = Mutex::new(BTreeMap::new());
 /// event, by both names. One case may take its own address again. A case whose body runs in a child process has that
 /// process's set and its takers to itself.
 ///
-/// Three fixtures call it: [`bind_driver`], which writes the link that an attach over a host reads;
-/// [`hold_address`], for a case that puts its address into the set itself; and the scripted constructors of
-/// `SpdkDisk`.
+/// [`bind_driver`], which writes the link that an attach over a host reads, and [`hold_address`], which puts the address
+/// into the set, call it. A case that reads the set ahead of either calls it first.
 ///
-/// A case is the thread that takes the address: with more than one test thread, libtest runs each case on a thread
-/// of its own that carries the case's name. With one test thread every case runs on that one, so nothing is refused,
-/// and no two spans meet. A thread that a case starts counts as another case, so it takes no address that its case
-/// took.
-pub(super) fn take_address(bdf: &str) {
+/// A case is the thread that takes the address: libtest runs each case on a thread of its own that carries the case's
+/// name, also with one test thread. Cases that libtest runs on its own thread, where the host refuses it a new one, are
+/// not told apart. A thread that a case starts counts as another case, so it takes no address that its case took, and a
+/// refusal names it only where the case named it.
+fn take_address(bdf: &str) {
     let own = std::thread::current();
-    let mut takers = TAKERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut takers = TAKERS.lock().unwrap();
     let taker = takers.entry(bdf.to_owned());
     let taker = taker.or_insert_with(|| own.clone()).clone();
     drop(takers);
@@ -85,29 +84,50 @@ pub(super) fn take_address(bdf: &str) {
 }
 
 /// Takes `bdf` as [`take_address`] does and puts it into the process's set of attached addresses, as an attach does
-/// ahead of its connect.
-fn hold_address(bdf: &str) {
+/// ahead of its connect. The scripted constructors of `SpdkDisk` call it as well.
+pub(super) fn hold_address(bdf: &str) {
     take_address(bdf);
-    assert!(attached().insert(bdf.to_owned()));
+    assert!(
+        attached().insert(bdf.to_owned()),
+        "{bdf} is already attached"
+    );
 }
 
-/// Each thread here stands for one case.
+/// Each thread here stands for one case. The second one carries the first one's name, and the address stands in the
+/// set while each fixture tries it.
 #[test]
 fn a_second_case_on_an_address_is_refused_by_both_names_behind_the_first_one_s_end() {
+    type Takes = fn(&str);
     let bdf = "0000:af:1f.7";
-    let case = |name: &str| {
+    let case = |name: &str, takes: Takes| {
         let case = std::thread::Builder::new().name(name.to_owned());
-        let taken = case.spawn(move || [take_address(bdf), take_address(bdf)]);
-        let refused = taken.unwrap().join().err()?;
-        Some(refused.downcast_ref::<String>().unwrap().clone())
+        let refused = case.spawn(move || takes(bdf)).unwrap().join().err()?;
+        Some(*refused.downcast::<String>().unwrap())
     };
-    assert_eq!(case("first"), None, "a case takes its own address again");
-    for name in ["second", "third"] {
+    let first = case("first", |bdf| {
+        take_address(bdf);
+        hold_address(bdf);
+    });
+    assert_eq!(first, None, "a case takes its own address again");
+    let others: [(&str, Takes); 5] = [
+        ("first", take_address),
+        ("second", take_address),
+        ("holds", hold_address),
+        ("binds", |bdf| {
+            let setup = crate::bind::authority_tests::Setup::new();
+            bind_driver(setup.host(), bdf, crate::bind::VFIO);
+        }),
+        ("scripts", |bdf| {
+            SpdkDisk::<Scripted>::scripted(bdf, super::disk_tests::limits(2));
+        }),
+    ];
+    for (name, takes) in others {
         let refused = format!(
-            "{name} takes the controller address 0000:af:1f.7, which first took: each case of a test process takes an address of its own"
+            "{name} takes the controller address {bdf}, which first took: each case of a test process takes an address of its own"
         );
-        assert_eq!(case(name), Some(refused));
+        assert_eq!(case(name, takes), Some(refused));
     }
+    assert!(attached().remove(bdf));
 }
 
 /// Scripts the controller and holds `bdf` in the process's set of attached addresses, as an attach does ahead of
@@ -2591,6 +2611,7 @@ fn attach_restart_refuses_an_attached_address_and_a_record_of_another_volume_bef
     use crate::failover::record::{Binding, LocalRecord};
     let setup = crate::bind::authority_tests::Setup::new();
     let bdf = "0000:ab:1f.4";
+    take_address(bdf);
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().bdf = bdf.into();
     mappings.write(&setup.state.join("mappings")).unwrap();
@@ -2692,6 +2713,7 @@ fn attach_restart_refuses_a_recorded_sector_size_of_zero_before_the_device_claim
 #[test]
 fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
     for (bdf, driver) in [("0000:ab:1f.2", Some("nvme")), ("0000:ab:1f.3", None)] {
+        take_address(bdf);
         let setup = crate::bind::authority_tests::Setup::new();
         std::fs::remove_file(setup.state.join("assignment")).unwrap();
         std::fs::remove_file(setup.state.join("host.key")).unwrap();

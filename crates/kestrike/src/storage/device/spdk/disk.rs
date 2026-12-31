@@ -2229,11 +2229,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
         lease: Option<DeviceLease>,
         ready: Readiness,
     ) -> Self {
-        super::attach_tests::take_address(address);
-        assert!(
-            attached().insert(address.to_owned()),
-            "{address} is already attached"
-        );
+        super::attach_tests::hold_address(address);
         let rings = super::disk_tests::scripted_rings(pairs, limits.io_queue_size);
         let placed = rings.iter();
         let placed: Vec<Ring> = placed
