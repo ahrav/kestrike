@@ -168,24 +168,31 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
     }
 }
 
-/// The build script, compiled as cargo compiles it.
+/// The compiled build script of the process, which the first case that asks for it compiles.
 fn build_script() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BUILT.get_or_init(compiled_build_script).clone()
 }
 
+/// The build script, compiled as cargo compiles it. The compiler starts under a umask of 077, so
+/// no other account can write the program that a case then starts, whatever the run's umask.
 pub(crate) fn compiled_build_script() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = crate::generators_tests::output().join("bindings-only-build-script");
-    let compiled = Command::new(env!("SPDK_SYS_RUSTC"))
+    let compiled = Command::new("sh")
+        .args(["-c", "umask 077 && exec \"$@\"", "sh"])
+        .arg(env!("SPDK_SYS_RUSTC"))
         .args(["--edition", "2024", "--cap-lints", "allow", "-o"])
-        .arg(&script)
+        .arg(crate::generators_tests::utf8(&script))
         .arg(manifest.join("build.rs"))
         .env("CARGO_MANIFEST_DIR", manifest)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&compiled.stderr);
     assert!(compiled.status.success(), "build.rs compiles:\n{stderr}");
+    let mode =
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&script).unwrap().permissions());
+    assert_eq!(mode & 0o022, 0, "{} has mode {mode:o}", script.display());
     script
 }
 
@@ -6171,7 +6178,8 @@ impl Warm {
                     .unwrap_or_else(|reason| std::panic!("{reason}"));
             }
         }
-        let (from, to) = (prefix.to_str().unwrap(), copy.to_str().unwrap());
+        let text = crate::generators_tests::utf8;
+        let (from, to) = (text(prefix), text(&copy));
         let headers = copy.join(includedir.file_name().unwrap());
         copied_headers(&includedir, &install.prefix, &headers, to)
             .unwrap_or_else(|reason| std::panic!("{}: {reason}", includedir.display()));

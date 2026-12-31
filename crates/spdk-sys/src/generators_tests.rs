@@ -43,6 +43,23 @@ pub(crate) fn output() -> &'static Path {
     resolved(&JUDGED, Path::new(env!("OUT_DIR")))
 }
 
+/// `utf8` returns `path` as text, for a compiler's argument or a package file, which hold no other
+/// bytes. The resolved output directory need not be UTF-8 where Cargo's spelling of it is.
+///
+/// # Panics
+///
+/// `utf8` panics where `path` is not UTF-8, with its `Debug` form, which shows each other byte.
+pub(crate) fn utf8(path: &Path) -> &str {
+    path.to_str()
+        .unwrap_or_else(|| panic!("{path:?} is not UTF-8, and its reader takes text alone"))
+}
+
+#[test]
+#[should_panic(expected = r#""/scratch/a\xFFb" is not UTF-8"#)]
+fn a_path_that_is_not_utf_8_is_refused_with_its_bytes() {
+    utf8(Path::new(OsStr::from_bytes(b"/scratch/a\xffb")));
+}
+
 /// `scratch` requests mode 0700 for a new directory for `case` in the directory that [`output`]
 /// gives and returns it, so no case takes a directory from this helper below a root that the rule
 /// refuses. `case` is one fragment of a file's name: [`made`] refuses one that holds `/`.
@@ -618,16 +635,20 @@ fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_stick
 }
 
 /// [`output`] holds the one read of `OUT_DIR` under the crate's `src`, so no case takes the output
-/// directory from the variable, whose spelling no judgment read. The case names each `.rs` file
-/// directly under `src` once for each read it holds: each place that hands the variable's name to
-/// `env!`, `option_env!`, `var` or `var_os`, whatever white space stands between. A line that
-/// sets the variable for a child process or removes it is no read. The case passes over a name
-/// that opens with a dot, as an editor's lock has, and an entry that is no regular file, and it
-/// sees no path that another variable carries.
+/// directory from the variable, whose spelling no judgment read.
 #[test]
 fn the_output_directory_is_read_by_the_judged_helper_alone() {
+    assert_eq!(readers(&crate_dir().join("src")), ["generators_tests.rs"]);
+}
+
+/// `readers` names each `.rs` file directly under `dir` once for each read of `OUT_DIR` it holds:
+/// each place that hands the variable's name to `env!`, `option_env!`, `var` or `var_os`,
+/// whatever white space stands between. A line that sets the variable for a child process or
+/// removes it is no read. It passes over a name that opens with a dot, as an editor's lock has,
+/// and an entry that is no regular file, and it sees no path that another variable carries.
+fn readers(dir: &Path) -> Vec<OsString> {
     let mut readers = Vec::new();
-    for entry in fs::read_dir(crate_dir().join("src")).unwrap() {
+    for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let (file, name) = (entry.path(), entry.file_name());
         let source = file.extension() == Some(OsStr::new("rs"));
@@ -643,7 +664,30 @@ fn the_output_directory_is_read_by_the_judged_helper_alone() {
         }
     }
     readers.sort();
-    assert_eq!(readers, ["generators_tests.rs"]);
+    readers
+}
+
+/// [`readers`] opens no entry but a regular file whose name opens with no dot. Beside a source of
+/// two reads, of which one is broken over lines, stand a source that sets the variable for a
+/// child, an editor's lock, a link that names no file, a link to the first source, a directory
+/// and a FIFO with no writer, each named as a source is.
+#[test]
+fn the_read_of_the_output_directory_is_counted_in_regular_sources_alone() {
+    let dir = scratch("readers");
+    let twice = "env!(\"OUT_DIR\"); std::env::var_os(\n    \"OUT_DIR\",\n)";
+    fs::write(dir.join("twice.rs"), twice).unwrap();
+    fs::write(dir.join("sets.rs"), ".env(\"OUT_DIR\", out)").unwrap();
+    symlink("user@host.1", dir.join(".#twice.rs")).unwrap();
+    symlink("absent", dir.join("dangling.rs")).unwrap();
+    symlink("twice.rs", dir.join("linked.rs")).unwrap();
+    fs::create_dir(dir.join("directory.rs")).unwrap();
+    let fifo = dir.join("fifo.rs");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let at = dir.clone();
+    let counted = crate::select_tests::within(move || readers(&at));
+    assert_eq!(counted, ["twice.rs", "twice.rs"]);
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The variable that names the kind of [`a_scratch_child_does_what_its_kind_names`].
