@@ -129,7 +129,8 @@ pub(super) fn first_keys(later: bool) -> bool {
     fire(&FIRST_KEYS, later)
 }
 
-/// The plant under which a latched held restart seals only while its status is fresh.
+/// The plant under which a latch gives its candidate only while a row of its volume is fresh, whichever status that
+/// row holds.
 pub(super) fn fresh_latch() -> bool {
     FRESH_LATCH.with(Cell::get)
 }
@@ -2476,7 +2477,7 @@ fn full_turns(dropped: fn(u32) -> Status) -> (Outputs, Outputs) {
 }
 
 #[test]
-fn a_full_report_seals_every_listed_role_before_an_unlisted_one() {
+fn a_full_report_seals_every_listed_row_s_entry_before_an_unlisted_row_s() {
     let (first, full) = listed_then_unlisted_turns();
     let first = first.report.expect("the first turn seals");
     let full = full.report.expect("one period later");
@@ -2562,7 +2563,8 @@ pub(crate) fn reader_key(h: Host) -> Option<ReportKey> {
 }
 
 #[test]
-fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key() {
+fn a_report_holds_one_entry_per_fresh_status_with_an_admissible_entry_and_verifies_under_its_report_key()
+ {
     let records = [
         record(1, OWN, Some(11)),
         record(2, OWN, Some(11)),
@@ -2781,7 +2783,10 @@ fn a_host_with_no_tenure_seals_one_valid_empty_report_per_period() {
     for (sequence, bytes) in (2..).zip(&sink.0) {
         let report = reader.accept(bytes, reader_key).unwrap();
         assert_eq!(report.sequence, sequence);
-        assert!(report.entries.is_empty(), "a standby status has no entry");
+        assert!(
+            report.entries.is_empty(),
+            "this standby status carries no entry"
+        );
     }
 }
 
@@ -5068,8 +5073,8 @@ fn a_status_received_on_the_first_turn_is_dated_from_the_clock_origin() {
 }
 
 #[test]
-fn the_restart_grace_is_the_constant_unless_a_test_sets_it_and_the_set_value_moves_all_three_reads()
-{
+fn the_restart_grace_defaults_to_the_constant_and_a_set_one_dates_silence_a_missing_status_and_eviction()
+ {
     assert_eq!(agent().grace(), RESTART_GRACE_US);
     let grace = 10 * H;
     let named = [record(1, OWN, Some(11))];
@@ -5648,8 +5653,10 @@ fn sealed_entries(
 }
 
 /// HELD-RESTART-LATCH: the final status of a restart held after a bump whose reply is unknown seals its diagnostic
-/// entry, the tenure `(g, 2E)` of the target the restart read with every tenure-keyed count null, in every report
-/// while the latch stands, past the status's freshness bound; it gives no heartbeat entry and no progress credit.
+/// entry, the tenure `(g, 2E)` of the target the restart read with every tenure-keyed count null, while the latch
+/// stands and the entry has a place among the first [`MAX_ENTRIES`] that seal. The three reports read here have
+/// room and hold it, two of them past the status's freshness bound. The status gives no heartbeat entry and no
+/// progress credit.
 #[test]
 fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry()
 {
@@ -5688,12 +5695,14 @@ fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_n
     }
 }
 
-/// HELD-RESTART-LATCH's clearings and its successor rule: a later status of the volume, with a tenure or without
-/// one, a new incarnation's `Starting` status, a sync that no longer names this host owner of the volume at the
-/// read target or one above it, and the agent's restart each clear the latch; a late final status of a process a
-/// successor replaced latches nothing.
-/// A new incarnation's `Starting` status keeps the latch when its exit label is `held` and clears the latch when
-/// its exit label is `rerun`.
+/// HELD-RESTART-LATCH's clearings and its successor rule. Four events end the latch. A later status of the latched
+/// incarnation does, with a tenure or without one, where it is no status delivered again. So does a later
+/// incarnation's `Starting` status, unless it names no tenure, carries no entry and is labelled `held`: that one
+/// keeps the latch, and the late final status of the incarnation it replaced changes nothing. So does a sync with
+/// no record that supports the latch. A record of the shard older than the restart's read supports it, whichever
+/// host it names owner. One at the read target or one attempt above it, in the target's generation, supports it
+/// where it names this host owner of the volume. And an agent that starts again holds no latch until a final status
+/// reaches it.
 #[test]
 fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_final_status() {
     let records = [record(1, OWN, None)];
@@ -5858,10 +5867,17 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
     // A sync that supports the final status lets it latch on a later turn, and so does an agent with no sync yet.
     let mut agent = synced(&records, &[]);
     assert!(latched(&mut agent, REPORT_US, &[held], None));
-    let mut unsynced = self::agent();
-    assert!(latched(&mut unsynced, REPORT_US, &[held], None));
-    // The agent keeps the latch in memory only, so an agent that starts again holds none until a final status
-    // reaches it.
+    // The agent keeps the latch in memory only: one that starts again behind that seal, with no sync, holds none until
+    // a final status reaches it.
+    let mut restarted = self::agent();
+    assert!(
+        !latched(&mut restarted, REPORT_US, &[], None),
+        "ahead of the final status"
+    );
+    assert!(
+        latched(&mut restarted, 2 * REPORT_US, &[held], None),
+        "behind the final status"
+    );
 }
 
 /// A turn applies its sync ahead of its statuses, so a final held status is judged against the sync of its own turn.
@@ -6025,7 +6041,8 @@ fn a_final_status_after_a_moved_then_a_lagging_sync_latches_until_the_next_curre
 }
 
 /// A lagging sync of a record older than the restart's read keeps the latch past the restart grace, and with it
-/// the volume's row: when the current record returns, the health bit reads the held process at once.
+/// the row that holds the latch's own final status: when the current record returns, the health bit reads the held
+/// process at once.
 #[test]
 fn a_latch_kept_through_an_older_record_keeps_its_row_and_the_health_bit() {
     let records = [record(1, OWN, Some(11))];
@@ -6051,11 +6068,11 @@ fn a_latch_kept_through_an_older_record_keeps_its_row_and_the_health_bit() {
     );
 }
 
-/// The successor rule's accepting side: a process's own `Starting` status lets its final status latch; a successor's
-/// `Starting` status, of a higher incarnation, clears the latch, and its own final status latches, while the
-/// predecessor's late final status leaves the successor's row and the host's health as they were. After a `Closing`
-/// status, a later incarnation that published no `Starting` status still latches.
-/// The successor's `Starting` status labelled `held` keeps the latch and allows its final status to set the latch.
+/// The successor rule's accepting side: a process's own `Starting` status lets its final status latch. A
+/// successor's `Starting` status labelled `held`, with no entry, takes the row, reads held and keeps the latch. The
+/// predecessor's late final status then leaves the latch, the successor's row and the host's health as they were,
+/// and the successor's own final status latches. After a `Closing` status, a later incarnation that published no
+/// `Starting` status still latches.
 #[test]
 fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_changes_no_row() {
     let records = [record(1, OWN, Some(11))];
@@ -6240,9 +6257,9 @@ fn the_control_that_takes_an_older_incarnation_s_status_fails_both_late_status_t
 }
 
 /// A process whose `Starting` status the cell lost before a take still latches its final status, since its
-/// incarnation is above every one the agent took of the volume: the earlier process ended with no `Closing` status,
-/// alone or with a successor of its own, or the later process published an ordinary status first. The volume's row
-/// and the health bit then read the held process.
+/// incarnation is not below the newest that the agent took of the volume. It is above it where the earlier process
+/// ended with no `Closing` status, alone or with a successor of its own, and it is the newest itself where the later
+/// process published an ordinary status first. The volume's row and the health bit then read the held process.
 #[test]
 fn a_final_status_of_a_later_process_latches_with_no_starting_status_of_its_own() {
     let records = [record(1, OWN, Some(11))];
@@ -6469,7 +6486,8 @@ fn the_plant_that_credits_a_final_held_entry_leaves_a_held_restart_s_entry_uncre
     );
 }
 
-/// `VolumeEntry::held_restart` takes the entry `held_status` builds and refuses each departure from it.
+/// `VolumeEntry::held_restart` takes one held shape alone, that of a restart held after a bump whose reply is unknown
+/// (`HeldShape::BumpUnknown`): it takes the entry `held_status` builds for one and refuses each departure from it.
 #[test]
 fn the_held_restart_predicate_refuses_each_departure_from_its_shape() {
     use crate::failover::report::{
@@ -6626,8 +6644,10 @@ fn the_hand_over_retries_a_refused_publication_up_to_its_tries() {
     assert_eq!((never, calls.get()), (Err(()), 4));
 }
 
-/// `own_entry`'s held-restart conjunct: a `Held` status with no tenure seals an entry with a tenure only when the
-/// status names a target whose `(g, 2E)` the entry carries and the entry has the held restart's shape.
+/// `own_entry`'s rule for a `Held` status with no tenure: its entry with a tenure seals only where the status carries
+/// the exit label `held` and names a target whose `(g, 2E)` the entry carries, and the entry names the status's volume
+/// and shard and has a held shape. The entries of a bump whose reply is unknown and of a refusal seal, and each
+/// malformed variant of the first seals nothing.
 #[test]
 fn a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape() {
     let records = [record(1, OWN, None)];
@@ -6719,10 +6739,11 @@ fn a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape() {
     );
 }
 
-/// A final status handed over after a turn that sealed no report, and first sealed past its freshness bound, still
-/// reaches the report: the latch, not the status's freshness, carries it to the first seal after the hand-over.
+/// A final status handed over in a turn with no report due reaches the next report, which seals past the status's
+/// freshness bound: the latch, not the status's freshness, carries it there.
 #[test]
-fn a_held_restart_s_entry_missed_by_the_first_seal_after_its_hand_over_reaches_the_next() {
+fn a_held_restart_s_entry_handed_over_with_no_report_due_reaches_the_next_seal_past_its_freshness_bound()
+ {
     let records = [record(1, OWN, None)];
     let held = held_final(&records[0], run(7));
     let mut agent = synced(&records, &[]);
@@ -6818,9 +6839,11 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_successor_s_row_and
     assert_eq!(both.latched, [held], "both statuses");
 }
 
-/// `held_status` builds a final status only from a recovery status whose last attempt is a restart held after a
-/// bump whose reply is unknown, as `recover` leaves it: another exit, another bump error, an attempt that still
-/// runs, a completed attempt, an attempt of another kind, no attempt and a read at `E = 0` give none.
+/// `held_status` builds a final status from a held exit and a restart attempt that ended held in a diagnostic shape:
+/// here a bump whose reply is unknown (`HeldShape::BumpUnknown`), one that found the store unavailable
+/// (`HeldShape::Refusal`) and one that was not sent (`HeldShape::BumpUnsent`). A bump the store denied gives none,
+/// and neither does another exit, an attempt that still runs or that completed, an attempt of another kind, no
+/// attempt or a read at `E = 0`.
 #[test]
 fn held_status_builds_only_the_held_restart_s_final_status() {
     use super::super::recover::held_status;
@@ -6908,8 +6931,8 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
     assert_eq!(built(&unread, unknown), None);
 }
 
-/// The control: a latch that seals only while its status is fresh drops the held restart's entry from the report
-/// sealed past the freshness bound.
+/// The control: a latch that gives its candidate only while a row of its volume is fresh drops the held restart's
+/// entry from the report sealed past the freshness bound, since no row of the volume came behind the final status.
 #[test]
 fn the_control_whose_latch_keeps_the_freshness_rule_drops_the_held_restart_s_entry() {
     let records = [record(1, OWN, None)];
@@ -7139,11 +7162,14 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
 }
 
 /// HELD-RESTART-LATCH for a bring-up held on a refused warm load: its final status seals its entry, at the tenure
-/// `(g, 2E)` its restart's bump wrote and with the load's refusal, in every report while the latch stands, past the
-/// status's freshness bound; it gives no heartbeat entry and no progress credit. The latch clears on the next
-/// incarnation's `Starting` status and on a sync that names another owner.
-/// The `Starting` status labelled `held` keeps the latch; the subsequent incarnation's `Starting` status labelled
-/// `rerun` clears it.
+/// `(g, 2E)` its restart's bump wrote, with the load's refusal and a served count of zero, while the latch stands
+/// and the entry has a place among the first [`MAX_ENTRIES`] that seal. The three reports read here have room and
+/// hold it, two of them past the status's freshness bound. The status gives no heartbeat entry and no progress
+/// credit.
+///
+/// The next incarnation's `Starting` status, with no entry and labelled `held`, keeps the latch, and that of the
+/// incarnation behind it, labelled `rerun`, clears it. On a second agent the latch clears on a sync whose record
+/// names another owner one attempt above the status's target.
 #[test]
 fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry() {
     let records = [record(1, OWN, None), record(2, OWN, None)];
@@ -7793,10 +7819,10 @@ fn a_held_status_with_no_tenure_seals_a_held_load_s_entry_in_its_shape_alone() {
     }
 }
 
-/// `held_load_status` builds a final status only for a hold beside a refused warm load: another exit, no refused
-/// load, a served count above zero, the recovery part of an unknown-bump hold and a target at `E = 0` give none.
-/// The status it builds has the held restart's form: phase `Held`, no tenure, the held target, the exit label and
-/// no count.
+/// For a warm load that ended `unloadable` with a refusal, `held_load_status` builds a final status behind a held
+/// exit alone: another exit, no load, a served count above zero, a cause and a class that do not pair, the recovery
+/// part of an unknown-bump hold and a target at `E = 0` give none. The status it builds has the held restart's form:
+/// phase `Held`, no tenure, the held target, the exit label and no count.
 #[test]
 fn held_load_status_builds_only_the_held_load_s_final_status() {
     use super::super::recover::held_load_status;
@@ -8976,8 +9002,8 @@ fn held_load_status_builds_a_collided_or_metadata_failed_load_s_final_status_beh
 
 /// HOST-HEALTH reads a bring-up held on a collided or metadata-failed load by the statuses the agent held before
 /// its final status. The agent holds the incarnation's `Starting` status, received at time 0, and takes the final
-/// status one report period later: the status latches and every report seals its entry, the volume's row stays
-/// the `Starting` one, and the host reads healthy when that row is one restart grace old and unhealthy one
+/// status one report period later: the status latches and the report of that turn holds its entry, the volume's row
+/// stays the `Starting` one, and the host reads healthy when that row is one restart grace old and unhealthy one
 /// microsecond later, as it does for the same incarnation with no final status. An unloadable hold's final status
 /// takes the row and the host reads unhealthy at once.
 #[test]
@@ -9088,8 +9114,9 @@ fn a_collided_load_s_final_status_taken_with_no_status_of_its_incarnation_ahead_
 /// so it replaces no untaken status of its incarnation, and the health bit turns when it turns for the same hold
 /// with no final status. The agent syncs and keeps `kept` at time 0. At `T` its caller takes the cell twice and
 /// leaves it empty: the untaken status alone, or that status and the final status behind it. Either way the
-/// untaken status takes the row at `T`; the final status then latches and takes no row, so the turn seals its
-/// entry alone. HOST-HEALTH reads a row silent once its receipt is more than the grace `G` old, so a row received
+/// untaken status takes the row at `T`. The final status, where it comes behind that one, latches and takes no row,
+/// and the turn seals its entry alone; with no final status the turn seals the entry of a start that began short,
+/// or none. HOST-HEALTH reads a row silent once its receipt is more than the grace `G` old, so a row received
 /// at `T` turns the bit at `T + G + 1`, and it reads a non-serving row that carries the exit label `held` as held
 /// at once, at `T`. Six orders, each with the same onset beside the final status as with none:
 ///
@@ -9161,16 +9188,17 @@ fn a_collided_load_s_final_status_behind_an_untaken_status_leaves_the_health_bit
     }
 }
 
-/// The status cell keeps the final status of a hold on a collided or metadata-failed load in a slot of its own. A
-/// take gives an untaken status of the other slot first and the final status behind it, the cell reads as waiting
-/// until the take that leaves both slots empty, and a publication or a take that the held cell refuses changes neither
-/// slot. Every other status replaces an untaken one of its slot, an unloadable hold's final status included, and
-/// so does a status that carries the final entry under another phase, exit label, target or tenure: the slot
-/// follows the agent's whole test of the final status. A later final status replaces a waiting one.
+/// The status cell keeps the final status of a hold on a collided or metadata-failed load in its second slot. A take
+/// gives an untaken status of the first slot ahead of it, the cell reads as waiting until the take that leaves both
+/// slots empty, and a publication or a take that the held cell refuses changes neither slot. A status that
+/// `Agent::follows` does not name goes to the first slot and replaces an untaken one there, an unloadable hold's
+/// final status included, and so does a status that carries the final entry under another phase, exit label, target
+/// or tenure: the slot follows the agent's whole test of the final status. A later final status of the second slot
+/// replaces a waiting one.
 ///
-/// A successor's `Starting` status published while the final status waits discards it, as it replaced it in a
-/// cell of one slot: one take gives the successor's status and leaves the cell empty. A status of the final status's own
-/// incarnation is no successor's and discards nothing: both wait, and two takes give them in the slots' order.
+/// A successor's `Starting` status published while the final status waits discards it: one take gives the successor's
+/// status and leaves the cell empty. A status of the final status's own incarnation that goes to the first slot
+/// discards nothing in the second: both wait, and two takes give them in the slots' order.
 #[test]
 fn the_status_cell_gives_a_collided_load_s_final_status_behind_an_untaken_status() {
     use crate::failover::report::Metadata;
@@ -9359,11 +9387,12 @@ fn a_collided_load_s_latch_keeps_no_row_past_the_grace_of_a_role_the_records_sto
     }
 }
 
-/// A report holds one entry a volume, and the report's codec refuses a second. A waiting standby's status carries an
-/// entry of its volume, and the final status of a bring-up held on a collided load latches beside that row, which
-/// it does not replace. Each report the agent seals while the standby's status is fresh holds the final entry
-/// alone for that volume, where sealing the row's entry beside it would leave the turn with no report. The health
-/// bit dates the process from the standby's status: silent once that status is more than one grace old.
+/// A report holds at most one entry a volume, and the report's codec refuses a second. A waiting standby's status
+/// carries an entry of its volume, which the report holds until the final status of a bring-up held on a collided
+/// load latches beside that row, which it does not replace. With the latch standing and a place for it within the
+/// entry cap, the report holds the final entry alone for that volume though the standby's status is still fresh,
+/// where sealing the row's entry beside it would leave the turn with no report. The health bit dates the process
+/// from the standby's status: silent once that status is more than one grace old.
 ///
 /// The latch hides the rows of its own volume alone, and the agent goes on to the statuses behind the final one.
 /// A second volume's serving status arrives in the same turn behind the final status: the report holds that
@@ -9538,13 +9567,16 @@ fn a_refusal_s_latch_stands_behind_its_listed_pass_and_ahead_of_an_unlisted_row_
 }
 
 /// A latch whose final status took its volume's row stands behind the rows of its own pass while that row is fresh,
-/// so a final status that takes the place of a row with no entry costs no volume of its pass a place. An agent
+/// so a final status that takes the place of a row with no entry costs no sealing row of its pass a place. An agent
 /// before its first sync holds a fresh row for each of shards 1 to [`MAX_ENTRIES`] + 1, in that order and in one
 /// pass, and shard 5's row is the `Starting` status of its incarnation, which carries no entry: the report holds the
 /// [`MAX_ENTRIES`] other shards. The held restart's final status of that incarnation then takes shard 5's row and
 /// latches, and the report of the turn that takes it holds the same shards and no entry of the latched volume. A
 /// seal that puts a latch at its own fresh row's place also where the row that its final status replaced sealed no
 /// entry seals the latch's entry and leaves the last row's out.
+///
+/// Once shard 1's row is stale and the others are fresh again, one row fewer seals, and the latch's final entry
+/// takes the place left. A seal that never offers the latch leaves that place empty.
 #[test]
 fn a_held_restart_s_latch_that_adds_a_listing_takes_no_place_of_its_own_pass_in_a_full_report() {
     let cut = MAX_ENTRIES as u32 + 1;
@@ -9558,11 +9590,21 @@ fn a_held_restart_s_latch_that_adds_a_listing_takes_no_place_of_its_own_pass_in_
     let held = held_final(&record(5, OWN, None), fifth.run());
     let full = sealed_entries(&mut agent, REPORT_US, &[held], None);
     assert_eq!(shards_held(&full), kept, "the latch takes no place");
+    let fewer: Vec<Status> = (2..5).chain(6..=cut).map(reporting_status).collect();
+    let free = sealed_entries(&mut agent, STALE_US + REPORT_US, &fewer, None);
+    assert_eq!(
+        shards_held(&free),
+        (2..=cut).collect::<Vec<_>>(),
+        "the latch takes the place that shard 1 left"
+    );
+    let own = free.iter().find(|entry| entry.volume == held.volume);
+    assert_eq!(own.copied(), held.entry, "the held restart's final entry");
 }
 
-/// A latch that adds a listing costs no other volume a place. [`MAX_ENTRIES`] - 1 listed rows seal, the listed role
-/// of shard [`MAX_ENTRIES`] holds a fresh row that seals no entry, and one unlisted row seals, so the report holds
-/// [`MAX_ENTRIES`] entries, the unlisted row's among them. The listed volume then takes the final status of a hold
+/// The latch of a hold on a collided load that has no row to stand at costs no candidate of either pass a place.
+/// [`MAX_ENTRIES`] - 1 listed rows seal, the listed role of shard [`MAX_ENTRIES`] holds a fresh row that seals no
+/// entry, and one unlisted row seals, so the report holds [`MAX_ENTRIES`] entries, the unlisted row's among them.
+/// The listed volume then takes the final status of a hold
 /// on a collided load, which latches and takes no row: the next report holds the same volumes and no entry of the
 /// latched one, and the latch's entry seals once a listed row has gone stale and left a place free. The row that
 /// seals no entry carries none, or carries one that does not encode. A seal that puts the latch at the place of a
@@ -9620,8 +9662,9 @@ fn a_latch_that_adds_a_listing_takes_no_other_volume_s_place_in_a_full_report() 
 /// A latch whose final status took its volume's row keeps its pass once that row is stale. [`MAX_ENTRIES`] - 1
 /// listed rows and one unlisted row stay fresh, and the listed role of shard [`MAX_ENTRIES`] holds the row of a held
 /// restart's final status, which latches. Read past the freshness bound behind that row's receipt, the report holds
-/// the listed rows' entries and the latch's final entry and leaves the unlisted row's out: the latch stands behind
-/// the rows of the listed pass and ahead of every unlisted row.
+/// the listed rows' entries in their order, then the latch's final entry, and leaves the unlisted row's out: the
+/// latch stands behind the rows of the listed pass and ahead of every unlisted row. A seal that puts the latch ahead
+/// of its pass's rows holds the same shards in another order.
 #[test]
 fn a_held_restart_s_latch_keeps_its_listed_pass_once_its_row_is_stale() {
     let latched = MAX_ENTRIES as u32;
@@ -9638,10 +9681,11 @@ fn a_held_restart_s_latch_keeps_its_listed_pass_once_its_row_is_stale() {
     let mut agent = wide_agent();
     sync_at(&mut agent, 0, &records, &rows);
     let entries = sealed_entries(&mut agent, STALE_US + REPORT_US, &fresh, None);
+    let sealed: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
     assert_eq!(
-        shards_held(&entries),
+        sealed,
         (1..=latched).collect::<Vec<_>>(),
-        "the listed latch, and not the unlisted row"
+        "the listed rows, then the listed latch, and not the unlisted row"
     );
 }
 
@@ -9739,7 +9783,8 @@ fn a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latc
 }
 
 #[test]
-fn a_latch_carried_by_a_later_starting_status_ends_at_the_restart_grace_and_moves_no_health() {
+fn a_latch_carried_by_a_later_starting_status_ends_past_the_restart_grace_of_the_first_and_moves_no_health()
+ {
     let records = [record(1, OWN, Some(11))];
     let finals = [
         held_final(&records[0], run(7)),
