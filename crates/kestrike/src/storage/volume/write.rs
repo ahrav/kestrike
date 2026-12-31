@@ -1014,7 +1014,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// With `write_join == 0`, the set's command writes the bytes [`WriteCut::command_len`] gives the extent, or the ones remaining in it from `offset_units` where those are fewer, from the start of `buffer` at `offset_units`. With `write_join > 0`, [`joins`] decides by the record's units whether a segment of at most `write_join` bytes joins a run through [`join_at`](Self::join_at); every other segment is its own command.
+    /// With `write_join == 0`, the set's command writes the bytes [`WriteCut::command_len`] gives the extent, or the ones remaining in it from `offset_units` where those are fewer, from the start of `buffer` at `offset_units`. With `write_join > 0`, [`joins`] decides by the record's units whether a segment of at most `write_join` bytes joins a run through [`join_at`](Self::join_at); every other segment is its own command, and so is that of a set in [`LargeForm::Whole`].
     /// Precondition: `offset_units` is below the extent's units, so the command writes at least one unit.
     /// A command submitted with no [`write_room`](Self::write_room) refuses `TableFull` before its right is installed, and each command is charged before its driver call and uncharged by a definite refusal, its terminal or the proven stop after an unwound call.
     /// The first command of an interval with nothing outstanding installs the set's right first.
@@ -1330,10 +1330,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, refusal));
         }
         if joined {
-            let len = cut.segment(record, offset_units);
+            let (len, form) = (cut.segment(record, offset_units), record.form);
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
-            let joins = ordered && listed.is_none();
+            // A copied record in one command joins no run: a run ahead of it would take a part and leave the rest a second command, where its client was granted one place.
+            let joins = ordered && listed.is_none() && form != LargeForm::Whole;
             if joins && len <= self.write_join {
                 return self.join_at(set, buffer, offset_units);
             }

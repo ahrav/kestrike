@@ -15,8 +15,8 @@ use super::volume_fixture::{
 };
 use super::writable_tests::{bytes, locator_of, reserve};
 use super::{
-    EXTENT_PAYLOAD, FULL_FROM_US, FULL_STEP_US, FillPublishError, LookupError, ReadStatus, Storage,
-    StorageConfig, WritableFill,
+    ClientWrites, EXTENT_PAYLOAD, FULL_FROM_US, FULL_STEP_US, FillPublishError, LookupError,
+    ReadStatus, Storage, StorageConfig, WritableFill,
 };
 use crate::index::IndexConfig;
 
@@ -824,6 +824,58 @@ fn a_body_that_finds_no_free_place_leaves_whole_at_the_first_one() {
     settle(&mut dev.volume, &dev.control);
     assert!(body.fill.is_ready(&dev.volume));
     assert!(body.stands_whole(&storage, &dev));
+}
+
+/// A run that ends where a copied body begins has room for a part of it alone, and the rest would be a second command. The
+/// body goes in one behind that run, and its client's count stands at the one place that a body in one command takes.
+#[test]
+fn a_copied_body_chosen_for_one_command_joins_no_run_ahead_of_it() {
+    let (storage, arena) = (storage_of(FAST), arena());
+    let mut dev = device(&storage, &arena);
+    dev.volume.bound_open_writes(52);
+    let open = small_writes_open(&storage, &mut dev, 3..54);
+    for body in &open {
+        for (token, _) in body.sent(&storage, &dev.control) {
+            dev.control.hold(token);
+        }
+    }
+    turns(&mut dev, 0, FULL_FROM_US);
+    let mut ahead = Body::new(&storage, 2, 32_000);
+    let mut body = Body::new(&storage, 1, LEN);
+    let [first, second] = [&ahead, &body].map(|body| locator_of(&storage, &body.fill));
+    assert_eq!(
+        device_byte(&storage, first) + 32_768,
+        device_byte(&storage, second),
+        "premise: the body begins where the run ends"
+    );
+    ahead.offer(&mut dev, 32_000);
+    assert_eq!(
+        ahead.spans(&storage, &dev.control),
+        [],
+        "premise: the run waits"
+    );
+    dev.volume.count_clients(ClientWrites::new(1, 1));
+    dev.volume.tag_client(0, 0);
+    body.offer(&mut dev, 40_960);
+    assert!(body.fill.tag_writes(&mut dev.volume, 0));
+    body.offer(&mut dev, LEN);
+    end_all(&storage, &mut dev, &open[0]);
+    let taken = (body.fill).receive(&mut dev.volume, &[], &mut ample_io());
+    assert_eq!(taken, Ok(0));
+    assert_eq!(body.spans(&storage, &dev.control), ONE);
+    assert_eq!(
+        dev.volume.writes_of(0),
+        1,
+        "one place of its client's share"
+    );
+    assert_eq!(ahead.spans(&storage, &dev.control), [(0, 32_768)]);
+    for small in &open[1..] {
+        end_all(&storage, &mut dev, small);
+    }
+    settle(&mut dev.volume, &dev.control);
+    for body in [&ahead, &body] {
+        assert!(body.stands_whole(&storage, &dev), "body {}", body.name);
+    }
 }
 
 /// The count is read as the body's second 32,768 bytes begin. Places that come free or go behind that change nothing.
