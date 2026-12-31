@@ -3282,16 +3282,18 @@ fn a_turn_twice_the_opening_time_late_costs_the_hosted_client_one_ready_and_an_o
 
 /// A put of one byte over a link whose polling thread does `custody`: the put publishes, every `ReadResponse` buffer of the arena the receive view stands over is out of its pool as a source slot of the runtime's one uploading client, and a get reads the byte back.
 fn one_byte_publication(custody: Custody) {
-    one_byte_publication_from(SOURCES, custody);
+    // The link's own pool: eight buffers of two fragments each.
+    one_byte_publication_from(SOURCES, 2 * FRAGMENT_LEN, custody);
 }
 
-/// A put of one byte and its read-back over a link whose arena holds `sources` `ReadResponse` buffers: every one of them is a source slot of the one client while the runtime serves.
-fn one_byte_publication_from(sources: u32, custody: Custody) {
+/// A put of one byte and its read-back over a link whose arena holds `sources` `ReadResponse` buffers of `buffer_len` bytes each: every one of them is a source slot of the one client while the runtime serves.
+fn one_byte_publication_from(sources: u32, buffer_len: u32, custody: Custody) {
     let gate: Arc<Gate> = Arc::default();
     let mut config = link_config();
     let response = |pool: &&mut PoolSpec| pool.kind == PoolKind::ReadResponse;
     let pool = config.dataplane.pools.iter_mut().find(response);
-    pool.expect("a read-response pool").count = sources;
+    let pool = pool.expect("a read-response pool");
+    (pool.count, pool.buffer_len) = (sources, buffer_len);
     let runtime = link_up_over(config, None, &gate, custody);
     let handle = runtime.handle();
     let published = put(&handle, KEY, 1, b"b", 0);
@@ -3322,14 +3324,16 @@ fn a_put_of_one_byte_publishes_from_the_lent_arena_s_read_response_buffers() {
     one_byte_publication(Custody::Lent);
 }
 
-/// The control of the refusal of a start with no buffer a put can send from: with one `ReadResponse` buffer of one fragment, a put of one byte lent by the handle ends published and a get reads the byte back.
+/// The control of the refusal of a start with no buffer a put can send from: with one `ReadResponse` buffer of one fragment, a put of one byte lent by the handle ends published and a get reads the byte back. The case sets the pool's count to one and its buffers' length to one fragment, the least the configuration and the engine's source slots take.
+///
+/// The case rejects a runtime whose source slots need a buffer longer than one fragment: its start refuses this arena, where an arena whose one buffer holds two fragments passes it.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn one_read_response_buffer_carries_a_put_of_one_byte_and_its_read_back() {
-    one_byte_publication_from(1, Custody::Lent);
+    one_byte_publication_from(1, FRAGMENT_LEN, Custody::Lent);
 }
 
 /// The hosted configuration's row on the buffers a put sends from, through the start: an arena with no `ReadResponse` buffer and one whose buffers are shorter than one fragment are each refused as the configuration's, naming the pools, with no stage called and no start spent; buffers of one fragment then start in the same process.
