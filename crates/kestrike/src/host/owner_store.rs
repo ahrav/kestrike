@@ -510,14 +510,22 @@ pub fn lab_layout<S: Store>(store: &mut S, nvme: &NvmeBinding) -> Result<Option<
 /// # Errors
 ///
 /// As the text its caller prints to its operator: a read the store did not answer, a store that holds no
-/// such record, and a record that does not decode.
+/// such record, a record that does not decode, and one that names another shard than its key's or
+/// another store than the one read.
 #[cfg(kestrike_lab)]
 pub fn lab_shard<S: Store>(store: &mut S) -> Result<(u64, Host, u32, VolumeId), String> {
     const READ: &str = "owner store: the shard's record";
-    let item = store.read(&Key::Shard(shard()));
+    let key = Key::Shard(shard());
+    let item = store.read(&key);
     let item = item.map_err(|_| format!("{READ}: the store returned no value"))?;
     let item = item.ok_or_else(|| format!("{READ}: the store holds none"))?;
     let record = ShardRecord::decode(&item.value).map_err(|error| format!("{READ}: {error:?}"))?;
+    if !record.names(&key) {
+        return Err(format!("{READ}: it names another shard than its key's"));
+    }
+    if record.namespace != store.namespace() {
+        return Err(format!("{READ}: it names another store than this one"));
+    }
     Ok((
         item.version.get(),
         record.owner,

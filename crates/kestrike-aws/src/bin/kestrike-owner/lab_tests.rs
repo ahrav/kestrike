@@ -3078,7 +3078,8 @@ const OTHERS: &str = "vol-0c";
 /// the two runs sends the table one read and no write beside a held owner lock, and changes no entry of
 /// the two directories: a word that took the lock ends on the held one, and one that read through a
 /// store client records a watermark log. The word ends at status 1 by name and prints no line over a
-/// table with no such record, a record that does not decode, a table that is away and one whose open is
+/// table with no such record, a record that does not decode, one that names another shard than its
+/// key's or another store than the table read, a table that is away and one whose open is
 /// refused, and at status 2 with the usage text over another command line.
 #[test]
 fn shard_prints_the_record_s_version_and_owner_at_one_read_beside_a_held_lock_and_writes_nothing() {
@@ -3143,6 +3144,24 @@ fn shard_prints_the_record_s_version_and_owner_at_one_read_beside_a_held_lock_an
         err.starts_with(&named) && err.matches('\n').count() == 1,
         "{err}"
     );
+    // A record of another shard and one of another store under this shard's key, each a valid
+    // encoding, end the word by name with no line.
+    let (mut another, mut elsewhere) = (record, record);
+    another.shard = shard(2);
+    elsewhere.namespace = Namespace::new([8; 16]).expect("a namespace");
+    let foreign = [
+        (another, "shard than its key's"),
+        (elsewhere, "store than this one"),
+    ];
+    for (version, (record, other)) in (3..).zip(foreign) {
+        let placed = StoreWrite::Exact {
+            expect: Version::new(version).expect("a version"),
+            value: record.encode(),
+        };
+        assert!(matches!(raw.write(&key, &placed), Outcome::Committed(_)));
+        let named = format!("{unread}it names another {other}");
+        assert_eq!(nominate(&words), failed(&named), "{other}");
+    }
     table.set_away(true, false);
     assert_eq!(
         nominate(&words),
