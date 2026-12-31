@@ -853,7 +853,7 @@ fn a_run_copies_the_jar_that_its_checkout_declares_and_no_other() {
     fs::create_dir_all(&registry).unwrap();
     // The SHA-256 of the three bytes `own`.
     let digest = "5b3975651c3cab92d044c096dc30a1c2d9525497457472de48c51ecb363d1f4a";
-    let declared = format!("{{\"jar\": {{\"sha256\": \"{digest}\"}}}}\n");
+    let declared = format!("{{\"jar\": {{\"sha256\": \"{digest}\", \"banner\": \"b\"}}}}\n");
     fs::write(registry.join("expected.json"), declared).unwrap();
     let output = scratch.0.join("out");
     fs::create_dir(&output).unwrap();
@@ -878,6 +878,17 @@ fn a_run_copies_the_jar_that_its_checkout_declares_and_no_other() {
         other.display()
     );
     assert_eq!(taken(Some(&other)), Err(differs));
+    let environ: Environ = vec![("TLA_TOOLS_JAR".into(), own.as_os_str().to_owned())];
+    let beyond = scratch.0.join("out\u{e9}");
+    fs::create_dir(&beyond).unwrap();
+    let refused = ToolsJar::copied(&scratch.0, &environ, &beyond).err();
+    let named = beyond.join("tla2tools.jar");
+    let decoded = format!(
+        "the jar path {} holds a byte outside ASCII, which Java's decode of a class path can change",
+        named.display()
+    );
+    assert_eq!(refused, Some(decoded));
+    assert!(!named.exists());
     assert_eq!(taken(Some(&own)), Ok((copy.clone(), digest.to_owned())));
     assert_eq!(fs::read(&copy).unwrap(), b"own");
     assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o777, 0o444);

@@ -255,7 +255,7 @@ fn made_view(words: &str, witnesses: usize) -> (Scratch, PathBuf, NativeView) {
 }
 
 #[test]
-fn the_view_reads_the_declared_jar_once_and_refuses_a_digest_that_is_no_string() {
+fn the_view_reads_the_tlc_registry_once_and_refuses_a_jar_with_no_whole_digest_or_no_banner() {
     let declared = |text: &str| {
         let (scratch, _, view) = made_view("", 0);
         let registry = scratch.0.join("verification/tlc/expected.json");
@@ -263,17 +263,42 @@ fn the_view_reads_the_declared_jar_once_and_refuses_a_digest_that_is_no_string()
         fs::write(&registry, text).unwrap();
         (scratch, registry, view)
     };
-    let text = r#"{"jar": {"sha256": "aa"}}"#;
-    let (_scratch, registry, view) = declared(text);
-    let first = view.tools_jar().unwrap();
+    let jar = |digit: &str| {
+        let sha256 = digit.repeat(64);
+        format!(r#"{{"jar": {{"sha256": "{sha256}", "banner": "TLC2 Version {digit}"}}}}"#)
+    };
+    let text = jar("a");
+    let (_scratch, registry, view) = declared(&text);
     let digest = crate::python::hexdigest(text.as_bytes());
-    assert_eq!((first.sha256.as_str(), &first.registry), ("aa", &digest));
-    fs::write(&registry, r#"{"jar": {"sha256": "bb"}}"#).unwrap();
+    let first = view.tools_jar().unwrap();
+    assert_eq!(first.sha256, "a".repeat(64));
+    assert_eq!(first.banner, "TLC2 Version a");
+    fs::write(&registry, jar("b")).unwrap();
     assert_eq!(view.tools_jar().unwrap(), first);
-    let (_scratch, _, view) = declared(r#"{"jar": {"sha256": null}}"#);
+    fs::remove_file(&registry).unwrap();
+    assert_eq!(view.tools_registry(), Some(digest));
+    for (sha256, found) in [
+        ("null".to_owned(), "None".to_owned()),
+        (r#""aa""#.to_owned(), "'aa'".to_owned()),
+        (
+            format!("\"{}\"", "A".repeat(64)),
+            format!("'{}'", "A".repeat(64)),
+        ),
+    ] {
+        let text = format!(r#"{{"jar": {{"sha256": {sha256}, "banner": "b"}}}}"#);
+        let (_scratch, _, view) = declared(&text);
+        let refused = view.tools_jar().unwrap_err().to_string();
+        let words = format!(
+            "verification/tlc/expected.json declares the jar's sha256 as {found}, not 64 lowercase hexadecimal digits"
+        );
+        assert!(refused.contains(&words), "{refused}");
+        let digest = crate::python::hexdigest(text.as_bytes());
+        assert_eq!(view.tools_registry(), Some(digest));
+    }
+    let unnamed = format!(r#"{{"jar": {{"sha256": "{}"}}}}"#, "a".repeat(64));
+    let (_scratch, _, view) = declared(&unnamed);
     let refused = view.tools_jar().unwrap_err().to_string();
-    let words = "verification/tlc/expected.json declares the jar's SHA-256 as None, no string";
-    assert!(refused.contains(words), "{refused}");
+    assert!(refused.contains("banner"), "{refused}");
 }
 
 fn sentence(copied: Result<Vec<String>, Error>) -> Result<usize, String> {

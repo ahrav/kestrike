@@ -13,7 +13,7 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::quint_check::{Outcome, checkout, ended, scratch, start, tool, tree};
+use crate::quint_check::{Outcome, checkout, declares_jar, ended, scratch, start, tool, tree};
 use crate::quint_endbind_cli::listed_as_registered;
 use crate::quint_family_cli::member;
 use crate::restart::{bounded, executable};
@@ -85,17 +85,18 @@ fn a_temporal_case_s_java_loads_the_bytes_that_the_run_checked_after_the_named_j
     let place = dir.0.to_str().expect("the scratch path is text");
     executable(&dir.0.join("bin/git"), GIT);
     fs::remove_file(dir.0.join("bin/java")).expect("the stand-in leaves");
-    let java = format!(
-        "#!/bin/sh\n[ \"$1\" = -cp ] || exec echo stub\nprintf %s \"$2\" > '{place}/given'\ncat \"${{2%%:*}}\" > \
-         '{place}/loaded'\n"
-    );
-    executable(&dir.0.join("bin/java"), &java);
-    let command = tool(&checkout(&dir.0));
+    let java = "#!/bin/sh\n[ \"$1\" = -cp ] || exec echo stub\nprintf %s \"$2\" > \"$QUINT_HOME/given\"\n\
+                cat \"${2%%:*}\" > \"$QUINT_HOME/loaded\"\n";
+    executable(&dir.0.join("bin/java"), java);
+    fs::write(dir.0.join("tla2tools.jar"), "checked").expect("the named jar is written");
+    let top = checkout(&dir.0);
+    declares_jar(&top, b"checked");
+    let command = tool(&top);
     let outcome = ended(start(command, &dir.0, "1", "following-progress"), &dir.0);
     let read = |name: &str| fs::read_to_string(dir.0.join(name)).expect(name);
     assert_eq!(read("tla2tools.jar"), "other", "{outcome:?}");
     let given = format!("{place}/out/tla2tools.jar:apalache.jar");
-    assert_eq!((read("given"), read("loaded")), (given, String::new()));
+    assert_eq!((read("given"), read("loaded")), (given, "checked".into()));
 }
 
 /// The arguments of one recorded command: each ends in a NUL byte, so an argument keeps its spaces and two

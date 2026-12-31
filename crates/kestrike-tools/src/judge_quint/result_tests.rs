@@ -87,6 +87,11 @@ fn stated(kind: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// The line in which the TLC of the declared jar names its version, and the log of the case with a temporal
+/// property.
+const JAR_BANNER: &str = "TLC2 Version 9 (rev: 0a1)";
+const LOOP_LOG: &str = "a log\nTLC2 Version 9 (rev: 0a1)\n";
+
 type Fault = fn() -> Error;
 
 /// A view whose answers are its fields. `faults` names each method that fails, with its error.
@@ -138,8 +143,8 @@ impl RunnerView for View {
     }
 
     fn tools_jar(&self) -> Result<DeclaredJar, Error> {
-        let (sha256, registry) = ("ee".into(), "ff".into());
-        self.answer("tools_jar", DeclaredJar { sha256, registry })
+        let (sha256, banner) = ("ee".into(), JAR_BANNER.into());
+        self.answer("tools_jar", DeclaredJar { sha256, banner })
     }
 
     fn constants(&self, _: &Case) -> Result<Object, Error> {
@@ -185,7 +190,10 @@ fn made(kind: &str) -> Made {
     for (file, text) in [
         ("m.qnt", MODEL),
         ("case.qnt", INSTANCE),
-        ("quint.log", "a log\n"),
+        (
+            "quint.log",
+            if kind == "loop" { LOOP_LOG } else { "a log\n" },
+        ),
     ] {
         let mut file = created(&directory.join(file));
         file.write_all(text.as_bytes())
@@ -428,6 +436,32 @@ fn a_jar_other_than_the_declared_one_of_a_temporal_case_and_any_of_another_case_
         made.case = Case::try_from(fields).expect("an empty name counts as unset");
     });
     assert_eq!(unnamed.as_deref(), Ok(r#""distinct": 7, "depth": 5"#));
+}
+
+/// The TLC inside Apalache names the minute of its start and no revision. A result can name the declared jar
+/// beside such a log.
+#[test]
+fn a_temporal_case_s_log_names_the_declared_jar_s_tlc_and_no_other() {
+    let logged = |kind: &str, log: &str| {
+        changed(kind, |made| {
+            fs::write(made.directory().join("quint.log"), log).expect("the log is written");
+        })
+    };
+    let own = JAR_BANNER;
+    let other = "TLC2 Version 2026.12.31.075051";
+    for (log, named) in [
+        ("a log\n".to_owned(), "[]".to_owned()),
+        (format!("{other}\n"), format!("['{other}']")),
+        (format!("{own}\n{other}\n"), format!("['{own}', '{other}']")),
+        (format!("{own} \n"), format!("['{own} ']")),
+    ] {
+        let refusal = format!(
+            "tool failure: loop: quint.log names the TLC versions {named}, declared '{own}'"
+        );
+        assert_eq!(logged("loop", &log), Err(refusal), "{log:?}");
+    }
+    assert!(logged("loop", &format!("{own}\r\na log\n")).is_ok());
+    assert!(logged("passing", &format!("{other}\n")).is_ok());
 }
 
 /// The outcome is read ahead of the view's command, and the command ahead of the exit status.

@@ -9,7 +9,7 @@ use super::models::rebuilt;
 use super::result::RunnerView;
 use crate::genmc::refusal::Error;
 use crate::json::{Integer, Object, Value};
-use crate::judge_tlc::{DeclaredJar, declared_jar};
+use crate::judge_tlc::{DeclaredJar, JarRegistry, jar_registry};
 use crate::quint_check::{
     Case, DISPATCH, LoadedCases, REPLAY_TRACES, Refusal, Refused, SessionModel, judge, read_model,
     session, session_argv,
@@ -18,7 +18,7 @@ use crate::text::{Text, try_format};
 
 pub(super) struct NativeView {
     top: PathBuf,
-    jar: OnceCell<Result<DeclaredJar, Error>>,
+    jar: OnceCell<Result<JarRegistry, Error>>,
     source: PathBuf,
     model: PathBuf,
     loaded: Result<LoadedCases<'static>, Refusal>,
@@ -89,6 +89,10 @@ impl NativeView {
             Error::Os(named.map_or_else(|_| kind.into(), |named| io::Error::new(kind, named)))
         })
     }
+
+    fn jar_registry(&self) -> Result<&JarRegistry, &Error> {
+        self.jar.get_or_init(|| jar_registry(&self.top)).as_ref()
+    }
 }
 
 fn object<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Object {
@@ -141,8 +145,16 @@ impl RunnerView for NativeView {
     }
 
     fn tools_jar(&self) -> Result<DeclaredJar, Error> {
-        let declared = self.jar.get_or_init(|| declared_jar(&self.top));
-        declared.as_ref().map_err(rebuilt).cloned()
+        let declared = self
+            .jar_registry()
+            .and_then(|registry| registry.jar.as_ref());
+        declared.cloned().map_err(rebuilt)
+    }
+
+    fn tools_registry(&self) -> Option<String> {
+        self.jar_registry()
+            .ok()
+            .map(|registry| registry.digest.clone())
     }
 
     fn replays(&self, case: &Case) -> Result<bool, Error> {

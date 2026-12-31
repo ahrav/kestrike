@@ -1,11 +1,12 @@
 use std::path::Path;
 
 use super::identity::{digested, jar_bytes};
-use super::registry::{REGISTRY, registry};
+use super::registry::{REGISTRY, registry, registry_read};
 use super::run::index;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::install_digest::listed_whole;
 use crate::json::Value;
+use crate::measure::sha256::is_hex;
 use crate::python::{equal, hexdigest, repr, str_of};
 use crate::text::Text;
 
@@ -25,34 +26,54 @@ fn held(what: &str, path: &Path, found: &str, declared: &Value) -> Result<(), Er
     )))
 }
 
-/// One read of the registry: the SHA-256 that it declares for the TLA+ tools jar, and its own.
+/// What the registry declares for the TLA+ tools jar: its SHA-256, and the line in which its TLC names its
+/// own version in the log of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeclaredJar {
     pub sha256: String,
-    pub registry: String,
+    pub banner: String,
+}
+
+/// One read of the registry: the SHA-256 of its bytes, and what they declare for the jar.
+pub struct JarRegistry {
+    pub digest: String,
+    pub jar: Result<DeclaredJar, Error>,
 }
 
 /// # Errors
 ///
-/// The errors of [`registry`], [`Error::Key`] and [`Error::Type`] for a registry without the member, and
-/// a tool failure for a digest that is no string.
-pub fn declared_jar(top: &Path) -> Result<DeclaredJar, Error> {
-    let (declaration, registry) = registry(top)?;
-    match declared(&Value::Object(declaration), "jar", "sha256")? {
-        Value::String(sha256) => Ok(DeclaredJar {
-            sha256: sha256.to_string(),
-            registry,
-        }),
-        other => Err(tool_failure(format!(
-            "{REGISTRY} declares the jar's SHA-256 as {}, no string",
-            repr(other)
-        ))),
-    }
+/// The error of [`registry`] for a file whose bytes it could not read. `jar` holds each other one of its
+/// errors, [`Error::Key`] and [`Error::Type`] for a registry without a member, and a tool failure for a
+/// digest other than 64 lowercase hexadecimal digits or a banner that is no string.
+pub fn jar_registry(top: &Path) -> Result<JarRegistry, Error> {
+    let (digest, declaration) = registry_read(top)?;
+    let jar = declaration.and_then(|declaration| jar_of(&Value::Object(declaration)));
+    Ok(JarRegistry { digest, jar })
 }
 
-/// Returns the bytes of `jar` and their SHA-256, which equals [`declared_jar`]'s.
+fn jar_of(registry: &Value) -> Result<DeclaredJar, Error> {
+    let member = |field, holds: fn(&str) -> bool, wanted| {
+        let value = declared(registry, "jar", field)?;
+        let text = match value {
+            Value::String(text) => text.to_str().filter(|text| holds(text)),
+            _ => None,
+        };
+        text.map(str::to_owned).ok_or_else(|| {
+            let found = repr(value);
+            tool_failure(format!(
+                "{REGISTRY} declares the jar's {field} as {found}, {wanted}"
+            ))
+        })
+    };
+    Ok(DeclaredJar {
+        sha256: member("sha256", is_hex, "not 64 lowercase hexadecimal digits")?,
+        banner: member("banner", |_| true, "no string")?,
+    })
+}
+
+/// Returns the bytes of `jar` and their SHA-256, which equals the one that [`jar_registry`] reads.
 pub fn held_jar(top: &Path, jar: &Path) -> Result<(Vec<u8>, String), Error> {
-    let archive = Value::String(declared_jar(top)?.sha256.into());
+    let archive = Value::String(jar_registry(top)?.jar?.sha256.into());
     jar_held(&archive, jar)
 }
 
