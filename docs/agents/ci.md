@@ -2548,7 +2548,7 @@ when the step's test selection or the nightly pin changes.
   case at a time beside that run: 130 in the fourteen directed cases at four
   workers and 239 in the three witnesses and the variant
   `tenure-mutant-resume-ignores-page-fence` at eight workers, all four on
-  shard 0, the variant taking 164,
+  shard 0 of the two shards the lane then ran, the variant taking 164,
   the six tenure cases of a first bump's settlement, which took 44
   case-seconds at eight workers, in a run of the family's 541 TLC cases
   four at a time that took 19,521, on a 32-vCPU Graviton4
@@ -2611,7 +2611,7 @@ when the step's test selection or the nightly pin changes.
   `displaced-cleared-no-end` 2,109 seconds for 57,392,069 distinct states and
   `displaced-bad-end` 181 for 4,117,772 on shard 0, `displaced-bad-end-no-end`
   322 for 11,405,686 and `displaced-attempts-no-end` 247 for 5,358,687 on
-  shard 1,
+  shard 1, of the two shards the lane then ran,
   the 19 overlap cases of the configuration `W`, which took 93 case-seconds at
   eight workers one case at a time on that host under the same versions,
   `overlap-W-bound` 7 seconds for 367,190 distinct states,
