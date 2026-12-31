@@ -28,7 +28,7 @@ pub const START_STARTED: i32 = 3;
 pub const START_CONTAINED: i32 = 4;
 /// A start whose configuration record's head words differ from the library's own size and version: the configuration's start error, under a number no field of the handle's configuration holds.
 pub const START_CONFIG_RECORD: i32 = 100;
-/// A start whose count of entries is refused: by the handle's checks of `entries`, or by the boundary where it could not reserve its own places for that many entries. The two share the number, and neither spent the process's start.
+/// A start whose count of entries is refused, for one of three causes: the handle's checks of `entries` refuse it; the hosted start could not reserve the room it takes for what grows with that many entries; or the boundary could not reserve its own places for that many entries. The three share the number, and none spent the process's start: the checks refuse ahead of the start's one reservation, and a refusal of the room and a refusal of the places each give that reservation back.
 pub(super) const START_CONFIG_ENTRIES: i32 = 122;
 /// A presence member's value for a value that is absent.
 pub const ABSENT: u32 = 1;

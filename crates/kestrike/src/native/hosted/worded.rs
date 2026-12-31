@@ -160,7 +160,9 @@ impl Display for Worded<'_, SourcesError> {
 impl Display for Worded<'_, DriverError> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.0 {
-            DriverError::Entries => f.write_str("the driver's table would hold no operation"),
+            DriverError::Entries => f.write_str(
+                "the driver's table would hold no operation, or its memory was reserved for another count of entries than the configuration's",
+            ),
             DriverError::Clients => f.write_str(
                 "there is no client, there are more than a peer index names, or the memory holds another count of boards and sources than there are clients",
             ),
