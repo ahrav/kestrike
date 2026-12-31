@@ -932,7 +932,9 @@ impl Case {
 
     /// The tool's command over the top `top` and the stand-in Cargo's plan `planned`, which this writes.
     /// This process becomes the subreaper of what it starts, so a call that the tool leaves behind at
-    /// its end is this process's child then, as [`ends_behind_calls`] asks.
+    /// its end is this process's child then, as [`ends_behind_calls`] asks. The attribute stays with the
+    /// process, as cases of other modules set it too, and so does a child that another case adopted. No
+    /// case of this file meets one: each asks for a process by the id that its own record gives.
     fn command(&self, top: &Path, planned: &Plan, arguments: &[&str]) -> Command {
         subreaper();
         let place = self.dir.join("plan");
@@ -1173,11 +1175,19 @@ fn takes(end: &impl AsRawFd) -> bool {
         revents: 0,
     };
     // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
-    unsafe { libc::poll(&raw mut state, 1, 0) > 0 }
+    let polled = unsafe { libc::poll(&raw mut state, 1, 0) };
+    assert!(
+        polled >= 0,
+        "the pipe is polled: {}",
+        io::Error::last_os_error()
+    );
+    polled > 0
 }
 
-/// Waits until the pipe that a tool fills and nobody reads takes no more, and returns the bytes it then
-/// holds. The kernel refuses once each buffer of the pipe is taken, which can be short of the pipe's
+/// Waits until the pipe that a tool fills and nobody reads reports no room, by the loss of `POLLOUT`,
+/// which is what the tool waits on, and returns the bytes it then holds. The kernel takes that report
+/// back once each buffer of the pipe is taken, though a small write could still join the last one. That
+/// can be short of the pipe's
 /// size: a buffer that a write left partly empty counts as taken. So a case compares with this count
 /// and not with [`pipe_size`]. `write` is a duplicate of the write end, which this asks what the tool
 /// asks, without a write, and closes at its return, so that a later read of the pipe comes to an end.
@@ -1331,7 +1341,7 @@ fn ends(started: &mut Child, what: &str) -> i32 {
 /// the tool has read is gone from the process table. One that it left behind, whether that process runs
 /// or has ended, is a child of this process once the tool has ended, since this process is its subreaper
 /// by [`Case::command`]. The case fails with the id and the state of each call that was left so.
-fn ends_behind_calls(started: &mut Child, what: &str, calls: [u32; 3]) -> i32 {
+fn ends_behind_calls<const N: usize>(started: &mut Child, what: &str, calls: [u32; N]) -> i32 {
     let code = ends(started, what);
     let id = |pid: u32| libc::pid_t::try_from(pid).expect("a process id");
     let left: Vec<(libc::pid_t, char)> = calls
@@ -3017,13 +3027,6 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
     untouched("the case's own word");
 }
 
-/// The words [`answered`] fails with where its bound passes with no answer.
-const BOUND_PASSED: &str = "the guard waited for a reader of a FIFO at the expected file's name";
-
-/// The words [`answered`] fails with where the guard's thread ended with no answer.
-const NO_ANSWER: &str =
-    "the guard's thread ended with no answer for a FIFO at the expected file's name";
-
 /// What the guard's thread sent on `wait` within `bound`, for the row of a FIFO at `fifo`. The
 /// row fails at once where that thread ended with no answer: no writer then waits in an open of the
 /// FIFO, so nothing opens it, and an open for reading would wait for a writer that never comes.
@@ -3043,7 +3046,9 @@ fn answered<T>(
 ) -> T {
     match wait.recv_timeout(bound) {
         Ok(answer) => answer,
-        Err(RecvTimeoutError::Disconnected) => panic!("{NO_ANSWER}"),
+        Err(RecvTimeoutError::Disconnected) => {
+            panic!("the guard's thread ended with no answer for a FIFO at the expected file's name")
+        }
         Err(RecvTimeoutError::Timeout) => {
             let reader = OpenOptions::new()
                 .read(true)
@@ -3054,7 +3059,7 @@ fn answered<T>(
                 // gone, so is the writer that held it.
                 let _ = kept.send(reader);
             }
-            panic!("{BOUND_PASSED}");
+            panic!("the guard waited for a reader of a FIFO at the expected file's name");
         }
     }
 }
@@ -3082,19 +3087,21 @@ fn unanswered(
 ) -> Option<String> {
     let named = fifo.clone();
     let (done, ended) = mpsc::channel();
-    std::thread::spawn(move || {
+    let waiting = std::thread::spawn(move || {
         let wait = std::panic::AssertUnwindSafe(|| answered(&wait, &fifo, bound, &keep));
         let _ = done.send(std::panic::catch_unwind(wait).err());
     });
-    let failed = ended.recv_timeout(LIMIT).unwrap_or_else(|_| {
+    let Ok(failed) = ended.recv_timeout(LIMIT) else {
         let _both = OpenOptions::new().read(true).write(true).open(named);
-        let ended = ended.recv_timeout(LIMIT).is_ok();
+        let ended = ended.recv_timeout(LIMIT).is_ok() && waiting.join().is_ok();
         panic!(
             "the wait for the guard's answer did not end in {} seconds; behind an open of the FIFO \
              its thread ended: {ended}",
             LIMIT.as_secs()
         )
-    })?;
+    };
+    waiting.join().expect("the wait's thread ends");
+    let failed = failed?;
     let said = failed
         .downcast_ref::<String>()
         .cloned()
@@ -3115,7 +3122,8 @@ fn the_fifo_row_s_wait_fails_at_once_where_the_guard_s_thread_ended_with_no_answ
     drop(done);
     let (keep, kept) = mpsc::channel();
     let failed = unanswered(wait, fifo, LIMIT, keep);
-    assert_eq!(failed.as_deref(), Some(NO_ANSWER));
+    let ended = "the guard's thread ended with no answer for a FIFO at the expected file's name";
+    assert_eq!(failed.as_deref(), Some(ended));
     assert!(kept.try_recv().is_err(), "the wait opened the FIFO");
 }
 
@@ -3137,7 +3145,8 @@ fn the_fifo_row_s_wait_leaves_a_reader_for_a_writer_that_opens_behind_its_bound(
     let (keep, kept) = mpsc::channel();
     let failed = unanswered(wait, fifo.clone(), Duration::ZERO, keep);
     drop(live);
-    assert_eq!(failed.as_deref(), Some(BOUND_PASSED));
+    let passed = "the guard waited for a reader of a FIFO at the expected file's name";
+    assert_eq!(failed.as_deref(), Some(passed));
     let reader = kept.try_recv().expect("the wait hands its reader on");
     let mut writer = Command::new("sh");
     writer.args(["-c", ": > \"$1\"", "sh"]).arg(&fifo);
@@ -3940,7 +3949,8 @@ fn the_suite_s_text_is_printed_while_the_suite_runs() {
 /// A stop that comes behind the streams, while the first call of the first listing runs, reaches that
 /// call once and ends the tool: the record holds the calls of the streams, that one call of the listing
 /// and its one signal, and no second call of the listing and no call of the ignored listing. Standard
-/// output holds the run's text and no report. A tool that waited for a listing's call with no look at
+/// output holds the run's text and no report. The tool leaves that call behind neither. A tool that
+/// waited for a listing's call with no look at
 /// the stop record would send it nothing, and the case's wait for the tool's end would reach its limit.
 #[test]
 fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
@@ -3978,8 +3988,13 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
     let err = started.stderr.take().expect("standard error is a pipe");
     let read = std::thread::spawn(move || drained(out, err));
     until(|| listing.exists().then_some(()), "no listing started");
+    let called = case.records().into_iter().find_map(|record| match record {
+        Record::Call { step, pid, .. } if step == "list-tools" => Some(pid),
+        _ => None,
+    });
+    let called = [called.expect("the listing's call is recorded")];
     assert!(signal(started.id(), libc::SIGTERM));
-    let code = ends(&mut started, "TERM while a listing runs");
+    let code = ends_behind_calls(&mut started, "TERM while a listing runs", called);
     let (out, err) = read.join().expect("the tool's streams are read");
     assert_eq!(code, 128 + libc::SIGTERM, "{err}");
     assert!(out == planned.printed(), "the run's text and no report");
@@ -4047,6 +4062,9 @@ fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
 /// The fourth form is the first with one byte of the case's in the pipe ahead of the tool's start. Where
 /// a page is 4096 bytes no piece of the tool shares a buffer with that byte, so a pipe of 64 KiB refuses
 /// at 61,441 bytes and never holds its size: a case that waits for the size waits there to its limit.
+///
+/// Each form sends its signal behind the tool's first read of the first stream, which prints behind the
+/// traps of all three calls: a pipe of one buffer refuses by the case's byte alone, ahead of them.
 #[test]
 fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
     for (form, one_pipe, flood, ahead, number, name) in [
@@ -4111,6 +4129,10 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
         assert_eq!(pipe_size(&output), size, "{form}");
         let held = refused_at(&output, duplicate);
         let (streams, file) = case.stream_calls();
+        until(
+            || position(started.id(), &file).filter(|read| *read > 0),
+            "the tool read nothing of the first stream",
+        );
         if !flood {
             assert_eq!(held, first.len(), "{form}");
             File::create(&released).expect("the release is made");
@@ -5765,13 +5787,14 @@ fn recorder_ran(command: Command) -> (ExitStatus, String, String) {
 /// file holds a byte and its last ends no line, the entry appends a line feed ahead of the start. The
 /// stream's file takes every test program of its stream, and a marker that a program writes first,
 /// such as `Terminated`, is a marker only as a whole line. This case starts a program through the
-/// entry eight times over one file, six times with SIGXFSZ at its default action and then twice with
-/// it ignored. The first leaves `.` with no line end; the second writes
+/// entry ten times: over one file six times with SIGXFSZ at its default action and then twice with
+/// it ignored, and then twice at the default action over files of their own. The first leaves `.` with
+/// no line end; the second writes
 /// `Terminated` and its line end, which then stands on a line of its own; the third writes a line
 /// behind that line end, and the fourth nothing behind the third's, and neither gains a byte. The
 /// fifth leaves a line that a carriage return ends, at which the judge's reader ends a line as at
 /// a line feed: the sixth's `Killed` stands behind it with no byte between, where an entry that
-/// knows the line feed alone appends one. Two starts more go over a file of one byte and one of two
+/// knows the line feed alone appends one. The last two starts go over a file of one byte and one of two
 /// that end at a line feed, fewer bytes than the entry reads of a longer file, and add the program's
 /// line alone: an entry that looks at three bytes whatever the file holds finds no line break at
 /// their end and appends one. Each
@@ -6127,11 +6150,17 @@ fn an_entry_whose_file_ends_at_a_line_break_of_more_bytes_starts_its_program_at_
 /// write of that program past its file size limit then fails where the default action would
 /// end the program.
 ///
-/// The kernel refuses each `rt_sigpending` of the started process, and the program starts all the
+/// The case runs once as it is and once where the kernel refuses each `rt_sigpending` of the started
+/// process, and the program starts all the
 /// same: the entry asks for no set of pending signals. An entry that asks for one ahead of its write
 /// and takes the refusal for a failure starts no program.
 #[test]
 fn a_program_started_behind_the_entry_s_line_feed_has_sigxfsz_unblocked_as_the_entry_had_it() {
+    sigxfsz_stays_unblocked(false);
+    sigxfsz_stays_unblocked(true);
+}
+
+fn sigxfsz_stays_unblocked(denied: bool) {
     let case = Case::new();
     let file = case.dir.join("stream.err");
     fs::write(&file, "open").expect("the stream's file is made");
@@ -6149,10 +6178,12 @@ fn a_program_started_behind_the_entry_s_line_feed_has_sigxfsz_unblocked_as_the_e
     // allocates nothing where the kernel takes the filter; where the kernel refuses it, the helper's
     // panic aborts the started process.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             default_sigxfsz()?;
             unblock(libc::SIGXFSZ)?;
-            crate::process_support::call_answered(libc::SYS_rt_sigpending, libc::EPERM);
+            if denied {
+                crate::process_support::call_answered(libc::SYS_rt_sigpending, libc::EPERM);
+            }
             Ok(())
         });
     }
@@ -6160,13 +6191,13 @@ fn a_program_started_behind_the_entry_s_line_feed_has_sigxfsz_unblocked_as_the_e
     assert_eq!(
         (status.code(), printed.as_str(), errors.as_str()),
         (Some(0), "", ""),
-        "{status:?}"
+        "{status:?}, rt_sigpending refused: {denied}"
     );
     let recorded = record_at(&record);
     assert_eq!(
         mask_of(&recorded, "SigBlk:") & (1 << (libc::SIGXFSZ - 1)),
         0,
-        "SIGXFSZ is blocked in the program: {recorded:?}"
+        "SIGXFSZ is blocked in the program: {recorded:?}, rt_sigpending refused: {denied}"
     );
     assert_eq!(ending(&file, 13), b"open\na line\n");
 }
