@@ -653,6 +653,74 @@ fn each_admission_term_holds_the_resume_with_no_write_and_no_register_or_acquire
     }
 }
 
+/// `Fresh::admitted` reads no standby in the shard record. The name alone changes no judgment, and each read that
+/// gives the named host an attach, an attachment, a registration or the reservation holds the resume as it does
+/// over a record that names none. Two wrong forms fail here: an admission that holds on the name, and one that
+/// admits the named host's attach as the owner's poll admits a standby's.
+#[test]
+fn a_standby_that_the_shard_record_names_changes_no_judgment_of_the_resume() {
+    let standby = Host::new(SPARE).unwrap();
+    let named = move |record: ShardRecord| ShardRecord {
+        standby: Some(standby),
+        ..record
+    };
+    for stop_at in [2, 4] {
+        let mut ended = ended(stop_at);
+        shard_edit(&ended.store, named);
+        let Ok(Ok(activated)) = ended.resume() else {
+            panic!(
+                "stop at {stop_at}: the resume did not activate over a record that names a standby"
+            );
+        };
+        assert_eq!(
+            activated.session().target(),
+            bumped_target(),
+            "stop at {stop_at}"
+        );
+        assert_eq!(
+            shard_now(&ended.store),
+            named(shard_record(2)),
+            "stop at {stop_at}: the bump keeps the name"
+        );
+    }
+    let means = [
+        "a second host's attach event",
+        "a second listed attachment",
+        "another pair registered",
+        "another pair holding",
+    ];
+    let rows: Vec<_> = volume_rows()
+        .into_iter()
+        .chain(device_rows())
+        .filter(|(row, ..)| means.contains(row))
+        .collect();
+    assert_eq!(rows.len(), means.len());
+    for (row, arrange, judged, reports) in rows {
+        let (mut ended, mut plane) = (ended(2), plane());
+        shard_edit(&ended.store, named);
+        arrange(&mut ended, &mut plane);
+        let before = (
+            shard_now_raw(&ended.store),
+            ended.writes(),
+            ended.received(),
+        );
+        let Err(hold) = ended.resume_listed(&mut plane) else {
+            panic!("{row}: the resume ran beside a standby that the record names");
+        };
+        assert!(judged(&hold), "{row}: {hold:?}");
+        assert_eq!(*ended.log.borrow(), vec!["report"; reports], "{row}");
+        assert_eq!(
+            (
+                shard_now_raw(&ended.store),
+                ended.writes(),
+                ended.received()
+            ),
+            before,
+            "{row}: the store receives no write"
+        );
+    }
+}
+
 #[test]
 fn a_record_that_a_cold_clear_emptied_holds_the_resume_at_its_fenced_page_0() {
     let mut ended = ended(2);

@@ -903,6 +903,7 @@
             "failover::fresh::tests::a_first_attach_bound_to_another_instance_refuses_the_start_ahead_of_every_write_and_command",
             "failover::fresh::tests::resume::a_resume_activates_behind_an_end_between_the_bump_and_the_acquire",
             "failover::fresh::tests::resume::each_admission_term_holds_the_resume_with_no_write_and_no_register_or_acquire",
+            "failover::fresh::tests::resume::a_standby_that_the_shard_record_names_changes_no_judgment_of_the_resume",
             "failover::fresh::tests::resume::a_fence_of_page_0_at_the_record_s_generation_or_later_holds_the_resume",
             "failover::fresh::tests::resume::a_nonzero_fence_of_page_0_below_the_generation_that_no_session_activated_holds_the_resume",
             "failover::fresh::tests::resume::a_page_0_the_store_never_held_holds_the_resume",
