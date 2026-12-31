@@ -877,3 +877,74 @@ fn a_trial_of_sizes() {
         }
     }
 }
+
+/// Reads of uniformly drawn keys of the last `RESIDENTS` that were laid come between the fills, so the queue's hand meets members that were read since it passed.
+#[test]
+fn a_trial_of_one_cell() {
+    for (units, bytes, hot, round) in (0..12u64).flat_map(|r| [(20_000usize, 100usize, true, r), (26_000, 12_000, false, r), (26_000, 12_000, true, r)]) {
+        let multiple = 4usize;
+        for (every, life) in [(1usize, 40u64)] {
+            for reads in [19usize] {
+                for burst in [8usize] {
+                    let storage = laid_volume(units, RESIDENTS, (IO_UNIT as u32, true), (1, 1));
+                    let steps = storage.maintain_steps(multiple);
+                    let mut now = SECOND_NS;
+                    storage.platform.ticks(&[Some(now)]);
+                    for n in 0..RESIDENTS {
+                        lay(&storage, n, bytes, u64::MAX);
+                    }
+                    let mut reader = storage.register().unwrap();
+                    let mut laid = RESIDENTS;
+                    let mut draw = 0x9E37_79B9_7F4A_7C15u64 ^ (round * 0x1234_5678_9ABD);
+                    let (mut refused, mut visited, mut least_free, mut calls_short, mut hits, mut none) = (0u64, 0u64, usize::MAX, 0u64, 0u64, 0u64);
+                    let mut most = 0usize;
+                    let calls = 24_000 / burst;
+                    for _ in 0..calls {
+                        for _ in 0..burst {
+                            // 5,332,545 ns a fill, as the author's case of 64 lifetimes has it, so 40 s hold 7,501 fills.
+                            now += 5_332_545;
+                            storage.platform.ticks(&[Some(now)]);
+                            let life = if every == 1 { 10 + (laid % 64) as u64 } else { life };
+                            let deadline = if every != 0 && laid % every == 0 { now + life * SECOND_NS } else { u64::MAX };
+                            match storage.reserve(Some(0), Some(bytes), &mut work()) {
+                                Ok(mut claim) => {
+                                    claim.mark_written();
+                                    let Ok(completed) = claim.complete(numbered(laid), deadline, &mut work()) else {
+                                        panic!("completes");
+                                    };
+                                    completed.publish(TRIES, &mut work()).expect("published");
+                                }
+                                Err(_) => refused += 1,
+                            }
+                            laid += 1;
+                            for _ in 0..reads {
+                                draw = draw.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                                let span = if hot && (draw >> 20) % 10 != 0 { RESIDENTS / 10 } else { RESIDENTS };
+                                let key = laid - 1 - (draw >> 33) as usize % span;
+                                if let Ok(lease) = reader.lookup(&numbered(key), RETRIES, &mut work()) {
+                                    hits += 1;
+                                    drop(lease);
+                                }
+                            }
+                        }
+                        let Ok(Maintained::Open(report)) = storage.maintain(&mut WorkBudget::new(steps)) else {
+                            panic!("open");
+                        };
+                        visited += report.expiry.visited as u64;
+                        let gone = report.evicted + report.expired;
+                        most = most.max(gone);
+                        none += u64::from(gone == 0);
+                        let domain = storage.domain_report().unwrap();
+                        least_free = least_free.min(domain.free_slots);
+                        calls_short += u64::from(domain.short());
+                    }
+                    let totals = storage.maintain_totals();
+                    println!(
+                        "CELL round {round} bytes {bytes} hot {hot} x{multiple} every {every} reads {reads} burst {burst}: refused {refused} evicted {} expired {} least free {least_free} most gone {most} calls {calls} with none gone {none} left short {calls_short} visits {} hits {hits}",
+                        totals.evicted, totals.expired, visited / calls as u64
+                    );
+                }
+            }
+        }
+    }
+}
