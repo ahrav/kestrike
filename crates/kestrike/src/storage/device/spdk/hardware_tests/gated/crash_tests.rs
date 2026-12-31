@@ -31,7 +31,7 @@ use super::crash::{
     Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused, STOOD,
     Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling,
     filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed,
-    unreached, watched,
+    unplaced, unreached, watched,
 };
 use super::hold::Arming;
 use super::instant_tests::heard;
@@ -4927,6 +4927,102 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
     );
 }
 
+/// The clauses of the refusal of an acknowledged invalidation that left no row, through `unplaced` over a
+/// directory that holds no record. The ledger holds the pattern's first fills under one session, and the
+/// pattern's next act is an invalidation. The refusal stands for the record of that session, a hold's and an
+/// answer's alike, that counts one acknowledged act more than the rows. It stands for no other count, for no
+/// record that names that invalidation in flight, for no record of a session that wrote none of the
+/// pattern's rows, and for no session one row short of a fill.
+#[test]
+fn an_acknowledged_invalidation_with_no_row_is_refused_for_the_writer_s_record_one_act_above_its_rows_and_for_no_other()
+ {
+    let (payload, acts) = ("payload-write-outstanding", super::commands_tests::acts());
+    let fills = acts.steps().take_while(|act| act.op == Op::Fill);
+    let first: Vec<_> = fills
+        .map(|act| (act.op, act.key, act.version, SESSION))
+        .collect();
+    let rows = first.len() as u64;
+    let gone = acts
+        .steps()
+        .nth(first.len())
+        .expect("an act behind the first fills");
+    assert_eq!(gone.op, Op::Invalidate, "the pattern's first unwritten act");
+    let judge = |ledger: &[(Op, u64, u64, u64)], starts: &[(u64, Record)]| {
+        let interrupted = |(ordinal, (session, record)): (u64, &(u64, Record))| Interrupted {
+            ordinal,
+            session: Some(*session),
+            armed: Some(armed(payload, None)),
+            record: Some(record.clone()),
+            settled: None,
+        };
+        let interrupted: Vec<_> = (1..).zip(starts).map(interrupted).collect();
+        unplaced(
+            Path::new("a-directory-with-no-record"),
+            &acts,
+            &rows_of(ledger),
+            &interrupted,
+        )
+    };
+    let hold = |acked: u64, flight: Value| {
+        let mut record = held_record(payload, (1, 1), &[]);
+        record.acked = acked;
+        record.in_flight = serde_json::from_value(flight).unwrap();
+        record
+    };
+    let answer = |acked: u64| {
+        let mut record = hold(acked, Value::Null);
+        (record.instant, record.ask) = ("asked".to_owned(), Some(1));
+        record
+    };
+    for (record, row) in [
+        (hold(rows + 1, Value::Null), "a hold's record"),
+        (answer(rows + 1), "an answer to an ask"),
+    ] {
+        let refusal = judge(&first, &[(SESSION, record)]).expect_err(row);
+        let counts = format!(
+            "counts {} acknowledged acts beside the {rows} rows",
+            rows + 1
+        );
+        assert!(
+            refusal.contains(&counts)
+                && refusal.contains("acknowledged an invalidation that left no row"),
+            "{row} of the pattern's writer, one acknowledged act above its rows: {refusal}"
+        );
+    }
+    let named = json!({"op": "invalidate", "key": gone.key, "version": gone.version});
+    let later = SESSION + (1 << 32);
+    let short = &first[..first.len() - 1];
+    let admitted = [
+        (
+            judge(&first, &[(SESSION, hold(rows, Value::Null))]),
+            "a hold's record with a row for each acknowledged act",
+        ),
+        (
+            judge(&first, &[(SESSION, answer(rows))]),
+            "an answer with a row for each acknowledged act",
+        ),
+        (
+            judge(&first, &[(SESSION, answer(rows + 2))]),
+            "an answer two acknowledged acts above its rows, which the rule on a session's rows refuses",
+        ),
+        (
+            judge(&first, &[(SESSION, hold(rows + 1, named))]),
+            "a hold's record that names the invalidation in flight, which `in_flight` refuses",
+        ),
+        (
+            judge(&first, &[(SESSION, answer(rows)), (later, answer(1))]),
+            "a later session with no row, which wrote none of the pattern's rows, one act above them",
+        ),
+        (
+            judge(short, &[(SESSION, answer(rows))]),
+            "a session one row short whose lacking act is a fill",
+        ),
+    ];
+    for (judged, row) in admitted {
+        assert_eq!(judged, Ok(()), "{row}");
+    }
+}
+
 /// A connection that hands each fill on and ends the first invalidation as a call with no reply, which it
 /// hands to no owner: the pattern's first act with no ledger row is then that invalidation.
 struct Halting<C>(C);
@@ -5012,10 +5108,10 @@ fn behind_a_halt<T: Send, U: Send>(
 /// owes. A hold's record with a fill in flight, or with that invalidation at another version in flight, makes
 /// the cycle no result; a
 /// record with a `get` in flight is refused by the check and by the reuse; and a hold's record with no act in
-/// flight and one acknowledged act more than its rows keeps the excuse, so its cycle reads no
-/// `check:missed-fill`.
+/// flight and one acknowledged act more than its rows makes the cycle no result too: that act is the
+/// invalidation, which the owner acknowledged and which left no row.
 #[test]
-fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is_no_result_and_a_lost_row_keeps_the_excuse()
+fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is_no_result_and_so_is_one_with_a_lost_row()
  {
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
@@ -5109,12 +5205,17 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
         (2, false),
         "the reuse refuses the record that states a get in flight ahead of its connection"
     );
+    let (exit, result, report) = &lost;
+    let told = report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (verdict(&lost), lost.2["missed_passing"].as_u64()),
-        ((0, Some(true), json!("opened warm")), Some(1)),
-        "a hold's record that names no flight and counts one acknowledged act more than its rows keeps the \
-         excuse: {}",
-        lost.2
+        (*exit, result, result_of(report)),
+        (1, &Value::Null, &Value::Null),
+        "a hold's record that names no flight and counts one acknowledged act more than its rows: the \
+         owner acknowledged the invalidation, which left no row, and the cycle is no result: {report}"
+    );
+    assert!(
+        told.contains("acknowledged an invalidation that left no row"),
+        "{report}"
     );
     assert_eq!(
         verdict(&idle),
@@ -5128,6 +5229,104 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
         "a hold's record that names that invalidation in flight keeps the excuse: {}",
         flown.2
     );
+}
+
+/// What the check of start 2 holds where the record of start 1 counts the pattern's first invalidation as
+/// acknowledged and the ledger holds no row of it. `standing` is what the standing check printed over the
+/// same recovery and `checked` what the crash's check gave; `rows` counts the ledger's rows, each of start
+/// 1's session, and `key` is the invalidation's key. The premise: the recovery served every filled key, the
+/// invalidation's among them, at the version that the invalidation covers, and the standing check passed.
+/// Required: no `RESULT`, and the refusal's sentence with both counts and the key.
+fn unrowed(
+    standing: &(i32, String),
+    (exit, result, report): &(i32, Value, Value),
+    (rows, key): (usize, u64),
+) {
+    let stood = tagged(&standing.1, "RESULT").expect("the standing RESULT");
+    assert_eq!(
+        (standing.0, stood["ok"].as_bool(), &report["missed_fills"]),
+        (0, Some(true), &json!(0)),
+        "premise: the standing check passed a recovery that served each filled key: {}",
+        standing.1
+    );
+    assert_eq!(
+        (*exit, result, result_of(report)),
+        (1, &Value::Null, &Value::Null),
+        "the owner acknowledged the invalidation, which left no row, and the recovery serves the version \
+         that it covers: the cycle is no result: {report}"
+    );
+    let told = report["no_result"].as_str().unwrap_or_default();
+    let counts = format!(
+        "counts {} acknowledged acts beside the {rows} rows of its session",
+        rows + 1
+    );
+    let names =
+        format!("the invalidation of key {key}, which that record does not name as in flight");
+    assert!(
+        told.contains(&counts)
+            && told.contains(&names)
+            && told.contains("acknowledged an invalidation that left no row"),
+        "{report}"
+    );
+}
+
+/// An acknowledged invalidation that left no row is no result where a hold's record states the count. Start 1
+/// sends the pattern's first fills, each with its row, and is killed ahead of the first invalidation; its
+/// hold's record names no act in flight and counts its rows and one more, so the act beyond the rows is that
+/// invalidation. The recovery of start 2 serves the key's filled version, which the invalidation covers, and
+/// the standing check passes it: the ledger holds no row for its rule on a hit to read.
+#[test]
+fn a_hold_s_count_one_above_its_rows_is_no_result_where_the_recovery_serves_the_version_that_the_unwritten_invalidation_covers()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let payload = Instant::PayloadWrite;
+    let judged = |rows: usize, session: u64, gone: super::super::cell::pattern::Act| {
+        // Only a start that was armed holds, so the armed record of start 1 stands beside the hold's record.
+        let armed = Given {
+            instant: Some(payload),
+            ..Given::default()
+        };
+        Armed::lodged(dir, base, 1, &armed).unwrap();
+        let mut record = held_record(payload.word(), (1, 1), &[]);
+        (record.session, record.acked, record.owed) = (session, rows as u64 + 1, rows as u64);
+        state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
+        let standing = standing_check(exercise);
+        (standing, check_with(exercise, None, 2), (rows, gone.key))
+    };
+    let ((standing, checked, placed), ()) = behind_a_halt(&cycle, judged, |_, _, _| ());
+    unrowed(&standing, &checked, placed);
+}
+
+/// The same state where an owner's answer to an ask states the count, as the cycle of a kill leaves the record
+/// of a fill that armed no instant. The answer that the fill of start 1 took counts each of its rows; with
+/// one acknowledged act more, the act beyond the rows is the invalidation, and the cycle is no result over a
+/// recovery that serves the version it covers.
+#[test]
+fn an_answer_s_count_one_above_its_rows_is_no_result_where_the_recovery_serves_the_version_that_the_unwritten_invalidation_covers()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let judged = |rows: usize, _: u64, gone: super::super::cell::pattern::Act| {
+        let mut record = Record::read(dir, base, 1)
+            .unwrap()
+            .expect("the answer of start 1");
+        assert_eq!(
+            (
+                record.ask.is_some(),
+                record.acked,
+                record.in_flight.is_none()
+            ),
+            (true, rows as u64, true),
+            "premise: the fill's answer counts each row and names no act in flight"
+        );
+        record.acked += 1;
+        state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
+        let standing = standing_check(exercise);
+        (standing, check_with(exercise, None, 2), (rows, gone.key))
+    };
+    let ((standing, checked, placed), ()) = behind_a_halt(&cycle, judged, |_, _, _| ());
+    unrowed(&standing, &checked, placed);
 }
 
 /// A reuse record of start 1 as a pass that failed at its first refill writes it: the pass read the first filled
@@ -5146,8 +5345,9 @@ fn failed_pass(exercise: &Exercise, other: bool) -> Reused {
 /// A hold's count above its session's rows places no act where a command that refills left a record in that
 /// tenure. Start 1 sends the pattern's first fills, each with its row, and is killed ahead of the first
 /// invalidation, whose key holds a fill inside the owed count; its hold's record names no act in flight and
-/// counts its rows and one more. With no reuse record and no check report at the ordinal of start 1 the excuse
-/// stands, on the direct path at the `check` of start 2 and on the carried path at the `check` of start 3, which
+/// counts its rows and one more. With no reuse record and no check report at the ordinal of start 1 the count
+/// places the invalidation, which the owner acknowledged and which left no row, and the cycle is no result,
+/// on the direct path at the `check` of start 2 and on the carried path at the `check` of start 3, which
 /// judges the miss that the reuse of start 2 recorded. A reuse record at the ordinal of start 1, as a pass that
 /// failed at its first refill writes it, and a check report there, whatever either reads, make the cycle no
 /// result on both paths: the acknowledgment beyond the rows can be that command's refill. A standing `check:1`
@@ -5220,12 +5420,17 @@ fn a_hold_s_count_above_its_rows_beside_a_reuse_record_or_a_check_report_of_its_
         (*exit, result["ok"].as_bool(), result["reason_code"].clone())
     };
     let (kept, refused, (stale, met), passed) = direct;
+    let (exit, result, report) = &kept;
+    let told = report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (verdict(&kept), kept.2["missed_passing"].as_u64()),
-        ((0, Some(true), json!("opened warm")), Some(1)),
-        "no reuse record and no check report at the ordinal of start 1: the excuse stands at the check of \
-         start 2, which is no check of the fill's own tenure and is sent: {}",
-        kept.2
+        (*exit, result, result_of(report)),
+        (1, &Value::Null, &Value::Null),
+        "no reuse record and no check report at the ordinal of start 1: the act beyond the rows is the \
+         invalidation, acknowledged with no row, and the check of start 2 gives no result: {report}"
+    );
+    assert!(
+        told.contains("acknowledged an invalidation that left no row"),
+        "{report}"
     );
     let names = [
         "cell-reuse.1 stands",
@@ -5275,16 +5480,19 @@ fn a_hold_s_count_above_its_rows_beside_a_reuse_record_or_a_check_report_of_its_
         "the reuse of start 2 recorded its one miss: {tally:?}"
     );
     let (kept, refused) = carried_on;
+    let (exit, result, report) = &kept;
+    let told = report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (
-            verdict(&kept).0,
-            verdict(&kept).1,
-            kept.2.get("missed_carried")
-        ),
-        (0, Some(true), None),
+        (*exit, result, result_of(report)),
+        (1, &Value::Null, &Value::Null),
         "no reuse record and no check report at the ordinal of start 1: the miss that the reuse of start 2 \
-         recorded is excused at the check of start 3: {}",
-        kept.2
+         recorded is judged by the records of start 1, whose count places an acknowledged invalidation \
+         with no row, so the check of start 3 gives no result: {report}"
+    );
+    assert!(
+        told.contains("cell-reuse.2")
+            && told.contains("acknowledged an invalidation that left no row"),
+        "{report}"
     );
     let names = ["cell-reuse.1 stands", "cell-check.1 stands"];
     for ((exit, result, report), name) in refused.iter().zip(names) {

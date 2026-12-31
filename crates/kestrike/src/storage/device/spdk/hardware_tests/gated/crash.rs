@@ -94,7 +94,10 @@
 //!   act with no ledger row, an invalidation; where that hold's record names no act in flight and counts more
 //!   acknowledged acts than its session has rows, the ledger lacks an act of the pattern and a reuse record or
 //!   a check report stands at that start's own ordinal, so the acknowledgment beyond the rows can be a refill
-//!   whose row was lost; where an interrupted
+//!   whose row was lost; where the record of the start that wrote the pattern's rows, a hold's or an answer
+//!   to an ask, counts one acknowledged act more than its session has rows and the pattern's first act with
+//!   no ledger row is an invalidation that the record does not name as in flight, so the owner acknowledged
+//!   an invalidation that left no row; where an interrupted
 //!   start opened under the session of another accepted open of the cycle, a clean start's and the judged
 //!   start's among them; where a ledger row stands under a session that no accepted open of the cycle up to the
 //!   judged start names; where an interrupted session holds rows and left no record, or its rows
@@ -2990,9 +2993,10 @@ fn unpublished(exercise: &Exercise, start: u64, tapped: &Reads) -> bool {
 /// ask, which is older than the cut, a record of another session, and an absent one: the owner may have
 /// applied the invalidation behind its last acknowledgment.
 ///
-/// That count above the rows stands for a tenure that left no reuse record and no check report: the callers
-/// stand [`unplaced`] ahead of this reading, and where one of the two stands at that start's own ordinal the
-/// acknowledgment beyond the rows can be a refill's, and the cycle is no result.
+/// That count above the rows is read here for no cycle that `check` judges: the callers stand [`unplaced`]
+/// ahead of this reading. Where a reuse record or a check report stands at that start's own ordinal the
+/// acknowledgment beyond the rows can be a refill's, and where neither stands it is the invalidation's, which
+/// the owner acknowledged and which left no row: the cycle is no result on both.
 ///
 /// Limit: an idle record does not show that the owner took no invalidation behind its last acknowledgment. An
 /// invalidation that the wire took and ended with no acknowledgment, late or refused, leaves the same three
@@ -3610,12 +3614,28 @@ fn scanned(exercise: &Exercise) -> Result<Ledger, String> {
 /// it, so the acknowledgment beyond the rows is a refill's or the pattern's next act's, and the count alone
 /// tells neither. [`judged`] and [`unserved`] stand this refusal ahead of [`in_flight`] and of [`owing`]: on
 /// that count `check` neither excuses a miss of the invalidation's key nor charges a miss of the fill's. In a
-/// tenure that left neither record both readings stand as those two functions state them.
+/// tenure that left neither record the count places the pattern's next act, and the second refusal reads it.
+///
+/// `unplaced` refuses as well a cycle in which an acknowledged invalidation left no row. It returns an error
+/// where three things hold together of an interrupted start. Its session wrote the pattern's last ledger row,
+/// or the ledger holds no row of the pattern and none of that session. Its record counts one acknowledged act
+/// more than its session has rows, a hold's record and an answer to an ask alike, as a kill's cycle leaves
+/// the answer of a fill that armed no instant. The first act of the pattern that the ledger lacks is an
+/// invalidation, and the record does not name that invalidation as in flight, by its word, its key and its
+/// version. The act beyond the rows is then that invalidation, which the owner acknowledged and whose row the
+/// kill cost the ledger. An acknowledged invalidation binds a recovery wherever it lies, and it left the
+/// ledger no row, so the standing rule on a hit reads nothing of it, and an act in flight only excuses a miss
+/// of its key: a recovery that serves the version it covers would pass. So the cycle is no result, whatever
+/// the recovery answered. A session one row short whose lacking act is a fill is admitted, and [`owing`]
+/// charges the miss of its key; a record that names the invalidation in flight is left to [`in_flight`],
+/// which excuses the miss beside as many acknowledged acts as rows and refuses every other count.
 ///
 /// # Errors
 ///
-/// `unplaced` returns an error that names the hold's start, its two counts and the record that stands.
-fn unplaced(
+/// `unplaced` returns an error that names the hold's start, its two counts and the record that stands, and
+/// for the second refusal an error that names the start, its record's count, its session's rows and the
+/// invalidation's key.
+pub(super) fn unplaced(
     dir: &Path,
     pattern: &Pattern,
     ledger: &Ledger,
@@ -3624,8 +3644,36 @@ fn unplaced(
     let lacking = unwritten(pattern, ledger);
     let rows = lacking.and_then(|act| pattern.steps().position(|step| step == act));
     let last = rows.and_then(|rows| ledger.lines.get(rows.checked_sub(1)?));
-    let Some(writer) = last.map(|line| line.session) else {
-        return Ok(());
+    let writer = last.map(|line| line.session);
+    // The second refusal: a session one row below its record's acknowledged acts, where the act that the
+    // ledger lacks is an invalidation that the record does not name as in flight.
+    let unrowed = || {
+        let gone = lacking.filter(|act| act.op == Op::Invalidate)?;
+        interrupted.iter().find_map(|start| {
+            let record = start.record.as_ref()?;
+            let acted = |line: &&Line| Some(line.session) == start.session;
+            let written = ledger.lines.iter().filter(acted).count() as u64;
+            let wrote = match writer {
+                Some(writer) => start.session == Some(writer),
+                None => written == 0,
+            };
+            let flown = (record.in_flight.as_ref()).is_some_and(|flight| {
+                flight.op == Op::Invalidate.word()
+                    && (flight.key, flight.version) == (gone.key, gone.version)
+            });
+            (wrote && record.acked == written + 1 && !flown).then(|| {
+                format!(
+                    "the record of start {} counts {} acknowledged acts beside the {written} rows of its \
+                     session, and the first act of the pattern that the ledger lacks is the invalidation \
+                     of key {}, which that record does not name as in flight: the owner acknowledged an \
+                     invalidation that left no row, so no rule reads a hit of the version it covers",
+                    start.ordinal, record.acked, gone.key
+                )
+            })
+        })
+    };
+    let Some(writer) = writer else {
+        return unrowed().map_or(Ok(()), Err);
     };
     for start in interrupted {
         let hold = (start.record.as_ref()).filter(|record| record.ask.is_none());
@@ -3651,7 +3699,7 @@ fn unplaced(
             ));
         }
     }
-    Ok(())
+    unrowed().map_or(Ok(()), Err)
 }
 
 /// The shape of the cycle's stream as `ledger` holds the pattern's acts.
@@ -3783,7 +3831,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// names another act in flight than the pattern's first act with no ledger row, with the error of [`unplaced`]
 /// ahead of it: a hold's record that counts more acknowledged acts than its session's rows, with no act in
 /// flight, beside a reuse record or a check report of its tenure and a ledger that lacks an act of the
-/// pattern. Behind no interrupted start a
+/// pattern, and a record that counts one acknowledged act more than its session's rows where the act that the
+/// ledger lacks is an invalidation that it does not name as in flight. Behind no interrupted start a
 /// carried miss that fails a verdict that holds stands ahead of those refusals too. A refusal of a record that
 /// [`behind_late`] reads behind a refused open is no error of `judged` by itself: the history's own read of
 /// that record returns it, behind the two standing failures and a carried hit.
