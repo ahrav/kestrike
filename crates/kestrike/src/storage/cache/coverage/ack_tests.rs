@@ -17,7 +17,9 @@ fn one_dense_page_reserves_only_its_observed_entries() {
     let mut settings = record();
     settings.pages = std::num::NonZeroU16::new(64).unwrap();
     settings.page_cap = std::num::NonZeroU32::new(1 << 20).unwrap();
-    let entries: Vec<_> = (0..64).map(|n| (key(n * 64), interval(5, 9))).collect();
+    let entries: Vec<_> = (0..64)
+        .map(|nth| (super::key_on(0, settings.pages, nth), interval(5, 9)))
+        .collect();
     let read = client
         .read::<crate::failover::records::CoveragePage>(Key::Page(shard(), 0))
         .unwrap();
@@ -37,10 +39,10 @@ fn one_dense_page_reserves_only_its_observed_entries() {
     assert_eq!(fencing.fenced, 1);
 }
 
+/// Key `n` of the cases: a key on page `n mod 2` of the seeded record's two pages, so keys 1 and 3 share a page
+/// that key 2 does not lie on.
 fn key(n: u64) -> [u8; 32] {
-    let mut key = [n as u8; 32];
-    key[..8].copy_from_slice(&n.to_le_bytes());
-    key
+    super::key_on((n % 2) as u16, record().pages, (n / 2) as usize)
 }
 
 fn interval(low: u64, high: u64) -> Interval {
@@ -621,7 +623,7 @@ fn a_saturated_acknowledged_value_blocks_every_entry_of_its_page() {
 }
 
 #[test]
-fn a_fence_writes_value_is_no_acknowledged_coverage_and_a_withdrawal_ends_the_answer() {
+fn a_fence_writes_value_answers_what_the_store_held_and_a_withdrawal_ends_the_answer() {
     let store = seeded();
     let (mut earlier, mut client) = fenced(&store, 0);
     let pages = record().pages;
@@ -651,16 +653,15 @@ fn a_fence_writes_value_is_no_acknowledged_coverage_and_a_withdrawal_ends_the_an
     let carried = later.coverage().unwrap();
     assert!(carried.covers(&committed_entry.0, CacheVersion(4)));
     assert!(carried.covers(&second.0, CacheVersion(8)));
-    assert!(!later.acknowledged_blocks(committed_entry));
+    assert!(later.acknowledged_blocks(committed_entry));
+    assert!(later.acknowledged_blocks(second));
+    assert!(!later.acknowledged_blocks(lost));
     assert_eq!(
         later.cover_page(&mut later_client, &[(neighbor, interval(1, 1))]),
         Ok(Progress::Done)
     );
     assert!(later.acknowledged_blocks(committed_entry));
-    assert!(
-        !later.acknowledged_blocks(second),
-        "the acknowledged write of one page leaves the other page's fence value unanswered"
-    );
+    assert!(later.acknowledged_blocks(second));
     assert!(!later.acknowledged_blocks(lost));
     assert!(matches!(
         earlier.cover_page(&mut client, &[lost]),
@@ -669,6 +670,104 @@ fn a_fence_writes_value_is_no_acknowledged_coverage_and_a_withdrawal_ends_the_an
     assert!(!earlier.acknowledged_blocks(committed_entry));
     let unfenced = Fencing::new(&record(), &session_at(3, 2), 4).unwrap();
     assert!(!unfenced.acknowledged_blocks(committed_entry));
+}
+
+#[test]
+fn a_successors_fenced_page_answers_exactly_the_entries_its_fence_write_committed() {
+    for (arm, applied) in [
+        (Arm::Pass, true),
+        (Arm::Timeout { commit: true }, true),
+        (Arm::Timeout { commit: false }, false),
+        (Arm::Failure { commit: true }, true),
+        (Arm::Failure { commit: false }, false),
+        (Arm::Throttled { commit: true }, true),
+        (Arm::Throttled { commit: false }, false),
+        (Arm::Unavailable, false),
+    ] {
+        let store = seeded();
+        let (mut earlier, mut client) = fenced(&store, 0);
+        let entry = (key(1), interval(3, 5));
+        store.schedule(arm);
+        let answered = earlier.cover_page(&mut client, &[entry]) == Ok(Progress::Done);
+        assert_eq!(
+            answered,
+            arm == Arm::Pass,
+            "{arm:?}: the predecessor's answer"
+        );
+        let (later, _) = fenced(&store, 1);
+        let own = session_at(3, 1).get();
+        assert_eq!(
+            committed(&store, &entry, own),
+            applied,
+            "{arm:?}: the store"
+        );
+        assert_eq!(later.acknowledged_blocks(entry), applied, "{arm:?}");
+        let inside = (entry.0, interval(4, 4));
+        assert_eq!(
+            later.acknowledged_blocks(inside),
+            applied,
+            "{arm:?}: inside"
+        );
+        let wider = (entry.0, interval(3, 6));
+        assert!(!later.acknowledged_blocks(wider), "{arm:?}: wider");
+        let mut held = later;
+        held.hold(wider);
+        assert!(
+            !held.acknowledged_blocks(wider),
+            "{arm:?}: held in memory alone"
+        );
+    }
+}
+
+#[test]
+fn a_fence_write_answers_behind_its_acknowledged_reply_once_every_page_is_fenced_and_until_a_newer_fence()
+ {
+    let store = seeded();
+    let (mut earlier, mut lane) = fenced(&store, 0);
+    let pages = record().pages;
+    let entry = (key(1), interval(3, 5));
+    let at = page_of(&entry.0, pages);
+    let others = || (0..pages.get()).filter(move |&other| other != at);
+    assert_eq!(earlier.cover_page(&mut lane, &[entry]), Ok(Progress::Done));
+
+    let mut later = Fencing::new(&record(), &session_at(3, 1), 4).unwrap();
+    let mut later_lane = client(&store);
+    for other in others() {
+        assert_eq!(later.fence(&mut later_lane, other), Ok(Progress::Done));
+    }
+    store.schedule(Arm::Pass);
+    store.schedule(Arm::Timeout { commit: true });
+    assert_eq!(later.fence(&mut later_lane, at), Ok(Progress::Unresolved));
+    assert!(
+        committed(&store, &entry, session_at(3, 1).get()),
+        "premise: the fence write of unknown outcome committed the entry under the later session"
+    );
+    assert!(!later.acknowledged_blocks(entry), "an unknown outcome");
+    assert_eq!(later.fence(&mut later_lane, at), Ok(Progress::Done));
+    assert!(later.acknowledged_blocks(entry));
+
+    let mut newest = Fencing::new(&record(), &session_at(3, 2), 4).unwrap();
+    let mut newest_lane = client(&store);
+    assert_eq!(newest.fence(&mut newest_lane, at), Ok(Progress::Done));
+    let known = newest.known(at).unwrap();
+    assert!(
+        decode_entries(&known.value().entries)
+            .unwrap()
+            .contains(&entry),
+        "premise: the acknowledged fence write's value holds the entry"
+    );
+    assert!(!newest.acknowledged_blocks(entry), "a page is unfenced");
+    for other in others() {
+        assert_eq!(newest.fence(&mut newest_lane, other), Ok(Progress::Done));
+    }
+    assert!(newest.acknowledged_blocks(entry));
+
+    let neighbor = (2..).map(key).find(|other| page_of(other, pages) == at);
+    assert!(matches!(
+        later.cover_page(&mut later_lane, &[(neighbor.unwrap(), interval(1, 1))]),
+        Err(Withdraw::NewerFence { .. })
+    ));
+    assert!(!later.acknowledged_blocks(entry), "a newer fence");
 }
 
 #[test]

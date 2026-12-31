@@ -11,9 +11,9 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{BUFFER, Unit, device_with};
 use super::loss_pairing;
 use super::sim::{
-    Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, SCRIPT, ScriptCapacity,
-    ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage, StatusForm,
-    sim,
+    Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, Run, SCRIPT,
+    ScriptCapacity, ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage,
+    StatusForm, sim,
 };
 use super::{
     Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
@@ -2118,6 +2118,10 @@ unsafe impl Disk for LateStore {
     fn loss_word(&self) -> Option<super::LossWord> {
         self.disk.loss_word()
     }
+
+    fn ring(&mut self) -> u32 {
+        Disk::ring(&mut self.disk)
+    }
 }
 
 fn late_store(
@@ -2956,4 +2960,167 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
     assert_eq!(control.outstanding(), 0);
     drop((buffers, held));
     assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_disable_over_more_pending_writes_than_the_rule_s_count_doubles_the_host_id_wait() {
+    use super::sim::AttachRule;
+    #[derive(Debug, Clone, Copy)]
+    enum End {
+        Disable,
+        Kill,
+        Attach,
+    }
+    const FIRST_US: u64 = 50_000;
+    const LASTS_US: u64 = 288_000_000;
+    const MINUTE_US: u64 = 62_000_000;
+    let arena = arena();
+    let buffers: Vec<_> = [PoolKind::ReceiveWrite, PoolKind::ReadResponse]
+        .into_iter()
+        .flat_map(|kind| (0..8).map(move |_| kind))
+        .map(|kind| arena.acquire(kind).unwrap())
+        .collect();
+    let next = || SimConfig {
+        queue_depth: 16,
+        ..config(
+            31,
+            Mode::Modeled {
+                backing_len: TWO_MIB,
+            },
+        )
+    };
+    let (mut disk, mut control) = sim(next());
+    assert_eq!(control.host_id_wait_us(), None, "a device with no rule");
+    control.set_attach_rule(AttachRule {
+        first_us: FIRST_US,
+        open_max: 8,
+        lasts_us: LASTS_US,
+    });
+    assert_eq!(control.host_id_wait_us(), Some(FIRST_US));
+    let steps = [
+        (16, End::Disable, 0, 100_000, "sixteen open at the disable"),
+        (
+            9,
+            End::Disable,
+            MINUTE_US,
+            200_000,
+            "nine open, read a minute behind the disable",
+        ),
+        (8, End::Disable, 0, 200_000, "eight open at the disable"),
+        (0, End::Disable, 0, 200_000, "none open at the disable"),
+        (16, End::Kill, 0, 200_000, "sixteen open and no disable"),
+        (
+            16,
+            End::Disable,
+            LASTS_US - 1,
+            400_000,
+            "sixteen open, read short of the span",
+        ),
+        (
+            0,
+            End::Kill,
+            1,
+            FIRST_US,
+            "the span behind the last counted disable has passed",
+        ),
+        (
+            16,
+            End::Disable,
+            0,
+            800_000,
+            "sixteen open at the first disable behind the span",
+        ),
+        (0, End::Attach, 0, FIRST_US, "a new attach of the volume"),
+        (16, End::Disable, 0, 100_000, "sixteen open at the disable"),
+    ];
+    for (open, end, later_us, wait_us, step) in steps {
+        for (at, buffer) in buffers.iter().take(open).enumerate() {
+            submit(
+                &mut disk,
+                Operation::Write,
+                at as u64,
+                block(at as u64),
+                buffer,
+            )
+            .unwrap();
+        }
+        if matches!(end, End::Disable | End::Attach) {
+            control.set_quiesce(QuiesceMode::Reset);
+            assert_eq!(disk.quiesce(), QuiesceStatus::Stopped, "{step}");
+        }
+        if matches!(end, End::Attach) {
+            control.attach_anew();
+        }
+        (disk, control) = control.reattach(next());
+        control.advance_to(control.now() + later_us);
+        assert_eq!(control.host_id_wait_us(), Some(wait_us), "{step}");
+    }
+    control.set_attach_rule(AttachRule {
+        first_us: 1 << 63,
+        open_max: 0,
+        lasts_us: u64::MAX,
+    });
+    submit(&mut disk, Operation::Write, 0, block(0), &buffers[0]).unwrap();
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(
+        control.host_id_wait_us(),
+        Some(u64::MAX),
+        "a doubling past u64"
+    );
+    drop(buffers);
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_write_list_lands_the_bytes_its_pieces_hold_when_the_command_executes() {
+    let arena = arena();
+    let (mut disk, control) = sim(config(1, Mode::Direct));
+    let mut buffers = [0x11, 0x22].map(|fill| {
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        buffer.bytes_mut().fill(fill);
+        buffer
+    });
+    let pieces = [0, 1].map(|at| buffers[at].range(LEN).unwrap());
+    let device = DeviceRange::new(0, 2 * LEN).unwrap();
+    unsafe { disk.submit_write_list(token(1), device, &pieces) }.unwrap();
+    buffers[1].bytes_mut()[5] = 0x33;
+    control.execute_tick(1);
+    buffers[1].bytes_mut()[6] = 0x44;
+    control.tick(1);
+    assert_eq!(pick(&mut disk, 4).0.len(), 1, "{}", control.describe());
+    let mut landed = [[0x11; LEN as usize], [0x22; LEN as usize]].concat();
+    landed[LEN as usize + 5] = 0x33;
+    assert!(control.device(0, 2 * LEN as usize) == landed);
+    drop(buffers);
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_run_s_seed_reorders_the_completions_of_each_device_built_under_it_and_the_guard_s_drop_restores_the_run_it_replaced()
+ {
+    let under = |run: u64, seed: u64| {
+        let _run = Run::hold(run);
+        posted_order(seed).0
+    };
+    let outside = posted_order(7).0;
+    let orders: Vec<_> = (0..8).map(|run| under(run, 7)).collect();
+    for (run, order) in orders.iter().enumerate() {
+        assert_eq!(under(run as u64, 7), *order, "run {run} replays");
+    }
+    assert!(orders.iter().any(|order| *order != orders[0]), "{orders:?}");
+    assert!(orders.iter().any(|order| *order != outside), "{orders:?}");
+    let seeds: Vec<_> = (1..=8).map(|seed| under(0, seed)).collect();
+    assert!(seeds.iter().any(|order| *order != seeds[0]), "{seeds:?}");
+    let differs = (orders.iter().position(|order| *order != orders[0])).unwrap() as u64;
+    {
+        let _outer = Run::hold(0);
+        drop(Run::hold(differs));
+        assert_eq!(
+            posted_order(7).0,
+            orders[0],
+            "an inner guard's drop restores the outer run"
+        );
+    }
+    assert_eq!(posted_order(7).0, outside, "behind the guard's drop");
 }

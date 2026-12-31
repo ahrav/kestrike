@@ -41,6 +41,10 @@ fn creating() -> VolumeCondition {
     condition(ListedVolumeState::Creating, VolumeStatus::Ok)
 }
 
+fn unvalued_error() -> VolumeCondition {
+    condition(ListedVolumeState::Error, VolumeStatus::InsufficientData)
+}
+
 fn warmed(fixture: &mut Fixture) -> Survey {
     let mut last = None;
     for step in 0..10 {
@@ -325,6 +329,40 @@ fn an_isolated_loss_provisions_after_a_run_of_complete_views() {
         1,
         "after a failed directory read"
     );
+}
+
+#[test]
+fn a_volume_in_state_error_with_no_status_value_provisions_alone_and_holds_beside_a_second_one() {
+    let mut fixture = roomy_fixture(6, 2);
+    fixture.world.volume(volume(2), unvalued_error());
+    let survey = warmed(&mut fixture);
+    assert_eq!(judgement(&survey, 2), judged_lost(0, true, 10, true));
+    assert_eq!(state(&survey, 2), replacing());
+    assert_eq!(judgement(&survey, 1).health, Some(Health::Available));
+    fixture.world.volume(volume(1), unvalued());
+    let survey = surveyed(&mut fixture, START + 100 * S);
+    assert_eq!(judgement(&survey, 2), judged_lost(0, false, 0, true));
+    assert_eq!(
+        state(&survey, 2),
+        unconfirmed(),
+        "a neighbor with no health"
+    );
+    assert_eq!(judgement(&survey, 1).health, None);
+    fixture.world.volume(volume(1), unvalued_error());
+    let survey = surveyed(&mut fixture, START + 110 * S);
+    assert_eq!(judgement(&survey, 1).health, Some(Health::Impaired));
+    assert_eq!(judgement(&survey, 2), judged_lost(1, true, 1, true));
+    assert_eq!(state(&survey, 2), held(), "a neighbor in state error");
+    for step in 12..16 {
+        let survey = surveyed(&mut fixture, START + step * 10 * S);
+        let (first, second) = (judgement(&survey, 1), judgement(&survey, 2));
+        assert_eq!((first.health, first.others), (Some(Health::Lost), 1));
+        assert_eq!((second.health, second.others), (Some(Health::Lost), 1));
+        assert_ne!(state(&survey, 1), replacing(), "{step}");
+        assert_eq!(state(&survey, 2), held(), "{step}");
+    }
+    let survey = surveyed(&mut fixture, START + 160 * S);
+    assert_eq!(state(&survey, 1), held());
 }
 
 /// A call that could not judge a shard gives it no credit for the tick, so a complete retry inside the tick starts
@@ -1031,17 +1069,12 @@ fn the_lookups_follow_the_shard_reads_in_ascending_order() {
         }
         fixture.world.log.borrow_mut().clear();
         surveyed(&mut fixture, START);
-        let mut expected = vec![
-            Key::Standbys(ZONE),
-            Key::Shard(id(1)),
-            Key::Volume(volume(1)),
-            Key::Replacement(id(1)),
-            Key::Shard(id(2)),
-            Key::Volume(volume(2)),
-            Key::Volume(spare),
-            Key::Replacement(id(2)),
-        ];
-        let shard_reads = expected.clone();
+        let census = Key::Standbys(ZONE);
+        let (first, second) = (Key::Shard(id(1)), Key::Shard(id(2)));
+        let actives = [Key::Volume(volume(1)), Key::Volume(volume(2))];
+        let receipts = [Key::Replacement(id(1)), Key::Replacement(id(2))];
+        let mut expected = vec![census, first, second, actives[0], actives[1]];
+        expected.extend([Key::Volume(spare), receipts[0], receipts[1]]);
         match erring {
             true => expected.extend([absent, early, late].map(Key::Volume)),
             false => expected.extend([absent, late].map(Key::Volume)),
@@ -1050,9 +1083,8 @@ fn the_lookups_follow_the_shard_reads_in_ascending_order() {
         if !erring {
             fixture.world.log.borrow_mut().clear();
             surveyed(&mut fixture, START + 10 * S);
-            let mut again = vec![shard_reads[0]];
-            again.extend_from_slice(&shard_reads[4..]);
-            again.extend_from_slice(&shard_reads[1..4]);
+            let mut again = vec![census, second, first, actives[1], actives[0]];
+            again.extend([Key::Volume(spare), receipts[1], receipts[0]]);
             again.extend([absent, late].map(Key::Volume));
             assert_eq!(reads(&fixture.world), again, "the second call");
         }
@@ -1854,7 +1886,7 @@ fn a_retry_at_the_instant_of_a_failed_directory_read_earns_no_credit() {
 /// created replacement, after it; meanwhile the receipt has reached `Created`.
 #[test]
 fn a_listed_issuer_whose_read_fails_keeps_its_membership_unread() {
-    for (passes, receipt_reads) in [(2, 0), (4, 1)] {
+    for (passes, receipt_reads) in [(3, 0), (7, 1)] {
         let mut fixture = roomy_fixture(6, 2);
         let mut reconciler = reconciler(&fixture.store);
         let gate = StandbyGate::qualified();

@@ -2,13 +2,19 @@
 //!
 //! REPORT-BOUNDED: the report stores counts, byte totals, tick times and typed states in fixed-size fields in the volume.
 
+use std::fmt;
+
+use super::super::checkpoint::SPLIT_WINDOWS;
 use super::super::device::Disk;
 use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
+use super::super::record::HeaderMismatch;
 use super::super::recovery::LoadCause;
+use super::super::recovery::checkpoint::{ReadEnd, UnitDamage};
 use super::super::recovery::delta::BlockHole;
 use super::attach::Volume;
+use crate::failover::records::MAX_CHAIN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -83,19 +89,25 @@ pub struct WarmReport {
     /// Slot units that failed their identity, crc or content check; the entries with a row on them are lost.
     pub failed_units: u32,
     /// Slot units the device could not read.
+    /// `unread_units` also counts a slot unit whose second read differs from its first (`Window::held`).
     pub unread_units: u32,
-    /// The first damage of the slot, which outranks the rest.
-    pub first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
+    pub failed_reads: FailedReads,
+    pub first_damage: Option<UnitDamage>,
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
+    pub suffix_ends: SuffixEnds,
     /// `suffix_closed` counts suffixes whose first hole is classified as closed.
     pub suffix_closed: u32,
+    pub suffix_behind: u64,
     /// Whole suffix inserts behind their suffix's first hole, and the replay's unread markers: the LSNs whose read
     /// failed, the region end of each suffix recorded longer than its region, and the first LSN a replay that refused
     /// its limits leaves unread.
+    /// `suffix_unread` also counts an LSN whose second read differs from its first (`SuffixReport::withhold`).
     pub suffix_dropped: u64,
     pub suffix_unread: u64,
+    /// `suffix_wide` counts otherwise live suffix INSERTs whose extent count exceeds `LoadLimits::extents`.
+    pub suffix_wide: u64,
     /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
     pub suffix_missed: u64,
     pub disputed_blocks: u64,
@@ -103,14 +115,22 @@ pub struct WarmReport {
     pub second_reads: u32,
     pub first_unread_unit: Option<u32>,
     pub first_unread_lsn: Option<u64>,
+    /// What left `first_unread_unit` and `first_unread_lsn` unread, as the load carries them
+    /// ([`SlotLoad::first_unit_read`](super::super::recovery::checkpoint::SlotLoad::first_unit_read)).
+    pub first_unit_read: Option<ReadEnd>,
+    pub first_lsn_read: Option<ReadEnd>,
     /// `suffix_overlong` counts the suffixes recorded longer than their region.
     pub suffix_overlong: u64,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
     pub slot_superseded: u64,
     pub slot_withheld: u64,
+    /// `slot_version` identifies the loaded slot's checkpoint family version.
+    pub slot_version: Option<u32>,
     /// Entries the conversion omitted with an absent pair, with a covered `(key, version)`, or at version 0 with a
     /// key the coverage touches.
     pub omitted: u64,
+    pub omitted_places: u64,
+    pub tails_short: Option<u64>,
     /// The conversion counts each entry it skips for permanent expiry.
     pub expired: u64,
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
@@ -125,9 +145,76 @@ pub struct WarmReport {
     pub cold_root: bool,
 }
 
-impl WarmReport {
-    pub fn left_out(&self) -> u64 {
-        self.omitted.saturating_add(self.expired)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FailedReads {
+    pub any: bool,
+    /// `first_units` names each distinct failed range by its first unit.
+    pub first_units: [Option<u32>; SPLIT_WINDOWS],
+}
+
+impl FailedReads {
+    pub fn count(&self) -> u32 {
+        self.first_units.iter().flatten().count() as u32
+    }
+
+    pub(super) fn named(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.count() {
+            0 => Ok(()),
+            count => write!(f, " failed_reads={count} failed_read_units={self}"),
+        }
+    }
+}
+
+impl fmt::Display for FailedReads {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut named = self.first_units.iter().flatten();
+        match named.next() {
+            Some(first) => write!(f, "{first}")?,
+            None => return f.write_str("-"),
+        }
+        named.try_for_each(|unit| write!(f, ",{unit}"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SuffixEnd {
+    #[default]
+    None,
+    /// The block's record magic read zero.
+    Blank,
+    Header,
+    Chunk,
+    Content,
+    Unread,
+}
+
+impl SuffixEnd {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::None => "-",
+            Self::Blank => "blank",
+            Self::Header => "header",
+            Self::Chunk => "chunk",
+            Self::Content => "content",
+            Self::Unread => "unread",
+        }
+    }
+}
+
+/// `ends` records up to `MAX_CHAIN` tail-hole classifications in `tails` order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SuffixEnds {
+    pub ends: [SuffixEnd; MAX_CHAIN],
+}
+
+impl fmt::Display for SuffixEnds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut ends = self.ends.iter().filter(|end| **end != SuffixEnd::None);
+        match ends.next() {
+            Some(end) => f.write_str(end.word())?,
+            None => return f.write_str(SuffixEnd::None.word()),
+        }
+        ends.try_for_each(|end| write!(f, ",{}", end.word()))
     }
 }
 
@@ -173,6 +260,19 @@ impl Milestone {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCause {
+    Tail,
+    Unit,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FillHold {
+    pub cause: HeldCause,
+    pub units: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Record {
     phases: [PhaseReport; RECOVERY_PHASES],
@@ -187,6 +287,7 @@ struct Record {
     cause: Option<LoadCause>,
     reason: Option<ClockReason>,
     cold_root: bool,
+    suffix_ends: SuffixEnds,
     warm: WarmRecord,
 }
 
@@ -196,20 +297,28 @@ struct Record {
 struct WarmRecord {
     failed_units: u32,
     unread_units: u32,
-    first_damage: Option<super::super::recovery::checkpoint::UnitDamage>,
+    failed_reads: FailedReads,
+    first_damage: Option<UnitDamage>,
     suffix_damage: u32,
     suffix_tails: u32,
     suffix_closed: u32,
+    suffix_behind: u64,
     suffix_dropped: u64,
     suffix_unread: u64,
+    suffix_wide: u64,
     disputed_blocks: u64,
     disputed_units: u32,
     second_reads: u32,
     first_unread_unit: Option<u32>,
     first_unread_lsn: Option<u64>,
+    first_unit_read: Option<ReadEnd>,
+    first_lsn_read: Option<ReadEnd>,
     slot_superseded: u64,
     slot_withheld: u64,
+    slot_version: Option<u32>,
     omitted: u64,
+    omitted_places: u64,
+    tails_short: Option<u64>,
     expired: u64,
     installed: u64,
 }
@@ -279,24 +388,54 @@ impl Recorder {
             warm.failed_units = damage.failed.len() as u32;
             let unread = || damage.unread.iter().chain(&load.lost).copied();
             warm.unread_units = unread().count() as u32;
-            warm.first_unread_unit = unread().min();
-            warm.first_damage = Some(damage.first);
+            warm.first_unread_unit = load.first_unread_unit();
+            warm.first_unit_read = load.first_unit_read;
+            let lost = load.lost.iter().min();
+            warm.first_damage =
+                Some(lost.map_or(damage.first, |&unit| UnitDamage::Unread { unit }));
         }
         warm.suffix_damage = load.suffix.damage.len() as u32;
         let tails = load.suffix.tails.iter();
         let closed = tails.filter(|hole| hole.cause == BlockHole::Closed);
         warm.suffix_closed = closed.count() as u32;
         warm.suffix_tails = load.suffix.tails.len() as u32 - warm.suffix_closed;
-        warm.suffix_dropped = load.suffix.dropped.len() as u64;
+        let ended = |hole: &super::super::recovery::delta_replay::Hole| match hole.cause {
+            BlockHole::Closed => None,
+            BlockHole::Header(HeaderMismatch::Magic { found: 0 }) => Some(SuffixEnd::Blank),
+            BlockHole::Header(_) => Some(SuffixEnd::Header),
+            BlockHole::Chunk => Some(SuffixEnd::Chunk),
+            BlockHole::Content => Some(SuffixEnd::Content),
+            BlockHole::Unread => Some(SuffixEnd::Unread),
+        };
+        let ends = load.suffix.tails.iter().filter_map(ended);
+        let mut named = SuffixEnds::default();
+        for (place, end) in named.ends.iter_mut().zip(ends) {
+            *place = end;
+        }
+        let behind = load.suffix.behind.iter();
+        warm.suffix_behind = behind.fold(0, |sum, (_, count)| sum.saturating_add(*count));
+        warm.suffix_dropped = load.suffix.dropped;
         warm.suffix_unread = load.suffix.unread.len() as u64;
+        warm.suffix_wide = load.suffix.wide;
         warm.first_unread_lsn = load.suffix.first_missed;
+        warm.first_lsn_read = load.first_lsn_read;
         warm.disputed_blocks = load.suffix.disputed.len() as u64;
         warm.disputed_units = load.disputed_units;
         warm.second_reads = load.second_reads;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
+        warm.slot_version = load.version;
         self.report.suffix_missed = load.suffix.missed;
         self.report.suffix_overlong = load.suffix.overlong;
+        self.report.suffix_ends = named;
+    }
+
+    pub(super) fn warm_failed_reads(&mut self, failed: bool, alone: &[u32]) {
+        let failed_reads = &mut self.report.warm.failed_reads;
+        failed_reads.any |= failed;
+        for (name, unit) in failed_reads.first_units.iter_mut().zip(alone) {
+            *name = Some(*unit);
+        }
     }
 
     pub(super) fn warm_rooted(&mut self, cold: bool) {
@@ -306,17 +445,28 @@ impl Recorder {
     pub(super) fn warm_droppable(&self) -> bool {
         let report = &self.report;
         let caused = report.cause.is_some_and(LoadCause::droppable);
-        caused && report.warm.unread_units == 0 && report.suffix_missed == 0
+        let warm = &report.warm;
+        let read = warm.unread_units == 0 && !warm.failed_reads.any;
+        caused && read && report.suffix_missed == 0
     }
 
     pub(super) fn warm_converted(&mut self, omitted: u64, expired: u64) {
         (self.report.warm.omitted, self.report.warm.expired) = (omitted, expired);
     }
 
+    pub(super) fn warm_omits_places(&mut self, members: u32) {
+        let count = &mut self.report.warm.omitted_places;
+        *count = count.saturating_add(u64::from(members));
+    }
+
     /// A commit decides the warm load even when it installs zero entries.
     pub(super) fn warm_installed(&mut self, installed: u64) {
         self.report.warm.installed = installed;
         self.warm_decided = true;
+    }
+
+    pub(super) fn warm_short_of_tails(&mut self, bytes: u64) {
+        self.report.warm.tails_short = Some(bytes);
     }
 
     pub(super) fn warm_unfit(&mut self) {
@@ -350,6 +500,7 @@ impl Recorder {
             cause,
             reason,
             cold_root,
+            suffix_ends,
             warm,
         } = self.report;
         RecoveryReport {
@@ -365,22 +516,31 @@ impl Recorder {
             warm: WarmReport {
                 failed_units: warm.failed_units,
                 unread_units: warm.unread_units,
+                failed_reads: warm.failed_reads,
                 first_damage: warm.first_damage,
                 suffix_damage: warm.suffix_damage,
                 suffix_tails: warm.suffix_tails,
+                suffix_ends,
                 suffix_closed: warm.suffix_closed,
+                suffix_behind: warm.suffix_behind,
                 suffix_dropped: warm.suffix_dropped,
                 suffix_unread: warm.suffix_unread,
+                suffix_wide: warm.suffix_wide,
                 suffix_missed,
                 disputed_blocks: warm.disputed_blocks,
                 disputed_units: warm.disputed_units,
                 second_reads: warm.second_reads,
                 first_unread_unit: warm.first_unread_unit,
                 first_unread_lsn: warm.first_unread_lsn,
+                first_unit_read: warm.first_unit_read,
+                first_lsn_read: warm.first_lsn_read,
                 suffix_overlong,
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,
+                slot_version: warm.slot_version,
                 omitted: warm.omitted,
+                omitted_places: warm.omitted_places,
+                tails_short: warm.tails_short,
                 expired: warm.expired,
                 installed: warm.installed,
                 cause,
@@ -486,9 +646,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             super::super::MetadataOutcome::Unloadable(refusal) => {
                 let report = self.recovery.report().warm;
                 let unread = super::open::Unread::of(&report);
+                if refusal == super::super::LoadRefusal::Memory
+                    && let Some(lacks_bytes) = report.tails_short
+                {
+                    return super::OpenReason::SharedPages { lacks_bytes };
+                }
                 super::OpenReason::refused(refusal, report.cause, report.reason, unread)
             }
-            outcome => super::OpenReason::Metadata(outcome),
+            outcome => {
+                let failed_reads = self.recovery.report().warm.failed_reads;
+                match outcome == super::super::MetadataOutcome::Bootstrapping
+                    && failed_reads.count() > 0
+                {
+                    true => super::OpenReason::Stopped(outcome, failed_reads),
+                    false => super::OpenReason::Metadata(outcome),
+                }
+            }
         }
     }
 

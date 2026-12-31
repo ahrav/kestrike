@@ -63,37 +63,25 @@ fn waits_and_formats(name: &str, store: &Media) {
     let waited = run(&mut volume, &control);
     assert_eq!(
         (waited, writes(&control), read_starts(&control)),
-        (MetadataOutcome::Unformatted, vec![], vec![0, 4096]),
-        "seed {ARBITRARY:#x}: the {name} medium waits unformatted behind one read of each root slot and no write (Plant::MagicAlone fails here)"
+        (MetadataOutcome::Unformatted, vec![], vec![0, 4096, 0, 4096]),
+        "seed {ARBITRARY:#x}: the {name} medium waits unformatted behind two reads of each root slot and no write (Plant::MagicAlone fails here)"
     );
     assert!(*store.borrow() == before, "{name}: the medium is unchanged");
     let requested = volume.format_from(fixture_format);
     let opened = run(&mut volume, &control);
-    let region = u64::from(block_unit(0))..prefix();
-    let cleared = region.clone().map(|unit| unit * IO_UNIT as u64);
-    let written: Vec<u64> = cleared.chain([0, 4096]).collect();
     assert_eq!(
         (requested, opened, writes(&control)),
-        (Ok(()), MetadataOutcome::Open, written),
-        "seed {ARBITRARY:#x}: the {name} medium zeros each unit of its delta region, then formats slot A, then slot B, on request"
+        (Ok(()), MetadataOutcome::Open, vec![0, 4096]),
+        "seed {ARBITRARY:#x}: the {name} medium formats slot A, then slot B, on request"
     );
     let roots = decoded_roots(store, roots());
     assert!(
         roots.iter().all(Option::is_some),
         "{name}: both roots decode after the format"
     );
-    let (from, to) = (
-        region.start as usize * IO_UNIT,
-        region.end as usize * IO_UNIT,
-    );
-    let bytes = store.borrow();
     assert!(
-        bytes[from..to].iter().all(|&byte| byte == 0),
-        "{name}: the format zeroed the delta region"
-    );
-    assert!(
-        bytes[2 * IO_UNIT..from] == before[2 * IO_UNIT..from] && bytes[to..] == before[to..],
-        "{name}: the format wrote the delta region and the two root blocks alone"
+        store.borrow()[2 * IO_UNIT..] == before[2 * IO_UNIT..],
+        "{name}: the format wrote the two root blocks alone"
     );
 }
 
@@ -121,13 +109,6 @@ fn reopens_warm(
     refused: Option<(MetadataOutcome, Option<LoadCause>)>,
 ) -> Reopened {
     let a = tenure_a_over(Rc::clone(store), COUNT, content);
-    if name == "arbitrary" {
-        let (from, to) = (
-            block_unit(0) as usize * IO_UNIT,
-            prefix() as usize * IO_UNIT,
-        );
-        store.borrow_mut()[from..to].copy_from_slice(&arbitrary().borrow()[from..to]);
-    }
     let records = shard_store(a.named, false);
     let entry = |n: u8| {
         let held = a.entries.iter().find(|entry| entry.key == object_key(n));
@@ -225,7 +206,7 @@ fn a_never_formatted_atomic_device_waits_formats_on_request_and_reopens_warm_wha
     assert_eq!(reopened[1], over_zeros, "seed {ARBITRARY:#x}");
     let failed = armed(|| waits_and_formats("arbitrary", &arbitrary()));
     assert!(
-        failed.contains("the arbitrary medium waits unformatted behind one read of each root slot and no write (Plant::MagicAlone fails here)"),
+        failed.contains("the arbitrary medium waits unformatted behind two reads of each root slot and no write (Plant::MagicAlone fails here)"),
         "{failed}"
     );
     let formatted = arbitrary();

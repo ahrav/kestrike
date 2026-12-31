@@ -77,6 +77,38 @@ fn platform_exits_0_for_a_row_of_the_manifest_and_1_with_the_refusal_otherwise()
     );
 }
 
+/// The refusal of the manifest's check is one line whatever a name in it holds. The manifest
+/// declares an empty profile under a name that holds a carriage return and a line feed, U+2028 and
+/// the no-break space U+00A0, and the check's refusal names that profile as the manifest does. A
+/// `platform` that writes the refusal as it stands writes more than one line here. One that
+/// replaces a line feed alone leaves the carriage return and U+2028, at each of which a reader of
+/// lines ends a line, and one that writes the line through `text::escaped` writes U+00A0 as
+/// `\xa0`.
+#[test]
+fn a_manifest_name_that_holds_a_line_feed_leaves_platform_s_refusal_on_one_line() {
+    use kestrike_tools::json::{self, Object, Value};
+
+    let scratch = laid(true);
+    let path = scratch.0.join("scripts/hardware-profiles.json");
+    let committed = fs::read_to_string(&path).expect("the manifest reads");
+    let Ok(Value::Object(mut manifest)) = json::parse(&committed) else {
+        panic!("the committed manifest is a JSON object");
+    };
+    let Some(Value::Object(profiles)) = manifest.get_mut("profiles") else {
+        panic!("the committed manifest holds its profiles as an object");
+    };
+    profiles.insert("a\r\nb\u{2028}c\u{a0}d", Value::Object(Object::new()));
+    fs::write(&path, json::line(&Value::Object(manifest))).expect("the manifest is written");
+    assert_eq!(
+        ran(&scratch, &["platform"], Some("x86_64-nitro-ebs")),
+        (
+            Some(1),
+            String::new(),
+            "malformed hardware manifest: profile a\\r\\nb\\u2028c\u{a0}d\n".to_owned()
+        )
+    );
+}
+
 #[test]
 fn the_root_refuses_a_missing_or_unknown_command_with_its_usage_and_prints_it_for_help() {
     let scratch = laid(true);

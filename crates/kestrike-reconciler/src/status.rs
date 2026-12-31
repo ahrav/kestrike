@@ -13,8 +13,9 @@
 //!   same tick ([`Tick::classes`]), under its variant name; this module adds no classification. Beside them it names the zone, the tick's start and end on the loop's clock
 //!   and whether the tick ran longer than `tick_us`, the tick's wall-clock time, the directory version the tick
 //!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it. The
-//!   member `run` holds the facts the run read at its start ([`Run`]), and `directory_read` the outcome of the
-//!   tick's read of the directory file ([`DirectoryRead`]).
+//!   member `run` holds the facts the run read at its start ([`Run`]), `directory_read` the outcome of the
+//!   tick's read of the directory file ([`DirectoryRead`]), and `directory_held` the directory the run's loop
+//!   uses after the tick's read ([`Held`]).
 //! - `status.sealed` holds the tick's reconciler status: the zone part the loop's builder returned for the tick,
 //!   sealed by the status writer, in the encoding `failover::report::status` defines.
 //!
@@ -26,7 +27,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
@@ -34,6 +35,7 @@ use kestrike::failover::records::Host;
 use kestrike::failover::report::ReportError;
 use kestrike::failover::report::status::{Class, MAX_LEN, SCHEMA, StatusKey, StoreAlarm, ZonePart};
 use kestrike::failover::rollout::GateReading;
+use kestrike::failover::standbys::Zone;
 #[cfg(doc)]
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::config::ZoneConfig;
@@ -50,7 +52,7 @@ use crate::directory::DirectoryError;
 use crate::file::{self, Access, FileError};
 use crate::part;
 
-pub const FORMAT: u32 = 12;
+pub const FORMAT: u32 = 14;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 /// The service manager sets this variable to one invocation ID for every process of a unit's invocation.
@@ -176,7 +178,7 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     Value::Object(row)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -269,6 +271,8 @@ pub enum DirectoryRead {
     /// representation.
     Check(String),
     Succession(SuccessionRefusal),
+    /// `Left` preserves the succession rule from an earlier run's last document when that run refused the same bytes.
+    Left(String),
     /// `Unread` preserves the `io::ErrorKind` from `FileError::Io`.
     Unread(io::ErrorKind),
     Unstated,
@@ -311,20 +315,44 @@ impl DirectoryRead {
     fn version(&self) -> Option<u64> {
         match self {
             Self::Admitted(version) => Some(*version),
-            Self::Check(_) | Self::Succession(_) | Self::Unread(_) | Self::Unstated => None,
+            Self::Check(_)
+            | Self::Succession(_)
+            | Self::Left(_)
+            | Self::Unread(_)
+            | Self::Unstated => None,
         }
     }
 
-    fn member(&self) -> Value {
+    /// For a refused `directory_read`, `sha256` records the digest of the bytes the tick read from the directory
+    /// file, and `null` for a refusal ahead of the read.
+    fn member(&self, sha256: Option<&str>) -> Value {
         match self {
             Self::Admitted(version) => json!({ "outcome": "admitted", "version": version }),
-            Self::Check(check) => json!({ "outcome": "refused", "check": check }),
+            Self::Check(check) => json!({ "outcome": "refused", "check": check, "sha256": sha256 }),
             Self::Succession(refusal) => {
-                json!({ "outcome": "refused", "succession": format!("{refusal:?}") })
+                json!({ "outcome": "refused", "succession": format!("{refusal:?}"), "sha256": sha256 })
+            }
+            Self::Left(rule) => {
+                json!({ "outcome": "refused", "succession": rule, "sha256": sha256 })
             }
             Self::Unread(kind) => json!({ "outcome": "unread", "kind": format!("{kind:?}") }),
             Self::Unstated => Value::Null,
         }
+    }
+}
+
+/// The directory a run's loop uses: the `version` it last admitted and the SHA-256 of the bytes of the
+/// directory file that the admitting tick read. A tick that admits a file holds that file; a tick whose read is
+/// refused or fails holds what the last admitting tick held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub version: u64,
+    pub sha256: String,
+}
+
+impl Held {
+    fn member(&self) -> Value {
+        json!({ "version": self.version, "sha256": self.sha256 })
     }
 }
 
@@ -336,6 +364,10 @@ pub struct Context<'a> {
     pub alarm: StoreAlarm,
     pub run: &'a Run,
     pub read: &'a DirectoryRead,
+    /// The SHA-256 of the bytes the tick read at the directory file, `None` for a tick that read none.
+    pub read_sha256: Option<&'a str>,
+    /// The directory the run's loop uses after the tick's read, `None` while the run has admitted none.
+    pub held: Option<&'a Held>,
     /// The tick's start on the loop's clock.
     pub now_us: u64,
     /// The tick's end on the loop's clock: the reading after the tick's survey and seal.
@@ -444,6 +476,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
     let holders = (status.holders.as_ref()).map(|held| held.iter().map(holder).collect::<Vec<_>>());
     json!({
         "format": FORMAT,
+        "status_schema": SCHEMA,
         "zone": context.zone,
         "tick": status.tick,
         "started_us": status.started_us,
@@ -453,7 +486,8 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
         "observed_at_us": context.wall_us,
         "run": context.run.member(),
         "directory_version": context.read.version(),
-        "directory_read": context.read.member(),
+        "directory_read": context.read.member(context.read_sha256),
+        "directory_held": context.held.map(Held::member),
         "client": client(alarm),
         "store_alarm": format!("{alarm:?}"),
         "census": status.census,
@@ -564,7 +598,8 @@ pub(crate) fn staged(name: &str) -> String {
     format!(".{name}.staged")
 }
 
-/// The first condition of [`sealed_stamp`] that a state directory's `status.sealed` failed.
+/// The first condition that a read of a state directory's `status.sealed`, [`sealed_stamp`]'s or [`zone_part`]'s,
+/// failed.
 #[derive(Debug)]
 pub enum Unstamped {
     Absent,
@@ -593,6 +628,18 @@ impl fmt::Display for Unstamped {
     }
 }
 
+/// The bytes of the `status.sealed` at `path`, a private regular file of at most [`MAX_LEN`] bytes: the one read
+/// that [`sealed_stamp`] and [`zone_part`] share.
+fn sealed_bytes(path: &Path) -> Result<Vec<u8>, Unstamped> {
+    match file::read(path, MAX_LEN as u64, Access::Private) {
+        Ok(bytes) => Ok(bytes),
+        Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            Err(Unstamped::Absent)
+        }
+        Err(error) => Err(Unstamped::Unread(error)),
+    }
+}
+
 /// Returns the seal stamp of `status.sealed` in the open state directory `directory`, the last status a run
 /// published there. The file must be a private regular file of at most [`MAX_LEN`] bytes whose bytes
 /// `StatusReader::accept` verifies under `key` as a status of `writer`.
@@ -607,14 +654,28 @@ pub fn sealed_stamp(
 ) -> Result<u64, Unstamped> {
     let held = directory.as_fd().as_raw_fd();
     let path = PathBuf::from(format!("/proc/thread-self/fd/{held}")).join(SEALED);
-    let bytes = match file::read(&path, MAX_LEN as u64, Access::Private) {
-        Ok(bytes) => bytes,
-        Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(Unstamped::Absent);
-        }
-        Err(error) => return Err(Unstamped::Unread(error)),
-    };
+    let bytes = sealed_bytes(&path)?;
     key.sealed_at(writer, &bytes).map_err(Unstamped::Refused)
+}
+
+/// Returns the part of `zone` in `status.sealed` of the state directory at `state`, or `None` where the status
+/// the file holds has no part of that zone. The read takes no lock of the directory and opens the file by its
+/// path, so it runs beside a service that publishes there: a publish replaces the file whole by a rename, and
+/// the read gives one tick's status. The file passes the checks of [`sealed_stamp`]'s read, and its bytes verify
+/// under `key` as a status of `writer` through a reader that keeps nothing.
+///
+/// # Errors
+///
+/// [`Unstamped`] with the first condition that failed.
+pub fn zone_part(
+    state: &Path,
+    writer: Host,
+    key: StatusKey,
+    zone: Zone,
+) -> Result<Option<ZonePart>, Unstamped> {
+    let bytes = sealed_bytes(&state.join(SEALED))?;
+    key.sealed_part(writer, zone, &bytes)
+        .map_err(Unstamped::Refused)
 }
 
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link

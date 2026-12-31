@@ -1,6 +1,4 @@
-//! Cases of three host checks of `scripts/rust-lane.sh`: the litmus step's loop selection and
-//! line judgment, the ISA lanes' architecture and feature refusals, and the ASan step's refusal of
-//! a host other than x86-64. Each litmus or ISA run has a [`Lane`] of its own, whose `evidence`
+//! Each litmus or ISA run has a [`Lane`] of its own, whose `evidence`
 //! and `summary.md` the support names, and starts a copy of the script in `root` of that `Lane`'s
 //! scratch directory; the ASan lane starts the checkout's script in the checkout and writes its
 //! evidence into the scratch directory.
@@ -24,8 +22,8 @@ use crate::host_stop_controller::listing_top;
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::readiness_access::scans::text_at as read_text;
 use crate::restart::{executable, shell_word};
+use crate::rust_lane::Lane;
 use crate::rust_lane::tool::supervising;
-use crate::rust_lane::{Lane, led_by};
 
 /// The limit of a litmus lane and of the ASan lane, on the monotonic clock from a reading taken
 /// before the lane's start.
@@ -281,7 +279,7 @@ fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, String) {
     }
     let mut path = OsString::from(&bin);
     path.push(":");
-    path.push(led_by(&lane.bin()));
+    path.push(lane.led_by(&lane.bin()));
     command
         .envs(options.locale.iter().copied())
         .env("PATH", path)
@@ -374,8 +372,13 @@ fn words(line: &Text) -> Vec<String> {
 #[test]
 fn the_litmus_step_runs_each_loop_by_exact_id_and_reports_its_line() {
     let lane = Lane::new();
+    let kept = lane.path("kept.txt");
+    new_file(&kept, b"kept\n");
+    fs::create_dir_all(lane.path("evidence")).expect("the evidence directory is made");
+    symlink(&kept, lane.path("evidence/run.txt")).expect("the link is made");
     let (step, calls) = litmus_lane(&lane, &CLEAN);
     assert_eq!(step.code, Some(0), "{}{}", step.stdout, step.stderr);
+    assert_eq!(read_text(&kept), "kept\n", "the run wrote through the link");
     let flags =
         r"RUSTFLAGS=unset \| encoded=unset \| opt=1 \| debug=line-tables-only \| target=([^\n]+)";
     let build = found(
@@ -823,7 +826,13 @@ fn an_isa_lane_refuses_another_architecture_or_a_missing_feature_before_building
             "isa-aarch64",
             "processor\t: 0\n".to_owned(),
             "aarch64",
-            Some("lacks the isa-aarch64 features asimd crc32 aes pmull sha1 sha2 sha3 atomics;"),
+            Some("cpuinfo states the features of 0 of 1 processors;"),
+        ),
+        (
+            "isa-aarch64",
+            two(arm, ""),
+            "aarch64",
+            Some("cpuinfo states the features of 1 of 2 processors;"),
         ),
         ("isa-x86-64", one(x86), "x86_64", None),
         ("isa-aarch64", two(arm, arm), "aarch64", None),
@@ -869,11 +878,11 @@ fn asan_lane(lane: &Lane, machine: &str, pinned: bool) -> Run {
 /// the refusal's evidence. The `x86_64` control differs from the pinned refusal in the machine
 /// alone.
 #[test]
-fn the_asan_step_refuses_a_host_other_than_x86_64_before_any_work() {
-    let message = "the ASan lane needs a native x86-64 host, not aarch64";
+fn the_asan_step_refuses_a_host_other_than_x86_64_and_aarch64_before_any_work() {
+    let message = "the ASan lane needs a native x86-64 or aarch64 host, not riscv64";
     for pinned in [false, true] {
         let lane = Lane::new();
-        let step = asan_lane(&lane, "aarch64", pinned);
+        let step = asan_lane(&lane, "riscv64", pinned);
         assert_eq!(step.code, Some(1), "pins {pinned}: {}", step.stderr);
         let failure = read_text(&lane.path("evidence/failure.txt"));
         assert_eq!(failure, format!("{message}\n"), "pins {pinned}");

@@ -1961,8 +1961,8 @@ fn a_suite_called_in_an_or_list_ends_the_lane_at_a_record_it_cannot_unlink() {
     command.current_dir(top());
     let ran = waited(command, Streams::Piped, STEPS, "the suite's shell");
     assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
-    let refusal = "::error::the lane could not unlink run.txt, exit.txt or report.json in the \
-                   evidence and starts no suite\n";
+    let refusal = "::error::the lane could not unlink run.txt, exit.txt, report.json or an outcome \
+                   record in the evidence and starts no suite\n";
     assert_eq!(ran.stdout, refusal, "{}", ran.stderr);
     assert!(!lane.path("evidence/run.txt").exists(), "the suite started");
 }
@@ -2080,9 +2080,14 @@ const BUILD: &str = "line=\"error: $GUARD\"\n\
      [ \"${LANE_MARKER+set}\" != set ] || line=\"error[E0080]: evaluation panicked: $GUARD\"\n\
      echo Compiling >&2; echo \"$line\" >&2; echo \"  | $line\" >&2; echo \"error: could not compile\" >&2; exit 101";
 
-/// `probes` runs the four probes of the workspace lane's lane case, the lines from the one that turns
-/// `noclobber` on ahead of them to the one that turns it off, taken from the lane's text, behind the lane's
-/// `fail` and `step` and `before`. The lane's `deadline` is `deadline`, a function's text. The launcher is a
+/// The log of the lab step's test command, which [`probes`] leaves in the evidence ahead of the probes.
+const LAB_LOG: &str = "test lab::one ... ok\n";
+
+/// `probes` runs the four probes of the workspace lane's lane case and, behind them, the lane's write of the
+/// end line, the line by which the lane says that each of its lab commands returned 0: the lines from the one
+/// that turns `noclobber` on ahead of the probes to the one ahead of
+/// `unheld_kept`, taken from the lane's text, behind the lane's `fail` and `step`, a lab-test.txt that holds
+/// [`LAB_LOG`] and `before`. The lane's `deadline` is `deadline`, a function's text. The launcher is a
 /// stand-in that starts the tools' binary Cargo built for this test executable. The start of the owner binary
 /// runs `owner` and each build `build`, as programs of `bash`, in place of Cargo, with `KEPT` as the path of a
 /// file that holds `kept`. It returns the run, the lane and that path.
@@ -2095,16 +2100,17 @@ fn probes(
 ) -> (Run, Lane, PathBuf) {
     let script = lane_script();
     let opening = "  set -o noclobber\n  rm -f -- \"$EVIDENCE/lab-line.txt\" ";
-    let closing = "  set +o noclobber\n  unheld_kept\n";
+    let closing = "  unheld_kept\n";
     let (_, rest) = script
         .split_once(&format!("\n{opening}"))
         .expect("the lane turns noclobber on ahead of the lane case's probes");
     let (lines, _) = rest
         .split_once(closing)
-        .expect("the lane turns noclobber off behind the lane case's probes");
+        .expect("the lane checks the kept output behind the lane case's probes");
     let functions = cut(&script, &["fail", "step"]);
     let program = format!(
-        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}{deadline}\nRUNNER=LANE_RUNNER\n\
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nprintf '%s' \"$LAB_LOG\" > \"$EVIDENCE/lab-test.txt\"\n\
+         {functions}{deadline}\nRUNNER=LANE_RUNNER\n\
          lab_flags='--cfg lab'\nlab_marker=LANE_MARKER=lane\nlab_line=$LAB_LINE\nlab_guard=$GUARD\n\
          lab_encoded=encoded\nlab=(bash -c \"$OWNER\" owner)\nlab_cargo=(bash -c \"$BUILD\" build)\n\
          {before}{opening}{lines}"
@@ -2119,6 +2125,7 @@ fn probes(
     command
         .current_dir(lane.dir())
         .env("LAB_LINE", LAB_LINE)
+        .env("LAB_LOG", LAB_LOG)
         .env("PAIR", PAIR)
         .env("GUARD", GUARD)
         .env("OWNER", owner)
@@ -2255,6 +2262,72 @@ fn the_lane_case_s_probes_pass_the_lab_line_and_the_guard_s_refusals_and_fail_ev
         );
         assert_eq!(lane.read("evidence/exit.txt"), "124\n");
     }
+}
+
+/// Behind the lane case's last probe the lane appends the end line to lab-test.txt, the line by which it says
+/// that each of its lab commands returned 0, one line behind
+/// what the test command wrote, and it writes none in a run whose first or last probe failed or whose probe
+/// a deadline stopped: the log of such a run holds the test command's bytes alone. The line is the one the
+/// cases on the receipt's credit end a whole log with. The lane writes through no link left at the log's name
+/// and makes no file where the log is absent: each fails the lane with its own sentence, the link's target
+/// keeps its bytes, and no file stands at an absent log's name.
+#[test]
+fn the_lane_writes_the_end_line_behind_the_last_probe_alone_and_through_no_link() {
+    let end = crate::mount_cases::END;
+    let (ran, lane, _) = probes(RUNS, "", OWNER, BUILD, "");
+    assert_eq!(ran.code, Some(0), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        lane.read("evidence/lab-test.txt"),
+        format!("{LAB_LOG}{end}\n")
+    );
+    let failing = [
+        (
+            "a first probe that fails",
+            RUNS,
+            "echo \"$LAB_LINE$PAIR\" >&2",
+            BUILD,
+        ),
+        (
+            "a last probe that fails",
+            RUNS,
+            OWNER,
+            "echo \"error: $GUARD\" >&2; exit 101",
+        ),
+        (
+            "a probe that its deadline stopped",
+            "deadline() { return 124; }",
+            OWNER,
+            BUILD,
+        ),
+    ];
+    for (row, deadline, owner, build) in failing {
+        let (ran, lane, _) = probes(deadline, "", owner, build, "");
+        assert_eq!(ran.code, Some(1), "{row}: {}{}", ran.stdout, ran.stderr);
+        assert_eq!(lane.read("evidence/lab-test.txt"), LAB_LOG, "{row}");
+    }
+    let unwritten = "::error::the lane could not write the end of its lab commands into lab-test.txt in the evidence";
+    let linked = "rm -f \"$EVIDENCE/lab-test.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/lab-test.txt\"\n";
+    let (ran, lane, path) = probes(RUNS, linked, OWNER, BUILD, LAB_LOG);
+    assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        lines_of(&ran.stdout).last().map(String::as_str),
+        Some(unwritten),
+        "{}",
+        ran.stdout
+    );
+    let target = fs::read_to_string(&path).expect("the kept file reads");
+    assert_eq!(target, LAB_LOG, "the lane wrote the link's target");
+    let kind = fs::symlink_metadata(lane.path("evidence/lab-test.txt")).expect("the link stands");
+    assert!(kind.file_type().is_symlink());
+    let (ran, lane, _) = probes(RUNS, "rm -f \"$EVIDENCE/lab-test.txt\"\n", OWNER, BUILD, "");
+    assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        lines_of(&ran.stdout).last().map(String::as_str),
+        Some(unwritten),
+        "{}",
+        ran.stdout
+    );
+    assert!(!lane.path("evidence/lab-test.txt").exists());
 }
 
 /// A probe's log is the step's, opened under `noclobber` behind a removal of its name, and the tool's verdict

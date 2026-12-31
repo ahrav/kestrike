@@ -14,11 +14,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::String;
-use std::sync::OnceLock;
+use std::sync::{Barrier, OnceLock};
+use std::thread;
 use std::vec::Vec;
 
 use crate::{
-    spdk_env_init, spdk_env_opts, spdk_env_opts_init, spdk_sys_registry, spdk_sys_registry_query,
+    RTE_MAX_LCORE, rte_thread_register, rte_thread_unregister, spdk_env_init, spdk_env_opts,
+    spdk_env_opts_init, spdk_sys_registry, spdk_sys_registry_query, spdk_sys_rte_lcore_id,
     spdk_sys_rte_library_matches_headers,
 };
 
@@ -74,6 +76,41 @@ fn the_linked_dpdk_reports_the_version_its_headers_declare() {
     assert!(unsafe { spdk_sys_rte_library_matches_headers() });
 }
 
+fn registered(both: &Barrier) -> (u32, i32, u32, u32) {
+    // SAFETY: the test uses one EAL process and keeps the environment initialized throughout both threads'
+    // lifetimes.
+    unsafe {
+        let ahead = spdk_sys_rte_lcore_id();
+        let answer = rte_thread_register();
+        let held = spdk_sys_rte_lcore_id();
+        both.wait();
+        rte_thread_unregister();
+        (ahead, answer, held, spdk_sys_rte_lcore_id())
+    }
+}
+
+/// Before registration and after unregistration, a test worker's lcore ID is `LCORE_ID_ANY` (`u32::MAX`).
+#[test]
+fn two_threads_that_register_hold_an_lcore_each_until_they_unregister() {
+    environment();
+    let both = Barrier::new(2);
+    let read = thread::scope(|scope| {
+        let threads = [(); 2].map(|()| scope.spawn(|| registered(&both)));
+        threads.map(|thread| thread.join().unwrap())
+    });
+    for (ahead, answer, held, behind) in read {
+        assert_eq!(
+            ahead,
+            u32::MAX,
+            "a thread the EAL did not start holds no lcore"
+        );
+        assert_eq!(answer, 0);
+        assert!(held < RTE_MAX_LCORE, "{held}");
+        assert_eq!(behind, u32::MAX, "the unregistration returns the lcore");
+    }
+    assert_ne!(read[0].2, read[1].2, "each thread holds its own lcore");
+}
+
 #[test]
 fn no_shared_spdk_or_dpdk_library_is_mapped() {
     let maps = fs::read_to_string("/proc/self/maps").unwrap();
@@ -108,8 +145,7 @@ const HUGE_PAGE_MALLOC: &str = "glibc.malloc.hugetlb=1";
 /// three shortens a GNU ld link.
 fn probe(plain: Option<&str>) -> String {
     let out = Path::new(env!("OUT_DIR"));
-    let dir = out.join(format!("probe-{}", plain.unwrap_or("whole")));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::generators_tests::scratch("probe");
     let binary = dir.join("probe");
     link(out, "probe.o", &binary, plain, &[]);
     let run = Command::new(&binary).output().unwrap();
@@ -118,6 +154,7 @@ fn probe(plain: Option<&str>) -> String {
         "the probe failed: {}",
         String::from_utf8_lossy(&run.stderr)
     );
+    fs::remove_dir_all(&dir).unwrap();
     String::from_utf8(run.stdout).unwrap().trim().into()
 }
 

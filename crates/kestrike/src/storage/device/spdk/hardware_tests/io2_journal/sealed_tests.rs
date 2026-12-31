@@ -15,13 +15,18 @@ struct Input {
     sha256: String,
 }
 
+/// The SHA-256 of the whole list `workload-io2.json`. The list keeps the bytes of the kind's standing seal. An append
+/// that adds target rows alone leaves the list and this digest as they are. The list changes only in the commit of a new
+/// seal of the kind or of an append that restates or adds its inputs, and that commit changes this digest.
+const SEALED_LIST: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f500da88e60e37";
+
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
 /// `workload-io2.json` keeps the digests of the sealed commit while a run of that seal is counted there. Each such file
 /// passes the case below at the digest that this table states, and at no other.
-const LATER: [(&str, &str); 10] = [
+const LATER: [(&str, &str); 18] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
-        "d146825f216e5e1b05a75cb7d19eeb0f816379d2551ca0fd886cce0494613415",
+        "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
     ),
     (
         "crates/kestrike-tools/src/measure/input.rs",
@@ -36,8 +41,28 @@ const LATER: [(&str, &str); 10] = [
         "9a2581b304ae0a936803b4476af32102f3dbe2b107e118c93d8c26d1f16e3889",
     ),
     (
+        "crates/kestrike-tools/src/tools/baseline_executor/compiled.rs",
+        "5647cf2548164cbe4b7e9c15ded3afe4f1d977c72006232bdfc8237a97843904",
+    ),
+    (
+        "crates/kestrike-tools/src/tools/baseline_executor/environment.rs",
+        "c075b2b93003bc44d1174049f674bd008ca32eb0904870c6fb603c2f9ee8c135",
+    ),
+    (
+        "crates/kestrike-tools/src/tools/baseline_executor/executor.rs",
+        "f248724a56df03eabc0d4befab10f12da7101ae0edbea7478f787c1a72b50658",
+    ),
+    (
+        "crates/kestrike-tools/src/tools/baseline_executor/mod.rs",
+        "91db8d07dae5cf4066de27b5dcbf8b2658e372d6f1e6fd5eec14464fa74a7287",
+    ),
+    (
+        "crates/kestrike-tools/src/tools/baseline_executor/overlay.rs",
+        "ba38a3a0bd4f55fec4ff07d9f501485ba79927f0c16c58a77b99e6f7ea4f5390",
+    ),
+    (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
-        "eaf924a9cfd0f275d92a9b07e2083012e2970fbaee4894a7f3318a8bf8ecd42d",
+        "089f24d0e19ae2c9e12e8381dc84c321cb4c47736462f41c9dbe02e2ff707344",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_tape.rs",
@@ -45,19 +70,31 @@ const LATER: [(&str, &str); 10] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
-        "2f085bc0cd25ba1803cf8ec49a233dfa98581071b3e57b125eaeffcba6b1c720",
+        "dada7e627c09fa9b36bb082e3bb54b4b34f17c176d3d9b1ec8d95f70ff7aceec",
+    ),
+    (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
+        "ac09ec6d8cd63d03fe415f9f84c55086b537acd5e08368ff3242aee26fe37ffb",
+    ),
+    (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",
+        "3d03cadbe5693275e0d762ce0204ea0ad3b1cc3f43a188912616e47f5754b159",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs",
-        "66a4869acf7397e521510a5dba55c9177fe4f6fc8e906d30e8dc0f9bd558a38e",
+        "4488df278d9ac1b769bf18a6fa16532b0535667739683e075122797230df2a6b",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
-        "50ec18e86c2cf01afccbe3f7c4aca32cac66ab1d2613ecfdc370f3234fa77872",
+        "94bf9b79dd22d61c9aaee3c6a9dadc8b2c9616d2c857cc08eead25b91794b8cc",
+    ),
+    (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/pass.rs",
+        "22e1baa40c1bd1ce931dcc631ebd3b9004944c187a57987e4f3dd2a9e16bbb81",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
-        "20ee4e294b8fab97f8dbfbe5a25b0cd0994d381c109c496eb8812bfe13d39126",
+        "d9b2a89b2b0fb3309fda7b7fe756136f1bac51417a5cf9f2332bf1138fc1ae6e",
     ),
 ];
 
@@ -83,6 +120,7 @@ fn each_input_the_io2_workload_s_seal_pins_holds_its_pinned_digest() {
         bytes
     };
     let sealed = bounded(SEAL);
+    assert_eq!(sha256_of(&sealed), SEALED_LIST, "{SEAL}");
     let sealed = std::str::from_utf8(&sealed).expect("a seal of UTF-8 text");
     let seal: Seal = serde_json::from_str(sealed).expect("a seal of a kind and its inputs");
     assert_eq!(seal.kind, "io2");

@@ -11,7 +11,7 @@ fn pair() -> KeyPair {
 }
 
 fn two_shards() -> Storage<TestPlatform> {
-    let index = super::publish_tests::index_config(&[4, 4], (1, 1), 1);
+    let index = super::publish_tests::index_config(&[8, 8], (1, 1), 1);
     let page = super::publish_tests::PAGE;
     let storage = storage_from(&storage_config(8), &index, TestPlatform::heap(page));
     storage.platform.ticks(&[Some(1)]);
@@ -119,16 +119,8 @@ fn a_fill_granted_ahead_of_the_install_is_superseded_and_a_fresh_fill_of_its_key
     let claim = next_claim(&storage, &k);
     assert_eq!(storage.readiness.apply(Event::Attach), Ok(State::Loading));
     assert_eq!(storage.rekey_index(pair()), Rekey::Installed);
-    let live = [
-        Event::LoadComplete,
-        Event::BeginReplay {
-            matches: true,
-            rows: 0,
-        },
-    ];
-    for event in live {
-        storage.readiness.apply(event).expect("a readiness move");
-    }
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
     assert_eq!(storage.readiness.state(), State::Live);
 
     let admitted = admit(&storage, 4, 20);
@@ -143,8 +135,6 @@ fn a_fill_granted_ahead_of_the_install_is_superseded_and_a_fresh_fill_of_its_key
         [departed(1, false), Record::Free, Record::Free]
     );
 
-    let buffers = arena();
-    let mut dev = Device::new(&storage, &buffers);
     let fresh = begin(&storage, &k).expect("a grant behind the install");
     let mut fill = fresh
         .reserve_storage(admitted, Some(4), Some(20), TRIES, &mut budget())

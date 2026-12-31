@@ -121,6 +121,7 @@ pub(crate) fn volume_record_of(volume: VolumeId, host: Host, pair: Pair) -> Volu
             host,
             pair,
             attach: 0,
+            limits: None,
         }],
         ..volume_of(VolumeState::Active, host)
     }
@@ -700,6 +701,7 @@ fn step_one_rows() -> Vec<Case> {
                             },
                         },
                         attach: at,
+                        limits: None,
                     })
                     .collect(),
                 ..volume_record()
@@ -805,7 +807,7 @@ fn device_rows() -> Vec<Case> {
         row.card.fault = Some(fault);
         row
     };
-    // DEVICE-FAILURE-HOLD: a host-local driver refusal and a device step that ends without success, with no
+    // DEVICE-FAILURE-HOLD: a driver refusal and a device step that ends without success, with no
     // completion, a generic status or a deposing one, show no volume loss. Each refuses with no flip and names the
     // step-1 target as the recovery hint.
     let hold = |mut row: Case| {
@@ -827,6 +829,14 @@ fn device_rows() -> Vec<Case> {
         hold(with(
             case("kernel binding", 1, Check::Driver(Driver::KernelBinding)),
             Fault::Start(Driver::KernelBinding),
+        )),
+        hold(with(
+            case(
+                "a size other than the recorded one",
+                1,
+                Check::Driver(Driver::GeometryMismatch),
+            ),
+            Fault::Start(Driver::GeometryMismatch),
         )),
         first(hold(with(
             case(
@@ -1349,6 +1359,18 @@ fn refuse_at_each_check() {
     refuses_every_row(|client, local, card| restart().run(client, local, card));
 }
 
+/// The attach's size error is a driver condition of its own, where a failed connect names none. Every sequence
+/// reads a start's attach error through `Driver::of_attach`, so the value reaches the single-reach sequences as
+/// it reaches the restart and the takeover; a start that told the size error apart in one sequence alone would
+/// leave this reading `None`.
+#[test]
+fn the_attach_s_size_error_is_a_driver_condition_of_its_own() {
+    use crate::storage::SpdkAttachError;
+    let conditions = [SpdkAttachError::Geometry, SpdkAttachError::Connect]
+        .map(|error| Driver::of_attach(&error));
+    assert_eq!(conditions, [Some(Driver::GeometryMismatch), None]);
+}
+
 /// The negative control "a device command after the refusal": a restart that refuses as the production sequence
 /// does and then waits for the device once more leaves one command past the row's issued prefix, so the witness
 /// rejects it at its first row.
@@ -1499,9 +1521,13 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Unfenced,
         Check::Driver(Driver::LiveQueues),
         Check::Driver(Driver::KernelBinding),
+        Check::Driver(Driver::StaleRecord),
+        Check::Driver(Driver::GeometryMismatch),
         Check::Bump(StoreError::Unavailable),
         Check::Bump(StoreError::Unknown),
         Check::Bump(StoreError::Refused(Refusal::Condition)),
+        Check::Confirm(StoreError::Unknown),
+        Check::Confirm(StoreError::Refused(Refusal::Condition)),
         Check::Bump(StoreError::Log),
         Check::Bump(StoreError::Regression(Regression::Value(Key::Shard(
             shard(),
@@ -1566,7 +1592,8 @@ fn a_restart_flips_only_on_observed_evidence() {
             | Check::FirstReport(_)
             | Check::Bump(_)
             | Check::Preempt(_)
-            | Check::SecondReport(_) => Class::Hold,
+            | Check::SecondReport(_)
+            | Check::Confirm(_) => Class::Hold,
             Check::Records(_)
             | Check::Deposed
             | Check::Fresh
@@ -1692,8 +1719,8 @@ fn crash_at_each_step() {
         let commits = store.0.borrow().commit_count(&Key::Shard(shard()));
         assert_eq!(
             commits as u32,
-            1 + final_attempts - n,
-            "{crash:?}: every commit after the creation raised E by one"
+            1 + final_attempts - n + activated.len() as u32,
+            "{crash:?}: every commit after the creation raised E by one or closed a start that took its tenure"
         );
     }
 }
@@ -1972,6 +1999,10 @@ impl crate::storage::store::Store for Skewed {
             }
             (outcome, _) => outcome,
         }
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }
 
@@ -2690,10 +2721,8 @@ fn preempts_the_standby_through_the_arm(volume: VolumeRecord) {
     assert_eq!(card.log, ARM);
     assert_eq!(card.preempted, [standby_pair().key]);
     let (version, record) = crate::storage::store_tests::stored(&store);
-    assert_eq!(
-        (version, record),
-        (before.0.next().unwrap(), shard_record(5))
-    );
+    let closed = before.0.next().and_then(|bumped| bumped.next());
+    assert_eq!((Some(version), record), (closed, shard_record(5)));
 }
 
 /// The lineage arm requires the volume record to list the pair holding the reservation at Report #1: an unrecorded
@@ -3478,6 +3507,11 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
         assert_eq!(restarted.warm().is_some(), names);
         if let Some(source) = restarted.warm() {
             assert_eq!(*source.layout(), volume_record().layout);
+            let fenced = restarted.fencing().shared().expect("every page is fenced");
+            assert!(
+                source.shares(fenced),
+                "the source reads the fencing's own table"
+            );
         }
     }
     a_page_cap_below_the_empty_page_refuses_before_any_command();
@@ -3966,6 +4000,7 @@ fn with_ended_twin() -> (VolumeRecord, [Pair; 2]) {
         host: Host::new(host().get() + 7).unwrap(),
         pair: late,
         attach: 2,
+        limits: None,
     });
     let twin = Pair {
         exhid: Exhid::new([0x78; 16]).unwrap(),
@@ -4053,6 +4088,7 @@ fn the_restart_holds_admit_a_late_register_under_an_ended_key() {
         host: third_host,
         pair: third,
         attach: at,
+        limits: None,
     });
     ended.events.last_mut().unwrap().instance =
         Some(InstanceId::new("i-0333333333333333a").unwrap());
@@ -4173,6 +4209,40 @@ fn an_end_of_the_own_entry_seen_at_a_report_reread_refuses_with_no_flip() {
     }
 }
 
+#[test]
+fn a_second_own_record_keeps_its_flip_beside_an_end_of_the_own_entry_behind_the_report() {
+    let store = store(shard_record(4), volume_record());
+    let mut card = Card::new();
+    card.entries.push(Registrant {
+        cntlid: 2,
+        pair: own(),
+        holder: false,
+    });
+    let writer = store.clone();
+    card.on_report = Some(Box::new(move || {
+        let mut writer = client(&writer);
+        let read = writer
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap();
+        let mut next = read.value().clone();
+        next.events[0].kind = EventKind::Ended;
+        writer.replace(&read, next).unwrap();
+    }));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            Check::NotHolding(NotSole::DuplicateOwnRecord),
+            Some(Target::of(&shard_record(4))),
+            None
+        )
+    );
+    assert_eq!(card.log, FULL[..4]);
+    assert_eq!(shard_now(&store).attempts, 4);
+}
+
 /// OWNER-EVENTS at the restart over a live attach of another host with no enrolled pair and no caller-bound peer: an
 /// entry that binds its instance passes and reaches the fencing boundary; the twin entry that binds none refuses
 /// `Volume(Events)` with the flip before any device command.
@@ -4226,6 +4296,7 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
         host: Host::new(host().get() + 7).unwrap(),
         pair: late,
         attach: 2,
+        limits: None,
     });
     let flip = Some(Target::of(&shard_record(4)));
     for (record, class, expected) in [
@@ -4278,6 +4349,7 @@ fn a_restart_refused_unfenced_preempts_its_holder_once_the_fence_has_marked_it()
         host: holding,
         pair: late,
         attach: 2,
+        limits: None,
     });
     let store = store(shard_record(4), kept);
     let entries = vec![
@@ -4322,6 +4394,7 @@ fn a_recorded_ended_holder_that_report_2_shows_refuses_recorded_holder_at_the_bu
         host: holding,
         pair: late,
         attach: 2,
+        limits: None,
     });
     let store = store(shard_record(4), kept);
     let mut card = Card::new();
@@ -4826,6 +4899,34 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
     );
 }
 
+#[test]
+fn a_restart_of_a_record_with_no_checkpoint_takes_its_tenure_from_a_second_write_of_its_own() {
+    let named = crate::failover::records::NamedCheckpoint {
+        slot: 1,
+        session: crate::net::ownership::session_of(shard_of().generation.get() as u32, 4),
+        capture: 3,
+        units: 2,
+    };
+    for (checkpoint, writes) in [(None, 2), (Some(named), 1)] {
+        let record = ShardRecord {
+            checkpoint,
+            ..shard_record(4)
+        };
+        let store = store(record, volume_record());
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let seeded = commits();
+        let restarted = (restart().run(&mut client(&store), &sample(), &mut Card::new())).unwrap();
+        assert_eq!(commits() - seeded, writes, "{checkpoint:?}");
+        let stored = client(&store).read(Key::Shard(shard())).unwrap();
+        let bumped = ShardRecord {
+            attempts: 5,
+            ..record
+        };
+        assert_eq!(stored.value(), &bumped, "{checkpoint:?}");
+        assert_eq!(restarted.read(), &stored, "{checkpoint:?}");
+    }
+}
+
 /// `Plant::StartBeforeRecords` adds one start and takes none away. On passing records the unarmed restart starts its
 /// device behind its volume read and its shard read, and the armed restart issues one start ahead of both reads
 /// and then every request and command of the unarmed restart in their order, its start behind the reads among
@@ -5061,6 +5162,7 @@ fn a_served_poll_withdraws_an_underived_own_pair_beside_a_later_attach() {
             key: crate::failover::records::attachment_key(at).unwrap(),
         },
         attach: at,
+        limits: None,
     }];
     let named = shard_record(3);
     for shard in [Some(&named), None] {
@@ -5140,6 +5242,7 @@ fn a_served_poll_reads_no_own_entry_from_a_key_after_a_legacy_prefix_left() {
         host: host(),
         pair: own(),
         attach: live,
+        limits: None,
     }];
     assert_eq!(crate::failover::records::attachment_seq(own().key), Some(1));
     let mut later = admitted.clone();

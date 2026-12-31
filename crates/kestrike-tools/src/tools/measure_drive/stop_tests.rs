@@ -5,6 +5,7 @@
 //! so that client serves no later run: a run's tokens count from 0, so a decision of the stopped
 //! run reaches the later one under a token that names another request of it, or none in flight.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::span_tests::tape;
@@ -27,18 +28,31 @@ struct Keeping {
     /// changed hit over.
     calls: usize,
     changed_at: Option<usize>,
+    /// The count of the driver's reads of the clock.
+    reads: Cell<usize>,
 }
 
-/// The driver's calls a client of these cases takes: some ten times those of the three runs of
-/// the case. A driver that does not end its run fails the case at this count in place of hanging
-/// it.
+/// The offers, turns and clock reads of the driver that a client of these cases takes. The run
+/// that closes spends 16,075 of them and the two runs on the
+/// client that keeps a decision spend 208, so the bound is some twelve times the most a client
+/// of the case spends. A driver that does not end its run, also one that waits on the clock and
+/// takes no turn, fails the case at this count in place of hanging it.
 const CALLS: usize = 200_000;
 
 impl Keeping {
-    /// Counts one call of the driver against [`CALLS`].
+    /// Counts one offer or one turn of the driver against [`CALLS`].
     fn called(&mut self) {
         self.calls += 1;
-        assert!(self.calls <= CALLS, "the driver made {CALLS} calls");
+        self.bounded();
+    }
+
+    /// Holds the driver's offers, turns and reads of the clock to [`CALLS`].
+    fn bounded(&self) {
+        let spent = self.calls + self.reads.get();
+        assert!(
+            spent <= CALLS,
+            "the driver made {CALLS} offers, turns and clock reads"
+        );
     }
 
     fn admit(&mut self, token: u64) {
@@ -86,7 +100,10 @@ impl Client for Keeping {
         self.inner.members()
     }
 
+    /// Counts the read against [`CALLS`].
     fn now_us(&self) -> u64 {
+        self.reads.set(self.reads.get() + 1);
+        self.bounded();
         self.inner.now_us()
     }
 
@@ -129,4 +146,16 @@ fn a_run_that_closes_leaves_its_client_no_request_and_one_that_stops_leaves_thos
         matches!(later, Err(Stop::Client(what)) if what == breach),
         "{later:?}"
     );
+}
+
+/// A driver that waits on the clock makes no offer and takes no turn. The client's bound holds
+/// its reads of the clock as well, so the case of such a driver ends where its reads alone pass
+/// the bound.
+#[test]
+#[should_panic(expected = "offers, turns and clock reads")]
+fn control_a_clock_read_past_the_client_s_bound_with_no_offer_and_no_turn_fails_the_case() {
+    let client = Keeping::default();
+    for _ in 0..=CALLS {
+        client.now_us();
+    }
 }

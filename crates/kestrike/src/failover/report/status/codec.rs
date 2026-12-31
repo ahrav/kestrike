@@ -9,7 +9,7 @@ use super::part::{
     ALARMS, ATTACHES, BLOCKERS, CLASSES, CLOSED, CREATES, Class, DECISIONS, ENROLLMENTS,
     ExceptionRow, Flags, GENERATION_MAX, HEALTHS, HOLD_ALARMS, HoldAlarm, LSN_END_LIMITS,
     LSN_END_MAX, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS,
-    STORE_ALARMS, Standby, VERDICTS, ZonePart,
+    STORE_ALARMS, Standby, VERDICTS, ZonePart, verdict_at,
 };
 use super::{MAX_ROWS, MAX_ZONES, ROW_LEN, ReconcilerStatus, SCHEMA};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
@@ -23,6 +23,7 @@ use crate::failover::report::{
 use crate::failover::rollout::{Reason, State, published};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::net::ownership::Shard;
 
 const MAGIC: &[u8; 4] = b"RSTS";
@@ -32,8 +33,6 @@ const KEY_DOMAIN: &[u8] = b"ebs-recon-status-key";
 /// blockers, four attach counts, five closed causes, four receipt and four volume counts, four verdicts, the
 /// self-suspect count, four store outcomes, the event counts, the omitted count, the count of owners whose
 /// attach ended, the count of shards enrolling past the stuck bound and two alarm counts by reason.
-/// The final counts cover shards whose owner reads lost at an unfenced generation, the subset the tick reads
-/// as replaced, and the moved, unserved shards.
 const COUNTS: usize = CLASSES.len()
     + 1
     + (STANDBYS.len() - 1)
@@ -56,13 +55,13 @@ const COUNTS: usize = CLASSES.len()
     + RECLAIMS.len()
     + 3
     + 2 * ALARMS.len()
-    + 3;
+    + 4;
 /// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age and the flagged count of unnamed
 /// volumes (9 each), six pairs of 17 bytes (the census, the pairs, the silent hosts and the three budgets), the store
 /// alarm (1), the deploy gate's state, reason and hold alarm (1 each) and the row count (1).
 pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 3 + 1;
 
-const _: () = assert!(PART_LEN == 640 && ROW_LEN == 14 && super::MAX_LEN == 17_488);
+const _: () = assert!(PART_LEN == 648 && ROW_LEN == 14 && super::MAX_LEN == 17_616);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret
@@ -80,6 +79,24 @@ impl StatusKey {
         let key = |host| (host == writer).then_some(self);
         let status = StatusReader::default().accept(bytes, key)?;
         Ok(status.sealed_at_us)
+    }
+
+    /// The part of `zone` in the status `bytes` hold, accepted under this key as a status of `writer` by a reader
+    /// that keeps nothing, so the same bytes give the same part again; `None` where the accepted status holds no
+    /// part of `zone`.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`StatusReader::accept`]: a status of another writer refuses as [`ReportError::Writer`].
+    pub fn sealed_part(
+        self,
+        writer: Host,
+        zone: Zone,
+        bytes: &[u8],
+    ) -> Result<Option<ZonePart>, ReportError> {
+        let key = |host| (host == writer).then_some(self);
+        let status = StatusReader::default().accept(bytes, key)?;
+        Ok(status.zones.into_iter().find(|part| part.zone == zone))
     }
 }
 
@@ -236,6 +253,8 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
         *bit = byte[0] & (1 << at) != 0;
     }
     f.counts(&mut part.classes)?;
+    let shards: u64 = part.classes.iter().map(|&count| u64::from(count)).sum();
+    field(shards <= MAX_SLOTS as u64)?;
     f.count(&mut part.stale_serving)?;
     f.flagged(&mut part.stale_oldest_us)?;
     f.counts(&mut part.standby)?;
@@ -290,7 +309,8 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.coded(&Reason::ALL, &mut part.gate_reason)?;
     field(paired(part.gate_state, part.gate_reason))?;
     f.label(HOLD_ALARMS, &mut part.gate_hold_alarm)?;
-    field(part.gate_hold_alarm == HoldAlarm::Clear || part.gate_state == Some(State::Held))?;
+    let waits = [State::Held, State::Verifying, State::Admitting].map(Some);
+    field(part.gate_hold_alarm == HoldAlarm::Clear || waits.contains(&part.gate_state))?;
     f.count(&mut part.owners_ended)?;
     field(u64::from(part.owners_ended) <= MAX_SLOTS as u64)?;
     f.count(&mut part.enrolling_past)?;
@@ -299,10 +319,17 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.counts(&mut part.events.begun)?;
     f.count(&mut part.owners_lost_unfenced)?;
     field(u64::from(part.owners_lost_unfenced) <= MAX_SLOTS as u64)?;
+    let fresh = u64::from(part.classes[at(CLASSES, Class::Fresh)]);
+    let blocked = u64::from(part.classes[at(CLASSES, Class::Blocked)]);
+    field(u64::from(part.owners_lost_unfenced) <= fresh + blocked)?;
+    let lost = part.hosts.verdicts[verdict_at(HostEvidence::Lost)];
+    field(part.owners_lost_unfenced == 0 || lost > 0)?;
     f.count(&mut part.owners_lost_unfenced_replaced)?;
     field(part.owners_lost_unfenced_replaced <= part.owners_lost_unfenced)?;
     f.count(&mut part.moved_unserved)?;
-    field(u64::from(part.moved_unserved) <= MAX_SLOTS as u64)
+    field(u64::from(part.moved_unserved) <= MAX_SLOTS as u64)?;
+    f.count(&mut part.surveys_late)?;
+    field(u64::from(part.surveys_late) <= part.tick)
 }
 
 fn paired(state: Option<State>, reason: Option<Reason>) -> bool {
@@ -547,6 +574,75 @@ pub(super) mod tests {
                 },
                 period_us,
             ),
+        }
+    }
+
+    /// `sealed_part` gives the part of the zone it is asked for from a status of two zones, `None` for a zone the
+    /// status holds no part of, and the reader's refusal under another writer and under another key. Its reader
+    /// keeps nothing: the same bytes give the same part a second time, where a reader that kept their sequence
+    /// answers `Duplicate`.
+    #[test]
+    fn sealed_part_gives_one_zone_s_part_of_an_accepted_status_and_keeps_nothing() {
+        let (writer, other) = (Host::new(7).unwrap(), Host::new(8).unwrap());
+        let key = StatusKey([0xC3; 32]);
+        let parts = [1, 2].map(|zone| ZonePart {
+            tick: 70 + u64::from(zone),
+            ..ZonePart::blank(Zone(zone))
+        });
+        let period = NonZeroU64::new(1_000).unwrap();
+        let bytes = fixed(writer, [0x3C; 16], key, period)
+            .seal(&parts, 1_750_000_000_000_000, 0)
+            .unwrap();
+        for _ in 0..2 {
+            let second = key.sealed_part(writer, Zone(2), &bytes);
+            assert_eq!(second, Ok(Some(parts[1].clone())));
+        }
+        let first = key.sealed_part(writer, Zone(1), &bytes);
+        assert_eq!(first, Ok(Some(parts[0].clone())));
+        assert_eq!(key.sealed_part(writer, Zone(3), &bytes), Ok(None));
+        let unlisted = key.sealed_part(other, Zone(1), &bytes);
+        assert_eq!(unlisted, Err(ReportError::Writer));
+        let forged = StatusKey([0xC4; 32]).sealed_part(writer, Zone(1), &bytes);
+        assert_eq!(forged, Err(ReportError::Tag));
+        let mut keeping = StatusReader::default();
+        assert!(keeping.accept(&bytes, |_| Some(key)).is_ok());
+        let again = keeping.accept(&bytes, |_| Some(key));
+        assert_eq!(again, Err(ReportError::Duplicate));
+    }
+
+    /// `sealed_at` and `sealed_part` each refuse a status of another schema at the schema field, ahead of the
+    /// key's lookup. The bytes are a sealed status whose schema field, the two bytes behind the magic, is set to
+    /// 12 and to 14, one below and one above the 13 this build seals. Each refuses as `Schema` with the number
+    /// found under the status's own writer and key, under a writer the lookup holds no key for and under another
+    /// key. The sealed bytes themselves show the order: their lookup refuses the other writer as `Writer` and
+    /// their tag refuses the other key as `Tag`, so a function that reached either check ahead of the schema
+    /// field would answer with it.
+    #[test]
+    fn sealed_at_and_sealed_part_each_refuse_another_schema_at_the_schema_field_ahead_of_the_key() {
+        let (writer, other) = (Host::new(7).unwrap(), Host::new(8).unwrap());
+        let (key, forged) = (StatusKey([0xC3; 32]), StatusKey([0xC4; 32]));
+        let part = ZonePart {
+            tick: 71,
+            ..ZonePart::blank(Zone(1))
+        };
+        let period = NonZeroU64::new(1_000).unwrap();
+        let sealed = fixed(writer, [0x3C; 16], key, period)
+            .seal(core::slice::from_ref(&part), 1_750_000_000_000_000, 0)
+            .unwrap();
+        assert_eq!(&sealed[..6], b"RSTS\x00\x0d");
+        assert_eq!(key.sealed_at(writer, &sealed), Ok(1_750_000_000_000_000));
+        assert_eq!(key.sealed_part(writer, Zone(1), &sealed), Ok(Some(part)));
+        assert_eq!(key.sealed_at(other, &sealed), Err(ReportError::Writer));
+        assert_eq!(forged.sealed_at(writer, &sealed), Err(ReportError::Tag));
+        for found in [12_u16, 14] {
+            let mut bytes = sealed.clone();
+            bytes[4..6].copy_from_slice(&found.to_be_bytes());
+            for (host, key) in [(writer, key), (other, key), (writer, forged)] {
+                let stamp = key.sealed_at(host, &bytes);
+                assert_eq!(stamp, Err(ReportError::Schema { found }), "{host:?}");
+                let part = key.sealed_part(host, Zone(1), &bytes);
+                assert_eq!(part, Err(ReportError::Schema { found }), "{host:?}");
+            }
         }
     }
 }

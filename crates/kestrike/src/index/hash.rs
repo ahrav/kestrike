@@ -133,13 +133,36 @@ impl KeyPair {
     /// The initial state every pass starts from: the pair xored with the
     /// SipHash constants. Held instead of the pair so a derivation loads
     /// four words rather than rebuilding four 64-bit constants.
-    fn initial_state(self) -> State {
+    const fn initial_state(self) -> State {
         [
             self.k0 ^ CONSTANTS[0],
             self.k1 ^ CONSTANTS[1],
             self.k0 ^ CONSTANTS[2],
             self.k1 ^ CONSTANTS[3],
         ]
+    }
+}
+
+/// The pass under a key pair that the source fixes: SipHash-1-3 over exactly
+/// the 32 key bytes, as every [`KeyHasher`] runs it, whose word for a key is
+/// the same in every process, on every host and under either byte order,
+/// since the pass reads the key's words little-endian. The pair of a stored
+/// choice is fixed for the life of its format, so it is a constant of the
+/// source here; the pair of a [`KeyHasher`] is one a process drew, its own or
+/// that of a checkpoint it loads. A caller whose choice by a key is stored or
+/// shared between processes holds one of these under a pair of its own.
+pub(crate) struct FixedPass(State);
+
+impl FixedPass {
+    /// The pass under the pair `(k0, k1)`.
+    pub(crate) const fn new(k0: u64, k1: u64) -> Self {
+        Self(KeyPair { k0, k1 }.initial_state())
+    }
+
+    /// The pass's 64 bits for `key`.
+    #[inline]
+    pub(crate) fn word(&self, key: &Key) -> u64 {
+        siphash13(self.0, key)
     }
 }
 
@@ -697,9 +720,12 @@ pub(super) mod tests {
     use crate::index::{SCALAR_PASSES, VECTOR_PASSES};
     use crate::storage::StorageConfig;
 
-    /// A validated index with one shard per entry of `limits`, a zero limit
-    /// leaving its shard disabled.
+    /// `geometry` creates one shard per entry in `limits`. A zero limit
+    /// disables its shard. The volume has one slot if `limits` is empty or
+    /// all limits are zero; otherwise, its slot count equals the greatest
+    /// limit.
     pub(in crate::index) fn geometry(limits: &[usize]) -> ValidatedIndex {
+        let slots = limits.iter().copied().max().unwrap_or(0).max(1);
         let storage = StorageConfig {
             page_size: 4096,
             engine_budget: usize::MAX,
@@ -708,7 +734,7 @@ pub(super) mod tests {
             lease_limit: 8,
             object_rights: 8,
             reader_limit: 2,
-            volume: crate::storage::test_volume(2 * 4096, 1 << 20),
+            volume: crate::storage::test_volume(2 * 4096, slots),
         }
         .validate()
         .unwrap();
@@ -866,7 +892,7 @@ pub(super) mod tests {
     #[test]
     fn every_byte_influences_the_outputs_within_bounds() {
         let hasher = KeyHasher::seeded();
-        let limits = [64usize, 0, 32, 0, 16];
+        let limits = [16usize, 0, 16, 0, 16];
         let index = geometry(&limits);
         let zero: Key = [0; 32];
         let base = hasher.route(&zero, &index, &mut budget()).unwrap();
@@ -939,7 +965,7 @@ pub(super) mod tests {
     #[test]
     fn a_prefetching_derivation_routes_and_charges_the_same() {
         let hasher = KeyHasher::seeded();
-        let limits = [64usize, 0, 32];
+        let limits = [16usize, 0, 16];
         let index = geometry(&limits);
         let chained = |offset: usize, bucket_mask: usize| BucketRun {
             offset,

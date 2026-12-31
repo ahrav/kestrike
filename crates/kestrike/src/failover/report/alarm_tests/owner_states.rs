@@ -1,7 +1,7 @@
-//! Cases of the five rows on a state of an owner that a report entry alone shows: `retirement-parked-fresh`,
-//! `fresh-refused`, `owner-stalled`, `owner-ended-fault` and `metadata-unsupported`.
+//! Cases of six rows on a state of an owner that a report entry alone shows: `retirement-parked-fresh`,
+//! `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported` and `device-refused`.
 //!
-//! Each row's control fires that row and no other report row, so the five states stay apart from each other and
+//! Each row's control fires that row and no other report row, so the six states stay apart from each other and
 //! from the states the earlier rows read. An entry whose recovery store reads `unknown` is outside that: it pages
 //! `unknown-recovery-write` whatever else it reads, and the controls here hold no such store class. The clean twin
 //! of the parked fresh acquisition is the entry `retirement-requested` reads, and the clean twin of the fresh
@@ -13,6 +13,10 @@
 //! value from the catalog, so a row whose signal, filter, missing policy, window, procedure or route changes fails
 //! here by the value that changed. The case of [`READS`] sets one field of each accepted view to every value the
 //! field can read, and judges the row's label and filter alone: not every such view is one a writer seals.
+//!
+//! Two rows outside those six and both tables, `capture-side-list` and `withdrawn-regression`, have one case each here:
+//! it holds that the row fires once for a run of matching reports of one host, shard and volume, across tenures. The
+//! case of `withdrawn-regression` also holds the class the row ships with, which the validator leaves to either value.
 
 use serde_json::{Value, json};
 
@@ -21,16 +25,19 @@ use super::{
     Deltas, Kind, PINNED, accepted, catalog, controls, evaluate, fired, fired_on_entries,
     firing_times, report, report_rows_fired, report_rows_firing, row, with_value,
 };
-use crate::failover::report::{Captures, Ended, Metadata, Phase, RecoveryNext, VolumeEntry};
+use crate::failover::report::{
+    Captures, Ended, Metadata, Phase, RecoveryNext, VolumeEntry, Withdrawal,
+};
 use crate::failover::serving::State;
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
-/// The five rows, in catalog order, each with the procedure it opens, the route class its ticket takes, its window
+/// The six rows, in catalog order, each with the procedure it opens, the route class its ticket takes, its window
 /// in reports and the basis of that number. The ownership route guide lists the first row among the rows that
-/// name their procedures directly, and the recovery route guide the other four. The windows of `fresh-refused`
-/// and of `owner-stalled` are working values, so they carry the basis `assumed`, under which the catalog caps a
-/// row at ticket severity; a window of one report follows from the row's form.
-const ROWS: [(&str, &str, &str, usize, &str); 5] = [
+/// name their procedures directly, and the recovery route guide the next four; `device-refused` names that guide
+/// itself. The windows of `fresh-refused` and of `owner-stalled` are working values, so they carry the basis
+/// `assumed`, under which the catalog caps a row at ticket severity; a window of one report follows from the row's
+/// form.
+const ROWS: [(&str, &str, &str, usize, &str); 6] = [
     (
         "retirement-parked-fresh",
         "RB-retirement",
@@ -44,6 +51,13 @@ const ROWS: [(&str, &str, &str, usize, &str); 5] = [
     (
         "metadata-unsupported",
         "RB-blocker",
+        "recovery",
+        1,
+        "derived",
+    ),
+    (
+        "device-refused",
+        "RB-route-recovery",
         "recovery",
         1,
         "derived",
@@ -68,16 +82,6 @@ fn control(catalog: &Value, id: &str) -> (Value, Vec<Step>) {
     (row, history)
 }
 
-/// Each of the five rows ships at ticket severity over the host report, names the procedure and the route class
-/// [`ROWS`] gives it, and its control history fires that row once and no other report row. The state's entry held
-/// for one report more than the longest report window still fires that row once and no other, so no row of a
-/// longer window reads the state. The clean twin of `retirement-parked-fresh`, the parked entry of a tenure whose
-/// serving authority requested the flip, fires `retirement-requested` once and nothing else, and the clean twin
-/// of `fresh-refused`, a fresh refusal behind its acknowledged bump, fires no report row. Each of those two twins
-/// differs from its control in the fields the row's filter reads and in fields it does not. With the filtered
-/// fields set as the control's, and the recovery labels the writer admits beside them, the twin fires the row, so
-/// the other fields decide nothing: the parked twin keeps its tenure, its serving state and its withdrawal cause,
-/// and the refused twin its check and its store class.
 #[test]
 fn each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_request_row() {
     let catalog = catalog();
@@ -112,13 +116,42 @@ fn each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_re
     assert_eq!(report_rows_fired(&catalog, &bumped), []);
     let as_control = edited(&requested, |entry| {
         entry.recovery = controls::retirement_parked_fresh().fault;
-        entry.flip = false;
+        (entry.flip, entry.withdrawal) = (false, Some(Withdrawal::Conflict));
     });
-    assert_eq!(fired(&parked, &as_control).len(), 1);
+    assert_eq!(
+        fired(&parked, &as_control).len(),
+        1,
+        "the parked twin fires the row under the control's recovery part and a clear flip bit"
+    );
     let as_control = edited(&bumped, |entry| {
         entry.recovery.next = Some(RecoveryNext::Stop);
     });
-    assert_eq!(fired(&refused, &as_control).len(), 1);
+    assert_eq!(
+        fired(&refused, &as_control).len(),
+        1,
+        "the refused twin fires the row under the control's next step"
+    );
+    let once = |id: &str| vec![(id.to_owned(), 1)];
+    for id in [
+        "hold-no-holder",
+        "hold-no-holder-serving",
+        "retirement-requested",
+        "retirement-by-format",
+    ] {
+        let (row, history) = control(&catalog, id);
+        assert_eq!(row["severity"], "page", "{id}");
+        assert_eq!(report_rows_fired(&catalog, &history), once(id), "{id}");
+    }
+    let (_, parked) = control(&catalog, "retirement-by-format");
+    let flipped = edited(&parked, |entry| {
+        (entry.serving, entry.flip) = (Some(State::Withdrawn), true);
+        entry.withdrawal = Some(Withdrawal::ForceDetach);
+    });
+    assert_eq!(
+        report_rows_fired(&catalog, &flipped),
+        once("retirement-requested"),
+        "a parked request that carries the flip flag beside the foreign format"
+    );
 }
 
 /// Each row reads its one label and its filter's phases, and stays silent beside them. With every filtered field
@@ -166,9 +199,9 @@ fn each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases() {
 /// A report field and the values a row names for it.
 type Named = (&'static str, &'static [&'static str]);
 
-/// What each row fires on: the labels of its signal, for the four rows that read a label, and for each field of
+/// What each row fires on: the labels of its signal, for the five rows that read a label, and for each field of
 /// its `where` filter the values the filter admits. `owner-stalled` reads a count and names no label.
-const READS: [(&str, &[&str], &[Named]); 5] = [
+const READS: [(&str, &[&str], &[Named]); 6] = [
     (
         "retirement-parked-fresh",
         &["retire"],
@@ -204,6 +237,14 @@ const READS: [(&str, &[&str], &[Named]); 5] = [
         "metadata-unsupported",
         &["unsupported"],
         &[("entries.phase", &["recovering", "withdrawn"])],
+    ),
+    (
+        "device-refused",
+        &["other-device", "blank-device"],
+        &[
+            ("entries.phase", &["parked"]),
+            ("entries.ended", &["refused"]),
+        ],
     ),
 ];
 
@@ -315,6 +356,34 @@ fn the_fault_row_fires_once_a_run_of_labelled_reports_across_tenures() {
     let apart = [labelled(2), successor(4, Some(Ended::Rerun)), labelled(6)];
     let (on, at) = firing_times(&fault, &apart);
     assert_eq!(on, [at[0], at[2]], "another label ends the run");
+}
+
+/// `withdrawn-regression` keys a series by host, shard and volume, so a second tenure withdrawn for a regression in the
+/// report behind the first continues the run and fires nothing. The entry of a serving tenure between the two ends the
+/// run. A row that keyed its series by the tenure would page twice for one fault of the store. The row ships as a
+/// protocol event: the label it reads is a cause the serving machine records, and it holds no threshold of an operator.
+#[test]
+fn the_regression_row_fires_once_a_run_of_withdrawn_reports_across_tenures() {
+    let regression = row(&catalog(), "withdrawn-regression");
+    assert_eq!(regression["class"], "protocol-event");
+    let tenure = |epoch: u32, serving, withdrawal| {
+        report(VolumeEntry {
+            serving: Some(serving),
+            withdrawal,
+            tenure: Some((
+                ShardGeneration::new(1).unwrap(),
+                ActivatedEpoch::new(epoch).unwrap(),
+            )),
+            ..controls::owner()
+        })
+    };
+    let twin = controls::withdrawn_regression();
+    let withdrawn = |epoch: u32| tenure(epoch, State::Withdrawn, twin.fault);
+    let (on, at) = firing_times(&regression, &[withdrawn(2), withdrawn(4)]);
+    assert_eq!(on, [at[0]], "a second tenure continues the run");
+    let apart = [withdrawn(2), tenure(4, State::Serving, None), withdrawn(6)];
+    let (on, at) = firing_times(&regression, &apart);
+    assert_eq!(on, [at[0], at[2]], "a serving tenure ends the run");
 }
 
 #[test]

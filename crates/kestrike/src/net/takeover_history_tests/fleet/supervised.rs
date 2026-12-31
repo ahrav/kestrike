@@ -29,8 +29,8 @@
 //! host's stop ends its supervisors with its processes: its boot builds idle cores that assigned no incarnation
 //! ([`Fleet::reset_supervisors`]), and gives no end. The fleet gives a core its ticks, its ends and the answers
 //! to its publish tries, and no status event of a child: the core therefore reads no incarnation as having
-//! served and counts every end in its streak, which moves no start while the policy's backoff and its cap are
-//! one microsecond each. A hand-over runs to its close inside the call that reads the end
+//! served. The policy sets both the first backoff and its cap to one microsecond, so every streak yields a
+//! backoff of one microsecond. A hand-over runs to its close inside the call that reads the end
 //! ([`Fleet::end_child`]), so the fleet's queue ticks no core while a hand-over is open; the core's own cases
 //! hold what a tick does there, and the planted early start asserts it at its tick.
 //!
@@ -39,11 +39,18 @@
 //! or until the supervisor's next child that announces starts: that child's first publication replaces it, so
 //! the agent then reads the successor's status and never the predecessor's ([`Fleet::start_child`]). A child
 //! that announces nothing, a wait's, leaves it there: the agent's turn takes it, but in a turn where the fleet
-//! builds a status of the volume under the newer run, which is that later publication. The planted early start
-//! publishes the final status behind the successor's, in place of the status the fleet built for the successor
-//! in that turn. An agent that received the successor's `Starting` status ahead of it drops it as a
-//! predecessor's late one, by the incarnation order of `host::agent`; where the successor published none, the
-//! agent reads the predecessor's.
+//! builds a status of the volume under the newer run, which is that later publication. Such a child leaves a
+//! status that its predecessor published itself there as well: the agent's turn receives it as that
+//! incarnation's ([`Fleet::announced`]), ahead of each status the fleet makes for the volume under its run, but
+//! in a turn where the fleet builds a status of the volume under a newer run, a deposed tenure's sample apart:
+//! the fleet has one cell a volume, and it assumes that such a status stands for the newer run's first
+//! publication as the cell the host's agent reads accepted it, so it stands alone. In the supervised product a
+//! relay carries the child's publication to the supervisor's cell, and until that cell accepts it the agent can
+//! take the predecessor's status; the fleet does not model that interval ([`Fleet::announced`]).
+//! The planted early start publishes the final status behind the successor's, in place of the
+//! status the fleet built for the successor in that turn. An agent that received the successor's `Starting`
+//! status ahead of it drops it as a predecessor's late one, by the incarnation order of `host::agent`; where
+//! the successor published none, the agent reads the predecessor's.
 //!
 //! That cell is the one the volume's process on the host publishes to through its link ([`Wire`]) where an
 //! incarnation runs `begin` or settles a bring-up, and the one its supervisor's hand-overs publish to: `begin`
@@ -51,13 +58,11 @@
 //! final status, at its end or at `settle`'s try. A view period of a wait and a nominated takeover's period
 //! publish to a status cell of the period, and the fleet builds the wait's status from what that cell held
 //! ([`Fleet::statuses`]). The link side takes a `Starting` status inside the wait of
-//! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
-//! each volume's statuses in the order the volume published them and ahead of each status the fleet makes for
-//! the volume that turn under their run or a newer one ([`Fleet::announced`], [`Fleet::statuses`]). A status
-//! that the volume's next start finds untaken is not
-//! delivered: the successor's `Starting` status replaces it. The `Withdrawn` status the fleet makes for an older
-//! run whose publication stopped comes ahead of the newer run's statuses, as that run stopped ahead of the
-//! newer one's start.
+//! the `begin` that published it, and the agent's next turn receives it with the status the cell holds then,
+//! where the turn builds none of the volume under a newer run, a deposed tenure's sample apart, each volume's
+//! statuses in the order the volume published them and ahead of each status the fleet makes for the volume that
+//! turn under their run or a newer one ([`Fleet::announced`], [`Fleet::statuses`]). If the volume's next start
+//! finds an untaken status, the successor's `Starting` status replaces it.
 //!
 //! A cell's log ([`Supervised`]) keeps what its supervisors and incarnations did, in order, and
 //! [`starting_order`] judges it.
@@ -415,8 +420,9 @@ impl Fleet<'_> {
     /// the agent has not taken, a final status a hand-over published or one its predecessor published, leaves
     /// the volume's cell at the start of a child that `announces`: the child's first publication replaces it
     /// there, as the cell keeps the later publication. A child that announces nothing, as a wait's child does
-    /// ([`Fleet::run_or_start`]), publishes nothing over a final status a hand-over published: that status
-    /// stands in the cell for the agent's take ([`Fleet::handed_over`]).
+    /// ([`Fleet::run_or_start`]), publishes nothing over either: a final status a hand-over published stands in
+    /// the cell for the agent's take ([`Fleet::handed_over`]), and one its predecessor published itself stands
+    /// there for the turn's read of the incarnations' statuses ([`Fleet::announced`]).
     ///
     /// Under [`Plant::EarlyStart`] a supervisor whose hand-over still waits for its first publish try starts
     /// the child itself, with the number the core's rule gives: the core answers that start's tick with
@@ -457,7 +463,7 @@ impl Fleet<'_> {
                     ended,
                     unsettled,
                 }) => {
-                    if announces || !of.handed {
+                    if announces {
                         let _ = of.wire.link.status.take();
                         of.handed = false;
                     }
@@ -785,14 +791,56 @@ impl Fleet<'_> {
     /// ([`Wire::take`]) and then the one its cell holds, in the order the volume published them. The agent's
     /// turn calls this behind [`Fleet::handed_over`], which took each final status a supervisor handed over,
     /// so a status a cell holds here is an incarnation's.
-    pub(super) fn announced(&self, member: usize) -> Vec<Status> {
+    ///
+    /// `built` holds the statuses the turn made ahead of this call, less each sample of a deposed tenure: the
+    /// fleet stamps such a sample with the run its supervisor holds at the sampling
+    /// ([`Fleet::serving_status`]), which is no publication of that run, so a sample drops no status that an
+    /// incarnation published itself and that waits in its volume's cell; the hand-over's take in
+    /// [`Fleet::statuses`] still reads a sample as a later publication. The fleet makes them outside the
+    /// volume's cell, where a run of the product publishes, and its first publication is its `Starting` status,
+    /// ahead of its role read (`host::incarnation::begin`). In the cell that accepts it, that status goes to the
+    /// first slot, where it replaces an untaken status and discards a final status of an earlier incarnation
+    /// from the second (`StatusCell::publish`). The drop is the fleet's assumption: the fleet has one cell a
+    /// volume, so a status the turn built under a newer run stands for that run's first publication as the cell
+    /// the host's agent reads accepted it, and where `built` holds a status of a cell's volume under a greater
+    /// incarnation, the take drops the one the cell holds. A child that announces nothing publishes no
+    /// `Starting` status ([`Fleet::start_child`]), and a status the turn built under its run stands for that
+    /// publication. In the supervised product the child publishes to the cell of its own link, a relay carries
+    /// the publication to the supervisor as a frame, and the supervisor publishes it to its own cell, which the
+    /// agent reads: until that cell accepts it, behind a late relay, a write the pipe refused or a publication
+    /// the supervisor's cell refused, the agent can take the predecessor's status. The fleet does not model
+    /// that interval. Nor does it run the ends of `begin` ahead of the publication, a refused time namespace, an
+    /// unwound reading of the start's clock and a `Starting` status the cell took on no try, which publish no
+    /// status of their run. A status the
+    /// link side took ahead of the turn had left the cell, and the agent receives it. The drop is of the turn
+    /// whose take succeeds. A take the cell refuses, held by its publishing side at that instant, leaves the
+    /// status in the cell, and the turn that takes it hands it on where that turn built no status of the volume
+    /// under a greater incarnation: it then reaches the agent behind the newer run's status of the earlier
+    /// turn, and the agent drops it as a predecessor's late one, by the incarnation order of `host::agent`.
+    /// This take is of one status a cell, where the
+    /// product's cell holds a second slot, for a final status that follows its incarnation's statuses, and the
+    /// agent's caller takes twice a turn, the first slot's status ahead of the second's. With both slots of a
+    /// cell filled and no marker of a hand-over, this take leaves the second slot's status for the next turn.
+    /// With the marker set the turn takes two, [`Fleet::handed_over`] the first slot's status as the
+    /// hand-over's and this take the second slot's, which the merge of [`Fleet::statuses`] hands on ahead of
+    /// the first at equal incarnations, the reverse of the product's order. In no case of the fleet's module and
+    /// in no fleet row of the long-run lane does a take find both slots of a cell filled. A composition of the
+    /// fleet's operations that fills both is not excluded: a kill of a cell's process under
+    /// [`Plant::EarlyStart`] and then a stall of its volume, ahead of the agent's next turn, is one that a
+    /// reading of the code leaves open and that no case runs.
+    pub(super) fn announced(&self, member: usize, built: &[Status]) -> Vec<Status> {
         let supervisors = self.supervisors.borrow();
         let own = supervisors.iter().filter(|((of, _), _)| *of == member);
         let mut taken = Vec::new();
         for (_, supervisor) in own {
             taken.append(&mut supervisor.wire.taken.borrow_mut());
             if !supervisor.handed {
-                taken.extend(supervisor.wire.link.status.take());
+                let waiting = supervisor.wire.link.status.take();
+                taken.extend(waiting.filter(|waiting| {
+                    !built.iter().any(|later| {
+                        later.volume == waiting.volume && later.incarnation > waiting.incarnation
+                    })
+                }));
             }
         }
         taken

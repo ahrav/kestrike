@@ -1,12 +1,15 @@
 //! The store client's outcome tally and watermark alarm (MONITORS-OBSERVE): each tallied outcome counts once under
 //! its record class, and the alarm keeps the first cause that withdrew the client.
 
+use super::dynamo::{Dynamo, Exchange, Fault, text};
 use super::sim::{Arm, MemLog, Recorder, Shared};
 use super::{
-    Alarm, Client, Key, Read, RecordClass, Regression, Store, StoreError, Tallied, Tally, Tracked,
-    WatermarkLog,
+    Alarm, Client, Key, Read, RecordClass, Regression, Relost, Resends, Store, StoreError, Tallied,
+    Tally, Tracked, WatermarkLog,
 };
-use crate::failover::records::{CoveragePage, NamedCheckpoint, ShardRecord, VolumeId};
+use crate::failover::records::{
+    CoveragePage, NamedCheckpoint, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord,
+};
 use crate::storage::store_tests::{advance, client, other_namespace, seeded, shard, withdrawn};
 
 pub(crate) use super::client::tally_saturation_tests::totals;
@@ -598,6 +601,10 @@ impl Store for Calls {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 /// A batch of two page writes reaches the store as one `write_all` call of two writes. Page 0's write is stale and
@@ -658,6 +665,10 @@ impl Store for Short {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }
 
@@ -721,4 +732,209 @@ fn a_throttled_reply_is_throttled_to_a_batch_and_unknown_to_every_other_write() 
         ]
     );
     assert_eq!(owner.alarm(), Alarm::Clear);
+}
+
+struct Replies {
+    replies: std::collections::VecDeque<Vec<Result<Option<super::Item>, Fault>>>,
+    calls: std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
+}
+
+impl Exchange for Replies {
+    fn get(&mut self, key: &str) -> Result<Option<super::Item>, Fault> {
+        let mut read = self.get_all(&[key.to_owned()]);
+        read.pop().unwrap_or(Err(Fault::Transport))
+    }
+
+    fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<super::Item>, Fault>> {
+        self.calls.borrow_mut().push(keys.to_vec());
+        self.replies.pop_front().unwrap_or_default()
+    }
+
+    fn write(&mut self, _: &str, _: &super::Write) -> Result<super::Version, Fault> {
+        Err(Fault::Unsent)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        super::sim::NAMESPACE
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
+}
+
+#[test]
+fn a_read_of_several_keys_sends_a_lost_key_once_more_and_a_refused_key_once() {
+    let volumes = ["vol-0a", "vol-0b", "vol-0c"].map(|name| VolumeId::new(name).unwrap());
+    let keys = volumes.map(Key::Volume);
+    let named = keys.map(|key| text(&key)).to_vec();
+    let throttled = "com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException";
+    let first = vec![
+        Err(Fault::Transport),
+        Err(Fault::Error(throttled.to_owned())),
+        Ok(None),
+    ];
+    let lost = vec![Err(Fault::Unsent), Ok(None), Ok(None)];
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let replies = Replies {
+        replies: [first, vec![Ok(None)], lost].into(),
+        calls: std::rc::Rc::clone(&calls),
+    };
+    let mut client = Client::open(Dynamo(replies), MemLog::default()).unwrap();
+    let mut clock = || None;
+    let mut resends = Resends::timed(16, (0, 10_000_000), &mut clock);
+    let read = client.read_all_resent::<VolumeRecord>(&keys, VOLUME_MAX, &mut resends);
+    let read: Vec<Result<(), StoreError>> = read.into_iter().map(|read| read.map(drop)).collect();
+    assert_eq!(
+        read,
+        [
+            Err(StoreError::Absent),
+            Err(StoreError::Unavailable),
+            Err(StoreError::Absent)
+        ],
+        "the lost key answers at its second send, and the throttled key keeps its one refusal"
+    );
+    assert_eq!(resends.left(), 15);
+    assert_eq!(*calls.borrow(), [named.clone(), named[..1].to_vec()]);
+    assert_eq!(
+        nonzero(client.outcomes()),
+        [(RecordClass::Volume, Tallied::Unavailable, 2)],
+        "the lost first send and the refused read"
+    );
+    let read = client.read_all::<VolumeRecord>(&keys);
+    let failed = read
+        .iter()
+        .filter(|read| read.as_ref().err() == Some(&StoreError::Unavailable));
+    assert_eq!(
+        failed.count(),
+        1,
+        "a read with no second sends fails at its lost send"
+    );
+    assert_eq!(calls.borrow().len(), 3);
+}
+
+const TICK_US: u64 = 10_000_000;
+
+fn volume_keys() -> [Key; 2] {
+    ["vol-0a", "vol-0b"].map(|name| Key::Volume(VolumeId::new(name).unwrap()))
+}
+
+type ScriptedCalls = std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>;
+
+fn scripted(
+    replies: Vec<Vec<Result<Option<super::Item>, Fault>>>,
+) -> (Client<Dynamo<Replies>, MemLog>, ScriptedCalls) {
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let replies = Replies {
+        replies: replies.into(),
+        calls: std::rc::Rc::clone(&calls),
+    };
+    let client = Client::open(Dynamo(replies), MemLog::default()).unwrap();
+    (client, calls)
+}
+
+#[test]
+fn a_call_of_second_sends_passes_over_a_key_lost_in_the_tick_before_and_sends_the_other() {
+    let [free, held] = volume_keys();
+    let lost = || Err(Fault::Transport);
+    let (mut client, calls) = scripted(vec![
+        vec![lost()],
+        vec![lost()],
+        vec![lost(), lost()],
+        vec![Ok(None)],
+        vec![lost()],
+        vec![lost()],
+        vec![Ok(None)],
+    ]);
+    let mut relost = Relost::default();
+    let mut tick = |keys: &[Key], times: [u64; 3]| {
+        relost.turn();
+        let mut times = times.into_iter();
+        let mut clock = move || times.next();
+        let mut resends = Resends::timed(16, (0, TICK_US), &mut clock).over(&mut relost);
+        let read = client.read_all_resent::<VolumeRecord>(keys, VOLUME_MAX, &mut resends);
+        let read: Vec<Result<(), StoreError>> =
+            read.into_iter().map(|read| read.map(drop)).collect();
+        (read, resends.left())
+    };
+    let (unavailable, absent) = (Err(StoreError::Unavailable), Err(StoreError::Absent));
+    assert_eq!(
+        tick(&[held], [0, 1, 2]),
+        (vec![unavailable], 15),
+        "premise: the key is lost at both sends of the first tick"
+    );
+    assert_eq!(
+        tick(&[free, held], [8_500_000, 9_500_000, 9_600_000]),
+        (vec![absent, unavailable], 15),
+        "both keys are lost at 9.5 s of a tick of 10 s, 1 s behind the call's start: the second send carries the \
+         key that the tick before read"
+    );
+    assert_eq!(
+        tick(&[held], [8_500_000, 9_500_000, 9_600_000]),
+        (vec![unavailable], 16),
+        "a key passed over stays held for the tick behind it"
+    );
+    assert_eq!(
+        tick(&[held], [0, 1_000_000, 1_100_000]),
+        (vec![absent], 15),
+        "a second send that ends inside the tick is made"
+    );
+    let [free, held] = [free, held].map(|key| text(&key));
+    let sent = [
+        vec![held.clone()],
+        vec![held.clone()],
+        vec![free.clone(), held.clone()],
+        vec![free],
+        vec![held.clone()],
+        vec![held.clone()],
+        vec![held],
+    ];
+    assert_eq!(*calls.borrow(), sent);
+}
+
+#[test]
+fn a_single_read_lost_in_the_tick_before_is_sent_once_where_its_second_send_would_pass_the_tick() {
+    let [free, held] = volume_keys();
+    let lost = || Err(Fault::Transport);
+    let (mut client, calls) = scripted(vec![
+        vec![lost()],
+        vec![lost()],
+        vec![lost()],
+        vec![lost()],
+        vec![Ok(None)],
+    ]);
+    let mut relost = Relost::default();
+    let mut read = |key: Key, times: [u64; 3], relost: &mut Relost| {
+        let mut times = times.into_iter();
+        let mut clock = move || times.next();
+        let mut resends = Resends::timed(16, (0, TICK_US), &mut clock).over(relost);
+        let read = client.read_resent::<VolumeRecord>(key, &mut resends);
+        (read.map(drop), resends.left())
+    };
+    let late = [8_500_000, 9_500_000, 9_600_000];
+    assert_eq!(
+        read(held, [0, 1, 2], &mut relost),
+        (Err(StoreError::Unavailable), 15),
+        "premise: the key is lost at both sends of the first tick"
+    );
+    relost.turn();
+    assert_eq!(
+        read(held, late, &mut relost),
+        (Err(StoreError::Unavailable), 16),
+        "the held key takes no second send"
+    );
+    assert_eq!(
+        read(free, late, &mut relost),
+        (Err(StoreError::Absent), 15),
+        "a key that the tick before read answers at its second send"
+    );
+    let [free, held] = [free, held].map(|key| text(&key));
+    let sent = [
+        vec![held.clone()],
+        vec![held.clone()],
+        vec![held],
+        vec![free.clone()],
+        vec![free],
+    ];
+    assert_eq!(*calls.borrow(), sent);
 }

@@ -33,12 +33,12 @@
     "id": "replacement-issued",
     "earlier_ticks": null,
     "names": "no shard: the count is the zone's; near: `.shards[] | select(.state == \"Replacing\" and .phase == \"Issued\")` for a receipt that no hold keeps, and naming every counted shard takes each listed shard's receipt and shard record from the store",
-    "first_act": "decision table of RB-route-recovery: record the count and `.part.receipts.held` with the document's tick, then read each listed shard's receipt and shard record, and each counted receipt again 90 ticks later"
+    "first_act": "decision table of RB-route-recovery: record the count and `.part.receipts.held` with the document's tick and `.status_schema`, then read each listed shard's receipt and shard record, and each counted receipt again 90 ticks later"
   },
   {
     "id": "replacement-exhausted",
     "earlier_ticks": null,
-    "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`",
+    "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`; where the count is above 0 and no row reads so, take the shard from an earlier or later document whose row does: the tick decided no loss of the shard's lost volume, or left the shard's record unread",
     "first_act": "decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation)"
   },
   {
@@ -58,6 +58,12 @@
     "earlier_ticks": null,
     "names": "none: no shard names the volume, and the document prints no id of the stranded volume",
     "first_act": "RB-volume-unnamed step 1: find the stranded volume"
+  },
+  {
+    "id": "volume-unjudged",
+    "earlier_ticks": null,
+    "names": "no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and an `active:` or `spare:` line of a shard record, or the `phase:` line of a later receipt, that names no listed volume names one the listing leaves out",
+    "first_act": "decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each volume that a record names with no status value or no row"
   },
   {
     "id": "report-forged",
@@ -105,7 +111,7 @@
     "id": "store-unread",
     "earlier_ticks": "status line: `blockers=StoreUnavailable:<n>`",
     "names": "`.shards[] | select(.blocker == \"StoreUnavailable\") | {shard, source, error, ticks}`",
-    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads"
+    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads; a `Replacing` row prints no source and names a listed disk whose record did not read: step L1 of RB-correlated-hold"
   },
   {
     "id": "sources-unread",
@@ -172,6 +178,12 @@
     "earlier_ticks": null,
     "names": "the zone and the service: `.observed_at_us` is the document's wall-clock time",
     "first_act": "RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status"
+  },
+  {
+    "id": "surveys-late",
+    "earlier_ticks": null,
+    "names": "the zone; `.part.surveys_late` is the run's length at the document's tick, and the document prints no shard for it",
+    "first_act": "RB-control-plane, a late status: read the unit's state and `.part.surveys_late`, then the overrun line of each counted tick for the source that took the time"
   },
   {
     "id": "budget-attempts",
@@ -273,7 +285,7 @@
     "id": "moved-unserved",
     "earlier_ticks": null,
     "names": "`.shards[] | select(.moved != null) | {shard, moved, blocker, class}`",
-    "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, with each row's blocker and class, then the shard record and the owner host's entry of the shard; an observation"
+    "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, each row's blocker and class, then the shard record and the report of the owner's host; the owner's entry goes to RB-blocker"
   },
   {
     "id": "owner-lost-unfenced",

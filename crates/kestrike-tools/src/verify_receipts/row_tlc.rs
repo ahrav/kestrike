@@ -233,8 +233,8 @@ impl Arm for Tlc {
         for name in WORKFLOW_VALUES {
             environ::set(&mut environ, name, pin(&stated, name)?.into());
         }
-        unlocked(&environ, &copy.tree())?;
-        stepped(copy, &environ, &HOSTED_STEPS, Some(module))
+        unlocked(&environ, copy)?;
+        stepped(copy, &environ, &HOSTED_STEPS, Some(module), false)
     }
 
     fn planned(

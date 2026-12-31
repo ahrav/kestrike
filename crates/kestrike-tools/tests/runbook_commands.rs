@@ -14,11 +14,11 @@
 //! of the arms on `Some(..)` of that root file, the form in which a program matches on its first argument: a
 //! match arm whose pattern is `Some` of one text or of several joined by `|`, bound to a name or not, in any
 //! match of the file, one nested in an arm's body among them. A
-//! program that takes its words elsewhere lists none, so a runbook that names one of them is refused until
-//! the root lists it or [`ELSEWHERE`] names the function of the crate's library that takes them; the refusal
-//! names the file it read. The words of a program that [`ELSEWHERE`] names are the texts of that function's
-//! match arms on a text: an arm whose pattern is one text, several joined by `|`, or a tuple that opens
-//! with a text, outside every closure.
+//! root does not list a word that its program takes elsewhere, so a runbook that names such a word is refused
+//! until the root lists it or [`ELSEWHERE`] names the function that takes it, of the crate's library or of
+//! another module of the binary; the refusal names each file it read. The words of a program that
+//! [`ELSEWHERE`] names are those its root lists and the texts of that function's match arms on a text: an arm
+//! whose pattern is one text, several joined by `|`, or a tuple that opens with a text, outside every closure.
 //!
 //! [`read`] returns the commands of one runbook and one line for each whose word its program does not
 //! list, named by the runbook, its step and its line. One case applies it to the checkout's runbooks, and
@@ -188,6 +188,21 @@ const ELSEWHERE: &[(&str, &[Place])] = &[
             Side::Pattern,
         )],
     ),
+    (
+        "kestrike-owner",
+        &[
+            (
+                "crates/kestrike-aws/src/bin/kestrike-owner/supervise.rs",
+                "invoked",
+                Side::Pattern,
+            ),
+            (
+                "crates/kestrike-aws/src/bin/kestrike-owner/lab/acts.rs",
+                "Words::read",
+                Side::Pattern,
+            ),
+        ],
+    ),
 ];
 
 /// The command words of the match arms a source file holds.
@@ -264,7 +279,7 @@ impl<'ast> Visit<'ast> for Texts<'_> {
 
     fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
         let named = match &*item.self_ty {
-            Type::Path(path) => path.path.get_ident().map(ToString::to_string),
+            Type::Path(path) => path.path.segments.last().map(|last| last.ident.to_string()),
             _ => None,
         };
         let outer = std::mem::replace(&mut self.owner, named);
@@ -383,13 +398,9 @@ fn programs(top: &Path) -> BTreeMap<String, Program> {
         let elsewhere = ELSEWHERE.iter().find(|(program, ..)| *program == name);
         let program = match elsewhere {
             Some((_, functions)) => {
-                assert_eq!(
-                    words,
-                    BTreeSet::new(),
-                    "premise: {root} lists no word, so {name} takes its words elsewhere"
-                );
+                let rooted = (!words.is_empty()).then(|| (root, ON_SOME.to_owned()));
                 let mut program = Program {
-                    places: Vec::new(),
+                    places: Vec::from_iter(rooted),
                     words,
                 };
                 for (source, function, side) in *functions {
@@ -571,10 +582,13 @@ fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
             commands.iter().any(|(_, (name, _))| name == program),
             "premise: a runbook names a command of {program}, whose words stand elsewhere: {commands:?}"
         );
-        let places: Vec<(String, String)> = functions
+        // Of the listed programs' roots, the owner's alone lists a word of its own.
+        let owner = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
+        let rooted = (*program == "kestrike-owner").then(|| (owner.to_owned(), ON_SOME.to_owned()));
+        let elsewhere = functions
             .iter()
-            .map(|(source, function, side)| ((*source).to_owned(), arms(function, *side)))
-            .collect();
+            .map(|(source, function, side)| ((*source).to_owned(), arms(function, *side)));
+        let places: Vec<(String, String)> = rooted.into_iter().chain(elsewhere).collect();
         let misspelled = read("RB-fixture.md", &format!("`{program} chek`\n"), &programs);
         assert_eq!(
             misspelled.unlisted,

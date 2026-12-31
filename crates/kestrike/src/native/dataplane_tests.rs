@@ -8,23 +8,31 @@ use std::os::unix::fs::MetadataExt;
 use super::PATCHES;
 use super::burst::Unproven;
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current_eni, stations,
-    stop_allowed, stop_functions,
+    DataplaneError, POOLS, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim,
+    current_eni, marked_eni, owner_pools, owners_devices, stations, stop_allowed, stop_functions,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortError, PortReading, PortReport};
+use super::ena_reset::tests::Card;
 use super::env::PciAddress;
 use super::pci::Command;
 use super::pci_tests::{BDF, Dir, Scratch, command_at, function_files, set_pending};
 use crate::bind::{
-    DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, VFIO, WcManifest, WcModule,
+    DeviceKind, Eni, EniBinding, HeldDirectory, Host, Mappings, NetState, NvmeBinding, VFIO,
+    WcManifest, WcModule,
 };
 use crate::net::envelope::{HostBudget, OwnerDemand, Supported, check};
+
+/// The boot ID of the fixtures' host and of the inventory [`mappings`] makes, in the kernel's form of one, so a start over them lays a mark of the boot that a later boot can tell stale.
+pub(super) const BOOT: &str = "3d9a51c4-7e02-4b68-9f1d-c05e8a2b6f47";
+
+/// The well-formed ID of another boot than [`BOOT`].
+pub(super) const OTHER_BOOT: &str = "9c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
 
 pub(super) fn mappings(volume: bool) -> Mappings {
     Mappings {
         instance: "i-0123456789abcdef0".into(),
-        boot: "boot".into(),
+        boot: BOOT.into(),
         wc: WcManifest {
             kernel: "6.1.0-wc".into(),
             config_sha256: "aa".into(),
@@ -70,6 +78,7 @@ pub(super) fn mappings(volume: bool) -> Mappings {
             },
             next_hops: vec![(Ipv4Addr::new(10, 0, 2, 7), [0x0a, 0, 0, 0, 1, 1])],
         }),
+        marks: crate::bind::Marks::default(),
     }
 }
 
@@ -126,12 +135,16 @@ fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_c
     let held = |dir: &Dir| {
         Command::file_backed(&dir.0).map(|command| {
             command.pause_with(|| {});
-            (command, true)
+            (command, Stop::Reset(Card::default()))
         })
     };
+    let stop = |opened: Vec<io::Result<(Command, Stop<Card>)>>| {
+        let functions = opened.into_iter().map(|opened| (BDF, opened));
+        stop_functions(functions).map_err(|_| Unproven)
+    };
     let unopened = Err(io::ErrorKind::NotFound.into());
-    let tried = [held(&dead), unopened, held(&behind)];
-    assert_eq!(stop_functions(tried), Err(Unproven));
+    let tried = vec![held(&dead), unopened, held(&behind)];
+    assert_eq!(stop(tried), Err(Unproven));
     assert_eq!(
         behind.command(),
         QUIET,
@@ -140,20 +153,20 @@ fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_c
     let (ahead, refusing) = (Dir::new(LIVE, Some(false)), Dir::new(0, None));
     let tried = [&ahead, &refusing].map(held);
     assert_eq!(
-        stop_functions(tried),
+        stop(tried.into()),
         Err(Unproven),
         "a refusal behind a clear"
     );
     let both = [Dir::new(LIVE, Some(false)), Dir::new(LIVE, Some(false))];
     let opened = both.each_ref().map(held);
-    assert_eq!(stop_functions(opened), Ok(()));
+    assert_eq!(stop(opened.into()), Ok(()));
     let commands = both.each_ref().map(Dir::command);
     assert_eq!(commands, [QUIET; 2]);
     let waiting = [Dir::new(LIVE, Some(false)), Dir::new(LIVE, Some(false))];
     set_pending(&waiting[0].0, true);
     let opened = waiting.each_ref().map(held);
     assert_eq!(
-        stop_functions(opened),
+        stop(opened.into()),
         Err(Unproven),
         "a request that stays pending"
     );
@@ -191,36 +204,47 @@ fn ena_port(mac: [u8; 6]) -> PortReading {
     PortReading::Port(c"net_ena".to_owned(), mac)
 }
 
+fn stop_of(
+    host: &Host,
+    mappings: &Mappings,
+    port: impl Fn(&str) -> PortReading,
+    open: impl Fn(&Host, &str) -> io::Result<Command>,
+    probed: bool,
+) -> Result<(), Unproven> {
+    let card = |_: &str| Ok(Card::default());
+    stop_allowed(host, mappings, port, open, card, |_| probed).map_err(|_| Unproven)
+}
+
 /// The MAC the fixture's inventory records for its ENI.
 const RECORDED_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 
 /// The stop writes a recorded function only where the start is shown to control it, and reads it where not.
 ///
-/// The network function, on `vfio-pci`, by the reading of the port at its recorded address, which the stop asks once and of that address alone, each row with the caller's hold of a controller given as held:
+/// The network function, on `vfio-pci`, by the reading of the port at its recorded address, which the stop asks once and of that address alone:
 ///
 /// - A port of the ENA driver, with the recorded MAC or with another: cleared, and the stop is proven.
-/// - No port, a reading that failed, and a port of another driver's name: no write. With bus mastering on the stop is unproven; with it off the function counts as stopped and the stop is proven; with a register that reads all zeroes, which no read takes for a register, the stop is unproven.
+/// - On no driver the rule is the same one: with a port of the ENA driver the function is cleared, and with no port it takes no write and the stop is unproven.
 ///
-/// The volume's controller, on `vfio-pci` beside the ENI, by the caller's hold alone, each row with the start's own port at the ENI's address:
+/// The volume's controller, beside the ENI on `vfio-pci`, on a UIO driver and on none, with its bus mastering on: the stop opens it on no driver, writes nothing to it, and is proven by the ENI alone. That bit is on behind a controller's own disable as well, and off on a controller that still writes, so it says nothing of a controller.
 ///
-/// - Held: cleared.
-/// - Not held: no write. With bus mastering on the stop is unproven, and the ENI behind that controller is cleared all the same; with it off the controller counts as stopped.
-///
-/// The case rejects a stop that clears a function by its driver link alone, which writes a function another holder drives; one that takes the caller's hold for the network function, or a port for the controller; one that asks the recorded MAC of the port, which leaves enabled the function of a start whose port's attach refused for its MAC; one that takes any port's name for the ENA driver's; one that counts a function with no control shown as stopped whatever its register reads; and one that ends at the first function with no control shown.
+/// The case rejects a stop that clears a function by its driver link alone, which writes a function another holder drives; one that takes a port for the controller's, or a controller's bus mastering for its stop; one that asks the recorded MAC of the port, which leaves enabled the function of a start whose port's attach refused for its MAC; one that takes any port's name for the ENA driver's; one that counts a function with no control shown as stopped whatever its register reads; one that ends at the first function with no control shown; and one that clears a function on no driver whatever shows of the start's control.
 #[test]
 fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to_control_it() {
     let recorded = mappings(false);
     let other = PortReading::Port(c"net_other".to_owned(), RECORDED_MAC);
     let rows = [
-        (ena_port(RECORDED_MAC), LIVE, Ok(()), QUIET),
-        (ena_port([0x0a, 0, 0, 0, 0, 1]), LIVE, Ok(()), QUIET),
-        (PortReading::Absent, LIVE, Err(Unproven), LIVE),
-        (PortReading::Failed, LIVE, Err(Unproven), LIVE),
-        (other, LIVE, Err(Unproven), LIVE),
-        (PortReading::Absent, QUIET, Ok(()), QUIET),
-        (PortReading::Absent, 0, Err(Unproven), 0),
+        (ena_port(RECORDED_MAC), true, LIVE, Ok(()), QUIET),
+        (ena_port([0x0a, 0, 0, 0, 0, 1]), true, LIVE, Ok(()), QUIET),
+        (PortReading::Absent, false, LIVE, Err(Unproven), LIVE),
+        (PortReading::Failed, true, LIVE, Err(Unproven), LIVE),
+        (other.clone(), true, LIVE, Err(Unproven), LIVE),
+        (PortReading::Absent, false, QUIET, Ok(()), QUIET),
+        (PortReading::Absent, true, QUIET, Err(Unproven), QUIET),
+        (PortReading::Failed, false, QUIET, Err(Unproven), QUIET),
+        (other, false, QUIET, Err(Unproven), QUIET),
+        (PortReading::Absent, false, 0, Err(Unproven), 0),
     ];
-    for (row, (reading, starts, stopped, ends)) in rows.into_iter().enumerate() {
+    for (row, (reading, probed, starts, stopped, ends)) in rows.into_iter().enumerate() {
         let scratch = Scratch::new("");
         let host = scratch.host();
         function_files(&host.pci(BDF), starts, Some(true));
@@ -232,11 +256,27 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
             reading.clone()
         };
         let seen = (
-            stop_allowed(host, &recorded, port, true, file_backed),
+            stop_of(host, &recorded, port, file_backed, probed),
             command_at(&host.pci(BDF)),
         );
         assert_eq!(seen, (stopped, Some(ends)), "row {row}: {reading:?}");
         assert_eq!(asked.get(), 1, "row {row}: the port is read once");
+    }
+
+    // On no driver the rule of control is the same one: a function the start is not shown to control takes no write.
+    for (reading, stopped, ends) in [
+        (ena_port(RECORDED_MAC), Ok(()), QUIET),
+        (PortReading::Absent, Err(Unproven), LIVE),
+    ] {
+        let scratch = Scratch::new("");
+        let host = scratch.host();
+        function_files(&host.pci(BDF), LIVE, Some(true));
+        let port = |_: &str| reading.clone();
+        let seen = (
+            stop_of(host, &recorded, port, file_backed, false),
+            command_at(&host.pci(BDF)),
+        );
+        assert_eq!(seen, (stopped, Some(ends)), "on no driver: {reading:?}");
     }
 
     let owner = mappings(true);
@@ -246,31 +286,52 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
         .expect("an owner's inventory")
         .bdf
         .clone();
-    for (held, starts, stopped, ends) in [
-        (true, LIVE, Ok(()), QUIET),
-        (false, LIVE, Err(Unproven), LIVE),
-        (false, QUIET, Ok(()), QUIET),
-    ] {
+    let unopened = |host: &Host, bdf: &str| {
+        assert_eq!(bdf, BDF, "the stop opens no controller");
+        file_backed(host, bdf)
+    };
+    for driver in [Some(VFIO), Some("uio_pci_generic"), None] {
         let scratch = Scratch::new("");
         let host = scratch.host();
         std::fs::create_dir_all(host.pci(&controller)).unwrap();
-        function_files(&host.pci(&controller), starts, Some(false));
-        bound(host, &controller, VFIO);
+        function_files(&host.pci(&controller), LIVE, Some(false));
+        if let Some(driver) = driver {
+            bound(host, &controller, driver);
+        }
         bound(host, BDF, VFIO);
         let port = |bdf: &str| {
             assert_eq!(bdf, BDF, "no port is read for the controller");
             ena_port(RECORDED_MAC)
         };
         let seen = (
-            stop_allowed(host, &owner, port, held, file_backed),
+            stop_of(host, &owner, port, unopened, false),
             command_at(&host.pci(&controller)),
             command_at(&host.pci(BDF)),
         );
-        let shown = (stopped, Some(ends), Some(QUIET));
-        assert_eq!(
-            seen, shown,
-            "the caller's hold reads {held}, from {starts:#06x}"
-        );
+        let left = (Ok(()), Some(LIVE), Some(QUIET));
+        assert_eq!(seen, left, "the controller on {driver:?}");
+    }
+}
+
+#[test]
+fn a_probe_that_left_no_port_is_told_apart_from_a_port_that_did_not_read() {
+    let recorded = mappings(false);
+    let rows = [
+        (PortReading::Absent, true, true),
+        (PortReading::Failed, true, false),
+        (PortReading::Absent, false, false),
+    ];
+    for (reading, probed, unported) in rows {
+        let scratch = Scratch::new("");
+        let host = scratch.host();
+        function_files(&host.pci(BDF), LIVE, Some(true));
+        bound(host, BDF, VFIO);
+        let port = |_: &str| reading.clone();
+        let card = |_: &str| Ok(Card::default());
+        let stopped = stop_allowed(host, &recorded, port, file_backed, card, |_| probed);
+        let told = matches!(stopped, Err(Unstopped::Unported(_)));
+        assert_eq!(told, unported, "{reading:?} {probed}: {stopped:?}");
+        assert!(stopped.is_err());
     }
 }
 
@@ -288,7 +349,7 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
 ///
 /// Under a mount the table lists at the function's `driver` link, over a function on the kernel's driver, the link cannot be read; under one at its `config`, over a function that shows none and over one whose `config` stands, the function cannot be judged. The stop is unproven under each, and a register that stands reads as it did.
 ///
-/// Over an owner's inventory, whose controller stands on the kernel's driver ahead of its ENI on `vfio-pci`, the controller takes no write and the ENI is cleared; under a mount at the controller's driver link the stop is unproven, and the ENI behind that controller is cleared all the same. With the controller on `vfio-pci` too, the stop over a client's inventory clears the ENI and leaves the controller, which that inventory does not record, and the stop over the owner's clears both. A record whose address parses to the ENI's and names the controller's directory, and one whose address parses to the ENI's and names no directory, are no canonical addresses: the stop reads no link through either, writes nothing and is unproven. An inventory that records no device has nothing to stop, is proven and writes no function, though one stands enabled on `vfio-pci`.
+/// Over an owner's inventory, whose controller stands on the kernel's driver ahead of its ENI on `vfio-pci`, the controller takes no write and the ENI is cleared, also under a mount at the controller's driver link and with the controller on `vfio-pci` too. A record whose address parses to the ENI's and names the controller's directory, and one whose address parses to the ENI's and names no directory, are no canonical addresses: the stop reads no link through either, writes nothing and is unproven. An inventory that records no device has nothing to stop, is proven and writes no function, though one stands enabled on `vfio-pci`.
 ///
 /// The case rejects a stop that clears nothing and reports the opens alone; one that goes by the recorded address alone, which writes a function on the kernel's driver; one that leaves a function with no driver enabled; one that counts a function with no driver that did not open, or whose `config` it cannot judge or does not find, as gone from the bus; one that counts a function on a UIO driver as stopped, or opens it; one that reads a link without the mount table's judgment or ahead of the judgment of its address, which passes over a function whose link reads as another's; and one whose walk ends at the first function it passes over.
 #[test]
@@ -303,9 +364,9 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
         Option<u16>,
     );
     let live = Some(LIVE);
-    // The rows of this case turn on a function's driver link and paths: each runs with the start's own port at the ENI's address and with the caller's hold of the controller, so a function that is opened is cleared.
+    // The rows of this case turn on a function's driver link and paths: each runs with the start's own port at the ENI's address, so a function that is opened is cleared.
     let stop = |host: &Host, mappings: &Mappings, open: fn(&Host, &str) -> io::Result<Command>| {
-        stop_allowed(host, mappings, |_| ena_port(RECORDED_MAC), true, open)
+        stop_of(host, mappings, |_| ena_port(RECORDED_MAC), open, false)
     };
     let rows: [Row; 11] = [
         (Some(VFIO), live, true, file_backed, Ok(()), Some(QUIET)),
@@ -411,33 +472,28 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
     }
 
     cover(host, &controller, "driver");
+    let cleared = (Ok(()), (live, Some(QUIET)));
     let seen = (stop(host, &owner, file_backed), both(host));
-    let behind_a_refusal = (Err(Unproven), (live, Some(QUIET)));
-    assert_eq!(
-        seen, behind_a_refusal,
-        "the ENI behind an unjudged controller"
-    );
+    assert_eq!(seen, cleared, "a mount at the controller's driver link");
     mounted(host, TABLE);
     enable(host, BDF);
 
     let seen = (stop(host, &owner, file_backed), both(host));
-    assert_eq!(seen, (Ok(()), (live, Some(QUIET))));
+    assert_eq!(seen, cleared);
 
     bound(host, &controller, VFIO);
     std::fs::write(host.pci(&controller).join("device"), "0x8061\n").unwrap();
-    enable(host, BDF);
-    let seen = (stop(host, &recorded, file_backed), both(host));
-    assert_eq!(seen, (Ok(()), (live, Some(QUIET))), "a client's inventory");
-    enable(host, BDF);
-    let seen = (stop(host, &owner, file_backed), both(host));
-    let cleared = (Ok(()), (Some(QUIET), Some(QUIET)));
-    assert_eq!(seen, cleared, "an owner's inventory, both on `vfio-pci`");
+    for inventory in [&recorded, &owner] {
+        enable(host, BDF);
+        let seen = (stop(host, inventory, file_backed), both(host));
+        assert_eq!(seen, cleared, "both on `vfio-pci`");
+    }
 
     let mut empty = mappings(false);
     empty.eni = None;
     enable(host, BDF);
     let seen = (stop(host, &empty, file_backed), both(host));
-    assert_eq!(seen, (Ok(()), (Some(QUIET), live)), "an empty inventory");
+    assert_eq!(seen, (Ok(()), (live, live)), "an empty inventory");
 }
 
 /// This host and each peer get eight source ports at their base port, the peer through its recorded next hop; a peer without one is refused.
@@ -471,7 +527,7 @@ fn stations_come_from_the_inventory() {
     );
 }
 
-/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and the native build pins, and it states a port's allowance counters as the read gave them: the five counts, or `None` for a read that gave none.
+/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and, last, the native build pins: a start asks the card for no count.
 #[test]
 fn the_startup_report_records_every_setting() {
     let report = StartupReport {
@@ -495,6 +551,7 @@ fn the_startup_report_records_every_setting() {
             rx_offloads: 6,
             tx_offloads: 0x8006,
             rx_ring: 1024,
+            rx_wanted: 1024,
             tx_ring: 256,
             segments: 3,
             data_room: 9344,
@@ -509,7 +566,6 @@ fn the_startup_report_records_every_setting() {
         instance: "i-0123456789abcdef0".into(),
         eni: "eni-0123".into(),
         bdf: "0000:00:06.0".into(),
-        allowances: Some([0; 5]),
         configuration: None,
     };
     let text = report.to_string();
@@ -527,19 +583,27 @@ fn the_startup_report_records_every_setting() {
         "wc kernel 6.1.0-wc config aa patch wc-1 vfio_pci /lib/modules/6.1.0-wc/extra/vfio-pci.ko 4C1D bb",
         "mac 0a:11:22:33:44:55",
         "mappings 1",
-        "allowances Some([0, 0, 0, 0, 0])",
         &format!("native {}", spdk_sys::PINS),
     ] {
         assert!(text.contains(needle), "{needle} in {text}");
     }
-    let unread = StartupReport {
-        allowances: None,
+    let last = text.lines().last();
+    let pins = format!("native {}", spdk_sys::PINS);
+    assert_eq!(last, Some(&*pins), "a start reads no count of the card");
+    assert_eq!(report.short_ring(), None, "the ring is the one it wanted");
+    let bounded = StartupReport {
+        port: PortReport {
+            rx_ring: 512,
+            ..report.port
+        },
         ..report.clone()
-    }
-    .to_string();
-    assert!(
-        unread.ends_with("\nallowances None"),
-        "a read that gave no count states none: {unread}"
+    };
+    assert_eq!(
+        bounded.short_ring().as_deref(),
+        Some(
+            "the network function 0000:00:06.0 grants a receive ring of 512 frames where the plan asks for 1024: \
+             frames that arrive behind a full ring are lost, and their senders send them again"
+        )
     );
     let budget = HostBudget {
         enis: 2,
@@ -613,16 +677,21 @@ pub(super) const COVERS: [(&str, &str); 2] = [
     ),
 ];
 
-/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`, in a directory of the test user's own under the crate's checked scratch base.
+/// Two whole records under one mount ID, each at a place beside both ID files and attached to the root mount of [`MOUNTS`] and of the plain table. Behind either table every record parses, and the table's check, which lists each mount ID once, rejects the table.
+pub(super) const SHARED_ID: &str =
+    "23 20 0:23 / /mnt rw - tmpfs tmpfs rw\n23 20 0:24 / /srv rw - tmpfs tmpfs rw\n";
+
+/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and [`BOOT`], in a directory of the test user's own under the crate's checked scratch base.
 pub(super) fn host() -> (Host, std::path::PathBuf) {
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "dataplane-host", 0o700);
+    let boot = format!("{BOOT}\n");
     for (file, text) in [
         (
             "sys/devices/virtual/dmi/id/board_asset_tag",
             "i-0123456789abcdef0\n",
         ),
-        ("proc/sys/kernel/random/boot_id", "boot\n"),
+        ("proc/sys/kernel/random/boot_id", boot.as_str()),
     ] {
         let path = root.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -650,22 +719,23 @@ fn mounted(host: &Host, table: &str) {
     std::fs::write(host.proc.join("thread-self/mountinfo"), records).unwrap();
 }
 
-/// A state of [`UNSHOWN`] by its name, with the step that takes a scratch host there from its plain table.
-type Unshown = (&'static str, fn(&Host));
+/// A state of [`UNSHOWN`] by its name, with whether the state's table stands and each of its records parses, which is what a hosted start's check of its paths asks of the table ([`Host::proc_mounts`]) ahead of the host's check, and the step that takes a scratch host there from its plain table.
+type Unshown = (&'static str, bool, fn(&Host));
 
-/// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: a `tmpfs` mount at the board asset tag's file, no mount table, and the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects. The first state rejects a check that judges the boot ID's cover alone; the second rejects one that takes the files as they stand where the mount table cannot be read, and the third one that takes them where it fails its check.
+/// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: no mount table; the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects; and the plain table ahead of [`SHARED_ID`], whose records all parse and which the check rejects. The first state rejects a check that takes the files as they stand where the mount table cannot be read, the second one that takes them where a record does not parse, and the third one that takes them where every record parses and the table fails its check, as a reading of the table record by record does. A mount over an ID's file, under which a host shows no IDs as well, is a row of [`COVERS`].
 pub(super) const UNSHOWN: [Unshown; 3] = [
-    ("a mount at the board asset tag", |host| {
-        let line = "tmpfs /sys/devices/virtual/dmi/id/board_asset_tag tmpfs rw 0 0\n";
-        mounted(host, &format!("{TABLE}{line}"));
-    }),
-    ("no mount table", |host| {
+    ("no mount table", false, |host| {
         std::fs::remove_file(host.proc.join("thread-self/mountinfo")).unwrap();
     }),
-    ("a mount table with a record cut short", |host| {
+    ("a mount table with a record cut short", false, |host| {
         let records = crate::bind::fixture::mountinfo(TABLE, "/");
         let table = host.proc.join("thread-self/mountinfo");
         std::fs::write(table, format!("{records}23 20 0:23 / /mnt rw\n")).unwrap();
+    }),
+    ("a mount table with one ID in two records", true, |host| {
+        let records = crate::bind::fixture::mountinfo(TABLE, "/");
+        let table = host.proc.join("thread-self/mountinfo");
+        std::fs::write(table, format!("{records}{SHARED_ID}")).unwrap();
     }),
 ];
 
@@ -832,6 +902,78 @@ fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_recor
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn a_claim_holds_the_recorded_function_to_the_record_s_mark_and_passes_a_record_with_none() {
+    let (host, root) = two_functions(LIVE);
+    let opened = std::cell::Cell::new(0);
+    let counted = |host: &Host, bdf: &str| {
+        opened.set(opened.get() + 1);
+        file_backed(host, bdf)
+    };
+    let stamp = |mark: &str| {
+        let file = host.pci(RECORDED).join(crate::bind::INSTANCE_MARK);
+        std::fs::write(file, mark).unwrap();
+    };
+    let mut marked = mappings(false);
+    marked.marks.eni = Some(crate::bind::InstanceMark::of(4712));
+    stamp("4712\n");
+    let own = claim(&host, &marked, counted).map(drop);
+    assert_eq!(own, Ok(()), "the function of the record's mark");
+    assert_eq!(opened.take(), 1, "one open, of the recorded function");
+    for (what, shown) in [
+        ("another interface at the address", "4713\n"),
+        ("a function that shows no mark", "none\n"),
+    ] {
+        stamp(shown);
+        let refused = claim(&host, &marked, counted).map(drop);
+        let function = DataplaneError::Inventory("function");
+        assert_eq!(refused, Err(function), "{what}");
+        assert_eq!(opened.take(), 0, "{what}: nothing is opened");
+        let unmarked = claim(&host, &mappings(false), counted).map(drop);
+        assert_eq!(unmarked, Ok(()), "{what}: a record that states no mark");
+        assert_eq!(opened.take(), 1, "{what}: a record that states no mark");
+    }
+    assert_eq!(
+        registers(&host),
+        [Some(LIVE), Some(LIVE)],
+        "no claim writes"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_owner_s_record_is_held_to_its_interface_s_mark_and_passes_with_no_interface_or_no_mark() {
+    let (host, root) = two_functions(LIVE);
+    let stamp = |bdf: &str, mark: &str| {
+        let file = host.pci(bdf).join(crate::bind::INSTANCE_MARK);
+        std::fs::write(file, mark).unwrap();
+    };
+    let mut marked = mappings(true);
+    marked.marks.nvme = Some(crate::bind::InstanceMark::of(4713));
+    marked.marks.eni = Some(crate::bind::InstanceMark::of(4712));
+    let mut alone = marked.clone();
+    (alone.eni, alone.marks.eni) = (None, None);
+    let function = Err(DataplaneError::Inventory("function"));
+    stamp(DECOY, "4712\n");
+    for (what, shown, held) in [
+        ("the interface of the record's mark", "4712\n", Ok(())),
+        (
+            "another interface at the address",
+            "4713\n",
+            function.clone(),
+        ),
+        ("a function that shows no mark", "none\n", function),
+    ] {
+        stamp(RECORDED, shown);
+        assert_eq!(marked_eni(&host, &marked), held, "{what}");
+        let passed = marked_eni(&host, &alone);
+        assert_eq!(passed, Ok(()), "{what}: a record of a controller alone");
+        let passed = marked_eni(&host, &mappings(true));
+        assert_eq!(passed, Ok(()), "{what}: a record that states no mark");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// A claimed function's command register is written only where a port of the start's environment holds the function. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone. Not held, the stop writes nothing and passes only over a register that reads bus mastering off: one that reads it on, and one that reads all zeroes, each fail with the register as it stood. Either way the function is shown stopped only where it has no request pending: over one whose Transactions Pending stays set, the held stop fails behind its clear, and the stop with no port fails over a register that reads bus mastering off, with nothing written.
 ///
 /// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes an all-zero read for bus mastering off, one that writes the decoy, one whose opener goes to a fixed address whatever the inventory records, one that takes bus mastering off for a stop while a request stays pending, and one that waits for the pending request in its clear alone.
@@ -879,9 +1021,14 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached.
+/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs. Under each mount of [`COVERS`] and each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached. Each state's table reads record by record exactly where the state says so, which tells a table that fails its check from one that is gone or holds a cut record.
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {
+    const ID: &str = "native::dataplane_tests::only_a_current_inventory_with_an_eni_attaches";
+    super::bringup_tests::also_under_a_refused_temporary_directory(ID, attached_by_inventory);
+}
+
+fn attached_by_inventory() {
     let (host, root) = host();
     // The scratch host is the test user's own: its root grants group and others nothing, and it is an entry of the checked scratch base, so no other user can rename the root or a directory on the path to it. No other user can replace the identity files a start is checked against.
     let mode = std::fs::metadata(&root).unwrap().mode();
@@ -916,7 +1063,7 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         std::fs::write(&table, format!("{MOUNTS}{cover}")).unwrap();
         assert_eq!(
             host.instance_and_boot(),
-            Some(("i-0123456789abcdef0".to_owned(), "boot".to_owned())),
+            Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             "premise: {file} reads the recorded value under the mount"
         );
         assert_eq!(
@@ -925,19 +1072,18 @@ fn only_a_current_inventory_with_an_eni_attaches() {
             "a mount over {file}"
         );
     }
-    std::fs::remove_file(&table).unwrap();
-    assert_eq!(
-        current_eni(&host, &current).err(),
-        Some(DataplaneError::Inventory("host")),
-        "no mount table"
-    );
     std::fs::write(&table, MOUNTS).unwrap();
     assert!(current_eni(&host, &current).is_ok(), "the table restored");
     let unshown = Some(DataplaneError::Inventory("host"));
     let recorded = Some((current.instance.clone(), current.boot.clone()));
-    for (state, enter) in UNSHOWN {
+    for (state, parsed, enter) in UNSHOWN {
         enter(&host);
         assert_eq!(host.instance_and_boot(), recorded, "premise: {state}");
+        let records = host.proc_mounts().is_ok();
+        assert_eq!(
+            records, parsed,
+            "premise: {state}: the table reads record by record"
+        );
         assert_eq!(current_eni(&host, &current).err(), unshown, "{state}");
         mounted(&host, TABLE);
     }
@@ -945,5 +1091,105 @@ fn only_a_current_inventory_with_an_eni_attaches() {
     assert_eq!(
         current_eni(&host, &current).err(),
         Some(DataplaneError::Inventory("host"))
+    );
+}
+
+/// The host fixture asks for a root of mode 0700, so no umask leaves it a group or other bit: in a child process of the case's own, whose umask is zero, the fixture's root reads mode 0700. Under a umask of 077 a request of 0777 reads 0700 too, so the check of clear group and other bits beside the attach's case passes on a wider request there; under a umask of zero, in a parent that carries no default ACL, the request reads as it was made. A parent's default ACL stands in the umask's place for a directory made there and can narrow a wider request as a umask does, so the case asserts that the fixture's parent carries none.
+///
+/// The case rejects a fixture that asks for a wider mode and leaves the umask to narrow it.
+#[test]
+fn the_host_fixture_s_root_reads_mode_0700_under_an_open_umask() {
+    const ID: &str =
+        "native::dataplane_tests::the_host_fixture_s_root_reads_mode_0700_under_an_open_umask";
+    crate::exact_child::run(ID, std::time::Duration::from_secs(60), || {
+        // SAFETY: `umask` takes the mask by value, reads no memory and changes the calling process's file mode creation mask alone. The child runs this one case, so no other case sees the changed mask, and the second call's answer is asserted below as the premise.
+        let umask = unsafe {
+            libc::umask(0);
+            libc::umask(0)
+        };
+        assert_eq!(umask, 0, "premise: the child's umask");
+        let (_, root) = host();
+        let parent = root
+            .parent()
+            .expect("the fixture's root stands in its base");
+        let inherits = HeldDirectory::open(parent).and_then(|held| held.inherits_acl());
+        let inherits = inherits.map_err(|error| error.kind());
+        let mode = std::fs::symlink_metadata(&root).unwrap().mode() & 0o777;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            inherits,
+            Ok(false),
+            "premise: the fixture's parent carries no default ACL"
+        );
+        assert_eq!(mode, 0o700, "the fixture's root: {mode:o}");
+    });
+}
+
+#[test]
+fn several_owners_devices_are_the_drive_s_controller_and_each_owner_s_function_or_a_refusal() {
+    let (host, root) = host();
+    let drive = || Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    let owner = |bdf: &str| {
+        let mut record = mappings(false);
+        record.eni.as_mut().unwrap().eni.bdf = bdf.into();
+        record
+    };
+    let at = |device: u8| PciAddress {
+        domain: 0,
+        bus: 0,
+        device,
+        function: 0,
+    };
+    let two = [owner("0000:00:06.0"), owner("0000:00:07.0")];
+    let devices = owners_devices(&host, &drive(), &two);
+    assert_eq!(devices, Ok(vec![at(0x1f), at(6), at(7)]));
+    assert_eq!(owners_devices(&host, &drive(), &[]), Ok(vec![at(0x1f)]));
+
+    let refused =
+        |drive: &Mappings, owners: &[Mappings]| owners_devices(&host, drive, owners).err();
+    let inventory = |named: &'static str| Some(DataplaneError::Inventory(named));
+    let with = |change: fn(&mut Mappings)| {
+        let mut record = owner("0000:00:07.0");
+        change(&mut record);
+        [owner("0000:00:06.0"), record]
+    };
+    assert_eq!(refused(&mappings(true), &two), inventory("role"));
+    assert_eq!(refused(&mappings(false), &two), inventory("drive"));
+    let controller = with(|record| record.nvme = mappings(true).nvme);
+    assert_eq!(refused(&drive(), &controller), inventory("role"));
+    let bare = with(|record| record.eni = None);
+    assert_eq!(refused(&drive(), &bare), Some(DataplaneError::NoEni));
+    let foreign = with(|record| record.instance = "i-0fffffffffffffff0".into());
+    assert_eq!(refused(&drive(), &foreign), inventory("instance"));
+    let stale = with(|record| record.boot = OTHER_BOOT.into());
+    assert_eq!(refused(&drive(), &stale), inventory("boot"));
+    let marked = with(|record| record.marks.eni = Some(crate::bind::InstanceMark::of(4712)));
+    assert_eq!(refused(&drive(), &marked), inventory("function"));
+    let twice = [owner("0000:00:06.0"), owner("0000:00:06.0")];
+    assert_eq!(refused(&drive(), &twice), inventory("shared"));
+    let beside = [owner("0000:00:06.0"), owner("0000:00:1f.0")];
+    assert_eq!(refused(&drive(), &beside), inventory("shared"));
+    let unparsed = [owner("0000:00:06.0"), owner("eth1")];
+    assert_eq!(refused(&drive(), &unparsed), inventory("address"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_packet_pools_of_four_owners_and_of_one_carry_fifteen_names_that_the_library_holds_whole() {
+    const HELD: usize = 25;
+    let one = POOLS.map(|pool| pool.to_owned());
+    let every: Vec<_> = (0..4).flat_map(owner_pools).chain(one).collect();
+    let apart: std::collections::BTreeSet<_> = every.iter().collect();
+    assert_eq!(apart.len(), 15, "{every:?}");
+    assert!(
+        every.iter().all(|name| name.count_bytes() <= HELD),
+        "{every:?}"
+    );
+    assert_eq!(
+        owner_pools(2),
+        [c"kestrike-hdr.2", c"kestrike-pay.2", c"kestrike-rx.2"].map(ToOwned::to_owned)
     );
 }

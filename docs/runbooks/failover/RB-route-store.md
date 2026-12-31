@@ -3,19 +3,19 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
-| Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
+| Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
 | Entry conditions | A store alarm fired. |
 | Global abort | A step would write a store record or reset a watermark. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; on `{reconciler_host}`, for a row that reads `Codec(...)` over records the decoder reads, the reads of a running-file record of RB-activation step 11 (the unit's `systemctl show` reply and the SHA-256 of its running file, read as `{reconciler_user}` and run by no one), and in `{evidence_store}` the records of that step's status reader entry. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; on `{reconciler_host}`, for a row that reads `Codec(...)` over records the decoder reads, the reads of a running-file record of RB-activation step 11 (the unit's `systemctl show` replies and the SHA-256 of its running file, read as `{reconciler_user}` and run by no one; or the lines of `kestrike-reconciler running-file`, the same read, where the word is started from a reconciler executable that is not the file at the unit's path: the word starts no file that it names), and in `{evidence_store}` the records of that step's status reader entry. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
-| Verification | For either regression row, use the reads and labels in step G1's evidence to confirm that the procedures open are the ones it released. For an unread label check the reads, their sources and the escalation in place of a procedure; for a waiting or withheld `log` procedure check the wait or escalation that step G1 records. For an ended condition check the end and the read that showed it. For other continuing alarms confirm the named section or procedure is open, or the table's observation and its escalation are recorded. |
+| Verification | For either regression row named `store-regression` or `store-regression-reconciler`, use the reads and labels in step G1's evidence to confirm that the procedures open are the ones it released. For an unread label check the reads, their sources and the escalation in place of a procedure; for a waiting or withheld `log` procedure check the wait or escalation that step G1 records. For `withdrawn-regression` check that step G1's evidence names the report that raised the alarm and gives the three fields from its entry for the series, or records the entry as unread with the details step G1 requires. In either case check that later reads are not recorded as ends. For an ended condition check the end and the read that showed it. For other continuing alarms confirm the named section or procedure is open, or the table's observation and its escalation are recorded. |
 | Escalation | `{escalation_store}`; `{escalation_owner}` for `coverage-page-near-cap` and `coverage-saturated`. |
-| Entry points | `store-regression`, `store-instance-change`, `store-regression-reconciler`, `store-instance-change-reconciler` (page); `coverage-page-near-cap`, `coverage-saturated`, `store-unread` (ticket). |
+| Entry points | `store-regression`, `store-instance-change`, `store-regression-reconciler`, `store-instance-change-reconciler`, `withdrawn-regression` (page); `coverage-page-near-cap`, `coverage-saturated`, `store-unread` (ticket). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
@@ -25,12 +25,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
 | `store-regression` | page | A host owner's store client withdrew under `regression` (a record went below its mark), `checkpoint` (the adopted checkpoint went back, or a shard record named no checkpoint in another form than that checkpoint's clear or contradicted the checkpoint field of the record the client last observed) or `log` (the watermark failed to record). | first the firing, then `entries.watermark` and `entries.withdrawal`; with all three values of step G1, keep the firing's matched label even beside `clear` or a missing entry, and add another of the three labels and its procedure when a later report names it. Without all three values, take the label from the first report's `entries.watermark` for the series; if the entry is missing or the value is not one of the three, record the label as unread with the reads and their sources, escalate to `{escalation_store}` and open no procedure in step G2 | `regression`, `checkpoint`: [RB-store-degraded](RB-store-degraded.md#store-restore). `log` (the host's own watermark log failed): [RB-store-degraded](RB-store-degraded.md#a-host-owners-failed-watermark-log). |
-| `store-instance-change` | page | A host owner's client read a record naming another store instance (`namespace`): a restored or recreated table. | `entries.watermark` | [RB-store-degraded](RB-store-degraded.md#store-restore) |
-| `store-regression-reconciler` | page | The reconciler's own client withdrew under `regression`, `checkpoint` or `log`; the service exits 3 and stays stopped. | Read the firing first, then the stopped run's last `ClientWithdrawn` journal line, then `client` and `store_alarm` in `status.json`. Record a document that disagrees with the line as stale; it adds no label. With all three values of step G1, keep the matched label even beside a later `Clear`; a later read that names another of the three labels, including the journal line, adds that label unless it is the stale document. Without all three values use the journal line; if it is missing or names none of the three, record the label as unread with the reads and their sources and escalate to `{escalation_store}` instead of opening a procedure in step G2. A `Namespace` line is a changed-instance observation for the store restore, not this row's label. Open the procedures step G1 releases; for `log` beside `regression` or `checkpoint`, open the store restore first and apply step G1's release conditions to `log` | `regression`, `checkpoint`: [RB-store-degraded](RB-store-degraded.md#store-restore). `log`: [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3), which reads the alarm from the journal and starts the unit only over the watermark the service last wrote. |
+| `store-instance-change` | page | A host owner's client read a record naming another store instance (`namespace`): a restored or recreated table. | `entries.watermark`. An owner whose first read of its records at a start meets another store instance ends that incarnation `Rerun::Records` with no cause beside the exit (the role read of `begin` in `host/incarnation.rs`), so its report holds no `entries.watermark` that reads `namespace` and this row does not fire for it; `store-instance-change-reconciler` fires where the reconciler's own client reads such a record | [RB-store-degraded](RB-store-degraded.md#store-restore) |
+| `store-regression-reconciler` | page | The reconciler's own client withdrew under `regression`, `checkpoint` or `log`; the service exits 3 and stays stopped. | Read the firing first, then the stopped run's last `ClientWithdrawn` journal line, then `client` and `store_alarm` in `status.json`. Record a document that disagrees with the line as stale; it adds no label. With all three values of step G1, keep the matched label even beside a later `Clear`; a later read that names another of the three labels, including the journal line, adds that label unless it is the stale document. Without all three values use the journal line; if it is missing or names none of the three, record the label as unread with the reads and their sources and escalate to `{escalation_store}` instead of opening a procedure in step G2. A `Namespace` line is a changed-instance observation for the store restore, not this row's label. Open the procedures step G1 releases; for `log` beside `regression` or `checkpoint`, open the store restore first and apply step G1's release conditions to `log` | `regression`, `checkpoint`: first the readings of [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3), which can show another table, another state path or a record of a later format than the stopped build reads, and then no store went back; where they show none, [RB-store-degraded](RB-store-degraded.md#store-restore). `log`: [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3), which reads the alarm from the journal and starts the unit only over the watermark the service last wrote. |
 | `store-instance-change-reconciler` | page | The reconciler's own client read a record naming another store instance (`namespace`); the service exits 3 and stays stopped, as it does under every alarm of its client (`Exit::Withdrawn` in `crates/kestrike-reconciler/src/run.rs`). | the journal's last `ClientWithdrawn` line of the stopped run (a `status.json` that disagrees is stale), then `client` and `store_alarm` | [RB-store-degraded](RB-store-degraded.md#store-restore) |
+| `withdrawn-regression` | page | A host owner's tenure withdrew for a store regression. The store client's alarm was unread (`unavailable`) or read `clear`. The coverage fencing can give this cause on an awaited re-read of a coverage page: at the tenure's own fence, the store client can admit a page that passes the form check but breaks the successor rule over the page's known value (`Fencing::reread` in `storage/cache/coverage.rs`). | `entries.withdrawal`, then `entries.watermark`, with `entries.tenure`, from the series' entry in the report that raised the alarm, as step G1 states; a later tenure's entry can show the same label for its own withdrawal. Where the re-read ends the tenure with `Rerun::Withdrawn`, the entry is from the withdrawn tenure's last turn if it shows that withdrawal. A supervised rerun starts after the backoff, without that withdrawal. The host agent seals at most one report per report period, 10 s or more under the zone loop's timer defaults. It can take that withdrawal from the status that stands for the volume at the seal and was received at most 3 s earlier. The next start's first status takes that status's place when the agent accepts it, after the backoff (1 s or more with the standard backoff constants) and launch. A report carries that withdrawal only where its seal falls inside that span, so most such withdrawals could miss this page: a reading of these constants, not a measured rate. A missing page does not show that no tenure withdrew for a store regression. No later read is an end | [RB-store-degraded](RB-store-degraded.md#store-restore) |
 | `coverage-page-near-cap` | ticket | The shard's largest coverage page read at or above nine tenths of the page capacity on a report, once the tenure fenced every page. | `entries.coverage.largest`, then `entries.coverage.saturated`, both of the series' entry in the host report. A `largest` below nine tenths is an end only where the same report reads both gauges and `entries.coverage.saturated` reads 0 used: above 0 a page has saturated, so go to [a shard's coverage room](#a-shards-coverage-room) and escalate; a gauge that reads `unavailable` and a report with no entry of the series are no end | Observation ([a shard's coverage room](#a-shards-coverage-room)); escalate to `{escalation_owner}`. |
 | `coverage-saturated` | ticket | One or more of the shard's coverage pages read saturated on a report, once the tenure fenced every page. Each key of a saturated page is refused every later fill, through every restart and every replaced volume. | `entries.coverage.saturated`, then `entries.coverage.largest`, both of the series' entry in the host report. No later read is an end | Observation ([a shard's coverage room](#a-shards-coverage-room)); escalate to `{escalation_owner}`. |
-| `store-unread` | ticket | Shards left `Unobserved` by a store read that failed or a record that does not decode, a census slot with no shard record, or a shard whose active, spare or later-generation replacement volume has no record. | the shard rows with `source` `Store` | [A record that does not decode](#a-record-that-does-not-decode); for failed reads [RB-store-degraded](RB-store-degraded.md). |
+| `store-unread` | ticket | Shards left `Unobserved` by a store read that failed or a record that does not decode, a census slot with no shard record, or a shard whose active, spare or later-generation replacement volume has no record. A shard of single reach whose row reads `Replacing` counts here too while the record of a disk that the directory lists did not read. | the shard rows with `source` `Store`, and each row that reads `Replacing` with the blocker `StoreUnavailable`, which prints no `source` | [A record that does not decode](#a-record-that-does-not-decode); for failed reads [RB-store-degraded](RB-store-degraded.md). For a `Replacing` row, first [step L1 of RB-correlated-hold](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk), which finds the listed disk's key. |
 
 ### Step G1: Read the alarm's series
 
@@ -39,26 +40,36 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Target proof:** the series the alarm names.
 - **Action:** read the field in the table's "Read first" column
   ([reading a host report](README.md#reading-a-host-report),
-  [reading the reconciler status](README.md#reading-the-reconciler-status)). For a `store-regression` or
-  `store-regression-reconciler` alarm, first read what the alarm's firing names. The reference firing, a firing of
-  the test-only reference evaluator (`Fired` in `failover/report/alarm_tests/mod.rs`), names three values beside
-  the row, the series, the time and the severity: the field its row reads, `entries.watermark` for
-  `store-regression` and `zones.store.alarm` for `store-regression-reconciler`; the value that matched there,
-  `regression`, `checkpoint` or `log`; and the writer host, writer boot and sequence of the accepted record that
-  raised it. What a deployed pager shows is unconfirmed. Where the alarm names all three values, record them and
-  take the label from the value: it is the label the row fired on, also when a later read shows `clear`. A later
-  read adds a label and replaces none, for both rows alike: where a later read names another of the three labels,
-  record both, each with the read that gave it (the firing, a later report with its writer boot and sequence, a
-  later `status.json` with its `tick` and `observed_at_us`, or the journal line with the time the journal prints
-  for it), and open the procedure of each label; for `store-regression-reconciler` a `status.json` that the journal
-  line outranks is recorded with its `tick` and `observed_at_us`, adds no label and opens no procedure. Where the
-  labels recorded for a `store-regression-reconciler` alarm hold `regression` or `checkpoint` beside `log`, open
-  the store restore first, and open the `log` procedure only once the store restore's step R1 has recorded the
-  stopped reconciler's unit in its Evidence, whatever that record reads, the hold or its end by step R1's
-  rollback: that procedure's step 3 first reads from that Evidence whether step R1 recorded the unit and still
-  holds it, starts nothing for a unit under the hold and applies to a unit that the rollback returned or left as
-  it was. A unit that step R1 has not yet recorded is not shown to be free of the hold, and until step R1
-  records it the `log` procedure waits.
+  [reading the reconciler status](README.md#reading-the-reconciler-status)). For a `withdrawn-regression` alarm,
+  where the firing or another source identifies the report that raised the alarm, read `entries.withdrawal`,
+  then `entries.watermark`, with `entries.tenure`, from the series' entry in that report, not from the firing.
+  If the report cannot be identified or its entry cannot be read, record the entry as unread, with what is known
+  of the report's writer host, writer boot and sequence, any reference supplied and its source, and what stopped
+  the read. For this alarm the firing alone grounds the route, and the read is evidence for the escalation of
+  the store restore's step R3. The step completes on the unread record, also where the blocked tool that shows
+  a host report stopped the read: the shared rule of a blocked read
+  ([the rules every runbook follows](README.md#rules-every-runbook-follows)) stops a step at a read the step
+  needs, and this route needs the firing alone.
+  Go on to step G2. For a `store-regression` or `store-regression-reconciler` alarm, first read what
+  the alarm's firing names. The reference firing, a firing of the test-only reference evaluator (`Fired` in
+  `failover/report/alarm_tests/mod.rs`), names three values beside the row, the series, the time and the
+  severity: the field its row reads, `entries.watermark` for `store-regression` and `zones.store.alarm` for
+  `store-regression-reconciler`; the value that matched there, `regression`, `checkpoint` or `log`; and the
+  writer host, writer boot and sequence of the accepted record that raised it. What a deployed pager shows is
+  unconfirmed. Where the alarm names all three values, record them and take the label from the value: it is the
+  label the row fired on, also when a later read shows `clear`. A later read adds a label and replaces none, for
+  both rows alike: where a later read names another of the three labels, record both, each with the read that
+  gave it (the firing, a later report with its writer boot and sequence, a later `status.json` with its `tick`
+  and `observed_at_us`, or the journal line with the time the journal prints for it), and open the procedure of
+  each label; for `store-regression-reconciler` a `status.json` that the journal line outranks is recorded with
+  its `tick` and `observed_at_us`, adds no label and opens no procedure. Where the labels recorded for a
+  `store-regression-reconciler` alarm hold `regression` or `checkpoint` beside `log`, open the store restore
+  first, and open the `log` procedure only once the store restore's step R1 has recorded the stopped
+  reconciler's unit in its Evidence, whatever that record reads, the hold or its end by step R1's rollback: that
+  procedure's step 3 first reads from that Evidence whether step R1 recorded the unit and still holds it, starts
+  nothing for a unit under the hold and applies to a unit that the rollback returned or left as it was. A unit
+  that step R1 has not yet recorded is not shown to be free of the hold, and until step R1 records it the `log`
+  procedure waits.
   The wait is counted from this guide's opening of the store restore and has three ends: step R1's record of the
   unit, whatever it reads; the end of the store restore with no record of step R1 for the unit; and `{store_wait}`
   reached with no record of step R1 for the unit, or a record of the unit that cannot be read.
@@ -86,7 +97,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   of the series, and where the value read is none of the three, `Namespace` on the journal line among them.
   Record that the label is unread, with each read made and its source, escalate to `{escalation_store}`, and open
   no procedure in step G2.
-- **Expected invariant:** the field reads the value the row's condition names.
+- **Expected invariant:** the field reads the value the row's condition names; for a `withdrawn-regression`
+  alarm whose entry the Action recorded as unread, that record stands in the field's place.
 - **Timeout:** none for the reads; `{store_wait}`, the parameter by which steps 2 and 3 of RB-store-degraded wait
   on the store, for the wait of the `log` procedure for step R1's record of the unit, counted from this guide's
   opening of the store restore.
@@ -107,7 +119,14 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   table names for that label, whose own steps decide, as for a firing that names all three values; opening the
   store restore authorizes no step of it. Where the Action recorded the label as unread, no read is an end and
   the Action's escalation stands. Where that label read `log`, and for every other alarm of this guide, the
-  condition ended; record it.
+  condition ended; record it. For `withdrawn-regression`, an exception to that rule, no later read is an end.
+  Record each later read with its report's writer host, writer boot and sequence. The evaluator fires the row
+  once for a run of consecutive accepted reports from one host in which the entry for the same shard and volume
+  reads `entries.withdrawal` `regression` with `entries.watermark` `unavailable` or `clear`, even across
+  tenures. Where a later report in that run shows the label at another `entries.tenure`, record that entry's
+  `entries.tenure` and `entries.watermark` as well. If the report lacks that withdrawal, record what the entry
+  reads or that the report holds no entry of the series, and that the read shows no repair of the store. In step
+  G2 open the procedure the table names; opening the store restore authorizes no step of it.
   For `coverage-saturated` no later read is an end. For `coverage-page-near-cap`, a `largest` below nine tenths
   is that end only where the same host report reads both gauges and its `entries.coverage.saturated` reads 0
   used; a gauge that reads `unavailable` and a report with no entry of the series are no end. Where
@@ -116,10 +135,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `coverage-saturated`.
   One read is no end, whichever way the label was
   taken: `store-regression` on an entry that read `log` and reads `clear` on a later report, or that a later
-  report no longer holds. The client that withdrew ended with its incarnation, as the section of
+  report no longer holds, or that a later report holds as a held restart's diagnostic entry (`entries.phase`
+  held, `entries.ended` `held`), whose `entries.watermark` reads `unavailable`. The client that withdrew ended
+  with its incarnation, as the section of
   RB-store-degraded's step L1 states: where the log reloads, the next incarnation's client starts admitted over
-  the watermark log as it stands (`Client::open` in `storage/store/client.rs`), and an ended process that
-  nothing reran leaves the report with no entry. Either read shows no repair of the log: open
+  the watermark log as it stands (`Client::open` in `storage/store/client.rs`), an ended process that
+  nothing reran leaves the report with no entry, and a rerun that ended held leaves its diagnostic entry, which
+  reads no watermark at any check. Each of these reads shows no repair of the log: open
   [RB-store-degraded](RB-store-degraded.md#step-l1-read-the-withdrawal) step L1, whose Deviation records it and
   escalates.
   For a `store-regression` alarm whose firing names all three values, a later entry that reads `unavailable` is
@@ -149,23 +171,26 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `Clear` beside that line is stale and shows no end of the condition.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the field; for a `store-regression` or `store-regression-reconciler` alarm, the three values its
-  firing names, or the words that it does not name all three values, with the label that the Action took from the
-  field or, where the first read gave none of the row's three labels, the words that the label is unread, each
-  read made with its source and the escalation; each later read that the Action or the Deviation has recorded
-  beside them: the read with what the Action names for its source, and what the field reads there in the form of
-  its source (`clear` in a report, `Clear` in a `status.json`, and `unavailable`, never `clear`, for an entry
-  that reads `unavailable`), or the words that it holds no entry; beside each recorded label, the words that a
-  later read shows no repair of what that label names, where the Deviation asks for them; for an alarm of this
-  guide whose condition ended, that end with the read that showed it; where two labels stand, the procedure
-  opened for each, or, while the `log` procedure waits for step R1's record of the unit, the procedure that was
-  opened with the time of its opening and the words that the `log` procedure waits for that record; where the
-  store restore ended with no record of step R1 for the unit, the words that step R1 recorded no disposition of
-  it and the escalation with the records of both labels; where `{store_wait}` passed with no record of step R1
-  for the unit, or the record of the unit could not be read, the words that step R1's disposition of the unit is
-  unknown and the escalation with the records of each label; where the unit was not shown free of a record of
-  another run of step R1, the words that the unit stays stopped, each record of step R1 that was read and the
-  escalation with the records of each label.
+- **Evidence:** the field; for a `withdrawn-regression` alarm, the three fields of the Action as read
+  (`unavailable` where the watermark reads `unavailable`), with the writer host, writer boot and sequence of
+  their report, or the words that the entry is unread with what the Action records beside them, and each later
+  read as the Deviation states; for a `store-regression` or `store-regression-reconciler` alarm, the three
+  values its firing names, or the words that it does not name all three values, with the label that the Action
+  took from the field or, where the first read gave none of the row's three labels, the words that the label is
+  unread, each read made with its source and the escalation; each later read that the Action or the Deviation
+  has recorded beside them: the read with what the Action names for its source, and what the field reads there
+  in the form of its source (`clear` in a report, `Clear` in a `status.json`, and `unavailable`, never `clear`,
+  for an entry that reads `unavailable`), or the words that it holds no entry; beside each recorded label, the
+  words that a later read shows no repair of what that label names, where the Deviation asks for them; for an
+  alarm of this guide whose condition ended, that end with the read that showed it; where two labels stand, the
+  procedure opened for each, or, while the `log` procedure waits for step R1's record of the unit, the procedure
+  that was opened with the time of its opening and the words that the `log` procedure waits for that record;
+  where the store restore ended with no record of step R1 for the unit, the words that step R1 recorded no
+  disposition of it and the escalation with the records of both labels; where `{store_wait}` passed with no
+  record of step R1 for the unit, or the record of the unit could not be read, the words that step R1's
+  disposition of the unit is unknown and the escalation with the records of each label; where the unit was not
+  shown free of a record of another run of step R1, the words that the unit stays stopped, each record of step
+  R1 that was read and the escalation with the records of each label.
 
 ### Step G2: Open the procedure
 
@@ -199,8 +224,9 @@ shard record's `pages:`.
   creation sets both numbers (`Reconciler::create_shard` in `failover/reconcile.rs`), every later write of the
   shard record through the store client keeps them, and the record prints them as `pages:` and `page_cap:`
   ([reading a store record](README.md#reading-a-store-record)). While the entry fits, an acknowledged INVALIDATE
-  of a key that its page does not hold adds 48 bytes to that page, and so does a disjoint interval of a key it
-  holds, up to the host's bound of four intervals a key; every later tenure that fences the page keeps the
+  of a key that its page does not hold adds 48 bytes to that page, and so does an interval of a key it holds
+  that leaves a version between itself and each of that key's intervals on the page, up to the host's bound of
+  four intervals a key; every later tenure that fences the page keeps the
   key's coverage. The room is spent once for the shard's life: a restart, a takeover and a
   replacement volume each start from the pages as the store holds them.
 - **A saturated page.** A coverage write that would take a page past its capacity, or that the store rejects
@@ -208,7 +234,9 @@ shard record's `pages:`.
   it (`Coverage::excludes` in `storage/cache/coverage.rs`): the owner admits no FILL of such a key, and a warm
   load restores no object of one. A PUT BEGIN of a key whose coverage page the owner knows saturated ends with
   status 27, `AttemptExhausted`, which a service does not retry, where no check ahead of the page's ended it:
-  at a limit on live requests the same BEGIN ends with status 7, `RequestPressure`. The page's store key names
+  at a limit on live requests the same BEGIN ends with status 7, `RequestPressure`. A refused fill leaves the key's
+  older version where the owner still serves one, and gets go on answering it until the tenure ends. The service ends
+  it with an invalidation that covers it, which a saturated page still acknowledges. The page's store key names
   the shard and the page number, and no generation and no volume: `page#<shard>#<page>`. No write through the
   store client clears a page's saturation. So a restart, a standby's takeover and a replacement volume each
   fence the same page and read it saturated, and no step of this tree brings a saturated page back. A shard
@@ -238,8 +266,8 @@ shard record's `pages:`.
   `pages:`, read `page#<shard>#<page>` with `kestrike-record`
   ([reading a store record](README.md#reading-a-store-record)). A saturated page prints `saturated: true`, and
   the largest page prints the most bytes in its `entries:` line. A key lies on the page whose number is the
-  remainder of the key's first eight bytes, read as a little-endian number, by the page count (`page_of` in
-  `storage/cache/coverage.rs`).
+  remainder of a fixed hash of the whole key by the page count (`page_of` in `storage/cache/coverage.rs`), so no
+  part of a key read by eye names its page.
   Neither row licenses a write, and this guide writes nothing. No step of this tree clears or rewrites a
   saturated page, adds a page to a shard or raises a shard's page capacity. The one remedy the code holds is a
   shard under another name, whose creation sets its own page count and page capacity. Plan that successor shard
@@ -248,10 +276,16 @@ shard record's `pages:`.
   created shard. No production binary of
   this tree creates a shard, and the move of a shard's keys to another shard is `TBD - BLOCKS EXECUTION`.
 - **A damaged page.** A stored page that reads saturated beside entries is a damaged page and no saturated one.
-  It never passes as a valid page: the coverage fence refuses it, by its form check or, on a re-read that shows
-  a fence below the tenure's, as a store regression. Either way the tenure withdraws from the shard's pages, and
-  the refusal clears and rewrites no page. The saturated gauge counts no such page. The blocker runbook reads
-  the hold that follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
+  It never passes as a valid page. The coverage fence tests a page it reads in one order, and the first test that
+  fails names the refusal (`Fencing::checked` in `storage/cache/coverage.rs`): a fence above the tenure's session
+  withdraws the tenure as a newer fence, whatever else the page holds; a page stored in page format 1 in a shard
+  of more than one page is refused for its placement (`Placement`), ahead of its form; every other such page
+  fails the form check (`Malformed`). That order holds among the checks of a page once the store client has
+  recorded the marks its reads raised: a failed write of the client's watermark log answers ahead of them as a
+  store error, and the host takes a store hold. A re-read of a page the tenure fenced first answers a fence below the
+  tenure's as a store regression, and then tests the page in the same order. Each way the tenure withdraws from
+  the shard's pages, and the refusal clears and rewrites no page. The saturated gauge counts no such page. The
+  blocker runbook reads what follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
 
 ## A record that does not decode
 
@@ -264,7 +298,18 @@ those 30 statuses raises no ticket of its own, since the row reads the zone's co
 record: each such shard row
 reads `state` `Unobserved`, `source` `Store` and an `error` that names the store error, `Codec(...)` for bytes that
 do not decode, `Unavailable` for a read that failed and `Absent` for a census slot with no shard record or for a
-shard whose active, spare or later-generation replacement volume has no record.
+shard whose active, spare or later-generation replacement volume has no record. Read every such row at each visit
+under a standing firing, not the first one alone: `shard-unserved` does not speak for a second unread shard
+either, since a survey that does not read a shard's record leaves that shard's unserved clock as it stood and so
+begins no alarm for it while it stays unread, unless its own shard record reads and names an owner whose host is gone
+([RB-shard-unserved](RB-shard-unserved.md)).
+
+One row differs. A shard of single reach whose row reads `Replacing` with that blocker was read itself, so the row
+prints no `source` and no `error`. The record that did not read is `volume#<volume id>` of a disk in the list `disks`
+of the directory file, which the order of keys below does not reach.
+[Step L1 of RB-correlated-hold](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk) finds the key.
+With that key, a read that fails goes by [RB-store-degraded](RB-store-degraded.md), and a value that does not decode is
+escalated to `{escalation_store}` with the lines that its read printed. The other shards of the zone stay planned.
 
 - A shard whose own shard record, active or spare volume record, or replacement receipt, or the volume record of
   the replacement that a later-generation receipt records as created, does not decode stays unread (`Unobserved`,
@@ -274,14 +319,24 @@ shard whose active, spare or later-generation replacement volume has no record.
   every shard read: no row reads `Unobserved` for it, `complete.store` can read true, and `store-unread` stays
   quiet. It leaves the membership of every listed volume unknown for every shard (`Lookup::unknown` in
   `failover/zone_loop/observe.rs`), so while it lasts no lone volume loss in the zone is decided either, and such
-  a loss reads `LossUnconfirmed`. That volume counts nothing beside a loss.
+  a loss reads `LossUnconfirmed`. That volume counts nothing beside a loss. The unit's journal names the record:
+  behind the status line of the tick that first met it, the run prints
+  `tick <n>: looked-up record <key> does not decode (<word>); read it with kestrike-record '<key>'`, once for each
+  record and each word. Where a tick reads more than three records that no line has named, its line names three
+  in key order and counts the others, and each later tick names the next three, so one line names each record that
+  stays undecoded
+  ([the reconciler guide](../../agents/reconciler.md#undecoded-lookups)). No line says that the record decodes again: the decoder on
+  the same key says it. A line that reads `(Version)` can stand for a record of a later format, as the comparison
+  below reads one: hold the record's `format:` line to the `reads=` range of `family=VolumeRecord` for a `volume#`
+  key and of `family=Receipt` for a `replacement#` key.
 - A shard whose active volume, spare or later-generation replacement volume has no record stays unread the same
   way (`Unobserved`, `StoreUnavailable`, `Absent`): its shard record or receipt names a volume id whose
   `volume#<volume id>` key the store holds nothing under. The absence counts as answered, so the warm-up hold
   still ends beside it.
 - A census record that does not decode fails every shard of the zone: the zone's plan stops.
 - A shard record whose bytes do not decode at or below the version the reconciler's watermark holds for it, such
-  as an older version a stale read returns, reads `Regression(Value(...))` in place of `Codec(...)`: the reconciler's client
+  as an older version a stale read returns, or a record of a later format behind a way back to a build that does not
+  read it ([RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)), reads `Regression(Value(...))` in place of `Codec(...)`: the reconciler's client
   withdraws and the service exits 3 after the tick, which the `store-regression-reconciler` row handles. Volume
   records, receipts and the census read `Codec(...)`: receipts and the census hold no mark, and the mark that the
   client keeps in memory for a volume record judges a decoded record alone. A volume record that decodes below
@@ -306,14 +361,18 @@ Where the decoder built from `main`'s head decodes every record of the list abov
 `no item` reply for `replacement#<shard>` being a shard with no receipt, and the shard's row still reads
 `Codec(Length)` or `Codec(Version)`, the row can stand for a record of a later format than the running
 reconciler reads: the row gives such a record the word of a cut one. The comparison runs no file of the unit.
-Take a running-file record of the unit as
+Take the reading of a running-file record of the unit, as
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-defines it, the SHA-256 of `/proc/PID/exe` read as `{reconciler_user}` between two equal replies of
-`systemctl show -p ActiveState -p MainPID -p InvocationID kestrike-reconciler`, and read the `--version` answer
-in the record of that step's status reader entry that names the same SHA-256. Without that invocation's
+defines the record, by hand: the SHA-256 of `/proc/PID/exe`, with the replies' `MainPID` for `PID`, read as
+`{reconciler_user}` between two equal replies of
+`systemctl show -p ActiveState -p MainPID -p InvocationID kestrike-reconciler`, with the `InvocationID` of those
+replies, and read the `--version` answer
+in the record of that step's status reader entry that names the same SHA-256. That step defines the record by the `running` line of `kestrike-reconciler running-file`, and this is the same read made by hand: it runs no file of the unit and needs no reconciler executable. A read of that link that the system refuses prints the system's error and gives no digest. The word makes the same read for an operator who starts it from a reconciler executable that is not the file at the unit's path, a kept or a staged copy whose build holds the word, named by its absolute path: the word starts no file that it names, and a `running` line that reads `unread` states its cause. Without that invocation's
 `status_schema=` line the reading serves this comparison alone and is filed as no running-file record. Compare the `reads=` range of its
 `family=ShardRecord`, `family=VolumeRecord`, `family=Receipt` or `family=Census` line with each record's
-`format:` line. A format above that range fits a whole record that takes no repair: the shard stays unread
+`format:` line, and hold a volume record that the decoder refuses with `Field` and with no `cause:` line to the
+range of `family=AttachmentEra`, the era of its attach events, which the decoder does not print. A format above
+that range fits a whole record that takes no repair: the shard stays unread
 until a reconciler executable whose range holds the format runs in the zone, and its install enters by that
 step's status reader entry. Where the unit is not active, its `MainPID` reads 0, the two replies differ, or no
 record names the digest or holds the family's line, the range is unread; where every format lies inside its

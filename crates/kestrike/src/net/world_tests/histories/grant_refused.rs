@@ -53,7 +53,7 @@
 
 use super::super::super::frame::Header;
 use super::super::{OWNER, WAIT_US};
-use super::incidents::i9_refresh_ended;
+use super::incidents::refresh_ended;
 use super::refused::{ADMITTED, Slot, UNBOUND, UNSETTLED, judge_row, quiet};
 use super::*;
 
@@ -272,7 +272,7 @@ fn row_unsettled(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 const REFUSED_STEPS: [Step; 5] = [
-    step("first-get", i9_refresh_ended, ask_above),
+    step("first-get", refresh_ended, ask_above),
     step("first-answer", answered_or_late, refused_then_again),
     step("second-taken", both_taken_or_late, taken_then_quiet),
     step("row", quiet, row),
@@ -284,7 +284,7 @@ const INSIDE_STEPS: [Step; 5] = replaced(
         replaced(
             REFUSED_STEPS,
             "first-get",
-            step("first-get", i9_refresh_ended, ask_inside),
+            step("first-get", refresh_ended, ask_inside),
         ),
         "first-answer",
         step("first-answer", answered_or_late, admitted_then_again),

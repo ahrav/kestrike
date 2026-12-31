@@ -193,8 +193,8 @@ pub(crate) fn geometry_mode(input: &[u8], reseal: bool) -> Class {
 }
 
 /// Seeds of the geometry modes: for a one-extent and a two-extent
-/// geometry, the valid records raw, an offset change resealed, and an
-/// image byte flipped raw.
+/// geometry, the valid records raw, an offset change resealed, an
+/// image byte flipped raw, and the version raised to 4 resealed.
 pub(crate) fn seeds() -> Vec<(String, Vec<u8>)> {
     let mut seeds = Vec::new();
     // Chunk length 65536 with metadata and body of three windows less one
@@ -205,6 +205,7 @@ pub(crate) fn seeds() -> Vec<(String, Vec<u8>)> {
             (5, &[][..]),
             (6, &[1, 8, 1, 0][..]),
             (5, &[3, 9, 200, 1][..]),
+            (6, &[1, 10, 1, 0][..]),
         ] {
             let mut input = vec![super::fuzz_tests::FORMAT, mode, byte];
             input.extend_from_slice(ops);
@@ -223,8 +224,9 @@ mod tests {
     //! read back what the literal parser exposes.
 
     use super::super::HeaderMismatch;
-    use super::super::fuzz_tests::{FORMAT, RECORD};
+    use super::super::fuzz_tests::{FORMAT, RECORD, read_back_on};
     use super::*;
+    use crate::bind::DeviceKind;
 
     /// Every geometry byte selects an admitted chunk length and lengths of
     /// at most two extents, the two-extent seed geometry included.
@@ -295,5 +297,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_one_unit_claim_grown_past_its_first_block_fails_by_the_bound_of_its_kind_as_the_literal_parser_says()
+     {
+        const BYTE: u8 = 0b0010_0101;
+        const GROWN: [u8; 32] = [
+            1, 3, 104, 0, 1, 3, 104, 0, 1, 3, 104, 0, 1, 3, 104, 0, 1, 7, 104, 0, 1, 7, 104, 0, 1,
+            7, 104, 0, 1, 7, 104, 0,
+        ];
+        let geometry = Geometry::of(BYTE);
+        assert_eq!(
+            (geometry.chunk_len, geometry.record_len(0)),
+            (8192, (116, 118)),
+            "premise: a record of 118 bytes, which 416 bytes more end at 534"
+        );
+        for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
+            let (read, image, expected) = read_back_on(
+                kind,
+                &geometry.storage(),
+                geometry.metadata as usize,
+                &content(2, 3),
+                |image, chunk_len| apply(image, true, &GROWN, chunk_len).expect("eight ops"),
+            );
+            let by_kind = matches!(
+                (kind, &read.header),
+                (DeviceKind::Nvme, Err(HeaderMismatch::ContextCrc { .. }))
+                    | (
+                        DeviceKind::Ebs | DeviceKind::Hdd,
+                        Err(HeaderMismatch::Lengths { .. })
+                    )
+            );
+            assert!(by_kind, "{kind:?}: {:?}", read.header);
+            assert!(read.exposed.is_empty(), "{kind:?}");
+            assert_eq!(read, literal(&image, &expected), "{kind:?}");
+        }
+        let mut input = vec![FORMAT, 6, BYTE];
+        input.extend_from_slice(&GROWN);
+        assert!(matches!((RECORD.run)(&input), Class::Pass { .. }));
     }
 }

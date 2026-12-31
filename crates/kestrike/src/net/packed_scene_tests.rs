@@ -16,11 +16,15 @@ use super::datagram::HEADER_LEN;
 use super::fetch::{FetchReport, Outcome};
 use super::frame::{Header, Kind, Status, parse};
 use super::link::{LinkEnd, Net};
-use super::owner_tests::{PRINCIPALS, key, payload};
-use super::put_tests::{Scene, scene};
+use super::owner_tests::{FOUR_SLOTS, PRINCIPALS, key, payload};
+use super::put_tests::{Scene, scene_four_slots};
 use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use super::window_tests::submitted;
+
+fn scene(put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    scene_four_slots(FOUR_SLOTS, put, body);
+}
 
 /// What the owner shows of its requests: the serve report, the census, the lookups, the read commands the device
 /// accepted and the datagrams the owner sent. A copy of a handled datagram leaves all of it unchanged.
@@ -131,8 +135,8 @@ fn served(scene: &Scene<'_, '_>) -> (u64, u64, u64, usize) {
 }
 
 /// Two GETs for one key from one client leave in one 384-byte datagram under two request IDs, and the owner admits
-/// them as two requests with two reads and no duplicate: packing coalesces nothing by key. Cancelling the first after
-/// its START sends one CANCEL for it and leaves the second to complete with exact bytes. On this clean link the
+/// them as two requests with two reads and no duplicate: packing coalesces nothing by key.
+/// On this clean link the
 /// client's `gets_per_datagram[1]` moves by one and the owner's `get_frames` and `get_datagrams` by 2 and 1.
 #[test]
 fn same_key_gets_in_one_datagram_are_separate_requests() {
@@ -162,18 +166,12 @@ fn same_key_gets_in_one_datagram_are_separate_requests() {
             frames,
             [(Kind::Get, wires[0], key(1)), (Kind::Get, wires[1], key(1))]
         );
-        let start = Selector::All(vec![Selector::Toward(0), Selector::Request(wires[0])]);
-        scene.nets[0].borrow_mut().set_rules(
-            Chain::new(
-                vec![Rule::new(start, Effect::Drop).window(1, u32::MAX)],
-                &[],
-                &MANIFEST,
-            )
-            .unwrap(),
-        );
+        let lost = Selector::All(vec![Selector::Toward(0), Selector::Request(wires[0])]);
+        scene.nets[0]
+            .borrow_mut()
+            .set_rules(Chain::new(vec![Rule::new(lost, Effect::Drop)], &[], &MANIFEST).unwrap());
         let mut bytes = [Vec::new(), Vec::new()];
         let mut cancels = Vec::new();
-        let mut started = false;
         drive(&mut scene, &ids, &mut bytes, |scene, sent| {
             cancels.extend(
                 sent.iter()
@@ -181,13 +179,7 @@ fn same_key_gets_in_one_datagram_are_separate_requests() {
                     .filter(|frame| frame.kind == Kind::Cancel)
                     .map(|frame| frame.request),
             );
-            let crc = Crc32c::detect();
-            if !started {
-                scene.nets[0].borrow_mut().retain(0, |bytes| {
-                    let header = parse(crc, bytes, false).unwrap().header();
-                    started |= header.kind == Kind::Start && header.request == wires[0];
-                    true
-                });
+            if scene.clients[0].outcome(ids[1]).is_none() {
                 return false;
             }
             if scene.clients[0].outcome(ids[0]).is_none() {
@@ -356,11 +348,13 @@ fn after_a_lost_datagram(
     panic!("the GETs ended within 4,000 turns");
 }
 
-/// A packed datagram the link drops leaves each GET to its own retry clock. A admitted at `t` and B at `t + 300`
-/// leave together at `t + 300` in one 384-byte datagram, which the link drops. The poll at `t + R` sends one 192-byte
-/// datagram naming A, and the poll at `t + 300 + R` one naming B; `get_retries` moves by 2, both complete with exact
-/// bytes, and the owner shows two requests and no duplicate. With equal admission times both retry at `t + R` in one
-/// packed datagram.
+/// A packed datagram the link drops leaves each GET to its own retry clock. A is admitted at `t`, and its first GET
+/// leaves alone at `t` in a datagram the link drops. B is admitted at `t + R`, and the poll at `t + R` sends A's
+/// first resend and B's first GET together in one 384-byte datagram, which the link drops too. The poll at `t + 2R`
+/// sends one 192-byte datagram naming B, one retry wait behind the turn that handed B's first GET over, and the poll
+/// at `t + 3R` one naming A, one doubled wait behind A's first resend; `get_retries` moves by 3, both complete with
+/// exact bytes, and the owner shows two requests and no duplicate. GETs whose first frames leave in one turn share
+/// a retry clock: admitted and sent together, both retry at `t + R` in one packed datagram.
 #[test]
 fn a_lost_packed_datagram_leaves_each_get_to_its_own_retry_clock() {
     scene(&PRINCIPALS, |mut scene| {
@@ -370,28 +364,46 @@ fn a_lost_packed_datagram_leaves_each_get_to_its_own_retry_clock() {
         let a = scene.clients[0]
             .get(key(1), 0, 1 << 20, t, 30_000_000)
             .unwrap();
-        scene.turns(3);
-        assert_eq!(scene.turn * 100, t + 300);
+        // A's first GET leaves alone at `t`, and the link loses it before the owner receives it.
+        let mut first = Vec::new();
+        scene.turn_with(&mut [(Actor::Client(0), &mut |clients, nets, now| {
+            let _ = clients[0].poll(now);
+            first = toward_owner(nets);
+            nets[0].borrow_mut().clear(1);
+        })]);
+        scene.turns(RETRY_US / 100 - 1);
+        assert_eq!(scene.turn * 100, t + RETRY_US);
         let b = scene.clients[0]
-            .get(key(1), 0, 1 << 20, t + 300, 30_000_000)
+            .get(key(1), 0, 1 << 20, t + RETRY_US, 30_000_000)
             .unwrap();
         let wires = [a, b].map(|id| scene.clients[0].get_wire(id).unwrap());
+        let first: Vec<(usize, Vec<(Kind, u64)>)> = (first.iter())
+            .map(|(len, frames)| {
+                let frames = frames.iter().map(|frame| (frame.kind, frame.request));
+                (*len, frames.collect())
+            })
+            .collect();
+        assert_eq!(
+            first,
+            [(192, vec![(Kind::Get, wires[0])])],
+            "premise: A's first GET left alone at `t`"
+        );
         let mut bytes = [Vec::new(), Vec::new()];
         let gets = after_a_lost_datagram(&mut scene, &[a, b], &mut bytes);
         assert_eq!(
             [a.slot(), b.slot()],
             [0, 1],
-            "premise: hand-out starts at the cursor, slot 1, after the template's CANCEL at slot 0"
+            "premise: hand-out starts at the cursor, slot 1, after A's first GET at slot 0"
         );
         assert_eq!(
             gets,
             [
-                (t + 300, 384, vec![wires[1], wires[0]]),
-                (t + RETRY_US, 192, vec![wires[0]]),
-                (t + 300 + RETRY_US, 192, vec![wires[1]]),
+                (t + RETRY_US, 384, vec![wires[1], wires[0]]),
+                (t + 2 * RETRY_US, 192, vec![wires[1]]),
+                (t + 3 * RETRY_US, 192, vec![wires[0]]),
             ]
         );
-        assert_eq!(scene.clients[0].fetch_report().get_retries - retries, 2);
+        assert_eq!(scene.clients[0].fetch_report().get_retries - retries, 3);
         for (id, bytes) in [a, b].iter().zip(&bytes) {
             assert_eq!(scene.clients[0].outcome(*id), Some(Outcome::Complete));
             assert_eq!(*bytes, object());
@@ -560,8 +572,8 @@ fn client_state(scene: &Scene<'_, '_>, ids: &[RequestId]) -> (Vec<Option<Outcome
 /// The kept datagram, delivered for the first time while S's read is held, is admitted by the session, so the
 /// session report stays and `get_frames` moves by 2. A's frame, the first, meets its wire slot's watermark, S's
 /// later generation, and is dropped before any lookup; the owner goes on to B's frame, which at its slot's watermark
-/// generation replays B's retained terminal: duplicates and replays move by 1, requests and reads by 0, and the one
-/// datagram the owner sends is B's COMPLETE as the owner first sent it, under a fresh sequence. S then completes with its own bytes under one admission.
+/// generation replays B's retained terminal: duplicates and replays move by 1, requests and reads by 0.
+/// S then completes with its own bytes under one admission.
 /// The watermark's in-tree control is
 /// `namespace_tests::negative_control_a_release_that_forgets_the_watermark_readmits_a_released_identity`.
 #[test]
@@ -605,17 +617,9 @@ fn a_late_get_frame_reaches_only_its_own_generation() {
             "premise: the kept datagram is A's GET and then B's"
         );
         let mut retry = None;
-        let mut terminal = None;
         let mut bytes = [Vec::new(), Vec::new()];
         for _ in 0..4_000 {
             scene.turn_with(&mut [(Actor::Client(0), &mut |clients, nets, now| {
-                nets[0].borrow_mut().retain(0, |reply| {
-                    let header = parse(Crc32c::detect(), reply, false).unwrap().header();
-                    if header.kind == Kind::Complete && header.request == wires[1] {
-                        terminal = Some(header);
-                    }
-                    true
-                });
                 let _ = clients[0].poll(now);
                 nets[0].borrow_mut().retain(1, |datagram| {
                     if retry.is_none() && datagram.len() == 384 {
@@ -630,7 +634,6 @@ fn a_late_get_frame_reaches_only_its_own_generation() {
             }
         }
         let retry = retry.expect("premise: A and B retried in one packed datagram");
-        let terminal = terminal.expect("premise: the owner sent B its COMPLETE");
         let again = headers(&retry);
         let mut retried = [again[0].request, again[1].request];
         retried.sort_unstable();
@@ -742,23 +745,11 @@ fn a_late_get_frame_reaches_only_its_own_generation() {
             "A's frame stops at its slot's watermark and B's replays B's terminal"
         );
         assert_eq!(scene.owner.census().live(), 1, "S keeps its slot");
-        let mut replies = Vec::new();
-        scene.nets[0].borrow_mut().retain(0, |bytes| {
-            replies.push(parse(Crc32c::detect(), bytes, false).unwrap().header());
-            true
-        });
-        assert_eq!(after.4 - owner.4, 1, "the owner sends one reply");
-        assert_eq!(replies.len(), 1, "{replies:?}");
         assert_eq!(
-            Header {
-                sequence: terminal.sequence,
-                tag: terminal.tag,
-                ..replies[0]
-            },
-            terminal,
-            "the reply is B's retained COMPLETE: its request, key, session and manifest, under a fresh sequence and tag"
+            (after.4 - owner.4, scene.nets[0].borrow().pending(0)),
+            (0, 0),
+            "B's retained terminal is a whole hit, which its client decided at its last fragment: the owner sends nothing"
         );
-        assert!(replies[0].sequence > terminal.sequence);
 
         let late = client_state(&scene, &[b]);
         scene.control.release(held);
@@ -776,7 +767,7 @@ fn a_late_get_frame_reaches_only_its_own_generation() {
         assert_eq!(
             client_state(&scene, &[b]).0,
             late.0,
-            "B's replayed terminal changes no outcome of B at the client"
+            "B's late frame changes no outcome of B at the client"
         );
         assert!(
             scene.clients[0].take(b).is_none(),

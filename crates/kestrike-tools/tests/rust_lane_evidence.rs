@@ -277,7 +277,7 @@ fn each_tree_a_lane_removes_under_its_evidence_is_removed_on_one_file_system() {
         .filter(|line| !line.starts_with('#') && line.contains("rm -rf "))
         .filter(|line| line.contains("EVIDENCE") || line.contains("_reports"))
         .collect();
-    assert_eq!(removals.len(), 5, "{removals:?}");
+    assert_eq!(removals.len(), 6, "{removals:?}");
     for line in removals {
         assert!(
             line.contains("rm -rf --one-file-system --preserve-root=all "),

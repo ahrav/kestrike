@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-activation-records-before-acknowledgment-holds-the-bound-of-a-log-that-does-not-turn",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-activation-records-before-acknowledgment stated three clauses on start + J of every log: the handoff due within its margin, the publication signal of a capacity below it, and a cut at it that leaves the step writing nothing. Each now names a log that does not turn, which each log of the record's cases is. A log that turns, on a shard that only its own host reaches, has no bound at start + J: its capacity follows each settled floor.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-tenure-takes-its-journal-and-slots-again",
+    "reason": "The record states what a log that turns admits and asks at a full region, beside the same log with no call that turns it, and how a failed write and a stray end the ring at the tenure's first region."
+  }
+}

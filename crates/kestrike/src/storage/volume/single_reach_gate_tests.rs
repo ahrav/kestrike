@@ -45,8 +45,8 @@ fn passes_then_formats(disk: SimDisk, control: &SimControl) {
     );
     assert_eq!(
         read_starts(control),
-        [0, 4096],
-        "the probes follow the gate"
+        [0, 4096, 0, 4096],
+        "the probes and their second reads follow the gate"
     );
     assert_eq!(control.admissions(), 1, "the gate pass admits the medium");
     volume.format_from(fixture_format).expect("formats");
@@ -1391,8 +1391,8 @@ fn a_single_reach_gate_passes_a_pending_value_under_a_held_token_of_the_same_pai
     ticks(&mut volume, &control, 32);
     assert_eq!(
         read_starts(&control),
-        [0, 4096],
-        "the probes follow the gate and the first naming read"
+        [0, 4096, 0, 4096],
+        "the probes and their second reads follow the gate and the first naming read"
     );
 }
 

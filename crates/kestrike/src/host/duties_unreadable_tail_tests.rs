@@ -1,6 +1,6 @@
 use super::*;
 
-const TENURE: Plan = Plan::of(3_000, 20);
+const TENURE: Plan = Plan::of(3_000, 16);
 
 fn unreadable(unit: u64) -> Option<Defect> {
     Some(Defect {
@@ -9,6 +9,8 @@ fn unreadable(unit: u64) -> Option<Defect> {
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     })
 }
 
@@ -236,7 +238,8 @@ fn opens_warm_without_reading(
 #[test]
 fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_opens_warm_at_a_closed_end()
 {
-    for seed in SEEDS {
+    on_case_threads(SEEDS.len(), |at| {
+        let seed = SEEDS[at];
         let base = base(seed);
         let ledger = (&base.world.held, &base.ever);
         for unit in [base.unwritten, base.last] {
@@ -274,7 +277,7 @@ fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_opens_war
                 "{what}: the start counts the suffix the later tenure closed"
             );
         }
-    }
+    });
 }
 
 #[test]
@@ -413,6 +416,8 @@ fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_e
         reads: true,
         writes: false,
         times: u64::MAX,
+        bad: Bad::Failed,
+        least: 1,
     });
     let mut world = base.world.fork();
     let incs = started(&mut world, every, (2, 1));
@@ -520,10 +525,10 @@ fn a_block_the_following_tenure_misread_as_the_tail_stays_out_at_each_later_star
                  block, and an invalidated key stays out: {behind:?}"
             );
             assert_eq!(
-                behind.lost.contains(&key),
-                one != One::Remove,
-                "{what}: the last block of the replacement holds the key's fill as well, so no version of the key \
-                 answers: {behind:?}"
+                (behind.lost.contains(&key), behind.stale.contains(&key)),
+                (one == One::Fill, one == One::Replace),
+                "{what}: the filled key answers no version, and the replaced key answers the version the \
+                 replacement removed, whose unit no later fill took: {behind:?}"
             );
             stays_out_on(&mut world, hosts, &behind, &base.ever, &[base.last]);
         }

@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::rows::START_FORM;
 use super::scan::{self, Start};
 use super::{CELL, cell, library, walk};
+use crate::row_support::on_threads;
 
 /// A row holds a source's path relative to the library's sources, a token, the count of
 /// uncredited starts of that token in the source, and the reason for them.
@@ -62,12 +62,13 @@ const LEFT: &[Row] = &[
         "production code: the bind tool starts each tool of the host in `spawn`, and in \
          `spawn_holding` a tool that keeps the caller's open file. The scan reads no caller of \
          either; `stand_ins` of `interrupted_listing_tests.rs` starts through the first under \
-         the guard, and the two cases of `route_step_lock_tests.rs` that start through the \
-         second run in a one-case child. The namespace cases of `network_tests.rs` reach it \
-         where a route is replayed, in the one-case child that `spawn_namespace` starts. The \
-         ignored release case of `group_hardware_tests.rs` reaches it where its binding holds \
-         an ENI with routes to replay, alone in its process where the hardware lane or the \
-         module's documented command runs it",
+         the guard, `Torn::start` of that file starts through it in the one-case child of each \
+         case that reads a listing again, and the two cases of `route_step_lock_tests.rs` that \
+         start through the second run in a one-case child. The namespace cases of \
+         `network_tests.rs` reach it where a route is replayed, in the one-case child that \
+         `spawn_namespace` starts. The ignored release case of `group_hardware_tests.rs` \
+         reaches it where its binding holds an ENI with routes to replay, alone in its process \
+         where the hardware lane or the module's documented command runs it",
     ),
     ("bind/host.rs", "spawn", 3, OWN_START),
     (
@@ -89,6 +90,14 @@ const LEFT: &[Row] = &[
         "production code: the supervising shell starts its one child in `launch`. The scan \
          reads no caller of it; each case of `supervise/tests.rs` that launches runs in a \
          one-case child",
+    ),
+    (
+        "bind/supervise/exercise.rs",
+        ".spawn()",
+        1,
+        "production code: `ran` starts the bind command that a lab exercise's start is \
+         given, and no case of the cell. The scan reads no caller of it; the one case of \
+         `supervise/tests.rs` that runs a command through it runs in a one-case child",
     ),
     (
         "bind/tool.rs",
@@ -161,6 +170,22 @@ const LEFT: &[Row] = &[
     ),
     ("native/hosted.rs", "kept_threads", 1, KEPT),
     ("native/hosted/words.rs", "kept_threads", 1, KEPT),
+    ("native/log.rs", "fopencookie", 1, DECLARED),
+    (
+        "native/pin_tests.rs",
+        ".output()",
+        1,
+        "the ignored privileged case of the pin reads the boot's lines through `dmesg`, alone \
+         in its process where its documented command runs it by its exact name",
+    ),
+    (
+        "native/pin_tests.rs",
+        ".status()",
+        1,
+        "the two ignored privileged cases of the pin set a card's rings through `ethtool`, each \
+         alone in its process where its documented command runs it by its exact name",
+    ),
+    ("native/pin_tests.rs", "rte_malloc", 1, DECLARED),
     (
         "net/geometry.rs",
         "include!(\"geometry_kani_bands.rs\")",
@@ -222,31 +247,12 @@ fn surveyed(directory: &Path) -> Result<(Vec<String>, Found), String> {
         Ok(())
     })?;
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let next = AtomicUsize::new(0);
-    let scanned = || {
-        let mut read = Vec::new();
-        loop {
-            let at = next.fetch_add(1, Ordering::Relaxed);
-            match sources.get(at) {
-                Some((_, Some(text))) => read.push((at, scan::library(text))),
-                Some((_, None)) => {}
-                None => return read,
-            }
-        }
-    };
-    let mut read: Vec<(usize, Result<Vec<Start>, String>)> = std::thread::scope(|scope| {
-        let running: Vec<_> = (0..threads.min(sources.len()))
-            .map(|_| scope.spawn(scanned))
-            .collect();
-        let joined = running.into_iter().map(|part| part.join());
-        joined
-            .flat_map(|part| part.unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-            .collect()
+    let scans = on_threads(threads, &sources, |(_, text)| {
+        text.as_deref().map(scan::library)
     });
-    read.sort_by_key(|(at, _)| *at);
     let mut found = Vec::new();
-    for (at, read) in read {
-        let named = &sources[at].0;
+    for ((named, _), scan) in sources.iter().zip(scans) {
+        let Some(read) = scan else { continue };
         let read = read.map_err(|error| format!("{named}:{error}"))?;
         found.extend(read.into_iter().map(|start| (named.clone(), start)));
     }

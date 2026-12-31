@@ -9,9 +9,9 @@ use std::path::Path;
 
 use super::{
     COMMAND_MAX_BYTES, COMMANDS_MAX, Counters, DATA_BYTES, Flight, Grounded, HeldRead,
-    LINE_MAX_BYTES, LOST_US, Look, Opened, PAGE_BINS, PAGE_BOUND_US, Page, Pages, Part, QUEUE,
-    QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STATELESS,
-    STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
+    LINE_MAX_BYTES, LOST_US, Look, NAMED, Opened, PAGE_BINS, PAGE_BOUND_US, Page, Pages, Part,
+    QUEUE, QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US,
+    STATELESS, STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
 use super::{COUNTER_NAMES, COUNTERS, Snapshot, bounded};
 use crate::heap::{asked, limited};
@@ -459,6 +459,15 @@ fn read_from(which: Which, source: impl BufRead, workload: &Workload) -> Result<
     opened.read(&schedule)
 }
 
+/// Reads `text` as a volume's file that the call names as the first unit's form.
+pub(crate) fn read_named(text: &str) -> Result<Raw, Refused> {
+    let workload = workload();
+    let opened = Opened::open(Which::Volume, text.as_bytes(), &workload)?.named_first_unit();
+    let schedule = Schedule::of(&workload, opened.seed())
+        .expect("a header's seed is the workload's, and the workload's open part fits a part");
+    opened.read(&schedule)
+}
+
 /// `text` with its line `at`, counted from 1, replaced by `with(line)`; `None` drops the line.
 fn changed(text: &str, at: usize, with: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
@@ -545,17 +554,15 @@ fn delayed(which: Which, wait_us: u64, span_us: u64) -> String {
 }
 
 /// The fixture file of `which` and seed 3 for the workload at `concurrency`, with its first `rows` open rows,
-/// from line 3, ended at the open part's end, lost on the wire by that length, and each open row behind them
-/// but the last ended at the next row's start. The first `rows` rows stay in flight to the part's end, and of
-/// the rows behind them none is in flight at the start of the next.
+/// from line 3, held in flight, and each open row behind them but the last ended at the next row's start. On
+/// the volume the held rows end at the open part's end. On the wire they are a burst: they start together,
+/// at the start of the last of them, and each ends 999,999 microseconds behind that start, inside the second
+/// behind which the raw wire case ends an exchange as lost, so each is `ok`, a trace a pinger can write. The
+/// held rows are in flight at the start of each row behind them, on the wire of each that starts inside
+/// that second, and of the rows behind them none is in flight at the start of the next.
 pub(crate) fn held_open(which: Which, concurrency: u64, rows: usize) -> String {
     let text = samples_at(which, 3, (concurrency, 1));
-    let far = BEGIN_US + 6_020_000;
-    let outcome = match which {
-        Which::Wire => "\"lost\"",
-        Which::Volume => "\"ok\"",
-    };
-    // Each line's start where it is a row, for the row ahead of it.
+    // Each line's start where it is a row, for the burst and for the row ahead of it.
     let starts: Vec<u64> = text
         .lines()
         .map(|row| match row.starts_with('[') {
@@ -563,12 +570,17 @@ pub(crate) fn held_open(which: Which, concurrency: u64, rows: usize) -> String {
             false => 0,
         })
         .collect();
+    // The start and the end of a held row that the fixture starts at `started`.
+    let held = |started: u64| match which {
+        Which::Volume => (started, BEGIN_US + 6_020_000),
+        Which::Wire => (starts[rows + 1], starts[rows + 1] + LOST_US - 1),
+    };
     let rewritten = |(index, row): (usize, &str)| {
         let at = index + 1;
         if (3..3 + rows).contains(&at) {
             let [intended, started, _] = stamps(row);
-            let row = with_stamps(row, [intended, started, far]).expect("a row");
-            row.replace("\"ok\"", outcome) + "\n"
+            let (started, ended) = held(started);
+            with_stamps(row, [intended, started, ended]).expect("a row") + "\n"
         } else if (3 + rows..3002).contains(&at) {
             let [intended, started, _] = stamps(row);
             with_stamps(row, [intended, started, starts[index + 1]]).expect("a row") + "\n"
@@ -1660,17 +1672,23 @@ fn a_volume_s_rate_part_of_fewer_rows_than_its_depth_is_refused_at_its_closing_l
 }
 
 /// The wire's open part holds at most 1,024 rows in flight at a row's start, the exchanges a pinger holds at
-/// once. The fixture's first open rows are made to end at the part's end, lost by that length, and each row
-/// behind them ends as the next starts. With the first 1,023 rows made so, each row behind them starts with
-/// 1,023 in flight, and the file is read. With the first 1,024 made so, the 1,025th, at line 1,027, starts
-/// with 1,024 in flight, and the file is refused at that line.
+/// once. The fixture's first open rows are made a burst that starts together and ends 999,999 microseconds
+/// later, inside the wire case's loss second, so no row of it is lost, and each row behind them ends as the
+/// next starts. With the first 1,023 rows made so, the row behind them starts with 1,023 in flight, and the
+/// file is read. With the first 1,024 made so, the 1,025th, at line 1,027, starts with 1,024 in flight, and
+/// the file is refused at that line.
 #[test]
 fn the_wire_s_open_part_holds_at_most_a_pinger_s_slots_of_rows_in_flight() {
     assert_eq!(SLOTS, 1024);
     let read = read(Which::Wire, &held_open(Which::Wire, 4, 1023));
-    assert!(
-        read.is_ok(),
-        "1,023 rows in flight at the start of each row behind them: {read:?}"
+    let read = read.expect("a burst of 1,023 rows is read");
+    let rows = read.open().samples();
+    let behind = rows[1023].start_us();
+    let flying = |row: &&Sample| row.ok() && row.start_us() <= behind && behind < row.end_us();
+    assert_eq!(
+        rows[..1023].iter().filter(flying).count(),
+        1023,
+        "1,023 exchanges that end ok are in flight at the start of the row behind them"
     );
     assert_eq!(
         refusal(Which::Wire, &held_open(Which::Wire, 4, 1024)),
@@ -3872,6 +3890,101 @@ fn a_file_whose_failed_lines_hold_no_state_holds_its_looks_to_the_case_s_order()
     let later = ["not ended", "not ended", "ended"];
     let middle = unstated(&silent_from(&plain, 3, ("out-of-sequence", stray), &later));
     assert!(read(Which::Volume, &middle).unwrap().stateless());
+}
+
+/// A file of the first unit's form whose every reading returned a page holds no line that shows its form,
+/// so the call names it. The reader states each reading of a file so named as [`NAMED`], with no look, and
+/// keeps the parts' rows as it reads them from the same file with no name, which is a second unit's for it:
+/// the named file is of the first unit's form and is not stateless. A file whose failed lines hold no
+/// `state` reads under the name as it reads without it, each reading stated as [`STATELESS`]. The name fits
+/// no other file: a failed page line that holds a `state` is refused at its line, the open reading of
+/// the open part at line 2 in one file and the sixth reading alone, behind five that returned a page, in
+/// another, which reads with no name; and a file with no page line is refused at the line behind its
+/// header. A line 2 that is no JSON value keeps its own fault under the name, with whole page lines behind
+/// it: the reader says of no such line that the file holds no page line.
+///
+/// The case rejects a reader that takes the call's name for nothing: it would keep the page values of the
+/// first file and take the files with a state and the one with no page line. It rejects as well a reader
+/// that looks for a state at the file's first reading alone, and one that names a broken line 2 as a file
+/// with no page line.
+#[test]
+fn a_file_that_the_call_names_as_the_first_unit_s_form_holds_no_state_and_both_readings() {
+    let plain = samples(Which::Volume, 3);
+    let held = paged(&plain);
+    let named = read_named(&held).unwrap();
+    assert!(named.first_unit() && !named.stateless() && !named.open_unread());
+    let unread = Pages {
+        open: Err(NAMED.to_owned()),
+        close: Err(NAMED.to_owned()),
+        look: None,
+        unanswered: false,
+    };
+    let unnamed = read(Which::Volume, &held).unwrap();
+    assert!(!unnamed.first_unit());
+    assert_eq!(named.parts().len(), 5);
+    for (part, kept) in named.parts().iter().zip(unnamed.parts()) {
+        assert_eq!(part.pages(), Some(&unread), "the part {}", part.name());
+        assert!(kept.pages().is_some_and(|pages| pages.open.is_ok()));
+        assert_eq!(part.samples(), kept.samples());
+    }
+    let words = ["not ended", "ended", "ended", "ended"];
+    let quiet = silent(&overdue(), ("unanswered", LATE), words);
+    let older = unstated(&quiet);
+    let both = read_named(&older).unwrap();
+    assert!(both.first_unit() && both.stateless());
+    assert_eq!(both, read(Which::Volume, &older).unwrap());
+    let stated = read_named(&quiet).expect_err("a state stands under the name");
+    assert_eq!(
+        (stated.line, stated.reason.as_str()),
+        (
+            2,
+            "is a failed page line with a state, and the call names the file as the first unit's form, \
+             whose failed page lines hold none"
+        )
+    );
+    let bare = read_named(&plain).expect_err("no page line stands under the name");
+    assert_eq!(
+        (bare.line, bare.reason.as_str()),
+        (
+            2,
+            "holds no page line, and the call names the file as the first unit's form, which holds both \
+             readings of the statistics page at every part"
+        )
+    );
+    // A state on a later reading alone: the sixth reading failed with its state, behind five readings
+    // that returned a page.
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = failed_line("close", "failed", status);
+    let later = held.replacen(&sixth, &failed, 1);
+    assert!(read(Which::Volume, &later).is_ok());
+    let ahead = later.find(&failed).expect("the failed line stands");
+    let at = later[..ahead].matches('\n').count() + 1;
+    assert!(
+        at > 2,
+        "the failed line stands behind readings that returned a page"
+    );
+    let stated = read_named(&later).expect_err("a later state stands under the name");
+    assert_eq!(
+        (stated.line, stated.reason.as_str()),
+        (
+            at,
+            "is a failed page line with a state, and the call names the file as the first unit's form, \
+             whose failed page lines hold none"
+        )
+    );
+    // A line 2 that is no JSON value, with the file's page lines behind it.
+    let (header, parts) = held.split_once('\n').expect("a header line");
+    let broken = format!("{header}\n{{\"page\":\n{parts}");
+    let fault = read_named(&broken).expect_err("a broken line stands under the name");
+    assert_eq!(fault.line, 2);
+    assert!(
+        fault.reason.starts_with("is no JSON value: "),
+        "{}",
+        fault.reason
+    );
+    let unnamed = read(Which::Volume, &broken).expect_err("a broken line is refused");
+    assert_eq!((fault.line, fault.reason), (unnamed.line, unnamed.reason));
 }
 
 /// The reader holds each page line to its form and the stamps of a part's page lines to the case's order.

@@ -2,7 +2,7 @@ use super::inputs::{Inputs, fresh, peers, reads, restart, takeover};
 use crate::failover::attachments::{Mismatch, Peer};
 use crate::failover::detect::tests::clock;
 use crate::failover::fresh::tests::{fresh_of, registrant};
-use crate::failover::poll::{self, Verdict};
+use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::poll_tests::{report_of, with_events};
 use crate::failover::records::{
     ERA, EventKind, Host, Record, RecordedPair, VolumeId, VolumeRecord,
@@ -20,11 +20,35 @@ use crate::failover::takeover::tests::{
     with_c_and_b,
 };
 use crate::storage::ReservationLimits;
-use crate::storage::gate_fixture::{bounds_of, limits};
+use crate::storage::gate_fixture::{bounds_of, bounds_with, limits};
 use crate::storage::store_tests::{client, shard};
 
 pub(super) fn inputs_of(host: Host) -> Inputs {
-    Inputs::new(shard(), holder_of(host), bounds_of(limits()), limits(), 4).unwrap()
+    inputs_over(holder_of(host))
+}
+
+thread_local! {
+    static WINDOW_US: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+pub(super) struct Windowed(());
+
+impl Windowed {
+    pub(super) fn of(window_us: u64) -> Self {
+        WINDOW_US.set(window_us);
+        Self(())
+    }
+}
+
+impl Drop for Windowed {
+    fn drop(&mut self) {
+        WINDOW_US.set(u64::MAX);
+    }
+}
+
+pub(super) fn inputs_over(holder: Holder) -> Inputs {
+    let bounds = bounds_with(limits(), WINDOW_US.get(), 0);
+    Inputs::new(shard(), holder, bounds, limits(), 4).unwrap()
 }
 
 fn peer(host: Host) -> Peer {
@@ -454,8 +478,15 @@ fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
         )
     };
     assert!(
-        watch.revalidate(&nominated, 40, clock(40), false).is_none(),
-        "an unhealthy observer mints no witness"
+        watch
+            .revalidate(
+                &nominated,
+                40,
+                crate::failover::arbiter::Clock::Untrusted,
+                true
+            )
+            .is_none(),
+        "an untrusted clock mints no witness"
     );
     assert!(build(witness.until_us).is_none(), "an expired witness");
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());

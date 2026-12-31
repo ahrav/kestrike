@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use super::NAME;
 use super::bounded::{Unfinished, Watch, unfinished, until, within};
 use super::children::{self, Output, Patience, Starts, Step};
+use super::disk;
 use super::image::{Image, Taken};
 use super::inputs::Inputs;
 use super::record::{self, Collected, Facts, Held, Opened, Outcome};
@@ -75,9 +76,10 @@ these variables, each UTF-8:
   KESTRIKE_CELL_DEVICE    the device fio writes, an absolute path that gives fio one device
                           word: a block device or a regular file that the command's user
                           opens for reading and writing. Its data is lost: fio's
-                          prefill writes the whole span. fio opens it by name: the caller
-                          keeps that name bound to one disposable device that nothing else
-                          uses until no process of the run uses it
+                          prefill writes the whole span. fio-run opens it by name later and
+                          fio writes the device of that open: the caller keeps that name
+                          bound to one disposable device that nothing else uses until no
+                          process of the run uses it
   KESTRIKE_CELL_BYTES     the workload's span, sizes.volume_gib * 2^30, in decimal digits
   KESTRIKE_CELL_STATE     the state directory, an absolute path that ends in the name of a
                           directory of the command's user with mode 0700 and no entry, with
@@ -96,7 +98,11 @@ these variables, each UTF-8:
                           exits
   KESTRIKE_CELL_TOOLS     the kestrike-tools binary whose measure-judge runs, an absolute path:
                           an executable regular file of at most 1 GiB that the command's
-                          user may execute and that starts as an ELF program
+                          user may execute and that starts as an ELF program. Use a tools
+                          binary built from the same commit as this command: an older
+                          fio-run can write before this command rejects a receipt whose
+                          device.word is a path rather than /proc/self/fd/0/N. The receipt
+                          check does not verify the build commit
   KESTRIKE_CELL_TARGETS   the targets file, an absolute path whose last name is no symbolic
                           link, of at most 1 MiB, with the class candidate and no other. It
                           names one raw target of the workload's kind or more
@@ -294,10 +300,11 @@ the record takes its samples_sha256 and its receipt members from the bytes the j
 file that holds other bytes at that read refuses the run.
 It requires a receipt of form 1 with exactly that form's members,
 status 0, the SHA-256 of the samples, of the workload read and of the fio-job text it derives,
-KESTRIKE_CELL_DEVICE as its device, and as its arguments the six words of fio's command for
-this run: the fio program, the device's word, the span, the JSON format, ./cell-samples and
-./cell-job. It parses the samples once, from their first brace, for their fio version and
-their global file name. Samples that state a global file name state the device's word, and
+KESTRIKE_CELL_DEVICE as its device, a device word of the form /proc/self/fd/0/N, the name of
+the descriptor through which fio-run held the device, and as its arguments the six words that
+form 1 states for this run: the fio program, that word, the span, the JSON format,
+./cell-samples and ./cell-job. It parses the samples once, from their first brace, for their
+fio version and their global file name. Samples that state a global file name state that word, and
 samples whose file name does not read, because they do not parse or the name is no string,
 bind no receipt. It syncs each file
 it reads there. It requires both copies to hold their admitted bytes, cell-job to hold the
@@ -610,7 +617,7 @@ fn standard_error() -> io::Result<OwnedFd> {
     io::stderr().as_fd().try_clone_to_owned()
 }
 
-fn said(line: String, end: Option<Instant>) {
+pub(super) fn said(line: String, end: Option<Instant>) {
     said_to(standard_error(), line, end);
 }
 
@@ -1508,6 +1515,17 @@ impl Run {
     }
 }
 
+pub(super) fn helped(usage: &str) -> u8 {
+    match writeln!(io::stdout(), "{usage}") {
+        Ok(()) => 0,
+        Err(error) => {
+            let reason = format!("the usage text is not written whole: {error}");
+            said(format!("{NAME}: {reason}\n"), None);
+            1
+        }
+    }
+}
+
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let begun = Instant::now();
     children::owner_unmasked();
@@ -1516,18 +1534,18 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         said(format!("{NAME}: SIGXFSZ is not caught: {error}\n"), None);
         return 1;
     }
+    if let Some((first, rest)) = args.split_first()
+        && let Some(word) = disk::Word::ALL
+            .into_iter()
+            .find(|word| first == word.name())
+    {
+        return disk::run(word, rest, begun);
+    }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let inputs = match input::admit(os, arch, args, read) {
         Ok(inputs) => Arc::new(inputs),
         Err(_) if input::helps(os, arch, args) => {
-            return match writeln!(io::stdout(), "{USAGE}") {
-                Ok(()) => 0,
-                Err(error) => {
-                    let reason = format!("the usage text is not written whole: {error}");
-                    said(format!("{NAME}: {reason}\n"), None);
-                    1
-                }
-            };
+            return helped(USAGE);
         }
         Err(reason) => {
             said(input::fault(NAME, USAGE, args, &reason), None);

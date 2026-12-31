@@ -68,8 +68,8 @@ fn small() -> Vec<u8> {
     payload(1000, 1)
 }
 
-/// An object of six whole fragments, the most the scene's storage holds, each a DATA datagram of [`MAX_DATAGRAM`]
-/// bytes.
+/// An object of six whole fragments, the most the scene's storage holds, each a DATA datagram of a header and
+/// one whole fragment.
 fn large(seed: u64) -> Vec<u8> {
     payload(6 * FRAGMENT, seed)
 }
@@ -530,7 +530,7 @@ fn a_get_whose_data_the_path_stops_carrying_ends_incomplete_at_its_deadline() {
             "premise: the limit fell after the first bytes and before the last"
         );
         let lost = path.lost(TOWARD_CLIENT);
-        assert!(!lost.is_empty() && lost.iter().all(|len| *len == MAX_DATAGRAM));
+        assert!(!lost.is_empty() && lost.iter().all(|len| *len == HEADER_LEN + FRAGMENT));
         assert!(path.lost(TOWARD_OWNER).is_empty());
 
         let (beside, bytes) = &seen.beside;

@@ -46,8 +46,9 @@
 //! Invariants:
 //!
 //! - TAKEOVER-FENCE: step 1 refuses `Check::Unfenced`, with no write and no device command, unless the
-//!   predecessor's mark stands, and the volume rereads after Reports #1 and #2 refuse it unless they show the mark
-//!   of the entry step 1 read. The zone loop writes the mark only after it ended the predecessor's attach, detached
+//!   predecessor's mark stands and every host of the record's events other than this one has a latest entry that is
+//!   gone or marked, or holds detaches and gone entries alone (a mark whose entry was shed), and the volume rereads after Reports #1 and #2 refuse it unless they show the same, with the
+//!   mark of the entry step 1 read. The zone loop writes the mark only after it ended the predecessor's attach, detached
 //!   its instance and read two listings `detach_settle_us` apart that omit it (`Reconciler::mark_deposed`), so no
 //!   CAS or preempt of this takeover precedes the control-plane detach of the predecessor. A same-host restart
 //!   detaches nothing of its own, and a predecessor and a successor on one instance stay unparted.
@@ -170,6 +171,8 @@ type StepOne = (
 );
 
 pub const LISTING_BOUND_US: u64 = 1_000_000;
+
+pub(crate) const FENCE: u32 = 2;
 
 /// On the listing path, the takeover lists the active volume once, immediately before the compare-and-swap. If the
 /// call returns [`Unlisted`], the fence's marks determine whether the takeover proceeds.

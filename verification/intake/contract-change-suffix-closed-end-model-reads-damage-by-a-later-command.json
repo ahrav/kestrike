@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-closed-end-model-reads-damage-by-a-later-command",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-closed-end-model says that damage above the certified end refuses the load where a whole block of a later command stands behind it, where it said a whole block. The run wholeBehindDamage keeps its recipe and its outcome: its two blocks are durable in a command each, so the block behind the damaged one is of a later command.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-journal-command-model",
+    "reason": "The record holds the rule by the command's name, the run lostBlockInsideItsCommand, in which a whole block of the hole's own command stands behind a lost block and the load takes the hole for the tail, and the mutant reader-by-distance, which takes the lost block of wholeBehindDamage for the tail and breaks LostBlockReported."
+  }
+}

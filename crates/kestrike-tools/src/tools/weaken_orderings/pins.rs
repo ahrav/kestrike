@@ -59,7 +59,7 @@ static OVERRIDE: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// The pins of the native install, which the command `verify-receipts row` reads beside
 /// `STABLE` and `NIGHTLY`.
-const NATIVE: [&str; 4] = ["SPDK_VERSION", "DPDK_VERSION", "SPDK_COMMIT", "DPDK_COMMIT"];
+pub(crate) const NATIVE: [&str; 4] = ["SPDK_VERSION", "DPDK_VERSION", "SPDK_COMMIT", "DPDK_COMMIT"];
 /// The variable by which rustup takes a toolchain over the one a command line names, and the
 /// one entry of it that hands a job the workflow's own `STABLE`.
 const TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
@@ -288,9 +288,16 @@ pub(super) const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
 /// unit does not fit this target's compiler into a build runner's memory.
 pub(super) const LIBRARY_TEST_UNITS: &str = "16";
 
+/// The variable that sets the link-time optimization of a release build.
+pub(super) const LTO: &str = "CARGO_PROFILE_RELEASE_LTO";
+
+/// The LTO setting of the same build, as `LIBRARY_TEST_LTO` of `scripts/rust-lane.sh` sets it.
+pub(super) const LIBRARY_TEST_LTO: &str = "false";
+
 /// `lane_env` is the loom lane's environment: `environ` without each name [`shaping`] holds, then the
-/// pins, [`TERM`], `RUSTFLAGS="--cfg loom"`, [`UNITS`] at [`LIBRARY_TEST_UNITS`], and `CARGO_TARGET_DIR`
-/// and `CARGO_BUILD_BUILD_DIR` at `work/target-loom`, each set as [`crate::environ::set`] sets it.
+/// pins, [`TERM`], `RUSTFLAGS="--cfg loom"`, [`UNITS`] at [`LIBRARY_TEST_UNITS`], [`LTO`] at
+/// [`LIBRARY_TEST_LTO`], and `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` at `work/target-loom`, each
+/// set as [`crate::environ::set`] sets it.
 pub(super) fn lane_env(
     environ: &[(OsString, OsString)],
     work: &Path,
@@ -306,6 +313,7 @@ pub(super) fn lane_env(
     for (name, value) in [
         ("RUSTFLAGS", OsString::from("--cfg loom")),
         (UNITS, OsString::from(LIBRARY_TEST_UNITS)),
+        (LTO, OsString::from(LIBRARY_TEST_LTO)),
         ("CARGO_TARGET_DIR", target.clone()),
         ("CARGO_BUILD_BUILD_DIR", target),
     ] {

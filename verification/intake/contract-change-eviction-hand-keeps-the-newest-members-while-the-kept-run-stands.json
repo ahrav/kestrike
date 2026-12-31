@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-eviction-hand-keeps-the-newest-members-while-the-kept-run-stands",
+  "kind": "contract-change",
+  "changed": "The invariant of the record eviction-hand-keeps-the-newest-members, in one clause. It said the hand keeps one member for each object bound since the Headroom stage last read the volume as meeting its watermarks. The stage clears that count only at a reading that is not short while the longest free run holds the kept run, with no credit for evictions in flight, and the clause now says so. The record placeable-headroom-evicts-until-whole-charges-free takes ten cases of storage::window_tests in its list, with no change of its invariant: the six that hold the window's rule of the new object, and four of this change. The Headroom stage now also keeps the pool's insertion clock at the first call that defers it behind an expiry, where its clock is still unset, so an object published while expired members leave one a call reads as new to the window at the stage's first reading.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property of both records stands. The clause states the reading that the code of the Headroom stage already made. The clock kept at a deferred first reading is held by the case an_object_published_while_expiry_defers_the_stage_s_first_reading_is_spared, which fails on the tree before: the window takes the object that a PUT published while three expired members left, where it expects that object found and three older residents gone."
+  }
+}

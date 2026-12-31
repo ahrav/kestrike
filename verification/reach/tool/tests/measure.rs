@@ -72,7 +72,8 @@ while [ $# -gt 1 ]; do
 done
 mkdir -p "$root/manifests"
 for profile in $(echo "$profiles" | tr , ' '); do
-  printf 'toolchain = t\nbuild = b\nexecutable = e\n' > "$root/manifests/$profile.manifest"
+  printf 'toolchain = t\nbuild = b\nexecutable = e\nroot = %s\n' "${root##*/}" \
+    > "$root/manifests/$profile.manifest"
 done
 "#;
 
@@ -81,6 +82,7 @@ echo profile > "$(echo "$LLVM_PROFILE_FILE" | sed "s/%p/$$/")"
 if [ "$1" = --capabilities ]; then
   echo "profile: upload class=live"
   if [ -n "$REACH_RECOVERY" ]; then echo "profile: $REACH_RECOVERY class=recovery"; fi
+  if [ -n "$REACH_LIVE" ]; then echo "profile: $REACH_LIVE class=live"; fi
   exit
 fi
 if [ "$REACH_MODE" = hold ]; then
@@ -155,6 +157,7 @@ impl Host {
         // checkout, and it is committed, since the script measures no tree with an untracked file.
         let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/tool.sh");
         let launcher = launcher.canonicalize().expect("the checkout's launcher");
+        tools_built(&launcher);
         let stand_in = host.root.join("repo/scripts/tool.sh");
         std::fs::create_dir(stand_in.parent().expect("a parent")).expect("a new directory");
         let text = format!("#!/bin/sh\nexec bash '{}' \"$@\"\n", launcher.display());
@@ -399,6 +402,59 @@ fn until(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     true
+}
+
+const BUILT_CAMPAIGN: &str = "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"campaign\"},\
+    \"executable\":\"/fixture/campaign\"}\n";
+
+/// Runs `reach-measure campaign-executable` through `launcher` once in
+/// this process and blocks each caller until that run ends. The launcher
+/// completes the build before fixture timing begins. If the run stalls,
+/// callers can block indefinitely.
+///
+/// # Panics
+///
+/// Panics unless the tool exits 0 and prints `/fixture/campaign`.
+fn tools_built(launcher: &Path) {
+    static BUILT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        // A Bash that inherits these four variables takes its mode, options
+        // and startup file from them.
+        let mut run = Command::new("bash")
+            .arg(launcher)
+            .args(["reach-measure", "campaign-executable"])
+            .env_remove("POSIXLY_CORRECT")
+            .env_remove("SHELLOPTS")
+            .env_remove("BASHOPTS")
+            .env_remove("BASH_ENV")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("the launcher does not start: {error}"))?;
+        // The pipe can hold the entire message even if the reader has yet to
+        // start. Dropping the write end ends the tool's input.
+        let written = std::io::Write::write_all(
+            &mut run.stdin.take().expect("the run's piped input"),
+            BUILT_CAMPAIGN.as_bytes(),
+        );
+        let output = run
+            .wait_with_output()
+            .map_err(|error| format!("the launcher's run is unread: {error}"))?;
+        if written.is_ok()
+            && output.status.code() == Some(0)
+            && output.stdout == b"/fixture/campaign\n"
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "the launcher's run of reach-measure: write {written:?}, {output:?}"
+            ))
+        }
+    });
+    if let Err(refusal) = built {
+        panic!("premise: {refusal}");
+    }
 }
 
 fn running(pid: &str) -> bool {
@@ -1553,6 +1609,7 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
         .measure("count", None)
         .env("REACH_UMASK", "000")
         .env("REACH_RECOVERY", "recovery-fixture")
+        .env("REACH_LIVE", "cluster-extent")
         .output()
         .expect("the script runs");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1573,11 +1630,21 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
             .any(|line| line.ends_with("/state/restarts restarts=20")),
         "{sets}"
     );
+    assert!(
+        sets.lines()
+            .any(|line| line.ends_with("/state/extent same_time=800")),
+        "{sets}"
+    );
     let run: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(host.root.join("scratch/run.json")).expect("the run record"),
     )
     .expect("a run record");
     assert_eq!(run["counts"]["recovery-fixture"], "restarts=20");
+    assert_eq!(run["counts"]["cluster-extent"], "same_time=800");
+    let copied =
+        std::fs::read_to_string(host.root.join("scratch/manifests/cluster-extent.manifest"))
+            .expect("the extent profile's manifest");
+    assert!(copied.ends_with("\nroot = extent\n"), "{copied}");
     assert_eq!(run["roots"], "1-50");
 }
 

@@ -373,7 +373,7 @@ pub struct ZonePart {
     pub attaches: Attaches,
     /// Receipts of a later generation than their shard record's, in [`RECEIPTS`] order.
     pub receipts: [u32; RECEIPTS.len()],
-    /// Active volumes by health, in [`health_at`] order.
+    /// Volume counts by health, in [`health_at`] order.
     pub volumes: [u32; HEALTHS],
     /// The tick counts a listed volume when it reads impaired or lost, its volume record is short of retired, and the
     /// tick reads zero shard records naming the volume and zero receipts naming it whose generation exceeds that of the
@@ -400,12 +400,14 @@ pub struct ZonePart {
     /// slot.
     pub enrolling_past: u32,
     /// The tick counts shards whose recorded owner it classifies as lost and whose generation it classifies as
-    /// unfenced.
+    /// unfenced. Each of them counts in the `Fresh` or the `Blocked` slot of `classes` too, so the count is at most
+    /// those two slots together.
     pub owners_lost_unfenced: u32,
     /// Among shards counted by `owners_lost_unfenced`, the tick counts those it classifies as replaced.
     pub owners_lost_unfenced_replaced: u32,
     /// Shards whose survey status holds `moved` on the tick.
     pub moved_unserved: u32,
+    pub surveys_late: u32,
     pub rows: Vec<ExceptionRow>,
 }
 
@@ -459,6 +461,7 @@ impl ZonePart {
             owners_lost_unfenced: 0,
             owners_lost_unfenced_replaced: 0,
             moved_unserved: 0,
+            surveys_late: 0,
             rows: Vec::new(),
         }
     }

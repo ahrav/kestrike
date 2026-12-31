@@ -177,7 +177,7 @@ impl Hosting {
         let restart = self.restart.id;
         self.reads.push(Read {
             incarnation: sealed.incarnation,
-            entry: sealed.entry.is_some(),
+            entry: sealed.entry.is_some_and(|entry| !short(&entry)),
             load_refusal: sealed.entry.and_then(|entry| entry.load_refusal),
             grade: graded,
             state: outcome.state,
@@ -200,7 +200,7 @@ struct Across {
     last: (Wave, Option<Reason>),
 }
 
-fn watching(hosting: &Rc<RefCell<Hosting>>, core: &Rc<RefCell<Core>>) -> Reading {
+fn watching(hosting: &Rc<RefCell<Hosting>>, core: &Rc<RefCell<Core>>) -> Reading<'static> {
     let (hosting, core) = (Rc::clone(hosting), Rc::clone(core));
     Box::new(move |_, _, _| {
         for status in hosting.borrow_mut().turn(100) {
@@ -401,9 +401,20 @@ fn cleared(run: &Across) {
     );
 }
 
+fn short(entry: &VolumeEntry) -> bool {
+    let bare = VolumeEntry::unobserved(entry.volume, entry.shard);
+    let labelled = VolumeEntry {
+        phase: entry.phase,
+        ended: entry.ended,
+        ..bare
+    };
+    *entry == labelled
+}
+
 fn cold_entries(run: &Across) -> Vec<(&Sealed, VolumeEntry)> {
     let entries: Vec<_> = (second_of(run).into_iter())
         .filter_map(|sealed| sealed.entry.map(|entry| (sealed, entry)))
+        .filter(|(_, entry)| !short(entry))
         .collect();
     assert!(!entries.is_empty());
     for (_, entry) in &entries {

@@ -78,3 +78,43 @@ fn a_crash_keeps_its_sentence_under_the_class_crash() {
         Fault::new("TypeError", "'exit'")
     );
 }
+
+/// The mark of a refused reservation stands on a fault that [`Fault::no_room`] made and on no
+/// other, whatever the fault's words: the fault of a read buffer that found no room, the
+/// fault a crash of [`Crash::no_room`] converts to, and the constructor's own. A fault of the
+/// same class and the same reason that [`Fault::new`] made is none, so the mark is no reading
+/// of the text, and the two print alike: the mark changes no word of the crash. A conversion
+/// that dropped the mark, and a predicate that read the reason's words, each fail a row.
+#[test]
+fn a_refused_reservation_s_fault_carries_its_mark_and_prints_as_every_fault_does() {
+    let path = Path::new("logs/run.txt");
+    let room = "8192 more bytes do not fit in memory";
+    let sentence = Text::from("unreadable fuzz.json: 32 more bytes do not fit in memory");
+    let pairs = [
+        (
+            Fault::unread(path, &Unread::NoRoom(room.into())),
+            Fault::new("OSError", format!("logs/run.txt: {room}")),
+        ),
+        (
+            Fault::from(Crash::no_room(sentence.clone())),
+            Fault::from(Crash::new(sentence.clone())),
+        ),
+        (
+            Fault::no_room("Crash", sentence.clone()),
+            Fault::new("Crash", sentence.clone()),
+        ),
+    ];
+    for (marked, plain) in pairs {
+        assert!(marked.found_no_room(), "{marked}");
+        assert!(!plain.found_no_room(), "{plain}");
+        assert_eq!(shown(&marked), shown(&plain));
+        assert_ne!(marked, plain);
+    }
+    let crashes = [Crash::no_room(sentence.clone()), Crash::new(sentence)];
+    assert_eq!(crashes.map(|crash| crash.found_no_room()), [true, false]);
+    let read = Fault::unread(
+        path,
+        &Unread::System("[Errno 12] Cannot allocate memory".into()),
+    );
+    assert!(!read.found_no_room(), "a system call's error is no mark");
+}

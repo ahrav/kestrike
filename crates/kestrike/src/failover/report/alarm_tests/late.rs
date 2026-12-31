@@ -78,3 +78,20 @@ fn one_long_silence_reads_late_first_and_absent_behind_it() {
         assert_eq!(absent, [at[8]], "the first instant past 60 s of silence");
     }
 }
+
+#[test]
+fn neither_absence_row_fires_ahead_of_a_zone_s_first_accepted_status_and_its_window_starts_there() {
+    let catalog = catalog();
+    let mut steps: Vec<Step> = (0..8).map(|_| Step::Tick).collect();
+    steps.push(Step::Status(vec![part(1, 1)]));
+    steps.extend((0..8).map(|_| Step::Tick));
+    let (late, at) = firing_times(&row(&catalog, LATE), &steps);
+    let (absent, _) = firing_times(&row(&catalog, ABSENT), &steps);
+    let longest = row(&catalog, ABSENT)["window"]["us"].as_u64().unwrap();
+    assert!(
+        at[7] - at[0] > longest,
+        "the evaluations ahead of the first status span more than both windows"
+    );
+    assert_eq!(late, [at[11]], "30 s behind the first status, at[8]");
+    assert_eq!(absent, [at[15]], "70 s behind the first status, at[8]");
+}

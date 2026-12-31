@@ -75,18 +75,32 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's seventeen keys, in at most 1048576 bytes, of the merge's form, whose compared keys other than form are null
+merge's twenty-four keys, and of volume_rates beside them where its units state the rates of their volumes,
+in at most 1048576 bytes, of the merge's form, whose compared keys other than form and volume_rates
+are null
 where units lists no unit and, where it lists one, of the type and the form the merge admits in a unit's record: a
 run of 1 to 64 letters, digits, ., _ or -, a kind of 1 to 32 lowercase letters, digits or -, a class of baseline,
 noise, characterization or candidate, a seed under 16777216, a commit of 40 lowercase hexadecimal digits, a
-workload_sha256, an executable_sha256 and a tools_sha256 of 64, and a shape that is null where unit 1's
+workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, segment or
+segment-untrusted, a compare of whole or
+edges, with edges beside the class characterization alone, a pool_bytes of null beside whole and of a count
+above 0 beside edges, a concurrency and a fills_in_flight above 0, a volume_rates, where the record holds one,
+of an operations and a bytes_per_s above 0, a journal of closed or open, beside open a
+store of memory, a journal_opening and journal_phases for the phases that ran, beside closed none of the three,
+bodies of the word whole alone or of the word fragments beside the edges compare with the members the rules
+below admit, bounds of the words one count or of a gets above 0 and the fills of fills_in_flight beside the
+class characterization, a recovery_share of null, which reads as not stated, or of bytes, an interval and
+owners above 0 with at most 128 owners, and a shape that is
+null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
-units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
+units are at most 64 objects of the thirteen members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
 directory stands, no directory that is the run's by device and inode, a
-samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
-count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
-that the rules below admit under the record's bound_ppm, and hugepages of null or of an arena, a share and a
+samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner, a recovery
+count and, where the record states them, a node, an arena_node and a storage_node that the rules below admit,
+a serial and a namespace that the rules below admit in an identity, a generator
+that the rules below admit under the record's bound_ppm and, in unit 1 and where phases stand in every unit,
+under the record's compare, and hugepages of null or of an arena, a share and a
 free count that the rules below admit beside no shape and, beside a shape, in unit 1 and where phases stand in
 every unit, an arena of the pages the shape's pools take; units that, where phases stand, hold no device or owner
 CPU in common under the rule below read under the record's kind, a shape_sha256 exactly where shape is not null,
@@ -100,7 +114,8 @@ each load and refill entry, rows of 1 or more and fill_bytes of at least its row
 and fill_bytes of unit 1's, rows whose sum over the phases takes at most 8 GiB in lines of the shortest row's
 24 bytes,
 and for each saturation entry the hit_bytes of its unit's generator and a span from begin_us to end_us of
-that generator's span_us,
+that generator's span_us, and under the edges compare compared_bytes of at most 1073741824 for each of the
+entry's rows,
 the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
 entries' earliest end_us and for load, steady and saturation a command_us of null, and the entries' sums of rows,
 hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or a text the merge
@@ -154,9 +169,39 @@ phases in order, or holds a line above 4096 bytes, a get under load or refill, a
 acknowledged, a load with no fill or a row of more than 536870912 bytes, the object limit; a generator of null,
 one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
-the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
-or above 0 beside compared_bytes of 0, or a share_ppm at or above the bound; an owner CPU at or past the driver's
-lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
+the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is above 0 beside compared_bytes of
+0, or is 0 beside compared_bytes above 0 under the whole compare, one whose compared_bytes stand below its
+hit_bytes under the whole compare, or, under the edges compare, below 128 bytes for each hit of its samples'
+saturation or above 1073741824 bytes for each get of that saturation that ended hit, error or mismatched, or a
+share_ppm at or above the bound; a clock other than scripted, segment or
+segment-untrusted, a compare other than whole or
+edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
+pool_bytes beside the whole compare or none beside edges, a concurrency or a fills_in_flight of 0, a
+recovery_share of null, of bytes, an interval or owners of 0, or of more than 128 owners, a
+volume_rates with a rate of 0 or of null, a volume_rates beside no shape_scope or a shape_scope beside no
+volume_rates, which a run writes together where it states the rates of its volume and not at all where it
+states none, a
+clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
+opens other than the three of load, restart and refill, each cold or warm; beside an open journal: the scripted
+clock, which the measure command refuses beside it; a journal_opening whose region_blocks are none of the
+plan's 259, 263 and each fourth count up to 65539, whose share reads 0, whose pass states a pace or a run of 0,
+or whose share's bytes and interval are not those of the unit's
+recovery_share; a phase whose drain reads other than whole, whose staged fill bytes
+stand below its acknowledged ones, whose records are not the acknowledged fills of its samples or whose
+acknowledged bytes stand below those fills' body bytes; and, in a class other than characterization, a restart
+that opened other than warm;
+bodies that are neither the word whole alone nor, beside the edges compare, the word fragments with a
+buffer_bytes of 8384 or more, an arena_bytes of a buffer or more, a turn_fragments of 1 or more, a
+turn_copy_bytes of 8192 or more, and either a pace_us and a gap_ns of 0 with a begins of at the offer, every
+fragment ready and an arrival of in the turn, or a pace_us of 1 to 1000000 and a gap_ns of 1 or more within it
+with a begins of when the last fragment landed and an arrival of paced, a diagnostic; a fragments member beside
+whole bodies or none beside fragments,
+phases other than the five in order, which a unit that ended
+behind its saturation states, or the five phases beside no restart or refill key of
+gets_reported_from_draining or payload_writes; an owner CPU at or past the driver's
+lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; an arena_node or a
+storage_node other than the memory node its cpus state, which reads 0 where they state none; hugepages with an
+arena of 0,
 above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, a share
 above its free count, or, beside a shape, an arena other than the pages of 2 MiB that the shape's pools take,
 rounded up; an identity whose serial the build's rule refuses or whose namespace is not letters and
@@ -171,6 +216,11 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
+in volume_rates, the two rates a run states of its volume, a unit that states them beside one that states
+none among them, in clock, compare, pool_bytes, concurrency, fills_in_flight, journal, journal_opening, bodies, bounds or
+recovery_share, where a unit that states no bounds, having run its serving phases under the workload's one
+count, differs from one that states them, and where a unit's record that holds no recovery_share reads as not
+stated and a recovery_share of null is refused,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -183,10 +233,20 @@ one unit begins a phase before another unit ended the phase ahead of it; and a m
 8 GiB.
 The merged cell-samples holds the units' common header, each phase once with the earliest begin_us, for restart
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
-The run's cell-record holds the compared keys, shape as unit 1 read it; each unit's state, serial, namespace,
-cpus, samples_sha256, shape_sha256, generator and hugepages; for each phase and unit begin_us, end_us, rows,
+The run's cell-record holds the compared keys, shape as unit 1 read it and volume_rates where the units
+state one; each unit's state, serial, namespace,
+cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run, shape_product
+and, under opens, the word cold or warm of its load's, its restart's and its refill's open, so a restart that
+came back cold reads restart cold there (a unit's store, journal_opening and journal_phases stay in the unit's
+cell-record); for each
+phase and
+unit begin_us, end_us, rows,
 hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
+It holds no serving: the merge reads a unit's serving for its form alone and writes none, so a merged record
+without it says nothing of the owner that ran, and each unit's own cell-record shows which owner did.
+It holds no shape_scope either: a unit's shape_selected, shape_run and shape_product cover that unit's attach
+alone, as the cell-record of a unit that states its volume's rates says under shape_scope.
 The merge reads no boot and no device: the operator hands it the directories of one run and keeps them stable
 from the units' runs to the merge, and the merge holds no defence against a directory replaced in between. Every
 unit ran on one host in one boot and read one monotonic clock; the operator holds the units to that, and the
@@ -225,7 +285,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 11] = [
+pub(crate) const COMPARED: [&str; 21] = [
     "form",
     "run",
     "cycle",
@@ -236,7 +296,17 @@ pub(crate) const COMPARED: [&str; 11] = [
     "executable_sha256",
     "tools_sha256",
     "workload_sha256",
+    "volume_rates",
     "shape",
+    "clock",
+    "compare",
+    "pool_bytes",
+    "concurrency",
+    "fills_in_flight",
+    "journal",
+    "bodies",
+    "bounds",
+    "recovery_share",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
 const LOAD: usize = 0;
@@ -330,6 +400,9 @@ pub(crate) struct Part {
     pub(crate) rows: u64,
     pub(crate) hit_bytes: u64,
     pub(crate) fill_bytes: u64,
+    hits: u64,
+    read_gets: u64,
+    pub(crate) fills: u64,
     lines: Range<usize>,
 }
 
@@ -413,6 +486,7 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
         let (_, line) = lines.next().ok_or_else(unread)?;
         let (begin_us, command_us) = opening(line, phase).ok_or_else(unread)?;
         let (from, mut rows, mut hit_bytes, mut fill_bytes) = (lines.at, 0u64, 0u64, 0u64);
+        let (mut hits, mut read_gets, mut fills) = (0u64, 0u64, 0u64);
         let (until, end_us) = loop {
             let (at, line) = lines.next().ok_or_else(unread)?;
             let Some((op, outcome, bytes)) = row(line) else {
@@ -436,8 +510,13 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
                     .ok_or("the samples file's bytes pass u64")
             };
             match (op, outcome) {
-                ("get", "hit") => hit_bytes = summed(hit_bytes)?,
-                ("fill", "acked") => fill_bytes = summed(fill_bytes)?,
+                ("get", "hit") => {
+                    hit_bytes = summed(hit_bytes)?;
+                    hits += 1;
+                    read_gets += 1;
+                }
+                ("get", "error" | "mismatched") => read_gets += 1,
+                ("fill", "acked") => (fill_bytes, fills) = (summed(fill_bytes)?, fills + 1),
                 _ => {}
             }
             rows += 1;
@@ -453,6 +532,9 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
             rows,
             hit_bytes,
             fill_bytes,
+            hits,
+            read_gets,
+            fills,
             lines: from..until,
         });
     }
@@ -488,6 +570,26 @@ fn written(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
         true => Ok(value),
         false => Err(other()),
     }
+}
+
+fn unitless(mut record: Value) -> Value {
+    let added = ["clock", "compare", "journal"];
+    let empty = record["units"].as_array().is_some_and(Vec::is_empty);
+    let Some(fields) = record.as_object_mut().filter(|_| empty) else {
+        return record;
+    };
+    if added.iter().all(|key| !fields.contains_key(*key)) {
+        for key in added {
+            fields.insert(key.to_owned(), Value::Null);
+        }
+    }
+    fields.entry("pool_bytes").or_insert(Value::Null);
+    fields.entry("concurrency").or_insert(Value::Null);
+    fields.entry("fills_in_flight").or_insert(Value::Null);
+    fields.entry("bodies").or_insert(Value::Null);
+    fields.entry("bounds").or_insert(Value::Null);
+    fields.entry("recovery_share").or_insert(Value::Null);
+    record
 }
 
 fn of_form(value: Value, name: &str) -> Result<Value, String> {
@@ -538,6 +640,8 @@ struct Figures {
     hugepages: Option<(u64, u64)>,
     span_us: u64,
     hit_bytes: u64,
+    edges_read: Option<u64>,
+    journal: Vec<(u64, u64)>,
 }
 
 struct Head {
@@ -557,13 +661,48 @@ where
 }
 
 /// With `default` and `deserialize_with = "marked"`, the derive decodes a missing key to `None`; `marked` rejects an explicit `null`.
-fn marked<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(source).map(Some)
+fn marked<'de, D, T>(source: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(source).map(Some)
+}
+
+/// With `default` and `deserialize_with = "served"`, the derive decodes a missing key to `None`; `served` rejects an explicit `null`.
+fn served<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Served>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
 }
 
 /// With `default` and `deserialize_with = "joined"`, the derive decodes a missing key to `None`; `joined` rejects an explicit `null`.
 fn joined<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D::Error> {
     u32::deserialize(source).map(Some)
+}
+
+fn present<'de, D, T>(source: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(source).map(Some)
+}
+
+fn keyed<'de, D, T>(source: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Keyed::deserialize(source).map(|Keyed(value)| Some(value))
+}
+
+/// With `default` and `deserialize_with = "paced"`, the derive decodes a missing key to `None`; `paced` rejects an explicit `null`.
+fn paced<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Shared>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
+}
+
+/// With `default` and `deserialize_with = "rates"`, the derive decodes a missing key to `None`; `rates` rejects an explicit `null`.
+fn rates<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Rated>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
 }
 
 /// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
@@ -604,8 +743,10 @@ struct Drained {
     load: Keyed<Count>,
     steady: Keyed<Count>,
     saturation: Keyed<Count>,
-    restart: Keyed<Count>,
-    refill: Keyed<Count>,
+    #[serde(default)]
+    restart: Option<Keyed<Count>>,
+    #[serde(default)]
+    refill: Option<Keyed<Count>>,
 }
 
 #[derive(Deserialize)]
@@ -629,8 +770,38 @@ struct Written {
     load: Keyed<Carried>,
     steady: Keyed<Carried>,
     saturation: Keyed<Carried>,
-    restart: Keyed<Carried>,
-    refill: Keyed<Carried>,
+    #[serde(default)]
+    restart: Option<Keyed<Carried>>,
+    #[serde(default)]
+    refill: Option<Keyed<Carried>>,
+}
+
+type Second = (
+    Option<u32>,
+    Option<u64>,
+    Option<u64>,
+    u64,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Seconds {
+    load: Vec<Second>,
+    steady: Vec<Second>,
+    saturation: Vec<Second>,
+    #[serde(default)]
+    restart: Option<Vec<Second>>,
+    #[serde(default)]
+    refill: Option<Vec<Second>>,
 }
 
 #[derive(Deserialize)]
@@ -644,7 +815,207 @@ pub(crate) struct Shaped {
     metadata_commands: u32,
     #[serde(default, deserialize_with = "joined")]
     write_join: Option<u32>,
+    #[serde(default)]
+    best_fit: bool,
+    #[serde(default)]
+    hold_full: bool,
     sha256: String,
+}
+
+/// A record's `bodies` member: the word `whole` alone, or the word `fragments` with where a fill's latency begins, how its fragments arrive, their pace, their buffers and the turn's bounds.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Bodied {
+    Whole(Keyed<Worded>),
+    Fragments(Keyed<Readied>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Worded {
+    word: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Readied {
+    word: String,
+    begins: String,
+    arrival: String,
+    pace_us: u64,
+    gap_ns: u64,
+    buffer_bytes: u64,
+    arena_bytes: u64,
+    lies: String,
+    fragment_at: u64,
+    check: String,
+    edged: Vec<bool>,
+    #[serde(deserialize_with = "stated")]
+    checker_cpu: Option<u64>,
+    turn_fragments: u32,
+    turn_copy_bytes: u64,
+}
+
+/// One phase of a record's `fragments` member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Checked {
+    bodies: u64,
+    checked: u64,
+    mismatched: u64,
+    ahead: u64,
+    checks_us: u64,
+    checks_us_max: u64,
+    lists: u64,
+    copied: u64,
+    unlisted: u64,
+    by_checker: u64,
+    by_owner: u64,
+    waited: u64,
+    first_lent: u64,
+    first_copied: u64,
+    last_lent: u64,
+    last_copied: u64,
+    turns: u64,
+    checker_turns: u64,
+}
+
+pub(crate) const ONE_COUNT: &str = "one count";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bounded {
+    gets: u32,
+    fills: u32,
+}
+
+impl Bounded {
+    fn held(&self, class: &str, fills: Option<u32>) -> bool {
+        self.gets > 0 && Some(self.fills) == fills.filter(|&fills| fills > 0) && unsealed(class)
+    }
+}
+
+fn unsealed(class: &str) -> bool {
+    class == "characterization"
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Counts {
+    One(String),
+    Apart(Keyed<Bounded>),
+}
+
+impl Counts {
+    fn held(&self, class: &str, fills: Option<u32>) -> bool {
+        match self {
+            Self::One(word) => word == ONE_COUNT,
+            Self::Apart(Keyed(bounds)) => bounds.held(class, fills),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Kinds {
+    gets: Keyed<Places>,
+    fills: Keyed<Places>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Places {
+    most: u64,
+    waited: u64,
+    #[serde(deserialize_with = "stated")]
+    wait_p99_us: Option<u64>,
+}
+
+impl Bodied {
+    fn fragments(&self) -> bool {
+        matches!(self, Self::Fragments(_))
+    }
+
+    /// Whether the member is one the measure command writes beside `compare`. `fragments` stands beside the edges compare alone, with a buffer that holds a header and a fragment, an arena of a buffer or more and a turn of one fragment or more. With no pace and no gap it begins at the offer and arrives in the turn; with a pace of 1 to 1000000 us and a gap of 1 ns or more within it, it begins at the last landing and is a diagnostic.
+    fn held(&self, compare: &str) -> bool {
+        use super::arrival::{
+            AT, AT_LANDING, AT_OFFER, FRAGMENT, IN_TURN, LIES, PACED, TAGGED, Word,
+        };
+        let (fragment, at) = (FRAGMENT as u64, AT as u64);
+        match self {
+            Self::Whole(Keyed(whole)) => whole.word == Word::Whole.word(),
+            Self::Fragments(Keyed(readied)) => {
+                let said = (readied.begins.as_str(), readied.arrival.as_str());
+                let paced = match (readied.pace_us, readied.gap_ns) {
+                    (0, 0) => said == (AT_OFFER, IN_TURN),
+                    (1..=1_000_000, gap_ns) => {
+                        (1..=readied.pace_us * 1000).contains(&gap_ns)
+                            && said == (AT_LANDING, PACED)
+                    }
+                    _ => false,
+                };
+                readied.word == Word::Fragments.word()
+                    && compare == "edges"
+                    && paced
+                    && readied.buffer_bytes >= fragment + at
+                    && readied.arena_bytes >= readied.buffer_bytes
+                    && readied.lies == LIES
+                    && readied.fragment_at == at
+                    && readied.check == TAGGED
+                    && readied.edged.len() == 2
+                    && readied.checker_cpu.is_none_or(|cpu| cpu < 1 << 16)
+                    && readied.turn_fragments > 0
+                    && readied.turn_copy_bytes >= fragment
+            }
+        }
+    }
+}
+
+fn clocked(clock: &str) -> bool {
+    ["scripted", "segment", "segment-untrusted"].contains(&clock)
+}
+
+fn compared(word: &str) -> bool {
+    ["whole", "edges"].contains(&word)
+}
+
+fn caused(untrusted: bool, cause: Option<&str>) -> bool {
+    match cause {
+        Some(cause) => untrusted && !cause.is_empty(),
+        None => !untrusted,
+    }
+}
+
+fn paired(class: &str, compare: &str) -> bool {
+    compare != "edges" || class == "characterization"
+}
+
+fn drawn(compare: &str, pool_bytes: Option<u64>) -> bool {
+    pool_bytes.is_some_and(|bytes| bytes > 0) == (compare == "edges")
+}
+
+fn trusted(class: &str, clock: &str) -> bool {
+    clock != "segment-untrusted" || class == "characterization"
+}
+
+fn journaled(word: &str) -> bool {
+    ["closed", "open"].contains(&word)
+}
+
+fn phased(phases: &[String]) -> bool {
+    phases.iter().map(String::as_str).eq(PHASES)
 }
 
 #[derive(Deserialize)]
@@ -652,6 +1023,12 @@ pub(crate) struct Shaped {
 struct Owned {
     owner: u64,
     recovery: u64,
+    #[serde(default)]
+    node: Option<u64>,
+    #[serde(default)]
+    arena_node: Option<u64>,
+    #[serde(default)]
+    storage_node: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -666,7 +1043,7 @@ struct Warmed {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Generated {
+pub(crate) struct Generated {
     pattern_bytes: u64,
     pattern_us: u64,
     hit_bytes: u64,
@@ -677,10 +1054,79 @@ struct Generated {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Shared {
+    bytes: u64,
+    interval: u64,
+    owners: u32,
+}
+
+fn shared(share: Option<&Keyed<Shared>>) -> bool {
+    let most = crate::storage::recovery::io_share::MAX_OWNERS;
+    share.is_none_or(|Keyed(share)| {
+        share.bytes > 0 && share.interval > 0 && (1..=most).contains(&share.owners)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Pages {
     share: u64,
     arena: u64,
     free: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Reported {
+    sent: u64,
+    ended: u64,
+    given_up: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Answered {
+    #[serde(deserialize_with = "stated")]
+    p99: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    max: Option<u64>,
+}
+
+/// The member `serving` of a record whose owner served a Report window on a running clock.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Served {
+    clock: String,
+    period_us: u64,
+    deadline_us: u64,
+    reports: Keyed<Reported>,
+    answer_us: Keyed<Answered>,
+    start_gap_us_max: u64,
+}
+
+/// The member `volume_rates` of a record whose run stated the two rates of its volume.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rated {
+    operations: u64,
+    bytes_per_s: u64,
+}
+
+/// A run states both rates above 0, or no member.
+fn rated(rates: Option<&Keyed<Rated>>) -> bool {
+    rates.is_none_or(|Keyed(rates)| rates.operations > 0 && rates.bytes_per_s > 0)
 }
 
 fn hex(text: &str, digits: usize) -> bool {
@@ -727,6 +1173,37 @@ struct Record {
     io: Option<Map<String, Value>>,
     #[serde(deserialize_with = "stated")]
     shape: Option<Keyed<Shaped>>,
+    clock: String,
+    #[serde(deserialize_with = "stated")]
+    clock_cause: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    shape_selected: Option<bool>,
+    #[serde(default, deserialize_with = "marked")]
+    shape_scope: Option<String>,
+    #[serde(rename = "shape_run", deserialize_with = "stated")]
+    _shape_run: Option<Map<String, Value>>,
+    #[serde(rename = "shape_product", deserialize_with = "stated")]
+    _shape_product: Option<Map<String, Value>>,
+    #[serde(default, deserialize_with = "rates")]
+    volume_rates: Option<Keyed<Rated>>,
+    compare: String,
+    #[serde(deserialize_with = "stated")]
+    pool_bytes: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    concurrency: Option<u32>,
+    #[serde(deserialize_with = "stated")]
+    fills_in_flight: Option<u32>,
+    #[serde(default, deserialize_with = "paced")]
+    recovery_share: Option<Keyed<Shared>>,
+    phases: Vec<String>,
+    journal: String,
+    bodies: Bodied,
+    #[serde(default, deserialize_with = "marked")]
+    fragments: Option<Keyed<std::collections::BTreeMap<String, Keyed<Checked>>>>,
+    #[serde(default, deserialize_with = "marked")]
+    bounds: Option<Keyed<Bounded>>,
+    #[serde(default, deserialize_with = "marked")]
+    in_flight: Option<Keyed<std::collections::BTreeMap<String, Keyed<Kinds>>>>,
     cpus: Keyed<Owned>,
     warm: Keyed<Warmed>,
     #[serde(deserialize_with = "stated")]
@@ -736,6 +1213,7 @@ struct Record {
     opens: Vec<Value>,
     gets_reported_from_draining: Keyed<Drained>,
     payload_writes: Keyed<Written>,
+    drive_seconds: Keyed<Seconds>,
     #[serde(deserialize_with = "stated")]
     restart_wait_us: Option<u64>,
     #[serde(deserialize_with = "stated")]
@@ -760,6 +1238,133 @@ struct Record {
     exit: u64,
     #[serde(default, deserialize_with = "marked")]
     unsynced: Option<String>,
+    #[serde(default, deserialize_with = "served")]
+    serving: Option<Keyed<Served>>,
+    #[serde(default, deserialize_with = "marked")]
+    store: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    journal_opening: Option<Option<Keyed<Opening>>>,
+    #[serde(default, deserialize_with = "keyed")]
+    journal_phases: Option<HashMap<String, Keyed<JournalPhase>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Opening {
+    region_blocks: u64,
+    share_bytes: u64,
+    share_interval_us: u64,
+    pass_unit_ns: u64,
+    pass_run_units: u32,
+}
+
+impl Opening {
+    /// `region_blocks` must match a journal size the measure command can lay out; `share_bytes`, `share_interval_us`, `pass_unit_ns`, and `pass_run_units` must be positive.
+    fn planned(&self) -> bool {
+        let regions = super::binding::Journal::regions();
+        let unit = crate::failover::records::MAX_ROOT_UNIT / crate::storage::IO_UNIT as u64;
+        regions.contains(&self.region_blocks)
+            && (self.region_blocks - regions.start()).is_multiple_of(unit)
+            && self.share_bytes > 0
+            && self.share_interval_us > 0
+            && self.pass_unit_ns > 0
+            && self.pass_run_units > 0
+    }
+
+    /// A unit's opening must match its `recovery_share` in byte count and interval.
+    fn shares(&self, unit: Option<&Keyed<Shared>>) -> bool {
+        let opening = (self.share_bytes, self.share_interval_us);
+        unit.is_some_and(|Keyed(share)| (share.bytes, share.interval) == opening)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Opens {
+    load: String,
+    restart: String,
+    refill: String,
+}
+
+impl Opens {
+    fn worded(&self) -> bool {
+        let words = [&self.load, &self.restart, &self.refill];
+        words
+            .into_iter()
+            .all(|word| word == "cold" || word == "warm")
+    }
+}
+
+fn opens_of(record: &Value) -> Option<Value> {
+    let opens = record["opens"].as_array()?;
+    let [load, restart, refill] = opens.as_slice() else {
+        return None;
+    };
+    let read = json!({"load": load["open"], "restart": restart["open"], "refill": refill["open"]});
+    let worded = Opens::deserialize(&read).is_ok_and(|opens| opens.worded());
+    worded.then_some(read)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct JournalPhase {
+    #[serde(deserialize_with = "stated")]
+    blocks: Option<u64>,
+    records: u64,
+    fill_bytes_staged: u64,
+    fill_bytes_acknowledged: u64,
+    publications: u64,
+    passes: u64,
+    quarantined: u64,
+    store_steps: u64,
+    page_commits: u64,
+    pass_ns: u64,
+    pass_bytes_written: u64,
+    pass_bytes_read: u64,
+    #[serde(deserialize_with = "stated")]
+    store_step_ns: Option<u64>,
+    refusals: Keyed<Refusals>,
+    drain: String,
+    #[serde(deserialize_with = "stated")]
+    drain_us: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    drain_blocks: Option<u64>,
+    drain_store_steps: u64,
+    #[serde(deserialize_with = "stated")]
+    drain_store_step_ns: Option<u64>,
+    drain_publications: u64,
+    drain_passes: u64,
+    drain_quarantined: u64,
+    drain_pass_ns: u64,
+    drain_pass_bytes_written: u64,
+    drain_pass_bytes_read: u64,
+}
+
+impl JournalPhase {
+    fn whole(&self) -> bool {
+        self.fill_bytes_staged >= self.fill_bytes_acknowledged
+            && self.drain == super::journal::DRAINS[0]
+            && self.drain_us.is_some()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Refusals {
+    queue: u64,
+    certificate: u64,
+    capacity: u64,
+    full: u64,
+    closed: u64,
+    unread: u64,
 }
 
 #[derive(Deserialize)]
@@ -790,6 +1395,15 @@ struct MergedUnit {
     generator: Keyed<Generated>,
     #[serde(deserialize_with = "stated")]
     hugepages: Option<Keyed<Pages>>,
+    #[serde(deserialize_with = "stated")]
+    clock_cause: Option<String>,
+    #[serde(rename = "shape_selected", deserialize_with = "stated")]
+    _shape_selected: Option<bool>,
+    #[serde(rename = "shape_run", deserialize_with = "stated")]
+    _shape_run: Option<Map<String, Value>>,
+    #[serde(rename = "shape_product", deserialize_with = "stated")]
+    _shape_product: Option<Map<String, Value>>,
+    opens: Keyed<Opens>,
 }
 
 #[derive(Deserialize)]
@@ -844,6 +1458,26 @@ struct Merged {
     workload_sha256: Option<String>,
     #[serde(deserialize_with = "stated")]
     shape: Option<Keyed<Shaped>>,
+    #[serde(deserialize_with = "stated")]
+    clock: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    compare: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    pool_bytes: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    concurrency: Option<u32>,
+    #[serde(default, deserialize_with = "rates")]
+    volume_rates: Option<Keyed<Rated>>,
+    #[serde(deserialize_with = "stated")]
+    fills_in_flight: Option<u32>,
+    #[serde(deserialize_with = "stated")]
+    journal: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    bodies: Option<Bodied>,
+    #[serde(deserialize_with = "stated")]
+    bounds: Option<Counts>,
+    #[serde(deserialize_with = "stated")]
+    recovery_share: Option<Keyed<Shared>>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
     bound_ppm: u64,
@@ -866,10 +1500,22 @@ impl Merged {
             .refusal
             .as_deref()
             .is_none_or(|refusal| self.caused(refusal));
-        let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied(self.bound_ppm);
+        let whole = self.compare.as_deref() != Some("edges");
+        let untrusted = self.clock.as_deref() == Some("segment-untrusted");
+        let agreed = self.refusal.is_none() || !self.phases.is_empty();
+        let copied = |(at, Keyed(unit)): (usize, &Keyed<MergedUnit>)| {
+            let shared = agreed || at == 0;
+            let cause = unit.clock_cause.as_deref();
+            unit.copied(self.bound_ppm, shared && whole) && (!shared || caused(untrusted, cause))
+        };
         let mut paths = HashSet::new();
+        let warm = |Keyed(unit): &Keyed<MergedUnit>| unit.opens.0.restart == "warm";
+        let restarted = self.journal.as_deref() != Some("open")
+            || self.class.as_deref() == Some("characterization")
+            || self.units.iter().all(warm);
         let units = self.units.len() <= UNITS_MAX
-            && self.units.iter().all(copied)
+            && restarted
+            && self.units.iter().enumerate().all(copied)
             && (self.units.iter()).all(|Keyed(unit)| paths.insert(Path::new(&unit.state)));
         let phased = match self.phases.len() {
             0 => exit == 1,
@@ -893,9 +1539,38 @@ impl Merged {
                 self.tools_sha256.is_none(),
                 self.workload_sha256.is_none(),
                 self.shape.is_none(),
+                self.clock.is_none(),
+                self.compare.is_none(),
+                self.pool_bytes.is_none(),
+                self.concurrency.is_none(),
+                self.volume_rates.is_none(),
+                self.fills_in_flight.is_none(),
+                self.journal.is_none(),
+                self.bodies.is_none(),
+                self.bounds.is_none(),
+                self.recovery_share.is_none(),
             ];
             return unstated.iter().all(|&none| none);
         };
+        let classed = (self.class.as_deref()).zip(self.compare.as_deref());
+        let sealed = (self.class.as_deref()).zip(self.clock.as_deref());
+        let owned = self.clock.as_deref().is_some_and(clocked)
+            && self.compare.as_deref().is_some_and(compared)
+            && classed.is_some_and(|(class, compare)| paired(class, compare))
+            && sealed.is_some_and(|(class, clock)| trusted(class, clock))
+            && (self.compare.as_deref()).is_some_and(|compare| drawn(compare, self.pool_bytes))
+            && self.concurrency.is_some_and(|slots| slots > 0)
+            && rated(self.volume_rates.as_ref())
+            && self.fills_in_flight.is_some_and(|fills| fills > 0)
+            && self.journal.as_deref().is_some_and(journaled)
+            && (self.bodies.as_ref().zip(self.compare.as_deref()))
+                .is_some_and(|(bodies, compare)| bodies.held(compare))
+            && (self.bounds.as_ref().zip(self.class.as_deref()))
+                .is_some_and(|(bounds, class)| bounds.held(class, self.fills_in_flight))
+            && shared(self.recovery_share.as_ref());
+        if !owned {
+            return false;
+        }
         let compared = (
             &self.run,
             &self.cycle,
@@ -1026,10 +1701,12 @@ impl Merged {
             after && phase.formed(word, self.units.len())
         };
         let formed = self.phases.len() == PHASES.len() && self.phases.iter().zip(PHASES).all(each);
+        let edges = self.compare.as_deref() == Some("edges");
         let generated = |(Keyed(entry), Keyed(unit)): (&Keyed<Spanned>, &Keyed<MergedUnit>)| {
             let Keyed(generator) = &unit.generator;
             let span_us = entry.end_us.checked_sub(entry.begin_us);
-            (entry.hit_bytes, span_us) == (generator.hit_bytes, Some(generator.span_us))
+            let read = !edges || generator.compared_bytes <= entry.rows.saturating_mul(MAX_RECORD);
+            read && (entry.hit_bytes, span_us) == (generator.hit_bytes, Some(generator.span_us))
         };
         let saturated = |Keyed(saturation): &Keyed<MergedPhase>| {
             saturation.units.iter().zip(&self.units).all(generated)
@@ -1044,13 +1721,15 @@ impl Merged {
 }
 
 impl MergedUnit {
-    fn copied(&self, bound_ppm: u64) -> bool {
+    fn copied(&self, bound_ppm: u64, whole: bool) -> bool {
         let (Keyed(cpus), Keyed(generator)) = (&self.cpus, &self.generator);
         let shaped = (self.shape_sha256.as_deref()).is_none_or(|digest| hex(digest, 64));
         let pages = (self.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.admitted());
         let device = device_named(&self.serial, &self.namespace);
-        let generated = generator.admitted(bound_ppm).is_ok();
+        let generated = generator.admitted(bound_ppm, whole).is_ok();
+        let Keyed(opens) = &self.opens;
         listable(&self.state)
+            && opens.worded()
             && hex(&self.samples_sha256, 64)
             && shaped
             && cpus.admitted()
@@ -1069,9 +1748,13 @@ fn device_named(serial: &str, namespace: &str) -> bool {
 }
 
 impl Generated {
-    fn admitted(&self, bound_ppm: u64) -> Result<(), String> {
+    pub(crate) fn admitted(&self, bound_ppm: u64, whole: bool) -> Result<(), String> {
         let (hit_bytes, compared_bytes) = (self.hit_bytes, self.compared_bytes);
-        if hit_bytes == u64::MAX || (hit_bytes == 0) != (compared_bytes == 0) {
+        let paired = match whole {
+            true => (hit_bytes == 0) == (compared_bytes == 0),
+            false => hit_bytes == 0 || compared_bytes != 0,
+        };
+        if hit_bytes == u64::MAX || !paired {
             return Err(format!(
                 "{RECORD} holds a generator of hit_bytes or compared_bytes the measure command never states"
             ));
@@ -1079,7 +1762,7 @@ impl Generated {
         let share = self.share_ppm;
         let stated = self.pattern_bytes == PATTERN_BYTES as u64
             && self.pattern_us > 0
-            && compared_bytes >= hit_bytes
+            && (compared_bytes >= hit_bytes || !whole)
             && share_ppm(compared_bytes, self.pattern_us, self.span_us) == Some(share);
         if !stated {
             return Err(format!(
@@ -1108,10 +1791,22 @@ impl Pages {
     }
 }
 
+pub(crate) const OFF_NODE: &str = "states an arena_node or a storage_node other than the memory node of its cpus, which reads 0 where they state none";
+
 impl Owned {
-    fn admitted(&self) -> bool {
+    fn counted(&self) -> bool {
         let owner = self.owner < u64::from(spdk_sys::RTE_MAX_LCORE);
         owner && (1..MAX_CPUS as u64).contains(&self.recovery)
+    }
+
+    fn placed(&self) -> bool {
+        let node = self.node.unwrap_or(0);
+        let placed = [self.arena_node, self.storage_node];
+        placed.iter().flatten().all(|stated| *stated == node)
+    }
+
+    fn admitted(&self) -> bool {
+        self.counted() && self.placed()
     }
 }
 
@@ -1168,6 +1863,17 @@ impl Shaped {
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
             write_join: self.write_join.unwrap_or(0),
+            best_fit: self.best_fit,
+            hold_full: self.hold_full,
+            read_buffers: None,
+            write_buffers: None,
+            read_buffer_bytes: None,
+            fills: None,
+            gets: None,
+            packets: None,
+            kept_tails: false,
+            shared_tails: false,
+            kept_bytes: crate::storage::KeptBytes::NONE,
         }
     }
 
@@ -1237,15 +1943,25 @@ impl Record {
         ];
         let Keyed(drained) = &self.gets_reported_from_draining;
         let phases = [
-            &drained.load,
-            &drained.steady,
-            &drained.saturation,
-            &drained.restart,
-            &drained.refill,
+            Some(&drained.load),
+            Some(&drained.steady),
+            Some(&drained.saturation),
+            drained.restart.as_ref(),
+            drained.refill.as_ref(),
         ];
+        let counted = phases.iter().flatten();
         marks.iter().any(|mark| mark.is_some())
             || self.kernel_read.is_none()
-            || phases.iter().any(|Keyed(count)| count.hit > 0)
+            || counted.into_iter().any(|Keyed(count)| count.hit > 0)
+    }
+
+    fn five(&self) -> bool {
+        let (Keyed(drained), Keyed(written)) =
+            (&self.gets_reported_from_draining, &self.payload_writes);
+        drained.restart.is_some()
+            && drained.refill.is_some()
+            && written.restart.is_some()
+            && written.refill.is_some()
     }
 
     fn header(&self) -> Option<String> {
@@ -1265,8 +1981,53 @@ impl Record {
             .into_iter()
             .all(digest)
             && (self.targets_sha256.as_deref()).is_none_or(|text| hex(text, 64))
-            && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated(Arena::of(&self.kind)));
+            && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated(Arena::of(&self.kind)))
+            && clocked(&self.clock)
+            && compared(&self.compare)
+            && paired(&self.class, &self.compare)
+            && trusted(&self.class, &self.clock)
+            && drawn(&self.compare, self.pool_bytes)
+            && self.concurrency.is_some_and(|slots| slots > 0)
+            && rated(self.volume_rates.as_ref())
+            && self.shape_scope.is_some() == self.volume_rates.is_some()
+            && self.fills_in_flight.is_some_and(|fills| fills > 0)
+            && shared(self.recovery_share.as_ref())
+            && caused(
+                self.clock == "segment-untrusted",
+                self.clock_cause.as_deref(),
+            )
+            && journaled(&self.journal)
+            && self.stored()
+            && self.bodies.held(&self.compare)
+            && self.bodies.fragments() == self.fragments.is_some()
+            && (self.bounds.as_ref())
+                .is_none_or(|Keyed(bounds)| bounds.held(&self.class, self.fills_in_flight))
+            && self.bounds.is_some() == self.in_flight.is_some();
         held.then(|| header_line(&header, &self.run))
+    }
+
+    fn stored(&self) -> bool {
+        let open = (&self.store, &self.journal_opening, &self.journal_phases);
+        match (self.journal.as_str(), open) {
+            ("open", (Some(store), Some(opening), Some(phases))) => {
+                let ran = phases.len();
+                let planned = |Keyed(opening): &Keyed<Opening>| opening.planned();
+                let shares =
+                    |Keyed(opening): &Keyed<Opening>| opening.shares(self.recovery_share.as_ref());
+                store == "memory"
+                    && self.clock != "scripted"
+                    && (opening.is_some() || ran == 0)
+                    && opening.as_ref().is_none_or(planned)
+                    && opening.as_ref().is_none_or(shares)
+                    && phases.values().all(|Keyed(phase)| phase.whole())
+                    && (self.phases.len()..=PHASES.len()).contains(&ran)
+                    && (PHASES.iter().take(ran)).all(|phase| phases.contains_key(*phase))
+            }
+            ("open", _) => false,
+            (_, (store, opening, phases)) => {
+                store.is_none() && opening.is_none() && phases.is_none()
+            }
+        }
     }
 }
 
@@ -1300,7 +2061,33 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     if read.failed() {
         return Err(format!("{RECORD} reads exit 0 beside a failure"));
     }
+    if !phased(&read.phases) {
+        return Err(format!(
+            "{RECORD} names other phases than the five, and the merge takes units of five phases"
+        ));
+    }
+    if !read.five() {
+        return Err(other(RECORD));
+    }
     let header = read.header().ok_or_else(|| other(RECORD))?;
+    let opens = opens_of(&record).ok_or_else(|| other(RECORD))?;
+    if read.journal == "open" && opens["restart"] != "warm" && read.class != "characterization" {
+        return Err(format!(
+            "{RECORD} reads a restart that opened {} under an open journal, which the class characterization alone takes",
+            opens["restart"].as_str().unwrap_or_default()
+        ));
+    }
+    let tallied =
+        |Keyed(phase): &Keyed<JournalPhase>| (phase.records, phase.fill_bytes_acknowledged);
+    let journal: Vec<(u64, u64)> = (read.journal_phases.as_ref())
+        .map(|phases| {
+            PHASES
+                .iter()
+                .filter_map(|name| phases.get(*name))
+                .map(tallied)
+                .collect()
+        })
+        .unwrap_or_default();
     let past =
         |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
     let arena = match &read.shape {
@@ -1310,7 +2097,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     let Some(Keyed(generator)) = &read.generator else {
         return Err(format!("{RECORD} reads a generator of null"));
     };
-    generator.admitted(bound_ppm)?;
+    generator.admitted(bound_ppm, read.compare != "edges")?;
     let hugepages = match &read.hugepages {
         None => None,
         Some(Keyed(pages)) if pages.admitted() => {
@@ -1336,10 +2123,13 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     }
     let Keyed(cpus) = read.cpus;
     let device = device_named(&identity.serial, &identity.namespace);
-    if !(device && cpus.admitted()) {
+    if !(device && cpus.counted()) {
         return Err(format!(
             "{IDENTITY} or {RECORD} names no device or owner CPU"
         ));
+    }
+    if !cpus.placed() {
+        return Err(format!("{RECORD} {OFF_NODE}"));
     }
     let listed = Listed {
         dir: given.to_owned(),
@@ -1354,6 +2144,8 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         hugepages,
         span_us: generator.span_us,
         hit_bytes: generator.hit_bytes,
+        edges_read: (read.compare == "edges").then_some(generator.compared_bytes),
+        journal,
     };
     let (file, len) = opened(dir)?;
     Ok(Head {
@@ -1400,6 +2192,20 @@ fn unit(head: Head) -> Result<Unit, String> {
             "{RECORD} holds a generator of another span_us or hit_bytes than its samples' saturation"
         ));
     }
+    let unread = |read: u64| !edges_read(read, saturation.hits, saturation.read_gets);
+    if figures.edges_read.is_some_and(unread) {
+        return Err(format!(
+            "{RECORD} holds a generator of compared_bytes that the gets of its samples' saturation cannot have read"
+        ));
+    }
+    for ((phase, part), &(records, bytes)) in PHASES.iter().zip(&parts).zip(&figures.journal) {
+        if records != part.fills || bytes < part.fill_bytes {
+            return Err(format!(
+                "{RECORD} holds a journal of {records} records and {bytes} acknowledged bytes under {phase}, and its samples' {phase} holds {} acknowledged fills of {} body bytes",
+                part.fills, part.fill_bytes
+            ));
+        }
+    }
     Ok(Unit {
         listed,
         bytes: figures.bytes,
@@ -1407,6 +2213,14 @@ fn unit(head: Head) -> Result<Unit, String> {
         parts,
         text,
     })
+}
+
+pub(crate) const EDGES_BYTES: u64 = 2 * super::ops::BLOCK as u64;
+
+pub(crate) fn edges_read(compared_bytes: u64, hits: u64, read_gets: u64) -> bool {
+    let least = hits.checked_mul(EDGES_BYTES);
+    let most = read_gets.saturating_mul(MAX_RECORD);
+    least.is_some_and(|least| least <= compared_bytes) && compared_bytes <= most
 }
 
 fn named(k: usize, dir: &Path) -> impl Fn(String) -> String + '_ {
@@ -1596,6 +2410,10 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
         if unit.bytes != first.bytes {
             return Err(named(k, &unit.listed.dir)(unlike("bytes")));
         }
+        let opening = "journal_opening";
+        if unit.listed.record[opening] != first.listed.record[opening] {
+            return Err(named(k, &unit.listed.dir)(unlike("journal_opening")));
+        }
         let load = |unit: &Unit| (unit.parts[LOAD].rows, unit.parts[LOAD].fill_bytes);
         let ((rows, bytes), (first_rows, first_bytes)) = (load(unit), load(first));
         if (rows, bytes) != (first_rows, first_bytes) {
@@ -1735,8 +2553,14 @@ pub(crate) fn record(
     for key in COMPARED {
         let value = units
             .first()
-            .map_or(Value::Null, |unit| unit.record[key].clone());
-        record.insert(key.to_owned(), value);
+            .map_or(Value::Null, |unit| match (key, &unit.record[key]) {
+                ("bounds", Value::Null) => ONE_COUNT.into(),
+                (_, value) => value.clone(),
+            });
+        // Units that state no rate of their volumes leave the member out, and so does their merge.
+        if key != "volume_rates" || !value.is_null() {
+            record.insert(key.to_owned(), value);
+        }
     }
     record.insert("form".to_owned(), FORM.into());
     let each = units.iter().map(|unit| {
@@ -1749,6 +2573,11 @@ pub(crate) fn record(
             "shape_sha256": unit.record["shape"]["sha256"],
             "generator": unit.record["generator"],
             "hugepages": unit.record["hugepages"],
+            "clock_cause": unit.record["clock_cause"],
+            "shape_selected": unit.record["shape_selected"],
+            "shape_run": unit.record["shape_run"],
+            "shape_product": unit.record["shape_product"],
+            "opens": opens_of(&unit.record),
         })
     });
     record.insert("units".to_owned(), Value::Array(each.collect()));
@@ -1762,12 +2591,12 @@ pub(crate) fn record(
 }
 
 fn usage(why: &str) -> i32 {
-    super::said::written(&format_args!("merge: {why}\n{USAGE}"));
+    super::said::said(format_args!("merge: {why}\n{USAGE}"));
     2
 }
 
 pub(crate) fn told(note: &str) {
-    super::said::written(&format_args!("merge: {note}"));
+    super::said::said(format_args!("merge: {note}"));
 }
 
 pub(crate) fn identity(dir: &Path) -> io::Result<(u64, u64)> {
@@ -1820,7 +2649,7 @@ pub(crate) fn unmarked(
             }
         }
     }
-    let merged = of_form(record, RECORD).ok();
+    let merged = of_form(record, RECORD).ok().map(unitless);
     let merged = merged.and_then(|record| Merged::deserialize(&record).ok());
     let Some(merged) = merged.filter(Merged::written) else {
         return Err(foreign());
@@ -2095,6 +2924,7 @@ pub(crate) fn command(
     if let Err(why) = prepared(&given, user, placed, &digest) {
         return usage(&why);
     }
+    let _said = super::said::Deferred::begin();
     let lock = match lock(&given.state) {
         Ok(lock) => lock,
         Err(error) => {

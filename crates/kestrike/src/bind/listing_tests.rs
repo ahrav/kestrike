@@ -1,5 +1,6 @@
 //! The closed form of `ip`'s texts, row by row: the line of `ip -V`, the
-//! JSON of a listing and a link object.
+//! JSON of a listing, a link object, an address of an address listing and
+//! an entry of a neighbor listing.
 //!
 //! Each case holds one row of the form's table in `listing.rs` to texts in
 //! it and texts outside it. The texts of a listing are written out, since
@@ -8,7 +9,10 @@
 //! printed for an ENA device, with the fixture's names in the place of the
 //! host's.
 
-use super::listing::{FLOOR, Refusal, Value, Version, admitted, arrays, device_at, links};
+use super::listing::{
+    FLOOR, Neighbor, Refusal, Value, Version, addressed, admitted, arrays, device_at, links,
+    neighbors, proxies,
+};
 
 /// The link listing of iproute2 6.1.0 for a host with a loopback device
 /// and an ENA device with three alternative names. It prints no
@@ -44,19 +48,57 @@ fn named(output: &str, index: u32) -> Result<(String, Vec<String>), Refusal> {
     Ok((own.name.to_owned(), altnames))
 }
 
+/// The operator's texts state the floor in the numbers of [`FLOOR`]: the
+/// help in its three statements of it, and the tool's explanation of the
+/// word `version`, read in the function that gives it and not in the
+/// table of the case that pins it. A change of the constant alone fails
+/// this case for each text that still states the numbers before it. The
+/// help's mentions of 6.1.0 name a release and stand apart from the floor.
+#[test]
+fn the_help_and_the_tool_s_explanation_state_the_floor_s_numbers() {
+    let Version(major, minor, patch) = FLOOR;
+    let floor = format!("{major}.{minor}.{patch}");
+    let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let help = joined(include_str!("../../help/kestrike-bind.md"));
+    for statement in [
+        format!("need the `ip` of iproute2 {floor} or newer"),
+        format!("so 6.10.0 stands above {floor}"),
+        format!("binds an ENI only with an `ip` of {floor} or newer"),
+    ] {
+        assert!(help.contains(&statement), "the help lacks: {statement}");
+    }
+    let tool = include_str!("../bin/kestrike-bind.rs");
+    let explained = tool
+        .split_once("\nfn unverifiable(")
+        .and_then(|(_, behind)| behind.split_once("\nfn "))
+        .map(|(body, _)| joined(&body.replace("\\\n", " ")))
+        .expect("premise: the tool's source holds the function that explains a refusal's word");
+    let statement = format!("the host's ip is no iproute2 {floor} or newer");
+    assert!(
+        explained.contains(&statement),
+        "the tool's explanation lacks: {statement}"
+    );
+}
+
 /// The line of `ip -V` is taken in its one form, alone or with the libbpf
-/// version, at or above 6.1.0 as three numbers: 10.0.0 stands above the
+/// version, at or above 6.2.0 as three numbers: 10.0.0 stands above the
 /// floor, where a comparison of the texts puts it below, and 6.10.0 above
-/// 6.9.0. A lower version is refused by its numbers, and every other text
+/// 6.9.0. The libbpf version is one, two or three numbers: the tool
+/// prints behind `libbpf` what stands behind `libbpf.so.` in the name of
+/// the library file it has mapped, so a library laid under its soname
+/// alone prints `libbpf 1`, and that part decides nothing of the floor. A
+/// lower version is refused by its numbers, 6.1.0 and each later
+/// 6.1 among them, alone and with the libbpf version, and every other text
 /// by its form: the form of iproute2 before its releases took the
 /// kernel's numbers, two numbers, four, a leading zero, a sign, a space,
 /// a second line, a carriage return, no newline, and a libbpf version of
-/// another form.
+/// no number, of four, with a dot at either end or two in a row, with a
+/// leading zero, a sign or a number past 32 bits, or with text behind it.
 #[test]
 fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
-    assert_eq!(FLOOR, Version(6, 1, 0));
+    assert_eq!(FLOOR, Version(6, 2, 0));
     let taken = [
-        ("ip utility, iproute2-6.1.0\n", Version(6, 1, 0)),
+        ("ip utility, iproute2-6.2.0\n", Version(6, 2, 0)),
         (
             "ip utility, iproute2-6.10.0, libbpf 1.6.1\n",
             Version(6, 10, 0),
@@ -65,19 +107,31 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
             "ip utility, iproute2-6.9.0, libbpf 0.8.1\n",
             Version(6, 9, 0),
         ),
+        ("ip utility, iproute2-6.10.0, libbpf 1\n", Version(6, 10, 0)),
+        ("ip utility, iproute2-6.2.0, libbpf 1.6\n", Version(6, 2, 0)),
+        ("ip utility, iproute2-6.2.0, libbpf 0\n", Version(6, 2, 0)),
         ("ip utility, iproute2-10.0.0\n", Version(10, 0, 0)),
-        ("ip utility, iproute2-6.1.1\n", Version(6, 1, 1)),
+        ("ip utility, iproute2-6.2.1\n", Version(6, 2, 1)),
     ];
     for (line, version) in taken {
         assert_eq!(admitted(line), Ok(version), "{line:?}");
     }
     assert!(Version(6, 10, 0) > Version(6, 9, 0) && Version(6, 10, 0) > FLOOR);
     let below = [
+        ("ip utility, iproute2-6.1.0\n", Version(6, 1, 0)),
+        (
+            "ip utility, iproute2-6.1.0, libbpf 1.3.0\n",
+            Version(6, 1, 0),
+        ),
+        ("ip utility, iproute2-6.1.1\n", Version(6, 1, 1)),
+        ("ip utility, iproute2-6.1.99\n", Version(6, 1, 99)),
         ("ip utility, iproute2-6.0.0\n", Version(6, 0, 0)),
         (
             "ip utility, iproute2-6.0.9, libbpf 1.0.0\n",
             Version(6, 0, 9),
         ),
+        ("ip utility, iproute2-6.1.0, libbpf 1\n", Version(6, 1, 0)),
+        ("ip utility, iproute2-6.1.0, libbpf 1.3\n", Version(6, 1, 0)),
         ("ip utility, iproute2-5.19.0\n", Version(5, 19, 0)),
         ("ip utility, iproute2-5.5.0\n", Version(5, 5, 0)),
     ];
@@ -88,18 +142,30 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
         "",
         "\n",
         "ip utility, iproute2-ss200127\n",
-        "ip utility, iproute2-6.1\n",
-        "ip utility, iproute2-6.1.0.1\n",
-        "ip utility, iproute2-6.01.0\n",
-        "ip utility, iproute2-+6.1.0\n",
-        "ip utility, iproute2-6.1.0 \n",
-        "ip utility, iproute2-6.1.0",
-        "ip utility, iproute2-6.1.0\r\n",
-        "ip utility, iproute2-6.1.0\nip utility, iproute2-6.1.0\n",
-        " ip utility, iproute2-6.1.0\n",
-        "ip utility, iproute2-6.1.0, libbpf 1.6\n",
-        "ip utility, iproute2-6.1.0, libbpf 1.6.1, extra\n",
-        "ip utility, iproute2-6.1.0, libbpf \n",
+        "ip utility, iproute2-6.2\n",
+        "ip utility, iproute2-6.2.0.1\n",
+        "ip utility, iproute2-6.02.0\n",
+        "ip utility, iproute2-+6.2.0\n",
+        "ip utility, iproute2-6.2.0 \n",
+        "ip utility, iproute2-6.2.0",
+        "ip utility, iproute2-6.2.0\r\n",
+        "ip utility, iproute2-6.2.0\nip utility, iproute2-6.2.0\n",
+        " ip utility, iproute2-6.2.0\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6.1, extra\n",
+        "ip utility, iproute2-6.2.0, libbpf 1, extra\n",
+        "ip utility, iproute2-6.2.0, libbpf \n",
+        "ip utility, iproute2-6.2.0, libbpf\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6.1.0\n",
+        "ip utility, iproute2-6.2.0, libbpf .1\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.\n",
+        "ip utility, iproute2-6.2.0, libbpf 1..6\n",
+        "ip utility, iproute2-6.2.0, libbpf 01\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.06\n",
+        "ip utility, iproute2-6.2.0, libbpf +1\n",
+        "ip utility, iproute2-6.2.0, libbpf -1\n",
+        "ip utility, iproute2-6.2.0, libbpf 1 \n",
+        "ip utility, iproute2-6.2.0, libbpf 4294967296\n",
+        "ip utility, iproute2-6.2.0, libbpf 1.6.1\n, libbpf 1\n",
         "ip utility, iproute2-4294967296.0.0\n",
     ];
     for line in outside {
@@ -107,8 +173,9 @@ fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
     }
 }
 
-/// A listing of the floor's release reads as one of the release the cases
-/// ran: iproute2 6.1.0 prints a link without the two members 6.10.0 adds,
+/// A listing of iproute2 6.1.0, which the floor's release prints byte for
+/// byte the same, reads as one of the release the cases ran: it holds a
+/// link without the two members 6.10.0 adds,
 /// which the reader does not read, and both listings give the device at
 /// the index with its alternative names.
 #[test]
@@ -217,7 +284,7 @@ fn a_string_takes_the_tool_s_seven_escapes_and_no_raw_control_byte() {
 /// A number is JSON's: an unsigned whole number that fits 64 bits reads as
 /// its value, and a number with a minus, a fraction or an exponent, or
 /// past 64 bits, as a number of another form, which a member the binder
-/// does not read may hold. A leading zero, a plus sign, a fraction or an
+/// does not read may hold. A leading zero, a leading plus sign, a fraction or an
 /// exponent with no digit and a bare hexadecimal word leave the form.
 #[test]
 fn a_number_is_json_s_and_reads_as_a_value_only_unsigned_and_whole() {
@@ -251,29 +318,83 @@ fn a_number_is_json_s_and_reads_as_a_value_only_unsigned_and_whole() {
     }
 }
 
-/// A listing nests six containers at the most, the array of its command
-/// among them: the deepest listing the tool prints is a device with an
-/// XDP program, whose object holds an array of attached programs, each an
-/// object with a `prog` object. That listing is taken, and one container
-/// more, or seven arrays, leaves the form where the seventh opens.
+/// A listing nests seven containers at the most, the array of its command
+/// among them. The deepest listing the tool prints is a route listing of
+/// iproute2 6.3.0 and later, in two shapes: a next hop whose `seg6local`
+/// encapsulation holds a segment list, and a next hop whose `ip`
+/// encapsulation holds an option. Each is taken, and one container more
+/// in either, or eight arrays, leaves the form where the eighth opens.
+/// The two listings are what the route printer of those releases writes
+/// for such a route, by its source. A device with an XDP program, whose
+/// object holds an array of attached programs, each an object with a
+/// `prog` object, nests a sixth container and is taken, with one
+/// container more inside it as well.
 #[test]
-fn a_listing_nests_six_containers_and_no_seventh() {
-    let deepest = "[{\"ifindex\":6,\"ifname\":\"ens6\",\"xdp\":{\"mode\":1,\"prog\":{\"id\":7,\
-                   \"tag\":\"a04f5eef06a7f555\",\"jited\":1},\"attached\":[{\"mode\":1,\"prog\":{\"id\":7,\
-                   \"tag\":\"a04f5eef06a7f555\",\"jited\":1}}]}}]\n";
-    assert_eq!(named(deepest, 6), Ok(("ens6".to_owned(), vec![])));
-    let deeper = deepest.replace("\"jited\":1}}]", "\"jited\":1,\"maps\":[]}}]");
+fn a_listing_nests_seven_containers_and_no_eighth() {
+    let segments = "[{\"type\":\"1\",\"dst\":\"2001:db8:2::/64\",\"table\":\"254\",\"protocol\":\"4\",\
+                    \"scope\":\"0\",\"flags\":[],\"nexthops\":[{\"encap\":{\"encap_type\":\"seg6local\",\
+                    \"action\":\"End.B6\",\"srh\":{\"segs\":[\"2001:db8::2\",\"2001:db8::1\"]}},\
+                    \"dev\":\"eth0\",\"weight\":1,\"flags\":[]},{\"gateway\":\"fe80::1\",\"dev\":\"eth1\",\
+                    \"weight\":1,\"flags\":[]}]}]\n";
+    let options = "[{\"type\":\"1\",\"dst\":\"10.9.0.0/16\",\"table\":\"254\",\"protocol\":\"4\",\
+                   \"scope\":\"0\",\"flags\":[],\"nexthops\":[{\"encap\":{\"encap_type\":\"ip\",\"id\":7,\
+                   \"src\":\"0.0.0.0\",\"dst\":\"192.0.2.1\",\"ttl\":0,\"tos\":0,\"geneve_opts\":[{\"class\":258,\
+                   \"type\":3,\"data\":\"0a0b\"}]},\"gateway\":\"10.0.0.1\",\"dev\":\"eth0\",\"weight\":1,\
+                   \"flags\":[]}]}]\n";
+    assert_eq!([leaves(segments), leaves(options)], [None, None]);
+    let past_segments = segments.replace("\"2001:db8::1\"]", "[\"2001:db8::1\"]]");
+    let eighth = past_segments.find("[\"2001:db8::1\"]]");
+    assert!(eighth.is_some(), "premise: a segment that is an array");
+    assert_eq!(leaves(&past_segments), eighth);
+    let past_options = options.replace("\"data\":\"0a0b\"", "\"data\":{\"hex\":\"0a0b\"}");
+    let eighth = past_options.find("{\"hex\"");
+    assert!(
+        eighth.is_some(),
+        "premise: an option's member that is an object"
+    );
+    assert_eq!(leaves(&past_options), eighth);
+    let xdp = "[{\"ifindex\":6,\"ifname\":\"ens6\",\"xdp\":{\"mode\":1,\"prog\":{\"id\":7,\
+               \"tag\":\"a04f5eef06a7f555\",\"jited\":1},\"attached\":[{\"mode\":1,\"prog\":{\"id\":7,\
+               \"tag\":\"a04f5eef06a7f555\",\"jited\":1}}]}}]\n";
+    assert_eq!(named(xdp, 6), Ok(("ens6".to_owned(), vec![])));
+    let deeper = xdp.replace("\"jited\":1}}]", "\"jited\":1,\"maps\":[]}}]");
     assert_ne!(
-        deeper, deepest,
+        deeper, xdp,
         "premise: the inner program holds one container more"
     );
-    let seventh = deeper
-        .find("[]}}]")
-        .expect("premise: the seventh container");
-    assert_eq!(leaves(&deeper), Some(seventh));
-    assert_eq!(leaves("[[[[[[]]]]]]\n"), None);
-    assert_eq!(leaves("[[[[[[[]]]]]]]\n"), Some(6));
-    assert_eq!(leaves("[[[[[[{}]]]]]]\n"), Some(6));
+    assert_eq!(named(&deeper, 6), Ok(("ens6".to_owned(), vec![])));
+    assert_eq!(leaves("[[[[[[[]]]]]]]\n"), None);
+    assert_eq!(leaves("[[[[[[[[]]]]]]]]\n"), Some(7));
+    assert_eq!(leaves("[[[[[[[{}]]]]]]]\n"), Some(7));
+}
+
+/// The link listing of a CAN FD device whose driver gives TDC constants
+/// nests a seventh container: inside `linkinfo` and `info_data` the tool
+/// prints the object `data_bittiming_const`, its `tdc` object and inside
+/// that an object for each of `tdcv`, `tdco` and `tdcf`. The listing
+/// stands at the bound and is taken: it gives the ENI and the CAN device
+/// their names, and the binder reads no member of the block. An eighth
+/// container inside one of those objects leaves the form where it opens.
+#[test]
+fn a_can_fd_device_s_tdc_constants_nest_a_seventh_container_and_are_taken() {
+    let listed = "[{\"ifindex\":6,\"ifname\":\"ens6\"},{\"ifindex\":9,\"ifname\":\"can0\",\"linkinfo\":{\
+                  \"info_kind\":\"can\",\"info_data\":{\"data_bittiming_const\":{\"name\":\"mcp251xfd\",\
+                  \"tdc\":{\"tdcv\":{\"min\":0,\"max\":63},\"tdco\":{\"min\":0,\"max\":63},\"tdcf\":{\"min\":0,\
+                  \"max\":0}}}}}}]\n";
+    assert_eq!(
+        [named(listed, 6), named(listed, 9)],
+        [
+            Ok(("ens6".to_owned(), vec![])),
+            Ok(("can0".to_owned(), vec![]))
+        ]
+    );
+    let past = listed.replace("\"tdcf\":{\"min\":0,", "\"tdcf\":{\"steps\":[],\"min\":0,");
+    let eighth = past.find("[],\"min\":0,\"max\":0}");
+    assert!(
+        eighth.is_some(),
+        "premise: a container inside the last object"
+    );
+    assert_eq!(leaves(&past), eighth);
 }
 
 /// A member name stands once in an object: a second member of one name
@@ -443,4 +564,363 @@ fn a_bridge_s_timers_and_a_link_netnsid_of_minus_one_leave_the_listing_its_devic
         named_in(&[own, &holder]),
         Err(Refusal::Held { index: 6, by: 11 })
     );
+}
+
+/// The IPv4 addresses the reader records for `ens6` where the `addr_info`
+/// of its address listing holds `objects`.
+fn addresses_of(objects: &str) -> Result<Vec<String>, Refusal> {
+    let output = format!("[{{\"ifindex\":6,\"ifname\":\"ens6\",\"addr_info\":[{objects}]}}]\n");
+    let [device] = arrays(&output)?;
+    addressed(&device, "ens6").map(|device| device.addresses)
+}
+
+/// An object of the family `inet` with `members`, each led by its comma.
+fn inet(members: &str) -> String {
+    format!("{{\"family\":\"inet\"{members}}}")
+}
+
+/// The members of the smallest address the row takes: the local address,
+/// the prefix length, the global scope as `-N` prints it and the device's
+/// label.
+const PLAIN: &str = ",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"scope\":\"0\",\"label\":\"ens6\"";
+
+/// An IPv4 address of `addr_info` is recorded as the words a release
+/// replays: the local address and the prefix length, then `brd`, `metric`
+/// and `noprefixroute` where the object holds them. `secondary`, `dynamic`
+/// and the two lifetimes are read and recorded as no word, a lifetime as
+/// any JSON number. An `inet6` object inside its row adds no word to the
+/// recorded IPv4 addresses, between two IPv4 addresses and alone, and its
+/// local address goes to `addresses6`; an empty `addr_info`
+/// is a device with no address. The first object is what iproute2 prints
+/// for an address a DHCP client leased, and the second for a secondary
+/// address with no end of its lifetime.
+#[test]
+fn an_address_of_addr_info_is_taken_member_by_member_with_its_recorded_words() {
+    let leased = inet(
+        ",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"metric\":1003,\"broadcast\":\"10.0.1.255\",\
+         \"scope\":\"0\",\"dynamic\":true,\"noprefixroute\":true,\"label\":\"ens6\",\
+         \"valid_life_time\":3000,\"preferred_life_time\":3000",
+    );
+    let second = inet(
+        ",\"local\":\"10.0.1.6\",\"prefixlen\":32,\"scope\":\"0\",\"secondary\":true,\
+         \"label\":\"ens6\",\"valid_life_time\":4294967295,\"preferred_life_time\":-1",
+    );
+    let link_local = "{\"family\":\"inet6\",\"local\":\"fe80::811:22ff:fe33:4455\",\
+                      \"prefixlen\":64,\"scope\":\"253\",\"protocol\":\"3\",\"deprecated\":true}";
+    let taken = |objects: &str, words: &[&str]| {
+        let expected: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        assert_eq!(addresses_of(objects), Ok(expected), "{objects}");
+    };
+    taken("", &[]);
+    taken(
+        &leased,
+        &["10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute"],
+    );
+    taken(
+        &format!("{leased},{link_local},{second}"),
+        &[
+            "10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute",
+            "10.0.1.6/32",
+        ],
+    );
+    taken(link_local, &[]);
+    taken(&inet(PLAIN), &["10.0.1.5/24"]);
+    taken(
+        &inet(",\"local\":\"10.0.1.5\",\"prefixlen\":0,\"scope\":\"0\",\"label\":\"ens6\""),
+        &["10.0.1.5/0"],
+    );
+    taken(
+        &inet(&format!("{PLAIN},\"metric\":4294967295")),
+        &["10.0.1.5/24 metric 4294967295"],
+    );
+    taken(
+        &inet(&format!("{PLAIN},\"valid_life_time\":1.5e3")),
+        &["10.0.1.5/24"],
+    );
+}
+
+/// An address outside its row refuses under one word, the word of its
+/// first fault in this order: an element that is no object of a family the
+/// reader knows (`addresses`); the label (`label`); a local address that
+/// is missing or no IPv4 address (`addresses`) or stands
+/// inside 127.0.0.0/8 (`scope`); each member as printed, a peer's address
+/// as `peer`, `deprecated` as `deprecated`, a scope other than `0` as
+/// `scope` and every other member outside the row, or of another type or
+/// range than the row's, as `addresses`; a missing scope (`scope`); a
+/// missing prefix length (`addresses`). The rows with
+/// two faults hold the order: a prefix length of 33 answers `addresses`
+/// where the scope is missing as well, since the member is judged where
+/// it is printed and the missing scope behind every member. Behind them, the listing's own object: one
+/// object, of the device's name, with `addr_info` an array.
+#[test]
+fn an_address_outside_its_row_refuses_under_the_word_of_its_first_fault() {
+    let with = |members: &str| inet(&format!("{PLAIN}{members}"));
+    let less = |member: &str| {
+        let kept: Vec<&str> = (PLAIN.split(',').skip(1))
+            .filter(|kept| !kept.starts_with(&format!("\"{member}\"")))
+            .collect();
+        inet(&format!(",{}", kept.join(",")))
+    };
+    let swapped = |from: &str, to: &str| inet(&PLAIN.replace(from, to));
+    let loopback = ",\"local\":\"127.0.0.2\",\"prefixlen\":8,\"scope\":\"0\"";
+    let rows: Vec<(String, &str)> = vec![
+        ("7".to_owned(), "addresses"),
+        ("\"inet\"".to_owned(), "addresses"),
+        (format!("{{{}}}", &PLAIN[1..]), "addresses"),
+        (format!("{{\"family\":2{PLAIN}}}"), "addresses"),
+        (format!("{{\"family\":\"link\"{PLAIN}}}"), "addresses"),
+        (less("label"), "label"),
+        (
+            swapped("\"label\":\"ens6\"", "\"label\":\"ens6:1\""),
+            "label",
+        ),
+        (swapped("\"label\":\"ens6\"", "\"label\":6"), "label"),
+        (
+            inet(&format!("{loopback},\"deprecated\":true,\"label\":\"lo\"")),
+            "label",
+        ),
+        (
+            inet(&format!(
+                "{loopback},\"deprecated\":true,\"label\":\"ens6\""
+            )),
+            "scope",
+        ),
+        (
+            swapped("\"local\":\"10.0.1.5\"", "\"local\":167772421"),
+            "addresses",
+        ),
+        (
+            swapped("\"local\":\"10.0.1.5\"", "\"local\":\"10.0.1\""),
+            "addresses",
+        ),
+        (
+            swapped("\"local\":\"10.0.1.5\"", "\"local\":\"fe80::1\""),
+            "addresses",
+        ),
+        (swapped("\"prefixlen\":24", "\"prefixlen\":33"), "addresses"),
+        (
+            swapped("\"prefixlen\":24", "\"prefixlen\":\"24\""),
+            "addresses",
+        ),
+        (swapped("\"prefixlen\":24", "\"prefixlen\":-1"), "addresses"),
+        (
+            swapped("\"prefixlen\":24", "\"prefixlen\":24.0"),
+            "addresses",
+        ),
+        (with(",\"metric\":4294967296"), "addresses"),
+        (with(",\"metric\":\"5\""), "addresses"),
+        (with(",\"metric\":1.5"), "addresses"),
+        (with(",\"broadcast\":\"10.0.1\""), "addresses"),
+        (with(",\"broadcast\":167772671"), "addresses"),
+        (swapped("\"scope\":\"0\"", "\"scope\":\"253\""), "scope"),
+        (swapped("\"scope\":\"0\"", "\"scope\":\"global\""), "scope"),
+        (swapped("\"scope\":\"0\"", "\"scope\":0"), "scope"),
+        (less("scope"), "scope"),
+        (with(",\"noprefixroute\":false"), "addresses"),
+        (with(",\"secondary\":\"true\""), "addresses"),
+        (with(",\"dynamic\":false"), "addresses"),
+        (with(",\"valid_life_time\":\"forever\""), "addresses"),
+        (with(",\"preferred_life_time\":true"), "addresses"),
+        (with(",\"address\":\"10.0.1.6\""), "peer"),
+        (with(",\"deprecated\":true"), "deprecated"),
+        (with(",\"deprecated\":false"), "deprecated"),
+        (with(",\"anycast\":\"10.0.1.0\""), "addresses"),
+        (with(",\"protocol\":\"5\""), "addresses"),
+        (with(",\"tentative\":true"), "addresses"),
+        (with(",\"ifa_flags\":\"800\""), "addresses"),
+        (with(",\"stable-privacy\":true"), "addresses"),
+        (
+            with(",\"deprecated\":true,\"address\":\"10.0.1.6\""),
+            "deprecated",
+        ),
+        (
+            with(",\"address\":\"10.0.1.6\",\"deprecated\":true"),
+            "peer",
+        ),
+        (with(",\"tentative\":true,\"deprecated\":true"), "addresses"),
+        (
+            inet(",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"label\":\"ens6\",\"tentative\":true"),
+            "addresses",
+        ),
+        (inet(",\"local\":\"10.0.1.5\",\"label\":\"ens6\""), "scope"),
+        (
+            inet(",\"local\":\"10.0.1.5\",\"prefixlen\":33,\"label\":\"ens6\""),
+            "addresses",
+        ),
+        (less("local"), "addresses"),
+        (less("prefixlen"), "addresses"),
+    ];
+    for (object, word) in rows {
+        assert_eq!(
+            addresses_of(&object),
+            Err(Refusal::Address(word)),
+            "{object}"
+        );
+    }
+    let listed = |output: &str| {
+        let [device] = arrays(output)?;
+        addressed(&device, "ens6").map(|device| device.altnames)
+    };
+    let own = "{\"ifindex\":6,\"ifname\":\"ens6\",\"altnames\":[\"enp0s6\"],\"addr_info\":[]}";
+    assert_eq!(listed(&format!("[{own}]\n")), Ok(vec!["enp0s6".to_owned()]));
+    for (output, refusal) in [
+        ("[]\n".to_owned(), Refusal::Device),
+        (format!("[{own},{own}]\n"), Refusal::Device),
+        (
+            "[{\"ifindex\":7,\"ifname\":\"ens7\",\"addr_info\":[]}]\n".to_owned(),
+            Refusal::Device,
+        ),
+        (
+            "[{\"ifindex\":6,\"ifname\":\"ens6\"}]\n".to_owned(),
+            Refusal::Member("addr_info"),
+        ),
+        (
+            "[{\"ifindex\":6,\"ifname\":\"ens6\",\"addr_info\":{}}]\n".to_owned(),
+            Refusal::Member("addr_info"),
+        ),
+        (
+            "[{\"ifname\":\"ens6\",\"addr_info\":[]}]\n".to_owned(),
+            Refusal::Member("ifindex"),
+        ),
+    ] {
+        assert_eq!(listed(&output), Err(refusal), "{output}");
+    }
+}
+
+/// An entry of a neighbor listing by device gives its address as an IPv4
+/// address, its hardware address as the string the tool printed, its
+/// states as the words of the `state` array, `None` where the entry holds
+/// none, and whether it holds the member `proxy`. A `dev` that names the
+/// device the listing was asked by, a `protocol` string and a member the
+/// row does not name leave the entry as it is. An entry outside the row is
+/// refused by the member that stands outside it, and an element that is no
+/// object by the word `element`, wherever it stands in the listing. An
+/// address that a second entry of the array holds is refused by `dst`,
+/// whatever the two entries hold beside it.
+#[test]
+fn a_neighbor_entry_gives_its_address_its_hardware_address_its_states_and_its_proxy_flag() {
+    type Read = (String, Option<String>, Option<Vec<String>>, bool);
+    let owned = |states: &[&str]| states.iter().map(|state| (*state).to_owned()).collect();
+    let read = |entries: &str| {
+        let [listed] = arrays(&format!("[{entries}]\n")).unwrap();
+        let fields = |entry: &Neighbor<'_>| -> Read {
+            let lladdr = entry.link_address.map(str::to_owned);
+            let states = entry.states.as_deref().map(owned);
+            (entry.address.to_string(), lladdr, states, entry.proxy)
+        };
+        neighbors(&listed, "ens6").map(|entries| entries.iter().map(fields).collect::<Vec<_>>())
+    };
+    let entry = |address: &str, lladdr: Option<&str>, states: Option<&[&str]>, proxy| -> Read {
+        let lladdr = lladdr.map(str::to_owned);
+        (address.to_owned(), lladdr, states.map(owned), proxy)
+    };
+    let reachable =
+        "{\"dst\":\"10.0.1.9\",\"lladdr\":\"0a:00:00:00:01:09\",\"state\":[\"REACHABLE\"]}";
+    assert_eq!(read(""), Ok(vec![]));
+    assert_eq!(
+        read(&format!(
+            "{reachable},{{\"dst\":\"10.0.1.40\",\"proxy\":null}},{{\"dst\":\"10.0.1.20\"}},\
+             {{\"dst\":\"10.0.1.21\",\"dev\":\"ens6\",\"lladdr\":\"x\",\"router\":null,\
+             \"state\":[\"STALE\",\"GONE\"],\"protocol\":\"a b\",\"later\":[7]}},\
+             {{\"dst\":\"10.0.1.22\",\"state\":[]}}"
+        )),
+        Ok(vec![
+            entry(
+                "10.0.1.9",
+                Some("0a:00:00:00:01:09"),
+                Some(&["REACHABLE"]),
+                false
+            ),
+            entry("10.0.1.40", None, None, true),
+            entry("10.0.1.20", None, None, false),
+            entry("10.0.1.21", Some("x"), Some(&["STALE", "GONE"]), false),
+            entry("10.0.1.22", None, Some(&[]), false),
+        ])
+    );
+    let refused = [
+        ("7", "element"),
+        ("[]", "element"),
+        ("{\"lladdr\":\"0a:00:00:00:01:09\"}", "dst"),
+        ("{\"dst\":7}", "dst"),
+        ("{\"dst\":\"10.0.1\"}", "dst"),
+        ("{\"dst\":\"fe80::1\"}", "dst"),
+        ("{\"dst\":\"10.0.1.9\",\"lladdr\":7}", "lladdr"),
+        ("{\"dst\":\"10.0.1.9\",\"state\":\"REACHABLE\"}", "state"),
+        (
+            "{\"dst\":\"10.0.1.9\",\"state\":[\"REACHABLE\",7]}",
+            "state",
+        ),
+        ("{\"dst\":\"10.0.1.9\",\"protocol\":4}", "protocol"),
+        ("{\"dst\":\"10.0.1.9\",\"dev\":6}", "dev"),
+        ("{\"dst\":\"10.0.1.9\",\"dev\":\"ens5\"}", "dev"),
+    ];
+    for (outside, member) in refused {
+        for entries in [outside.to_owned(), format!("{reachable},{outside}")] {
+            assert_eq!(read(&entries), Err(Refusal::Neighbor(member)), "{entries}");
+        }
+    }
+    let again = [
+        reachable,
+        "{\"dst\":\"10.0.1.9\"}",
+        "{\"dst\":\"10.0.1.9\",\"proxy\":null}",
+    ];
+    for second in again {
+        let entries = format!("{reachable},{{\"dst\":\"10.0.1.20\"}},{second}");
+        assert_eq!(read(&entries), Err(Refusal::Neighbor("dst")), "{entries}");
+    }
+}
+
+/// The listing of every device's proxy entries gives each entry's device,
+/// `None` for an entry of no device, under any name: one address may
+/// stand once for each device and once for none. An entry without the
+/// member `proxy` is refused by that word, a `dev` that is no string by
+/// `dev`, and an address that stands twice for one device, or twice for
+/// none, by `dst`.
+#[test]
+fn a_proxy_listing_gives_each_entry_s_device_and_holds_each_to_the_proxy_member() {
+    let read = |entries: &str| {
+        let [listed] = arrays(&format!("[{entries}]\n")).unwrap();
+        let fields = |entry: &Neighbor<'_>| {
+            let device = entry.device.map(str::to_owned);
+            (entry.address.to_string(), device)
+        };
+        proxies(&listed).map(|entries| entries.iter().map(fields).collect::<Vec<_>>())
+    };
+    let entry = |address: &str, device: Option<&str>| {
+        let device = device.map(str::to_owned);
+        (address.to_owned(), device)
+    };
+    assert_eq!(read(""), Ok(vec![]));
+    assert_eq!(
+        read(
+            "{\"dst\":\"10.0.1.9\",\"proxy\":null},\
+             {\"dst\":\"10.0.1.9\",\"dev\":\"ens6\",\"proxy\":null},\
+             {\"dst\":\"10.0.1.9\",\"dev\":\"ens7\",\"proxy\":null},\
+             {\"dst\":\"10.0.1.40\",\"dev\":\"a b\",\"proxy\":7}"
+        ),
+        Ok(vec![
+            entry("10.0.1.9", None),
+            entry("10.0.1.9", Some("ens6")),
+            entry("10.0.1.9", Some("ens7")),
+            entry("10.0.1.40", Some("a b")),
+        ])
+    );
+    let unbound = "{\"dst\":\"10.0.1.9\",\"proxy\":null}";
+    let bound = "{\"dst\":\"10.0.1.9\",\"dev\":\"ens7\",\"proxy\":null}";
+    let refused = [
+        ("{\"dst\":\"10.0.1.9\"}".to_owned(), "proxy"),
+        (
+            format!("{unbound},{{\"dst\":\"10.0.1.40\",\"dev\":\"ens6\"}}"),
+            "proxy",
+        ),
+        (
+            "{\"dst\":\"10.0.1.9\",\"dev\":6,\"proxy\":null}".to_owned(),
+            "dev",
+        ),
+        (format!("{unbound},{bound},{unbound}"), "dst"),
+        (format!("{bound},{unbound},{bound}"), "dst"),
+    ];
+    for (entries, member) in refused {
+        assert_eq!(read(&entries), Err(Refusal::Neighbor(member)), "{entries}");
+    }
 }

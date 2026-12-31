@@ -104,6 +104,8 @@ struct Row {
     /// `Some(true)`.
     owing: bool,
     young: bool,
+    /// The rounds D's duties turn behind D's fills.
+    settles: u64,
 }
 
 impl Row {
@@ -120,9 +122,15 @@ impl Row {
             long_lived: false,
             owing: true,
             young: false,
+            settles: SETTLES,
         }
     }
 }
+
+/// The rounds a tenure's duties turn behind its fills.
+const SETTLES: u64 = 600;
+
+const PASS: u64 = 32;
 
 /// The label of a refill of object `n` at `version`: no label another publication of the history carries.
 pub(super) fn relabelled(n: u8, version: u64) -> Label {
@@ -258,11 +266,15 @@ fn duties_of<'w>(world: &World, serving: &Serving<'w>, host: Host) -> StageDutie
 }
 
 /// The serving duties a tenure of the stage runs.
-type StageDuties<'w> =
+pub(super) type StageDuties<'w> =
     crate::host::Duties<'w, Shared, crate::storage::store::sim::MemLog, TestPlatform>;
 
 /// Turns `host`'s serving duties until the record names a checkpoint of the tenure's session, and returns them.
-fn published<'w>(world: &mut World, serving: &mut Serving<'w>, host: Host) -> StageDuties<'w> {
+pub(super) fn published<'w>(
+    world: &mut World,
+    serving: &mut Serving<'w>,
+    host: Host,
+) -> StageDuties<'w> {
     let mut duties = duties_of(world, serving, host);
     let tenure = serving.tenure;
     let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
@@ -295,10 +307,15 @@ fn turned<'w>(
     (rounds, None)
 }
 
-/// The tenure must remain serving for all 600 rounds.
-fn flushed<'w>(world: &mut World, serving: &mut Serving<'w>, duties: &mut StageDuties<'w>) {
+/// The tenure must remain serving for all `rounds` rounds.
+fn flushed<'w>(
+    world: &mut World,
+    serving: &mut Serving<'w>,
+    duties: &mut StageDuties<'w>,
+    rounds: u64,
+) {
     let named = world.checkpoint_named();
-    let (_, exit) = turned(serving, duties, 600);
+    let (_, exit) = turned(serving, duties, rounds);
     assert_eq!(exit, None, "premise: the duties keep the tenure serving");
     if world.checkpoint_named() != named {
         world.note_capture(serving);
@@ -601,7 +618,7 @@ fn successor(
     }
     read_sweep(world, d, &mut tenured);
     match &mut duties {
-        Some(duties) if !row.fills.is_empty() => flushed(world, d, duties),
+        Some(duties) if !row.fills.is_empty() => flushed(world, d, duties, row.settles),
         Some(_) => {}
         None => {
             d.capture_pass();
@@ -655,7 +672,7 @@ fn run(row: Row) -> Shown {
         }
         match &mut own {
             Some(_) if row.young => {}
-            Some(duties) => flushed(world, c, duties),
+            Some(duties) => flushed(world, c, duties, SETTLES),
             None => {
                 c.capture_pass();
                 c.run_until_quiet();
@@ -864,7 +881,7 @@ const UNDETACHED: &str =
     "the closed end leaves this loss where C's commands still land behind its mark";
 const UNSERVED: &str = "a retained entry outside every damage set was never served after host loss";
 /// The ownership monitor's rule for a command of a deposed tenure that the device completed with success.
-const DEPOSED: &str =
+pub(super) const DEPOSED: &str =
     "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
 /// The device commands of a restart or a takeover that stops behind its first Report.
 const REPORT_ONLY: &str = "start ready host report";
@@ -1056,7 +1073,7 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
     assert_eq!(
         (&shown.acts[2], shown.changed, moved(&name, &shown)),
         (
-            &"fill 10: Err(Publish(History))".to_string(),
+            &"fill 10: Err(Publish(History(Room)))".to_string(),
             (0, 1, 3),
             (Vec::new(), Vec::new())
         ),
@@ -1089,7 +1106,7 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
         ),
         (
             &"fill 10: Ok(())".to_string(),
-            &"fill 11: Err(Publish(History))".to_string(),
+            &"fill 11: Err(Publish(History(Room)))".to_string(),
             (0, 2, 3),
             (Vec::new(), Vec::new())
         ),
@@ -1344,22 +1361,51 @@ fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next
         (
             STAGED,
             Some(1),
-            vec![refused.clone(), refused],
+            vec![refused.clone(), refused.clone()],
             &Err(LOST.to_string())
         ),
         "{UNDETACHED}: C's stage lies on the slot of D's one checkpoint, and each recovery refuses its load: \
          {name}"
     );
     reads_as_the_successor(captured(&[Act::Stage]));
+    changes_no_unit_beside_the_registration(captured(&[Act::Stage]));
     let row = Row {
         fills: &[6, 7],
+        settles: SETTLES - PASS / 2,
         ..captured(&[Act::Stage])
     };
     let (name, shown) = seen(row);
     assert_eq!(
-        (shown.named.map(|named| named.0), moved(&name, &shown)),
-        (Some(2), (Vec::new(), Vec::new())),
-        "behind D's second checkpoint the staged slot holds a checkpoint the record left: {name}"
+        (
+            shown.acts[0].as_str(),
+            shown.named.map(|named| named.0),
+            loads(&shown),
+            &shown.history
+        ),
+        (
+            STAGED,
+            Some(1),
+            vec![refused.clone(), refused],
+            &Err(LOST.to_string())
+        ),
+        "{UNDETACHED}: D's tenure takes slot 0 and slot 1 again in turn, its record names slot 1 behind its \
+         last pass, and C's stage lies on it: {name}"
+    );
+    changes_no_unit_beside_the_registration(row);
+    let earlier = Row {
+        settles: row.settles - PASS,
+        ..row
+    };
+    let (name, shown) = seen(earlier);
+    assert_eq!(
+        (
+            shown.acts[0].as_str(),
+            shown.named.map(|named| named.0),
+            moved(&name, &shown)
+        ),
+        (STAGED, Some(0), (Vec::new(), Vec::new())),
+        "one pass earlier D's record names slot 0, and the staged slot holds a checkpoint the record left: \
+         {name}"
     );
 }
 
@@ -1390,7 +1436,7 @@ fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writ
             &shown.history
         ),
         (
-            "clocked: 129 turns, exit Some(Deposed)",
+            "clocked: 133 turns, exit Some(Deposed)",
             (0, 1, 1),
             (Vec::new(), Vec::new()),
             &vec![9],
@@ -1433,7 +1479,11 @@ fn a_young_readmitted_owner_reads_its_deposition_ahead_of_its_second_pass_and_wr
 
 #[test]
 fn a_readmitted_owner_ends_at_its_first_report_and_at_its_duties_first_record_view() {
-    for strategy in [honest(0), slow(0)] {
+    let fills = [
+        (honest(0), "fill 9: Err(Unready(None))"),
+        (slow(0), "fill 9: Ok(())"),
+    ];
+    for (strategy, fill) in fills {
         let row = Row {
             moving: Some(strategy),
             ..Row::of(&[F9])
@@ -1448,14 +1498,15 @@ fn a_readmitted_owner_ends_at_its_first_report_and_at_its_duties_first_record_vi
                 &shown.history
             ),
             (
-                "fill 9: Err(Unready(None))",
+                fill,
                 "Withdrawn",
                 (0, 0, 1),
                 (Vec::new(), Vec::new()),
                 &Ok(4)
             ),
-            "a Report of the unheld table withdraws C ahead of its fill's publication, with the fill's bytes \
-             taken and its record not wholly written: {name}"
+            "a Report of the unheld table withdraws C: under the honest clock ahead of its fill's publication, \
+             with the fill's bytes taken and its record not wholly written, and under the slow clock, whose \
+             Report leaves in the fill's first round, one round behind that publication: {name}"
         );
     }
     let (name, shown) = seen(Row::of(&[Act::Duties(4096)]));
@@ -1570,33 +1621,39 @@ fn the_next_recovery_serves_what_the_successor_served_behind_each_journal_act_of
     }
 }
 
+/// `row` with D's registration standing through C's acts: the conflict withdraws C, the media keeps its bytes and
+/// each recovery serves what D served.
+fn changes_no_unit_beside_the_registration(row: Row) {
+    let held = Row {
+        exit: Exit::Held,
+        ..row
+    };
+    let (name, shown) = seen(held);
+    assert!(shown.writes > 0, "C's write reaches the device: {name}");
+    assert_eq!(
+        (
+            shown.changed,
+            shown.state.as_str(),
+            moved(&name, &shown),
+            &shown.history,
+            &shown.ownership
+        ),
+        (
+            (0, 0, 0),
+            "Withdrawn",
+            (Vec::new(), Vec::new()),
+            &Ok(4),
+            &Ok(())
+        ),
+        "the conflict withdraws C, the media keeps its bytes and the recovery serves what D served: {name}"
+    );
+}
+
 #[test]
 fn control_with_the_successors_registration_standing_the_same_acts_change_no_unit() {
     let rows: [&'static [Act]; 3] = [&[F9, F10], &DROPS, &[Act::Stage]];
     for acts in rows {
-        let row = Row {
-            exit: Exit::Held,
-            ..captured(acts)
-        };
-        let (name, shown) = seen(row);
-        assert!(shown.writes > 0, "C's write reaches the device: {name}");
-        assert_eq!(
-            (
-                shown.changed,
-                shown.state.as_str(),
-                moved(&name, &shown),
-                &shown.history,
-                &shown.ownership
-            ),
-            (
-                (0, 0, 0),
-                "Withdrawn",
-                (Vec::new(), Vec::new()),
-                &Ok(4),
-                &Ok(())
-            ),
-            "the conflict withdraws C, the media keeps its bytes and the recovery serves what D served: {name}"
-        );
+        changes_no_unit_beside_the_registration(captured(acts));
     }
 }
 
@@ -1617,7 +1674,7 @@ fn reads_no_block_the_tick_wrote() {
             &shown.history
         ),
         (
-            "clocked: 112 turns, exit Some(Deposed)",
+            "clocked: 117 turns, exit Some(Deposed)",
             "Withdrawn",
             (0, 1, 1),
             (Vec::new(), Vec::new()),
@@ -1653,9 +1710,15 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
             &Ok(4)
         ),
         "the tick writes the removal's block ahead of the refused coverage write, and the recovery keeps the \
-         object: {name}"
+         object; a tenure that takes its journal blocks again exits at the fourth turn, and one that takes them \
+         once at the fifth: {name}"
     );
-    let (name, shown) = seen(lived(false, &[F9, Act::Turn(TURNS)]));
+    let turning: &'static [Act] = &[F9, Act::Turn(TURNS)];
+    let waiting = Row {
+        owing: false,
+        ..lived(false, turning)
+    };
+    let (name, shown) = seen(waiting);
     assert_eq!(
         (
             shown.acts[1].as_str(),
@@ -1664,18 +1727,61 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
             &shown.history
         ),
         (
-            "turn: 112 turns, exit Some(Deposed)",
+            "turn: 128 turns, exit Some(Deposed)",
             (0, 0, 1),
             (Vec::new(), Vec::new()),
             &Ok(4)
         ),
-        "under the stage's standing platform clock the fill's payload unit is C's one write: {name}"
+        "under the stage's standing platform clock the fill's payload unit is C's one write, and the start \
+         C's time ceiling asks waits for the record view that ends C: {name}"
+    );
+    let (name, shown) = seen(lived(false, turning));
+    assert_eq!(
+        (
+            shown.acts[1].as_str(),
+            shown.changed,
+            moved(&name, &shown),
+            &shown.history
+        ),
+        (
+            "turn: 117 turns, exit Some(Deposed)",
+            (2, 1, 1),
+            (Vec::new(), Vec::new()),
+            &Ok(4)
+        ),
+        "C's tenure takes its slots again, so its start with a publication owed finds a slot and goes on \
+         the views it holds: the pass seals the fill's block and writes two units of slot 0 ahead of the view \
+         that ends C, with no Publish, and the recovery reads the record's slot 1 and none of them: {name}"
+    );
+    changes_no_unit_beside_the_registration(lived(false, turning));
+    let idle = Row {
+        owing: false,
+        ..lived(false, &[Act::Clocked(TURNS)])
+    };
+    let (name, shown) = seen(idle);
+    assert_eq!(
+        (shown.acts[0].as_str(), shown.writes),
+        ("clocked: 129 turns, exit Some(Deposed)", 0),
+        "the duties start no pass and write nothing ahead of their record view: {name}"
     );
     let (name, shown) = seen(lived(false, &[Act::Clocked(TURNS)]));
     assert_eq!(
-        (shown.acts[0].as_str(), shown.writes),
-        ("clocked: 113 turns, exit Some(Deposed)", 0),
-        "the duties start no pass and write nothing ahead of their record view: {name}"
+        (
+            shown.acts[0].as_str(),
+            shown.writes,
+            shown.changed,
+            moved(&name, &shown),
+            &shown.history
+        ),
+        (
+            "clocked: 118 turns, exit Some(Deposed)",
+            2,
+            (2, 0, 0),
+            (Vec::new(), Vec::new()),
+            &Ok(4)
+        ),
+        "with a publication owed the pass writes two units of slot 0 ahead of the record view, and the \
+         recovery reads the record's slot 1: {name}"
     );
     let (name, shown) = seen(lived(true, &[F9, Act::Clocked(TURNS)]));
     assert_eq!(

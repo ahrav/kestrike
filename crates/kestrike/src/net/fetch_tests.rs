@@ -12,8 +12,9 @@ use crate::storage::{Crc32c, EngineBudget};
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure};
 use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::{
-    Asked, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError, FetchLimits,
-    FetchPressure, FragmentLease, GAP_ACK_US, GAP_WAIT_US, Outcome, Releases,
+    Asked, Decider, FIRST_SEND_BUCKETS, Fetch, FetchBoxesError, FetchConfig, FetchCore,
+    FetchCoreError, FetchLimits, FetchPressure, FragmentLease, GAP_ACK_US, GAP_WAIT_US, Outcome,
+    Releases,
 };
 use super::frame::{Header, Kind, Status, encode, parse};
 use super::geometry::FRAGMENT_LEN;
@@ -108,10 +109,6 @@ impl<'p> Fetcher<'p> {
         )
     }
 
-    pub(super) fn start(&mut self, session: Admitted, header: &Header, now_us: u64) {
-        self.core.start(&mut self.requests, session, header, now_us);
-    }
-
     pub(super) fn wants(&self, session: Admitted, header: &Header) -> bool {
         self.core.wants(&self.requests, session, header).is_some()
     }
@@ -127,10 +124,6 @@ impl<'p> Fetcher<'p> {
         let wanted = self.core.wants(&self.requests, session, header);
         self.core
             .data(&mut self.requests, session, header, wanted, lease, now_us);
-    }
-
-    pub(super) fn complete(&mut self, session: Admitted, header: &Header) {
-        self.core.complete(&mut self.requests, session, header);
     }
 
     pub(super) fn error(&mut self, session: Admitted, header: &Header) {
@@ -221,19 +214,15 @@ const CLEAN: Faults = Faults {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lose {
     Get,
-    Start,
     /// The ACK whose base covers every fragment.
     FinalAck,
-    Complete,
 }
 
 impl Lose {
     fn of(header: &Header) -> Option<Self> {
         match header.kind {
             Kind::Get => Some(Self::Get),
-            Kind::Start => Some(Self::Start),
             Kind::Ack if header.index == header.count => Some(Self::FinalAck),
-            Kind::Complete => Some(Self::Complete),
             _ => None,
         }
     }
@@ -409,13 +398,12 @@ impl Oracle {
     /// The owner sent `header` for object `at`.
     fn owner_sent(&mut self, at: usize, header: &Header) -> Result<(), Violation> {
         let track = &mut self.tracks[at];
-        match header.kind {
-            Kind::Start => {
-                track.count = header.count;
-                track.delivered.resize(header.count as usize, false);
+        if header.kind == Kind::Data {
+            track.count = header.count;
+            track.delivered.resize(header.count as usize, false);
+            if header.index >= track.client_grant {
+                return Err(Violation::Overcredit);
             }
-            Kind::Data if header.index >= track.client_grant => return Err(Violation::Overcredit),
-            _ => {}
         }
         Ok(())
     }
@@ -427,11 +415,11 @@ impl Oracle {
             return;
         }
         match header.kind {
+            Kind::Data if header.count == 0 => track.complete_delivered = true,
             Kind::Data => {
                 track.delivered.resize(header.count as usize, false);
                 track.delivered[header.index as usize] = true;
             }
-            Kind::Complete => track.complete_delivered = true,
             _ => {}
         }
     }
@@ -485,12 +473,13 @@ impl Oracle {
         self.tracks[at].released += 1;
     }
 
-    /// The client reported `outcome` for object `at`. A `Complete` outcome requires delivery to the client of every DATA index and of the request's COMPLETE; an empty object requires the delivered COMPLETE alone.
+    /// The client reported `outcome` for object `at`. A `Complete` outcome requires delivery to the client of every DATA index; an empty object requires the delivered COMPLETE.
     fn outcome(&self, at: usize, outcome: Outcome) -> Result<(), Violation> {
         let track = &self.tracks[at];
         let whole =
             track.contiguous() == track.count && track.delivered.len() == track.count as usize;
-        if outcome == Outcome::Complete && !(whole && track.complete_delivered) {
+        let ended = track.count > 0 || track.complete_delivered;
+        if outcome == Outcome::Complete && !(whole && ended) {
             return Err(Violation::FalseCompletion);
         }
         Ok(())
@@ -672,7 +661,7 @@ fn run(scenario: Scenario<'_>) -> Run {
                         match header.kind {
                             Kind::Get => {
                                 if let GetOutcome::Read { id, .. } =
-                                    owner.get(session, &header, now)
+                                    owner.take_get(session, &header, now)
                                 {
                                     if stored[at] {
                                         owner.read_started(id);
@@ -783,7 +772,6 @@ fn run(scenario: Scenario<'_>) -> Run {
                         let frame = parse(crc, &bytes, false).expect("canonical");
                         let header = frame.header();
                         match header.kind {
-                            Kind::Start => client.start(session, &header, now),
                             Kind::Data => {
                                 assert!(frame.check_body(crc).is_ok());
                                 let Ok(mut lease) = pool.acquire(PacketUse::Control) else {
@@ -796,13 +784,6 @@ fn run(scenario: Scenario<'_>) -> Run {
                                 lease.buffer_mut()[..bytes.len()].copy_from_slice(&bytes);
                                 lease.set_len(bytes.len());
                                 client.data(session, &header, lease, now);
-                            }
-                            Kind::Complete => {
-                                oracle.client_received(
-                                    at_of(header.key).expect("a fetched key"),
-                                    &header,
-                                );
-                                client.complete(session, &header);
                             }
                             Kind::Error => client.error(session, &header),
                             other => panic!("the client never receives {other:?}"),
@@ -866,7 +847,10 @@ fn run(scenario: Scenario<'_>) -> Run {
         let report = pool.report();
         assert_eq!(report.data + report.control + report.free, report.count);
         assert!(report.data <= data_boxes);
-        if closed.iter().all(|closed| *closed) && held.is_empty() {
+        let settled = owner.requests().census() == Default::default()
+            && client.deadline().is_none()
+            && !client.due();
+        if closed.iter().all(|closed| *closed) && held.is_empty() && settled {
             break;
         }
     }
@@ -953,11 +937,11 @@ fn seeded_faults_still_deliver_exact_bytes_of_one_version() {
     assert!(retried > 0, "lossy runs recovered through owner retries");
 }
 
-/// A lost GET, START, final ACK and COMPLETE are each recovered: the client resends its GET, the owner resends START and its unacknowledged last fragment, whose duplicate queues the final ACK again, and a resent final ACK replays the cached COMPLETE.
+/// The client retries a lost GET. A lost final ACK leaves the client's `Complete` outcome and delivered bytes unchanged.
 #[test]
 fn lost_final_controls_are_recovered() {
     let objects = [object(9, 3, 30_000)];
-    for lose in [Lose::Get, Lose::Start, Lose::FinalAck, Lose::Complete] {
+    for lose in [Lose::Get, Lose::FinalAck] {
         let run = run(Scenario {
             objects: &objects,
             stored: &[true],
@@ -967,12 +951,17 @@ fn lost_final_controls_are_recovered() {
         assert_eq!(run.lost, 1, "{lose:?}");
         assert_eq!(run.outcomes[0], Some(Outcome::Complete), "{lose:?}");
         assert_eq!(run.bytes[0], objects[0].payload, "{lose:?}");
-        match lose {
-            Lose::Get => assert!(run.get_retries > 0),
-            Lose::Start => assert!(run.owner_retries > 0 || run.get_retries > 0),
-            // The owner resends its last fragment, and the duplicate queues the final ACK again.
-            Lose::FinalAck => assert!(run.owner_retries > 0),
-            Lose::Complete => assert!(run.ack_retries > 0),
+        if lose == Lose::Get {
+            assert!(run.get_retries > 0);
+        } else {
+            assert!(
+                run.owner_retries > 0,
+                "the owner resends its last fragment, and the kept record answers"
+            );
+            assert_eq!(
+                run.ack_retries, 0,
+                "the client retries no ACK behind its outcome"
+            );
         }
     }
 }
@@ -1114,7 +1103,7 @@ fn the_oracle_rejects_every_violation_it_checks() {
         oracle
             .client_sent(0, &header(Kind::Get, 0, 2), parse_get().epoch)
             .unwrap();
-        oracle.owner_sent(0, &header(Kind::Start, 0, 0)).unwrap();
+        oracle.owner_sent(0, &header(Kind::Data, 0, 0)).unwrap();
         oracle
     };
     let mut oracle = started();
@@ -1198,22 +1187,12 @@ fn the_oracle_rejects_every_violation_it_checks() {
     let mut oracle = started();
     oracle.client_received(0, &header(Kind::Data, 0, 0));
     oracle.client_received(0, &header(Kind::Data, 2, 0));
-    oracle.client_received(0, &header(Kind::Complete, 3, 0));
     assert_eq!(
         oracle.outcome(0, Outcome::Complete),
         Err(Violation::FalseCompletion),
         "a missing fragment"
     );
-    let mut oracle = started();
-    for index in 0..3 {
-        oracle.client_received(0, &header(Kind::Data, index, 0));
-    }
-    assert_eq!(
-        oracle.outcome(0, Outcome::Complete),
-        Err(Violation::FalseCompletion),
-        "no COMPLETE"
-    );
-    oracle.client_received(0, &header(Kind::Complete, 3, 0));
+    oracle.client_received(0, &header(Kind::Data, 1, 0));
     oracle.outcome(0, Outcome::Complete).unwrap();
 }
 
@@ -1234,9 +1213,7 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
         oracle
             .client_sent(0, &header(Kind::Get, 0, count), get.epoch)
             .unwrap();
-        oracle
-            .owner_sent(0, &header(Kind::Start, 0, count))
-            .unwrap();
+        oracle.owner_sent(0, &header(Kind::Data, 0, count)).unwrap();
         oracle
     };
     let delivered = |oracle: &mut Oracle| {
@@ -1245,38 +1222,35 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
         }
     };
     let mut dropped = started(2);
-    delivered(&mut dropped);
-    dropped
-        .owner_sent(0, &header(Kind::Complete, 2, 2))
-        .unwrap();
+    dropped.client_received(0, &header(Kind::Data, 0, 2));
+    dropped.owner_sent(0, &header(Kind::Data, 1, 2)).unwrap();
     assert_eq!(
         dropped.outcome(0, Outcome::Complete),
         Err(Violation::FalseCompletion),
-        "a COMPLETE sent and dropped"
+        "a last fragment sent and dropped"
     );
     for (other, what) in [
         (
             Header {
                 request: get.request + 1,
-                ..header(Kind::Complete, 2, 2)
+                ..header(Kind::Data, 0, 0)
             },
             "another request",
         ),
         (
             Header {
                 epoch: get.epoch + 1,
-                ..header(Kind::Complete, 2, 2)
+                ..header(Kind::Data, 0, 0)
             },
             "another session",
         ),
     ] {
-        let mut oracle = started(2);
-        delivered(&mut oracle);
+        let mut oracle = started(0);
         oracle.client_received(0, &other);
         assert_eq!(
             oracle.outcome(0, Outcome::Complete),
             Err(Violation::FalseCompletion),
-            "a COMPLETE of {what}"
+            "an empty object's DATA frame of {what}"
         );
     }
     let mut foreign = started(2);
@@ -1288,7 +1262,6 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
             ..header(Kind::Data, 1, 2)
         },
     );
-    foreign.client_received(0, &header(Kind::Complete, 2, 2));
     assert_eq!(
         foreign.outcome(0, Outcome::Complete),
         Err(Violation::FalseCompletion),
@@ -1296,21 +1269,23 @@ fn the_oracle_credits_completion_only_on_client_delivery() {
     );
     let mut whole = started(2);
     delivered(&mut whole);
-    whole.client_received(0, &header(Kind::Complete, 2, 2));
     whole.outcome(0, Outcome::Complete).unwrap();
     let mut empty = started(0);
     assert_eq!(
         empty.outcome(0, Outcome::Complete),
         Err(Violation::FalseCompletion),
-        "an empty object before its COMPLETE"
+        "an empty object before its DATA frame"
     );
-    empty.client_received(0, &header(Kind::Complete, 0, 0));
+    empty.client_received(0, &header(Kind::Data, 0, 0));
     empty.outcome(0, Outcome::Complete).unwrap();
 }
 
 /// A header with every field set as a GET for key 12 carries it, for the oracle's controls.
 fn parse_get() -> &'static Header {
     const GET: Header = Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::Get,
         principal: 1,
         key_epoch: 1,
@@ -1357,6 +1332,9 @@ fn forged_early_release_and_double_credit_create_no_capacity() {
         body_len: 5 * 8192,
     };
     let get = Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::Get,
         principal: 1,
         key_epoch: 1,
@@ -1399,11 +1377,7 @@ fn forged_early_release_and_double_credit_create_no_capacity() {
             })
             .count()
     });
-    assert_eq!(
-        sent,
-        [0, 0, 1],
-        "START, then fragments within the grant of 2"
-    );
+    assert_eq!(sent, [0, 1], "the fragments within the grant of 2");
     let ack = |base: u32, grant: u32| Header {
         kind: Kind::Ack,
         allocation: 9,
@@ -1433,9 +1407,9 @@ fn forged_early_release_and_double_credit_create_no_capacity() {
     assert_eq!(more, [2, 3]);
 }
 
-/// DATA that arrives before START waits unexposed and unacknowledged until a matching START exposes it; a held fragment, a later START or later DATA naming another manifest is dropped; COMPLETE before every fragment leaves the request open.
+/// Fragment 1 binds the manifest on arrival. Fragment 0 advances the receipt base to the fragment count (2), setting the outcome to `Complete`. `close` succeeds only after the send callback passed to `poll` accepts the ACK with base 2.
 #[test]
-fn pre_start_data_waits_for_a_matching_start() {
+fn the_first_fragment_binds_the_manifest_and_the_last_one_ends_the_request() {
     let crc = Crc32c::detect();
     let mut budget = EngineBudget::new(1 << 24);
     let pool = pool8();
@@ -1451,115 +1425,340 @@ fn pre_start_data_waits_for_a_matching_start() {
         true
     });
     assert_eq!(asks[0].kind, Kind::Get);
-    let manifest = Manifest {
-        allocation: 9,
-        metadata_len: 0,
-        body_len: 9000,
-    };
-    let base = Header {
-        kind: Kind::Start,
-        allocation: 9,
-        total: 9000,
-        metadata_len: 0,
-        body_len: 9000,
-        count: 2,
-        grant: 0,
-        remaining_ms: 0,
-        ..asks[0]
-    };
-    let data = |index: u32, allocation: u64| {
+    let data = |index: u32| {
         let start = index as usize * 8192;
         let end = (start + 8192).min(9000);
         let body: Vec<u8> = (start..end).map(|n| n as u8).collect();
         let header = Header {
             kind: Kind::Data,
-            allocation,
+            allocation: 9,
+            total: 9000,
+            metadata_len: 0,
+            body_len: 9000,
             index,
+            count: 2,
             offset: start as u64,
-            ..base
+            grant: 0,
+            remaining_ms: 0,
+            ..asks[0]
         };
         let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
         let lease = lease_of(&pool, &bytes);
         (parse(crc, &bytes, false).unwrap().header(), lease)
     };
-    let (header, lease) = data(0, 9);
+    let (header, lease) = data(1);
     client.data(SESSION, &header, lease, 0);
-    let (header, lease) = data(1, 8);
+    assert!(client.take(id).is_none(), "fragment 0 is still owed");
+    assert_eq!(client.outcome(id), None);
+    let (header, lease) = data(0);
     client.data(SESSION, &header, lease, 0);
-    assert!(client.take(id).is_none(), "nothing exposed before START");
-    asks.clear();
-    client.poll(0, 4, |ask| {
-        asks.push(ask.header);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    let mut bytes = Vec::new();
+    while let Some(fragment) = client.take(id) {
+        assert_eq!(
+            fragment.manifest(),
+            Manifest {
+                allocation: 9,
+                metadata_len: 0,
+                body_len: 9000,
+            }
+        );
+        bytes.extend_from_slice(fragment.bytes());
+    }
+    let object: Vec<u8> = (0..9000).map(|n| n as u8).collect();
+    assert_eq!(bytes, object);
+    assert_eq!(
+        client.poll(0, 4, |_| true),
+        0,
+        "the final ACK waits in the kept record"
+    );
+    assert!(client.close(id), "the slot is free at the outcome");
+    client.check_timers();
+    client.tick(GAP_WAIT_US - 1);
+    assert_eq!(client.poll(GAP_WAIT_US - 1, 4, |_| true), 0);
+    client.tick(GAP_WAIT_US);
+    assert_eq!(client.poll(GAP_WAIT_US, 4, |_| false), 0);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            let ask = ask.header;
+            acks.push((ask.kind, ask.index, ask.count, ask.allocation, ask.total));
+            true
+        });
+        acks
+    };
+    assert_eq!(
+        acks(&mut client, GAP_WAIT_US),
+        [(Kind::Ack, 2, 2, 9, 9000)],
+        "the lone final ACK leaves one gap wait behind the outcome"
+    );
+    assert_eq!(acks(&mut client, 2 * GAP_WAIT_US), [], "it leaves once");
+    let (header, lease) = data(1);
+    client.data(SESSION, &header, lease, 3 * GAP_WAIT_US);
+    assert_eq!(
+        acks(&mut client, 3 * GAP_WAIT_US),
+        [(Kind::Ack, 2, 2, 9, 9000)],
+        "a resent fragment that names the kept record draws the final ACK at once"
+    );
+    client.check_timers();
+}
+
+/// When a GET reuses a completed request's wire slot, the client discards the retained final ACK and ignores retransmitted DATA for the completed request.
+#[test]
+fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let id = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let body = vec![7u8; 1000];
+    let header = Header {
+        kind: Kind::Data,
+        allocation: 9,
+        total: 1000,
+        metadata_len: 0,
+        body_len: 1000,
+        index: 0,
+        count: 1,
+        offset: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..get
+    };
+    let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
+    let header = parse(crc, &bytes, false).unwrap().header();
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    drop(client.take(id).expect("the fragment"));
+    assert!(client.close(id));
+    let next = client
+        .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 100, 1_000_000)
+        .unwrap();
+    let mut sent = Vec::new();
+    client.tick(100);
+    client.poll(100, 4, |ask| {
+        sent.push((ask.header.kind, ask.header.request >> 48));
         true
     });
-    assert!(
-        asks.iter().all(|ask| ask.kind != Kind::Ack),
-        "no receipt ACK before START"
-    );
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 2,
-            ..base
-        },
-    );
-    assert_eq!(client.outcome(id), None, "COMPLETE needs every fragment");
-    client.start(SESSION, &base, 0);
-    let first = client
-        .take(id)
-        .expect("the held fragment 0, exposed by START");
     assert_eq!(
-        (first.index(), first.offset(), first.manifest()),
-        (0, 0, manifest)
+        sent,
+        [(Kind::Get, get.request >> 48)],
+        "the GET on the same wire slot leaves alone"
     );
-    assert!(
-        client.take(id).is_none(),
-        "the held fragment 1 named another manifest and was dropped"
-    );
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 2,
-            ..base
-        },
-    );
+    client.tick(GAP_WAIT_US);
     assert_eq!(
-        client.outcome(id),
-        None,
-        "the second fragment is still owed"
-    );
-    let dropped = client.report().dropped;
-    client.start(
-        SESSION,
-        &Header {
-            allocation: 8,
-            ..base
-        },
+        client.poll(GAP_WAIT_US, 4, |_| true),
         0,
+        "the kept final ACK left the record when the GET was handed over"
     );
-    let (header, lease) = data(1, 8);
-    client.data(SESSION, &header, lease, 0);
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 2 * GAP_WAIT_US);
+    client.tick(2 * GAP_WAIT_US);
     assert_eq!(
-        client.report().dropped,
-        dropped + 1,
-        "DATA of another manifest after START"
+        client.poll(2 * GAP_WAIT_US, 4, |_| true),
+        0,
+        "a frame of the earlier identity draws nothing"
     );
-    assert!(client.take(id).is_none());
-    let (header, lease) = data(1, 9);
-    client.data(SESSION, &header, lease, 0);
-    let second = client.take(id).expect("fragment 1 of the bound manifest");
-    assert_eq!((second.offset(), second.manifest()), (8192, manifest));
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 2,
-            ..base
-        },
-    );
+    assert_eq!(client.outcome(next), None);
+    client.check_timers();
+}
+
+#[test]
+fn an_empty_object_s_data_frame_binds_its_manifest_and_completes_the_request() {
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let id = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let header = Header {
+        kind: Kind::Data,
+        allocation: 9,
+        total: 0,
+        metadata_len: 0,
+        body_len: 0,
+        index: 0,
+        count: 0,
+        offset: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..get
+    };
+    let bytes = datagram(crc, header, 3, 1, [&[], &[]]);
+    let header = parse(crc, &bytes, false).unwrap().header();
+    let free = pool.report().free;
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
     assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert!(client.take(id).is_none(), "an empty object has no fragment");
+    assert_eq!(pool.report().free, free, "the frame's box returned");
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        client.tick(now);
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            let ask = ask.header;
+            acks.push((ask.kind, ask.index, ask.count, ask.allocation, ask.total));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client, GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, GAP_WAIT_US),
+        [(Kind::Ack, 0, 0, 9, 0)],
+        "the final ACK names the empty manifest"
+    );
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 2 * GAP_WAIT_US);
+    assert_eq!(
+        acks(&mut client, 2 * GAP_WAIT_US),
+        [(Kind::Ack, 0, 0, 9, 0)],
+        "a second copy of the frame draws the final ACK again"
+    );
+    assert!(client.close(id));
+    client.check_timers();
+}
+
+/// When the application retires requests at their outcomes, the client sends final ACKs after the last round. With either later retirement schedule, the client sends the previous round's final ACKs before the next round's GETs.
+#[test]
+fn gets_at_the_owner_s_share_meet_no_refusal_over_a_hundred_rounds_retired_at_once_or_late() {
+    const SHARE: usize = 2;
+    const ROUNDS: usize = 100;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Retire {
+        AtOutcome,
+        AfterIssue,
+        AfterPoll,
+    }
+    let crc = Crc32c::detect();
+    let session = Admitted {
+        caps: Caps {
+            slots: 2 * SHARE as u32,
+            window: 8,
+        },
+        ..SESSION
+    };
+    let manifest = Manifest {
+        allocation: 9,
+        metadata_len: 0,
+        body_len: 1000,
+    };
+    for retire in [Retire::AtOutcome, Retire::AfterIssue, Retire::AfterPoll] {
+        let mut budget = EngineBudget::new(1 << 26);
+        let table = RequestTable::new(4 * SHARE as u32, 1, SHARE as u32);
+        let mut owner = Core::<Chunk>::new(SERVE, table, 1, 32, 0, 4, &mut budget).unwrap();
+        let pool = super::packet::test_pool(16, 2).unwrap();
+        let releases = Releases::new(2 * SHARE as u32, &mut budget).unwrap();
+        let table = RequestTable::new(2 * SHARE as u32, 1, 2 * SHARE as u32);
+        let mut client = Fetcher::new(FETCH, table, &releases, &mut budget).unwrap();
+        let mut unretired: Vec<RequestId> = Vec::new();
+        let (mut acks, mut sequence) = (0, 0);
+        let deliver = |owner: &mut Core<Chunk>, asks: &[Header], now: u64, at: &str| {
+            for ask in asks {
+                match ask.kind {
+                    Kind::Ack => owner.ack(session, ask, now),
+                    Kind::Get => {
+                        let GetOutcome::Read { id, .. } = owner.take_get(session, ask, now) else {
+                            panic!("{retire:?} {at}: the owner refused a GET");
+                        };
+                        owner.read_started(id);
+                        owner.chunk(id, manifest, 0..1000, vec![7u8; 1000].into(), &[], now);
+                    }
+                    other => panic!("{retire:?} {at}: the client sent {other:?}"),
+                }
+            }
+        };
+        for round in 0..ROUNDS {
+            let now = round as u64 * 100;
+            let ids: Vec<RequestId> = (0..SHARE)
+                .map(|n| {
+                    client
+                        .fetch(session, [n as u8 + 1; 32], 1 << 10, 1 << 20, now, 1_000_000)
+                        .expect("a wire slot")
+                })
+                .collect();
+            if retire == Retire::AfterIssue {
+                unretired.drain(..).for_each(|id| assert!(client.close(id)));
+            }
+            let mut asks = Vec::new();
+            client.tick(now);
+            client.poll(now, 32, |ask| {
+                asks.push(ask.header);
+                true
+            });
+            unretired.drain(..).for_each(|id| assert!(client.close(id)));
+            let kinds: Vec<Kind> = asks.iter().map(|ask| ask.kind).collect();
+            let ahead = if retire == Retire::AtOutcome || round == 0 {
+                0
+            } else {
+                SHARE
+            };
+            let expected = [vec![Kind::Ack; ahead], vec![Kind::Get; SHARE]].concat();
+            assert_eq!(kinds, expected, "{retire:?} round {round}");
+            acks += ahead;
+            deliver(&mut owner, &asks, now, &format!("round {round}"));
+            let mut frames = Vec::new();
+            owner.tick(now);
+            owner.poll(now, 32, |sent| {
+                sent.map(|frame| {
+                    let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()].concat();
+                    frames.push((frame.header, payload));
+                })
+                .count()
+            });
+            assert_eq!(frames.len(), SHARE, "{retire:?} round {round}");
+            for (header, payload) in frames {
+                sequence += 1;
+                let bytes = datagram(crc, header, session.epoch, sequence, [&payload, &[]]);
+                let header = parse(crc, &bytes, false).unwrap().header();
+                client.data(session, &header, lease_of(&pool, &bytes), now);
+            }
+            for id in &ids {
+                assert_eq!(
+                    client.outcome(*id),
+                    Some(Outcome::Complete),
+                    "{retire:?} round {round}"
+                );
+                drop(client.take(*id).expect("the fragment"));
+            }
+            if retire == Retire::AtOutcome {
+                ids.into_iter().for_each(|id| assert!(client.close(id)));
+            } else {
+                unretired = ids;
+            }
+        }
+        unretired.drain(..).for_each(|id| assert!(client.close(id)));
+        let end = ROUNDS as u64 * 100 + GAP_WAIT_US;
+        let mut last = Vec::new();
+        client.tick(end);
+        client.poll(end, 32, |ask| {
+            last.push(ask.header);
+            true
+        });
+        let kinds: Vec<Kind> = last.iter().map(|ask| ask.kind).collect();
+        assert_eq!(kinds, [Kind::Ack; SHARE], "{retire:?}: the last round");
+        deliver(&mut owner, &last, end, "the end");
+        let report = owner.report();
+        let hits = (SHARE * ROUNDS) as u64;
+        let (lone, ridden) = match retire {
+            Retire::AtOutcome => (0, hits - SHARE as u64),
+            Retire::AfterIssue | Retire::AfterPoll => (SHARE * (ROUNDS - 1), 0),
+        };
+        assert_eq!(acks, lone, "{retire:?}: final ACKs ahead of the last round");
+        assert_eq!(
+            (report.completed, report.superseded_whole),
+            (hits - ridden, ridden),
+            "{retire:?}"
+        );
+        assert_eq!(report.refused_of(Status::RequestPressure), 0, "{retire:?}");
+        client.check_timers();
+    }
 }
 
 /// Only an application release grows the client's grant: received and duplicate fragments add nothing, each dropped lease adds one, and the lease stays readable after its request closed.
@@ -1588,8 +1787,9 @@ fn grants_grow_only_on_release_and_leases_outlive_their_request() {
         true
     });
     let get = get.unwrap();
-    let start = Header {
-        kind: Kind::Start,
+    assert_eq!(get.grant, 2, "the GET carries the initial grant");
+    let hit = Header {
+        kind: Kind::Data,
         allocation: 9,
         total: 4 * 8192,
         body_len: 4 * 8192,
@@ -1599,7 +1799,6 @@ fn grants_grow_only_on_release_and_leases_outlive_their_request() {
         remaining_ms: 0,
         ..get
     };
-    client.start(session, &start, 0);
     let grants = |client: &mut Fetcher<'_>| {
         let mut grants = Vec::new();
         client.poll(0, 4, |ask| {
@@ -1608,13 +1807,8 @@ fn grants_grow_only_on_release_and_leases_outlive_their_request() {
         });
         grants
     };
-    assert_eq!(
-        grants(&mut client),
-        [(0, 2)],
-        "the manifest ACK carries the initial grant"
-    );
     for index in [0, 0, 1, 2] {
-        deliver(&mut client, &pool, crc, session, &start, index);
+        deliver(&mut client, &pool, crc, session, &hit, index);
     }
     assert_eq!(
         grants(&mut client),
@@ -1653,7 +1847,7 @@ fn grants_grow_only_on_release_and_leases_outlive_their_request() {
     assert_eq!(pool.report().free, 8);
 }
 
-/// Every client path allocates nothing: fetch, pre-START hold, START, receipt, duplicate, out-of-window and other-manifest drops, take, release, poll, ACK and GET retries, retry exhaustion, the deadline, ERROR, cancel, an oversize START and close.
+/// Every client path performs zero allocations.
 #[test]
 fn every_client_path_allocates_nothing() {
     let crc = Crc32c::detect();
@@ -1664,7 +1858,7 @@ fn every_client_path_allocates_nothing() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
+    let hit = hit_for(&get, 4 * 8192);
     // The DATA datagrams are built before measuring: fragments 0 to 3 of the manifest and fragment 1 of another.
     let encode = |header: Header| {
         let body = [header.index as u8; 8192];
@@ -1677,7 +1871,7 @@ fn every_client_path_allocates_nothing() {
                 kind: Kind::Data,
                 index,
                 offset: u64::from(index) * 8192,
-                ..start
+                ..hit
             })
         })
         .chain([encode(Header {
@@ -1685,7 +1879,7 @@ fn every_client_path_allocates_nothing() {
             allocation: 8,
             index: 1,
             offset: 8192,
-            ..start
+            ..hit
         })])
         .collect();
     let error = Header {
@@ -1696,7 +1890,6 @@ fn every_client_path_allocates_nothing() {
     let allocations = crate::instrument::allocations();
     feed(&mut client, &pool, &fragments[0]);
     feed(&mut client, &pool, &fragments[4]);
-    client.start(SESSION, &start, 0);
     feed(&mut client, &pool, &fragments[0]);
     feed(&mut client, &pool, &fragments[3]);
     feed(&mut client, &pool, &fragments[1]);
@@ -1710,14 +1903,7 @@ fn every_client_path_allocates_nothing() {
     feed(&mut client, &pool, &fragments[3]);
     drop(client.take(id));
     drop(client.take(id));
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 4,
-            ..start
-        },
-    );
+    client.poll(3_000, 4, |_| true);
     assert_eq!(client.outcome(id), Some(Outcome::Complete));
     assert!(client.close(id));
     let silent = client
@@ -1759,14 +1945,12 @@ fn every_client_path_allocates_nothing() {
     let oversize = client
         .fetch(SESSION, [7; 32], 0, 100, 0, 1_000_000)
         .unwrap();
-    client.start(
-        SESSION,
-        &Header {
-            request: client.wire(oversize).unwrap(),
-            ..start
-        },
-        0,
-    );
+    client.poll(0, 4, |_| true);
+    let above = Header {
+        request: client.wire(oversize).unwrap(),
+        ..fragments[0].0
+    };
+    client.data(SESSION, &above, lease_of(&pool, &fragments[0].1), 0);
     client.poll(0, 4, |_| true);
     assert!(client.close(oversize));
     assert_eq!(crate::instrument::allocations(), allocations);
@@ -1777,34 +1961,35 @@ fn every_client_path_allocates_nothing() {
     );
 }
 
-/// Delivers DATA fragment `index` of `start`'s manifest, full of the byte `index`, to `client` in a lease of `pool`.
+/// `deliver` sends DATA fragment `index` of `hit`'s manifest to `client` in a lease from `pool`. Each payload byte equals `index as u8`.
 pub(super) fn deliver<'p>(
     client: &mut impl StaleFrames<'p>,
     pool: &'p PacketPool,
     crc: Crc32c,
     session: Admitted,
-    start: &Header,
+    hit: &Header,
     index: u32,
 ) {
-    deliver_at(client, pool, crc, session, start, index, 0);
+    deliver_at(client, pool, crc, session, hit, index, 0);
 }
 
 /// [`deliver`] at `now_us`.
-fn deliver_at<'p>(
+pub(super) fn deliver_at<'p>(
     client: &mut impl StaleFrames<'p>,
     pool: &'p PacketPool,
     crc: Crc32c,
     session: Admitted,
-    start: &Header,
+    hit: &Header,
     index: u32,
     now_us: u64,
 ) {
-    let body = vec![index as u8; 8192];
+    let offset = u64::from(index) * 8192;
+    let body = vec![index as u8; hit.total.saturating_sub(offset).min(8192) as usize];
     let header = Header {
         kind: Kind::Data,
         index,
-        offset: u64::from(index) * 8192,
-        ..*start
+        offset,
+        ..*hit
     };
     let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
     let lease = lease_of(pool, &bytes);
@@ -1856,8 +2041,8 @@ fn get_retries_shrink_their_duration_and_the_deadline_ends_the_request() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 10_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = Header {
-        kind: Kind::Start,
+    let hit = Header {
+        kind: Kind::Data,
         allocation: 9,
         total: 2 * 8192,
         body_len: 2 * 8192,
@@ -1867,8 +2052,7 @@ fn get_retries_shrink_their_duration_and_the_deadline_ends_the_request() {
         remaining_ms: 0,
         ..get
     };
-    client.start(SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
     drop(client.take(exposed).expect("fragment 0"));
     client.tick(10_000);
     assert_eq!(
@@ -1895,8 +2079,8 @@ fn stale_frames_change_nothing_on<W: Wrap>() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = Header {
-        kind: Kind::Start,
+    let hit = Header {
+        kind: Kind::Data,
         allocation: 9,
         total: 8192,
         body_len: 8192,
@@ -1910,16 +2094,11 @@ fn stale_frames_change_nothing_on<W: Wrap>() {
         epoch: 4,
         ..SESSION
     };
-    client.start(replaced, &start, 0);
-    client.start(
-        SESSION,
-        &Header {
-            key: [8; 32],
-            ..start
-        },
-        0,
-    );
-    deliver(&mut client, &pool, crc, replaced, &start, 0);
+    let other_key = Header {
+        key: [8; 32],
+        ..hit
+    };
+    deliver(&mut client, &pool, crc, SESSION, &other_key, 0);
     client.error(
         replaced,
         &Header {
@@ -1928,26 +2107,19 @@ fn stale_frames_change_nothing_on<W: Wrap>() {
             ..get
         },
     );
+    deliver(&mut client, &pool, crc, replaced, &hit, 0);
     assert_eq!(
         client.outcome(id),
         None,
         "a replaced epoch's frames reach nothing"
     );
     assert!(client.take(id).is_none());
-    client.start(SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
-    client.complete(
-        SESSION,
-        &Header {
-            kind: Kind::Complete,
-            index: 1,
-            ..start
-        },
-    );
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
+    client.poll(0, 4, |_| true);
     assert_eq!(client.outcome(id), Some(Outcome::Complete));
     let fragment = client.take(id).expect("fragment 0");
     assert!(client.close(id));
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
     client.error(
         SESSION,
         &Header {
@@ -1968,7 +2140,7 @@ fn stale_frames_change_nothing_on<W: Wrap>() {
         RequestId::from_wire(get.request).slot(),
         "the closed request's wire slot"
     );
-    client.start(SESSION, &start, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
     client.error(
         Admitted {
             peer: PeerId(1),
@@ -2010,9 +2182,7 @@ pub(super) trait StaleFrames<'p> {
         now_us: u64,
         wait_us: u64,
     ) -> Result<RequestId, FetchPressure>;
-    fn start(&mut self, session: Admitted, header: &Header, now_us: u64);
     fn data(&mut self, session: Admitted, header: &Header, lease: PacketLease<'p>, now_us: u64);
-    fn complete(&mut self, session: Admitted, header: &Header);
     fn error(&mut self, session: Admitted, header: &Header);
     fn take(&mut self, id: RequestId) -> Option<FragmentLease<'p>>;
     fn outcome(&self, id: RequestId) -> Option<Outcome>;
@@ -2038,14 +2208,8 @@ impl<'p> StaleFrames<'p> for Fetcher<'p> {
     ) -> Result<RequestId, FetchPressure> {
         Fetcher::fetch(self, session, key, metadata_cap, body_cap, now_us, wait_us)
     }
-    fn start(&mut self, session: Admitted, header: &Header, now_us: u64) {
-        Fetcher::start(self, session, header, now_us);
-    }
     fn data(&mut self, session: Admitted, header: &Header, lease: PacketLease<'p>, now_us: u64) {
         Fetcher::data(self, session, header, lease, now_us);
-    }
-    fn complete(&mut self, session: Admitted, header: &Header) {
-        Fetcher::complete(self, session, header);
     }
     fn error(&mut self, session: Admitted, header: &Header) {
         Fetcher::error(self, session, header);
@@ -2128,17 +2292,9 @@ impl<'p> StaleFrames<'p> for SessionBlind<'p> {
         self.fetcher
             .fetch(session, key, metadata_cap, body_cap, now_us, wait_us)
     }
-    fn start(&mut self, session: Admitted, header: &Header, now_us: u64) {
-        let session = self.judged_as(session);
-        self.fetcher.start(session, header, now_us);
-    }
     fn data(&mut self, session: Admitted, header: &Header, lease: PacketLease<'p>, now_us: u64) {
         let session = self.judged_as(session);
         self.fetcher.data(session, header, lease, now_us);
-    }
-    fn complete(&mut self, session: Admitted, header: &Header) {
-        let session = self.judged_as(session);
-        self.fetcher.complete(session, header);
     }
     fn error(&mut self, session: Admitted, header: &Header) {
         let session = self.judged_as(session);
@@ -2210,7 +2366,7 @@ fn acks_count_only_fragments_whose_send_returned_true() {
             .map(|frame| sent.push((frame.header.kind, frame.header.index)))
             .count()
     });
-    assert_eq!(sent, [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)]);
+    assert_eq!(sent, [(Kind::Data, 0), (Kind::Data, 1)]);
     let ack = |base| Header {
         kind: Kind::Ack,
         allocation: manifest.allocation,
@@ -2260,15 +2416,17 @@ pub(super) fn client<'p>(
     .unwrap()
 }
 
-/// A START for `get`'s request naming a `total`-byte body under allocation 9.
-pub(super) fn start_for(get: &Header, total: u64) -> Header {
+/// `hit_for` builds the header of DATA fragment 0 for `get`'s request with a `total`-byte body under allocation 9.
+pub(super) fn hit_for(get: &Header, total: u64) -> Header {
     Header {
-        kind: Kind::Start,
+        kind: Kind::Data,
         allocation: 9,
         total,
         body_len: total as u32,
         metadata_len: 0,
+        index: 0,
         count: total.div_ceil(8192) as u32,
+        offset: 0,
         grant: 0,
         remaining_ms: 0,
         ..*get
@@ -2276,7 +2434,9 @@ pub(super) fn start_for(get: &Header, total: u64) -> Header {
 }
 
 #[test]
-fn an_owner_s_miss_behind_a_bound_start_ends_the_request_missing_with_its_start_admitted() {
+fn an_owner_s_miss_behind_a_bound_fragment_ends_the_request_missing_with_its_fragment_admitted() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = Fetcher::new(
         FETCH,
@@ -2289,11 +2449,12 @@ fn an_owner_s_miss_behind_a_bound_start_ends_the_request_missing_with_its_start_
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    client.start(SESSION, &start_for(&get, 100), 1_000);
+    let hit = hit_for(&get, 2 * 8192);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 1_000);
     assert_eq!(
         client.outcome(id),
         None,
-        "premise: the START bound the manifest"
+        "premise: fragment 0 of two bound the manifest"
     );
     client.error(
         SESSION,
@@ -2308,12 +2469,12 @@ fn an_owner_s_miss_behind_a_bound_start_ends_the_request_missing_with_its_start_
     assert_eq!(
         (terminal.outcome, terminal.decided_by, admitted),
         (Outcome::Missing, Decider::Owner, Some(1)),
-        "the owner's miss ends a request whose START the client admitted and handed no fragment of"
+        "the owner's miss ends a request whose fragment the client admitted and handed out no fragment of"
     );
 }
 
 #[test]
-fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_and_no_other_frame() {
+fn the_count_of_admitted_frames_takes_each_data_of_an_undecided_get_and_no_other_frame() {
     #[derive(Clone, Copy)]
     enum Names {
         Get,
@@ -2325,46 +2486,22 @@ fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_an
     use Names::{Get, Key, Manifest, Request, Session};
     type Sent = (Kind, u32, Names);
     type Arm = (&'static str, &'static [Sent], u32);
-    const START: Sent = (Kind::Start, 0, Get);
     const DATA: Sent = (Kind::Data, 0, Get);
     const ERROR: Sent = (Kind::Error, 0, Get);
-    let arms: [Arm; 17] = [
-        ("a START sent again", &[START, START], 2),
-        (
-            "a START of another manifest",
-            &[START, (Kind::Start, 0, Manifest)],
-            2,
-        ),
-        ("a DATA ahead of its START", &[DATA], 1),
-        ("a DATA sent again", &[START, DATA, DATA], 3),
-        ("a DATA past the window", &[START, (Kind::Data, 9, Get)], 2),
+    let arms: [Arm; 10] = [
+        ("a DATA that binds the manifest", &[DATA], 1),
+        ("a DATA sent again", &[DATA, DATA], 2),
+        ("a DATA past the window", &[DATA, (Kind::Data, 9, Get)], 2),
         (
             "a DATA of another manifest",
-            &[START, (Kind::Data, 0, Manifest)],
+            &[DATA, (Kind::Data, 1, Manifest)],
             2,
         ),
         ("a PARKED", &[(Kind::Parked, 0, Get)], 0),
-        (
-            "a COMPLETE ahead of the last DATA",
-            &[START, (Kind::Complete, 0, Get)],
-            1,
-        ),
         ("an ERROR", &[ERROR], 0),
-        ("a START behind the GET's end", &[START, ERROR, START], 1),
-        ("a DATA behind the GET's end", &[START, ERROR, DATA], 1),
-        (
-            "a START of another session",
-            &[(Kind::Start, 0, Session)],
-            0,
-        ),
+        ("a DATA behind the GET's end", &[DATA, ERROR, DATA], 1),
         ("a DATA of another session", &[(Kind::Data, 0, Session)], 0),
-        ("a START of another key", &[(Kind::Start, 0, Key)], 0),
         ("a DATA of another key", &[(Kind::Data, 0, Key)], 0),
-        (
-            "a START of another request",
-            &[(Kind::Start, 0, Request)],
-            0,
-        ),
         ("a DATA of another request", &[(Kind::Data, 0, Request)], 0),
     ];
     let crc = Crc32c::detect();
@@ -2377,7 +2514,7 @@ fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_an
             .expect("an admitted GET");
         let get = last_sent(&mut client, 0);
         for &(kind, index, names) in frames {
-            let own = start_for(&get, 10 * 8192);
+            let own = hit_for(&get, 10 * 8192);
             let (session, named) = match names {
                 Get => (SESSION, own),
                 Manifest => (
@@ -2411,9 +2548,7 @@ fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_an
             };
             let status = Status::Missing as u16;
             match kind {
-                Kind::Start => client.start(session, &named, 0),
                 Kind::Data => deliver(&mut client, &pool, crc, session, &named, index),
-                Kind::Complete => client.complete(session, &Header { kind, ..named }),
                 Kind::Error => client.error(
                     session,
                     &Header {
@@ -2433,21 +2568,13 @@ fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_an
     let id = client
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .expect("an admitted GET");
-    let own = start_for(&last_sent(&mut client, 0), 8192);
-    client.start(SESSION, &own, 0);
+    let own = hit_for(&last_sent(&mut client, 0), 8192);
     deliver(&mut client, &pool, crc, SESSION, &own, 0);
-    assert_eq!(client.outcome(id), None, "premise: the GET is undecided");
-    let complete = Header {
-        kind: Kind::Complete,
-        index: own.count,
-        ..own
-    };
-    client.complete(SESSION, &complete);
     let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
     assert_eq!(
         (client.outcome(id), admitted),
-        (Some(Outcome::Complete), Some(2)),
-        "the COMPLETE that ends its GET"
+        (Some(Outcome::Complete), Some(1)),
+        "the DATA that ends its GET"
     );
 }
 
@@ -2475,9 +2602,8 @@ fn every_error_status_maps_to_its_outcome() {
                 .unwrap();
             let get = last_sent(&mut client, 0);
             if exposed {
-                let start = start_for(&get, 2 * 8192);
-                client.start(SESSION, &start, 0);
-                deliver(&mut client, &pool, crc, SESSION, &start, 0);
+                let hit = hit_for(&get, 2 * 8192);
+                deliver(&mut client, &pool, crc, SESSION, &hit, 0);
                 drop(client.take(id).expect("fragment 0"));
             }
             let error = Header {
@@ -2497,9 +2623,10 @@ fn every_error_status_maps_to_its_outcome() {
     assert_eq!(client.reserved(), 0);
 }
 
-/// Cancelling before any fragment was handed out fails the request `Cancelled`; exhausting the retries ends it `OwnerUnavailable` with a CANCEL `TimedOut`; a START above the GET's caps fails it `TooLarge` with a CANCEL `Cancelled`.
 #[test]
-fn cancels_exhaustion_and_oversize_starts_end_explicitly() {
+fn cancels_exhaustion_and_oversize_manifests_end_explicitly() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = Fetcher::new(
         FetchConfig {
@@ -2564,13 +2691,15 @@ fn cancels_exhaustion_and_oversize_starts_end_explicitly() {
         .fetch(SESSION, [7; 32], 100, 1000, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    client.start(SESSION, &start_for(&get, 1001), 5_000);
+    client.core.begin(5_000);
+    let hit = hit_for(&get, 1001);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 5_000);
     assert_eq!(client.outcome(id), Some(Outcome::Failed(Status::TooLarge)));
     let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
     assert_eq!(
         admitted,
         Some(1),
-        "the START above the caps counts as a frame the client admitted"
+        "the fragment above the caps counts as a frame the client admitted"
     );
     assert_eq!(
         cancels(&mut client, 5_000),
@@ -2580,7 +2709,7 @@ fn cancels_exhaustion_and_oversize_starts_end_explicitly() {
     assert_eq!(
         (terminal.decided_by, terminal.decided_us),
         (Decider::Cancel, 5_000),
-        "the cap check cancels at the START's time"
+        "the cap check cancels in the turn that takes the fragment"
     );
     let outcomes = client.report().outcomes;
     assert_eq!(
@@ -2601,9 +2730,8 @@ fn a_lease_outliving_its_request_credits_no_later_generation() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
-    client.start(SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
     let held = client.take(old).expect("fragment 0");
     client.cancel(old);
     last_sent(&mut client, 0);
@@ -2634,7 +2762,7 @@ fn a_lease_outliving_its_request_credits_no_later_generation() {
     assert_eq!(new.slot(), old.slot());
     let get = last_sent(&mut client, 0);
     assert_eq!(get.grant, 1);
-    client.start(one, &start_for(&get, 4 * 8192), 0);
+    deliver(&mut client, &pool, crc, one, &hit_for(&get, 4 * 8192), 0);
     drop(held);
     assert_eq!(
         client.reserved(),
@@ -2705,37 +2833,42 @@ fn a_gap_queues_acks_with_the_receipt_mask_once_it_outlasts_the_wait() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 6 * 8192);
-    client.start(SESSION, &start, 0);
-    let bound = last_sent(&mut client, 0);
-    assert_eq!((bound.kind, bound.index, bound.offset), (Kind::Ack, 0, 0));
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
-    let first = last_sent(&mut client, 0);
+    let hit = hit_for(&get, 6 * 8192);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
+    let start = GAP_WAIT_US;
+    client.tick(start);
+    let first = last_sent(&mut client, start);
     assert_eq!((first.kind, first.index, first.offset), (Kind::Ack, 1, 0));
     // Fragment 2 arrives before 1: a gap opens and closes within the wait, and no ACK names it.
-    deliver(&mut client, &pool, crc, SESSION, &start, 2);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 2, start);
     assert_eq!(client.report().reordered, 0);
-    client.tick(GAP_WAIT_US - 1);
+    client.tick(start + GAP_WAIT_US - 1);
     assert_eq!(
-        client.poll(GAP_WAIT_US - 1, 4, |_| true),
+        client.poll(start + GAP_WAIT_US - 1, 4, |_| true),
         0,
         "a young gap is silent"
     );
-    deliver(&mut client, &pool, crc, SESSION, &start, 1);
+    let filled_at = start + GAP_WAIT_US - 1;
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 1, filled_at);
     assert_eq!(client.report().reordered, 1);
-    let closed = last_sent(&mut client, GAP_WAIT_US - 1);
+    client.tick(filled_at + GAP_WAIT_US);
+    let closed = last_sent(&mut client, filled_at + GAP_WAIT_US);
     assert_eq!(
         (closed.index, closed.offset),
         (3, 0),
         "the gap closed before the wait"
     );
-    client.tick(GAP_WAIT_US + GAP_ACK_US);
-    assert_eq!(client.poll(GAP_WAIT_US + GAP_ACK_US, 4, |_| true), 0);
+    client.tick(start + GAP_WAIT_US + GAP_ACK_US);
+    assert_eq!(
+        client.poll(start + GAP_WAIT_US + GAP_ACK_US, 4, |_| true),
+        1,
+        "nothing follows the receipt, so it goes once more"
+    );
     assert_eq!(client.report().gap_acks, 0);
     // Fragments 4 and 5 arrive while 3 is missing, and the gap outlasts the wait.
-    let opened = 2 * GAP_ACK_US;
-    deliver_at(&mut client, &pool, crc, SESSION, &start, 4, opened);
-    deliver_at(&mut client, &pool, crc, SESSION, &start, 5, opened);
+    let opened = 3 * GAP_ACK_US;
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 4, opened);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 5, opened);
     client.tick(opened + GAP_WAIT_US - 1);
     assert_eq!(client.poll(opened + GAP_WAIT_US - 1, 4, |_| true), 0);
     client.tick(opened + GAP_WAIT_US);
@@ -2758,20 +2891,22 @@ fn a_gap_queues_acks_with_the_receipt_mask_once_it_outlasts_the_wait() {
     );
     assert_eq!(client.report().gap_acks, 2);
     assert_eq!(client.report().ack_retries, 0, "a gap ACK spends no retry");
-    deliver_at(&mut client, &pool, crc, SESSION, &start, 3, again_at + 10);
-    let filled = last_sent(&mut client, again_at + 10);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 3, again_at + 10);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    client.tick(again_at + 10 + GAP_WAIT_US);
+    let filled = last_sent(&mut client, again_at + 10 + GAP_WAIT_US);
     assert_eq!(
         (filled.index, filled.offset),
         (6, 0),
-        "every held fragment acknowledged"
+        "every held fragment acknowledged, one gap wait behind the outcome"
     );
     while client.take(id).is_some() {}
-    assert_eq!(client.outcome(id), None);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
 }
 
-/// When START binds held fragments above a missing base fragment, the gap opens at the START, and its gap ACK is due [`GAP_WAIT_US`] later.
+/// A fragment that arrives above a missing base fragment binds the manifest and opens the gap at its arrival. The gap ACK is due [`GAP_WAIT_US`] later.
 #[test]
-fn a_start_that_binds_held_data_above_a_missing_base_opens_the_gap() {
+fn a_fragment_above_a_missing_base_binds_and_opens_the_gap() {
     let crc = Crc32c::detect();
     let pool = pool8();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -2781,17 +2916,19 @@ fn a_start_that_binds_held_data_above_a_missing_base_opens_the_gap() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
-    deliver(&mut client, &pool, crc, SESSION, &start, 1);
-    deliver(&mut client, &pool, crc, SESSION, &start, 2);
+    let hit = hit_for(&get, 4 * 8192);
     let bound_at = 100;
-    client.start(SESSION, &start, bound_at);
-    let bound = last_sent(&mut client, bound_at);
-    assert_eq!((bound.kind, bound.index, bound.offset), (Kind::Ack, 0, 0));
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 1, bound_at);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 2, bound_at);
+    assert_eq!(
+        client.poll(bound_at, 4, |_| true),
+        0,
+        "the receipt base stands at the missing fragment 0"
+    );
     assert_eq!(
         client.deadline(),
         Some(bound_at + GAP_WAIT_US),
-        "the gap opened at the START"
+        "the gap opened at the first fragment"
     );
     client.tick(bound_at + GAP_WAIT_US);
     let gap = last_sent(&mut client, bound_at + GAP_WAIT_US);
@@ -2816,21 +2953,21 @@ fn an_unsent_gap_ack_keeps_its_receipt_mask() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
-    client.start(SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
-    assert_eq!(last_sent(&mut client, 0).index, 1);
-    deliver(&mut client, &pool, crc, SESSION, &start, 2);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
     client.tick(GAP_WAIT_US);
+    assert_eq!(last_sent(&mut client, GAP_WAIT_US).index, 1);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 2, GAP_WAIT_US);
+    client.tick(2 * GAP_WAIT_US);
     let mut asked = None;
-    client.poll(GAP_WAIT_US, 4, |ask| {
+    client.poll(2 * GAP_WAIT_US, 4, |ask| {
         asked = Some((ask.header, Asked::from(&ask)));
         true
     });
     let (gap, frame) = asked.expect("a gap ACK");
     assert_eq!((gap.kind, gap.index, gap.offset), (Kind::Ack, 1, 0b1));
     client.unsend(frame);
-    let again = last_sent(&mut client, GAP_WAIT_US);
+    let again = last_sent(&mut client, 2 * GAP_WAIT_US);
     assert_eq!(
         (again.kind, again.index, again.offset),
         (Kind::Ack, 1, 0b1),
@@ -2843,9 +2980,9 @@ fn an_unsent_gap_ack_keeps_its_receipt_mask() {
     );
 }
 
-/// START drops held fragments naming another manifest; when none survive above the base, no gap opens, and the request waits on its retry alone.
+/// After binding, the client drops fragments with a different `allocation` and keeps the request's retry deadline.
 #[test]
-fn a_start_that_drops_every_held_fragment_opens_no_gap() {
+fn a_fragment_of_another_manifest_behind_the_binding_opens_no_gap() {
     let crc = Crc32c::detect();
     let pool = pool8();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -2855,33 +2992,38 @@ fn a_start_that_drops_every_held_fragment_opens_no_gap() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
+    let hit = hit_for(&get, 4 * 8192);
     let other = Header {
-        allocation: start.allocation + 1,
-        ..start
+        allocation: hit.allocation + 1,
+        ..hit
     };
-    deliver(&mut client, &pool, crc, SESSION, &other, 2);
     let bound_at = 100;
-    client.start(SESSION, &start, bound_at);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, bound_at);
+    client.tick(bound_at + GAP_WAIT_US);
+    assert_eq!(last_sent(&mut client, bound_at + GAP_WAIT_US).index, 1);
+    // Nothing follows the receipt, so it goes once more, and the retry alone is left.
+    let acked_at = bound_at + 2 * GAP_WAIT_US;
+    client.tick(acked_at);
+    let first = last_sent(&mut client, acked_at);
+    assert_eq!((first.kind, first.index, first.offset), (Kind::Ack, 1, 0));
+    deliver_at(&mut client, &pool, crc, SESSION, &other, 2, acked_at);
     assert_eq!(
         client.report().dropped,
         1,
         "the other manifest's fragment dropped"
     );
-    let bound = last_sent(&mut client, bound_at);
-    assert_eq!((bound.kind, bound.index, bound.offset), (Kind::Ack, 0, 0));
     assert_eq!(
         client.deadline(),
         Some(bound_at + FETCH.retry_us),
         "no gap: the next timer is the retry"
     );
-    client.tick(bound_at + GAP_WAIT_US);
-    assert_eq!(client.poll(bound_at + GAP_WAIT_US, 4, |_| true), 0);
+    client.tick(acked_at + GAP_WAIT_US);
+    assert_eq!(client.poll(acked_at + GAP_WAIT_US, 4, |_| true), 0);
     assert_eq!(client.report().gap_acks, 0);
     client.check_timers();
 }
 
-/// Requests admitted one microsecond apart have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count.
+/// Requests admitted one microsecond apart, each with its first GET handed over at its admission, have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count. A fragment binds only behind its request's first GET, and the fragment arm holds that each of its fragments bound: behind them each request waits on its deadline for a release, where a request whose fragment was dropped would keep its earlier retry.
 #[test]
 fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
     const SLOTS: u32 = 4096;
@@ -2897,16 +3039,16 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
         },
         ..SESSION
     };
-    type Change = fn(&mut Fetcher<'_>, Admitted, &[RequestId]);
+    type Change = for<'p> fn(&mut Fetcher<'p>, &'p PacketPool<'static>, Admitted, &[RequestId]);
     let changes: [(&str, Change); 5] = [
-        ("cancel_all", |client, _, _| client.cancel_all()),
-        ("end_session", |client, session, _| {
+        ("cancel_all", |client, _, _, _| client.cancel_all()),
+        ("end_session", |client, _, session, _| {
             client.end_session(session.epoch, Status::SessionMismatch);
         }),
-        ("a tick past every deadline", |client, _, _| {
+        ("a tick past every deadline", |client, _, _, _| {
             client.tick(u64::from(SLOTS) + 1_000_000);
         }),
-        ("one ERROR each", |client, session, ids| {
+        ("one ERROR each", |client, _, session, ids| {
             for (at, &id) in ids.iter().enumerate() {
                 let error = Header {
                     status: Status::Missing as u16,
@@ -2915,25 +3057,36 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
                 client.error(session, &error);
             }
         }),
-        ("one START each", |client, session, ids| {
+        ("one first fragment each", |client, pool, session, ids| {
+            let crc = Crc32c::detect();
             for (at, &id) in ids.iter().enumerate() {
                 let get = header(Kind::Get, client.wire(id).unwrap(), key(at));
-                client.start(session, &start_for(&get, 8192), 10_000);
+                let hit = hit_for(&get, 2 * 8192);
+                deliver_at(client, pool, crc, session, &hit, 0, 10_000);
+                drop(client.take(id).expect("fragment 0"));
             }
+            assert_eq!(
+                client.deadline(),
+                Some(1_000_000),
+                "each fragment was taken: every granted fragment arrived, so each request waits on its deadline, and the least is the first request's"
+            );
         }),
     ];
+    let pool = pool8();
     for (change, apply) in changes {
         let releases = Releases::new(SLOTS, &mut EngineBudget::new(1 << 20)).unwrap();
         let mut client = client(&releases, SLOTS, 1, SLOTS);
         let ids: Vec<RequestId> = (0..SLOTS as usize)
             .map(|at| {
-                client
+                let id = client
                     .fetch(session, key(at), 0, 1 << 20, at as u64, 1_000_000)
-                    .unwrap()
+                    .unwrap();
+                assert_eq!(client.poll(at as u64, 1, |_| true), 1);
+                id
             })
             .collect();
         take_timer_scans();
-        apply(&mut client, session, &ids);
+        apply(&mut client, &pool, session, &ids);
         let _ = client.deadline();
         let scans = take_timer_scans();
         assert!(
@@ -3076,6 +3229,48 @@ pub(super) fn lease_of<'p>(pool: &'p PacketPool<'_>, bytes: &[u8]) -> PacketLeas
     lease
 }
 
+/// Under data pressure, binding the manifest makes the next retry an ACK due one retry interval after the last GET resend.
+#[test]
+fn a_bind_under_data_pressure_restarts_the_retry_timer() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(4, 3).unwrap();
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 2, 8, 64);
+    let (_, get) = fetched(&mut client);
+    let retry = FETCH.retry_us;
+    let mut kinds = Vec::new();
+    for at in [retry, 3 * retry, 7 * retry] {
+        client.tick(at);
+        client.poll(at, 4, |ask| {
+            kinds.push(ask.header.kind);
+            true
+        });
+    }
+    assert_eq!(
+        (kinds.as_slice(), client.deadline()),
+        (&[Kind::Get; 3][..], Some(15 * retry)),
+        "premise: the third resend waits eight intervals"
+    );
+    let mut held = pool.acquire(PacketUse::Control).unwrap();
+    held.retain_as_data()
+        .expect("premise: the pool's one data box");
+    let hit = hit_for(&get, 2 * 8192);
+    let bytes = datagram(crc, hit, 3, 1, [&[0u8; 8192], &[]]);
+    client.data(SESSION, &hit, lease_of(&pool, &bytes), 7 * retry + 1);
+    assert_eq!(
+        (client.report().data_pressure, client.deadline()),
+        (1, Some(8 * retry)),
+        "the fragment found no data box, and the retry is due one interval behind the last resend"
+    );
+    kinds.clear();
+    client.tick(8 * retry);
+    client.poll(8 * retry, 4, |ask| {
+        kinds.push(ask.header.kind);
+        true
+    });
+    assert_eq!(kinds, [Kind::Ack]);
+}
+
 /// A `Wanted` handle stands for one turn's answer: `data` holds the fragment it names when the request state is unchanged, and drops the fragment, counting it, when the handle outlived its request or the base moved past its index. A frame `wants` refuses routes again in `data` and is dropped the same way.
 #[test]
 fn a_wanted_handle_holds_only_under_the_state_it_was_answered_for() {
@@ -3093,13 +3288,12 @@ fn a_wanted_handle_holds_only_under_the_state_it_was_answered_for() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 3 * 8192);
-    client.start(SESSION, &start, 0);
+    let hit = hit_for(&get, 3 * 8192);
     let fragment = |index: u32| Header {
         kind: Kind::Data,
         index,
         offset: u64::from(index) * 8192,
-        ..start
+        ..hit
     };
     let bytes = |index: u32| datagram(crc, fragment(index), 3, 1, [&[index as u8; 8192], &[]]);
 
@@ -3124,7 +3318,7 @@ fn a_wanted_handle_holds_only_under_the_state_it_was_answered_for() {
         .core
         .wants(&client.requests, SESSION, &fragment(0))
         .expect("fragment 0 fits");
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
     assert_eq!(pool.report().free, 6);
     client.core.data(
         &mut client.requests,
@@ -3194,7 +3388,7 @@ fn a_wanted_handle_holds_only_under_the_state_it_was_answered_for() {
     assert_eq!(client.requests().census().live(), 0);
 }
 
-fn started(client: &mut Fetcher<'_>, total: u64) -> (RequestId, Header) {
+fn fetched(client: &mut Fetcher<'_>) -> (RequestId, Header) {
     let id = client
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
@@ -3205,16 +3399,15 @@ fn started(client: &mut Fetcher<'_>, total: u64) -> (RequestId, Header) {
         true
     });
     let get = get.expect("the GET");
-    client.start(SESSION, &start_for(&get, total), 0);
     (id, get)
 }
 
-fn fragment_of(start: &Header, index: u32) -> Header {
+fn fragment_of(hit: &Header, index: u32) -> Header {
     Header {
         kind: Kind::Data,
         index,
         offset: u64::from(index) * 8192,
-        ..*start
+        ..*hit
     }
 }
 
@@ -3226,8 +3419,8 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
 
     let mut ended = client(&releases, 2, 8, 16);
-    let (id, get) = started(&mut ended, 3 * 8192);
-    let fragment = fragment_of(&start_for(&get, 3 * 8192), 0);
+    let (id, get) = fetched(&mut ended);
+    let fragment = fragment_of(&hit_for(&get, 3 * 8192), 0);
     let wanted = ended
         .core
         .wants(&ended.requests, SESSION, &fragment)
@@ -3267,15 +3460,23 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
     let other = fragment_of(
         &Header {
             allocation: 10,
-            ..start_for(&get, 3 * 8192)
+            ..hit_for(&get, 3 * 8192)
         },
         0,
     );
     let wanted = rebound
         .core
         .wants(&rebound.requests, SESSION, &other)
-        .expect("a fragment before START fits any manifest");
-    rebound.start(SESSION, &start_for(&get, 3 * 8192), 0);
+        .expect("a fragment ahead of the binding fits any manifest");
+    deliver(
+        &mut rebound,
+        &pool,
+        crc,
+        SESSION,
+        &hit_for(&get, 3 * 8192),
+        1,
+    );
+    assert_eq!(pool.report().free, 7, "fragment 1 binds allocation 9");
     let dropped = rebound.report().dropped;
     rebound.core.data(
         &mut rebound.requests,
@@ -3287,11 +3488,14 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
     );
     assert_eq!(
         pool.report().free,
-        8,
+        7,
         "a fragment of another manifest is dropped"
     );
     assert_eq!(rebound.report().dropped, dropped + 1);
-    assert!(rebound.take(id).is_none());
+    assert!(
+        rebound.take(id).is_none(),
+        "the base holds no fragment 0 of allocation 10"
+    );
 }
 
 /// `data` holds a fragment by a `Wanted` handle only when the frame names the handle's request; a frame naming another request is dropped and counted under `dropped`.
@@ -3301,17 +3505,17 @@ fn a_wanted_handle_reaches_only_the_request_its_frame_names() {
     let pool = pool8();
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 2, 8, 16);
-    let (first, first_get) = started(&mut client, 3 * 8192);
-    let (second, second_get) = started(&mut client, 3 * 8192);
+    let (first, first_get) = fetched(&mut client);
+    let (second, second_get) = fetched(&mut client);
     let wanted = client
         .core
         .wants(
             &client.requests,
             SESSION,
-            &fragment_of(&start_for(&first_get, 3 * 8192), 0),
+            &fragment_of(&hit_for(&first_get, 3 * 8192), 0),
         )
         .expect("the first request's fragment 0 fits");
-    let foreign = fragment_of(&start_for(&second_get, 3 * 8192), 0);
+    let foreign = fragment_of(&hit_for(&second_get, 3 * 8192), 0);
     let dropped = client.report().dropped;
     client.core.data(
         &mut client.requests,
@@ -3333,9 +3537,9 @@ fn a_wanted_handle_reaches_only_the_request_its_frame_names() {
     );
 }
 
-/// A failed request returns its received but untaken fragments to their pool when it ends, before it closes; a resent matching START queues the ACK again and leaves the retry count spent, so the budget still ends a silent request.
+/// A failed request returns its received but untaken fragments to their pool when it ends, before it closes; a resent fragment below the receipt base queues the ACK again and leaves the retry count spent, so the budget still ends a silent request.
 #[test]
-fn failure_frees_untaken_fragments_and_a_resent_start_keeps_the_retry_count() {
+fn failure_frees_untaken_fragments_and_a_resent_fragment_keeps_the_retry_count() {
     let crc = Crc32c::detect();
     let pool = pool8();
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -3353,10 +3557,9 @@ fn failure_frees_untaken_fragments_and_a_resent_start_keeps_the_retry_count() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
-    client.start(SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 1);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 1);
     assert_eq!(pool.report().free, 6);
     client.error(
         SESSION,
@@ -3373,9 +3576,10 @@ fn failure_frees_untaken_fragments_and_a_resent_start_keeps_the_retry_count() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
-    client.start(SESSION, &start, 0);
-    last_sent(&mut client, 0);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
+    client.tick(GAP_WAIT_US);
+    last_sent(&mut client, GAP_WAIT_US);
     client.tick(3_000);
     let mut kinds = Vec::new();
     client.poll(3_000, 4, |ask| {
@@ -3383,14 +3587,14 @@ fn failure_frees_untaken_fragments_and_a_resent_start_keeps_the_retry_count() {
         true
     });
     assert_eq!(kinds, [Kind::Ack], "the one retry");
-    client.start(SESSION, &start, 4_000);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 4_000);
     kinds.clear();
     client.poll(4_000, 4, |ask| {
         kinds.push(ask.header.kind);
         true
     });
-    assert_eq!(kinds, [Kind::Ack], "the resent START queued the ACK");
-    // The resent START made no progress, so the end waits twice the interval.
+    assert_eq!(kinds, [Kind::Ack], "the resent fragment queued the ACK");
+    // A resent fragment preserves the request's retry count, so the request ends twice the interval after its one retry.
     client.tick(8_999);
     assert_eq!(client.outcome(id), None);
     client.tick(9_000);
@@ -3411,9 +3615,8 @@ fn leases_outliving_their_core_credit_no_later_core() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut first, 0);
-    let start = start_for(&get, 4 * 8192);
-    first.start(SESSION, &start, 0);
-    deliver(&mut first, &pool, crc, SESSION, &start, 0);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver(&mut first, &pool, crc, SESSION, &hit, 0);
     let held = first.take(id).expect("fragment 0");
     drop(first);
     let mut second = client(&releases, 1, 2, 2);
@@ -3429,7 +3632,7 @@ fn leases_outliving_their_core_credit_no_later_core() {
         .fetch(one, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut second, 0);
-    second.start(one, &start_for(&get, 4 * 8192), 0);
+    deliver(&mut second, &pool, crc, one, &hit_for(&get, 4 * 8192), 0);
     drop(held);
     let mut grants = Vec::new();
     second.poll(0, 4, |ask| {
@@ -3468,6 +3671,62 @@ fn leases_outliving_their_core_credit_no_later_core() {
         &mut EngineBudget::new(1 << 20),
     );
     assert!(matches!(short, Err(FetchCoreError::Boxes)));
+}
+
+/// A core is refused for boxes below its window as it clamps that window, and is built at it. Each row is a window, a count of boxes and whether the core is built, written here: a window of four is refused with three boxes and built with four; a window of zero, which the core holds as one, is refused with no box and built with one; a window one above the largest, which the core holds as the largest, is built with the largest count of boxes and refused with one less.
+#[test]
+fn a_core_is_refused_for_boxes_below_its_clamped_window_and_built_at_it() {
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let rows: [(u32, u32, bool); 6] = [
+        (4, 3, false),
+        (4, 4, true),
+        (0, 0, false),
+        (0, 1, true),
+        (4_097, 4_096, true),
+        (4_097, 4_095, false),
+    ];
+    for (window, boxes, built) in rows {
+        let core = Fetcher::new(
+            FetchConfig {
+                window,
+                boxes,
+                ..FETCH
+            },
+            RequestTable::new(1, 1, 1),
+            &releases,
+            &mut EngineBudget::new(1 << 24),
+        );
+        match core {
+            Ok(_) => assert!(built, "a window of {window} with {boxes} boxes was built"),
+            Err(FetchCoreError::Boxes) => {
+                assert!(
+                    !built,
+                    "a window of {window} with {boxes} boxes was refused"
+                );
+            }
+            Err(other) => panic!("a window of {window} with {boxes} boxes: {other:?}"),
+        }
+    }
+}
+
+/// The fetch configuration's own check of its boxes refuses them below the clamped window and names both, the boxes found and the window as clamped; the core's construction and a start ahead of what it acquires call it. Each expected value is written here: a window of four refuses three boxes and takes four; a window of zero is held as one, so it refuses no box and takes one; a window one above the largest is held as the largest, 4,096, so it takes that many boxes and refuses one less.
+#[test]
+fn the_boxes_check_refuses_below_the_clamped_window_and_names_it() {
+    let checked = |window: u32, boxes: u32| {
+        let config = FetchConfig {
+            window,
+            boxes,
+            ..FETCH
+        };
+        config.check_boxes()
+    };
+    let refused = |found: u32, window: u32| Err(FetchBoxesError { found, window });
+    assert_eq!(checked(4, 3), refused(3, 4));
+    assert_eq!(checked(4, 4), Ok(()));
+    assert_eq!(checked(0, 0), refused(0, 1));
+    assert_eq!(checked(0, 1), Ok(()));
+    assert_eq!(checked(4_097, 4_096), Ok(()));
+    assert_eq!(checked(4_097, 4_095), refused(4_095, 4_096));
 }
 
 #[test]
@@ -3559,8 +3818,8 @@ fn cross_every_call<'p>(
         true
     });
     let ask = ask.expect("the GET");
-    let start = start_for(&ask.header, 4 * 8192);
-    let calls: [(&str, CrossedCall<'p, '_>); 17] = [
+    let hit = hit_for(&ask.header, 4 * 8192);
+    let calls: [(&str, CrossedCall<'p, '_>); 22] = [
         (
             "fetch",
             Box::new(|core, requests| {
@@ -3574,28 +3833,20 @@ fn cross_every_call<'p>(
             }),
         ),
         (
-            "start",
-            Box::new(|core, requests| core.start(requests, SESSION, &start, 0)),
-        ),
-        (
             "wants",
             Box::new(|core, requests| {
-                core.wants(requests, SESSION, &start);
+                core.wants(requests, SESSION, &hit);
             }),
         ),
         (
             "data",
             Box::new(|core, requests| {
-                core.data(requests, SESSION, &start, None, lease_of(pool, &[0; 64]), 0)
+                core.data(requests, SESSION, &hit, None, lease_of(pool, &[0; 64]), 0)
             }),
         ),
         (
-            "complete",
-            Box::new(|core, requests| core.complete(requests, SESSION, &start)),
-        ),
-        (
             "error",
-            Box::new(|core, requests| core.error(requests, SESSION, &start)),
+            Box::new(|core, requests| core.error(requests, SESSION, &hit)),
         ),
         (
             "parked",
@@ -3650,7 +3901,47 @@ fn cross_every_call<'p>(
             "unsend",
             Box::new(|core, requests| core.unsend(requests, Asked::from(&ask))),
         ),
+        (
+            "terminal",
+            Box::new(|core, requests| {
+                let _ = core.terminal(requests, id);
+            }),
+        ),
+        (
+            "first_taken",
+            Box::new(|core, requests| {
+                let _ = core.first_taken(requests, id);
+            }),
+        ),
+        (
+            "first_taken_us",
+            Box::new(|core, requests| {
+                let _ = core.first_taken_us(requests, id);
+            }),
+        ),
+        (
+            "expire",
+            Box::new(|core, requests| core.expire(requests, 0)),
+        ),
+        (
+            "taken",
+            Box::new(|core, requests| core.taken(requests, &[Asked::from(&ask)], 0)),
+        ),
+        (
+            "hold_data",
+            Box::new(|core, requests| {
+                let copied = (lease_of(pool, &[0; 64]), true);
+                let _ = core.hold_data(requests, SESSION, &hit, None, copied, 0);
+            }),
+        ),
+        (
+            "wake",
+            Box::new(|core, requests| {
+                let _ = core.wake(requests);
+            }),
+        ),
     ];
+    let report = ours.report();
     for (name, call) in calls {
         let crossed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             call(&mut ours.core, &mut theirs.requests)
@@ -3661,6 +3952,11 @@ fn cross_every_call<'p>(
                 .and_then(|payload| payload.downcast_ref::<&str>().copied()),
             Some("a fetch core runs over the namespace it was built from"),
             "{name} accepted another namespace"
+        );
+        assert_eq!(
+            ours.report(),
+            report,
+            "{name} counted in its core ahead of its refusal"
         );
     }
     let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3673,8 +3969,23 @@ fn cross_every_call<'p>(
         Some("a fetch core runs over the namespace it was built from"),
         "poll accepted another namespace"
     );
+    assert_eq!(
+        ours.report(),
+        report,
+        "poll counted in its core ahead of its refusal"
+    );
     assert_eq!(theirs.reserved(), 2, "the crossed calls changed nothing");
     assert_eq!(theirs.outcome(id), None);
+    // The other core's poll handed the GET over and no call recorded that a transport took it, so once its own core decides it, it reads as not taken: a crossed `taken` that recorded the first send ahead of its refusal would read as taken here.
+    theirs.cancel(id);
+    assert_eq!(
+        (
+            theirs.core.first_taken(&theirs.requests, id),
+            theirs.core.first_taken_us(&theirs.requests, id)
+        ),
+        (Some(false), None),
+        "the crossed calls recorded no first send of the other namespace's GET"
+    );
 }
 
 #[test]
@@ -3695,9 +4006,8 @@ fn each_held_lease_charges_one_orphan_through_retirement_destruction_and_replace
             get = get.or((ask.header.request == wire).then_some(ask.header));
             true
         });
-        let start = start_for(&get.expect("the GET"), 4 * 8192);
-        first.start(SESSION, &start, 0);
-        deliver(&mut first, &pool, crc, SESSION, &start, 0);
+        let hit = hit_for(&get.expect("the GET"), 4 * 8192);
+        deliver(&mut first, &pool, crc, SESSION, &hit, 0);
         leases.push(first.take(id).expect("fragment 0"));
         ids.push(id);
     }
@@ -4009,6 +4319,8 @@ fn poll_sends_round_robin_from_its_cursor_across_marked_words() {
 /// `tick` acts at the earliest deadline or retry even when progress is recorded at a time before an earlier tick: that progress still retries `retry_us` after it.
 #[test]
 fn tick_retries_on_time_after_progress_at_an_earlier_clock() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 4, 8, 8);
     client
@@ -4021,8 +4333,10 @@ fn tick_retries_on_time_after_progress_at_an_earlier_clock() {
         0,
         "the GET retry is due at 13,000"
     );
-    client.start(SESSION, &start_for(&get, 4 * 8192), 0);
-    assert_eq!(last_sent(&mut client, 0).kind, Kind::Ack);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 0);
+    client.tick(GAP_WAIT_US);
+    assert_eq!(last_sent(&mut client, GAP_WAIT_US).kind, Kind::Ack);
     client.tick(2_999);
     assert_eq!(client.report().ack_retries, 0);
     client.tick(3_000);
@@ -4045,10 +4359,9 @@ fn a_release_that_ends_a_stall_restarts_the_retry_clock() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
-    client.start(SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 1);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 1);
     let ack = last_sent(&mut client, 0);
     assert_eq!((ack.index, ack.grant), (2, 2));
     for now in [3_000, 50_000, 99_000] {
@@ -4252,6 +4565,8 @@ fn a_frame_of_a_retired_request_reaches_no_successor_in_its_slot() {
 /// A frame `poll` handed out and `unsend` put back stays due, and the next poll hands it out again: a GET, an ACK, and a CANCEL with its status, whose slot retires only once the CANCEL goes out.
 #[test]
 fn an_unsent_frame_stays_due_for_the_next_poll() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
     let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 1, 2, 8);
     let id = client
@@ -4278,7 +4593,14 @@ fn an_unsent_frame_stays_due_for_the_next_poll() {
     };
     let get = round(&mut client);
     assert_eq!(get.kind, Kind::Get);
-    client.start(SESSION, &start_for(&get, 3 * 8192), 0);
+    deliver(
+        &mut client,
+        &pool,
+        crc,
+        SESSION,
+        &hit_for(&get, 3 * 8192),
+        0,
+    );
     assert_eq!(round(&mut client).kind, Kind::Ack);
     client.cancel(id);
     let mut asks = Vec::new();
@@ -4308,10 +4630,9 @@ fn a_held_window_waits_on_the_deadline_and_a_release_is_due() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
-    client.start(SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 1);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 1);
     let held = [client.take(id).unwrap(), client.take(id).unwrap()];
     client.poll(0, 4, |_| true);
     assert!(!client.due());
@@ -4336,8 +4657,7 @@ fn releases_ride_on_receipt_acks_while_the_owner_has_credit() {
         .unwrap();
     let get = last_sent(&mut client, 0);
     assert_eq!((get.kind, get.grant), (Kind::Get, 8));
-    let start = start_for(&get, 12 * 8192);
-    client.start(SESSION, &start, 0);
+    let hit = hit_for(&get, 20 * 8192);
     let acks = |client: &mut Fetcher<'_>| {
         let mut acks = Vec::new();
         client.poll(0, 4, |ask| {
@@ -4346,10 +4666,9 @@ fn releases_ride_on_receipt_acks_while_the_owner_has_credit() {
         });
         acks
     };
-    assert_eq!(acks(&mut client), [(0, 8)], "the manifest ACK");
     // The owner's burst: two fragments, then it waits for the ACK.
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 1);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 1);
     assert_eq!(acks(&mut client), [(2, 8)], "the receipt ACK");
     drop([client.take(id).unwrap(), client.take(id).unwrap()]);
     assert!(
@@ -4361,8 +4680,8 @@ fn releases_ride_on_receipt_acks_while_the_owner_has_credit() {
         [],
         "the releases wait for the next receipt ACK"
     );
-    deliver(&mut client, &pool, crc, SESSION, &start, 2);
-    deliver(&mut client, &pool, crc, SESSION, &start, 3);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 2);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 3);
     assert_eq!(
         acks(&mut client),
         [(4, 10)],
@@ -4371,7 +4690,7 @@ fn releases_ride_on_receipt_acks_while_the_owner_has_credit() {
     drop([client.take(id).unwrap(), client.take(id).unwrap()]);
     // The owner spends the whole advertised grant, so credit is short of a burst.
     for index in 4..10 {
-        deliver(&mut client, &pool, crc, SESSION, &start, index);
+        deliver(&mut client, &pool, crc, SESSION, &hit, index);
     }
     assert_eq!(acks(&mut client), [(10, 12)]);
     let held: Vec<_> = (4..10).map(|_| client.take(id).unwrap()).collect();
@@ -4387,6 +4706,109 @@ fn releases_ride_on_receipt_acks_while_the_owner_has_credit() {
     assert_eq!(acks(&mut client), [(10, 18)], "the grant-only ACK");
 }
 
+/// While the owner stays silent, the fetcher repeats only an ACK for the last fragment admitted by the advertised grant. It repeats that ACK once after [`GAP_WAIT_US`] and leaves `gap_acks` and `ack_retries` unchanged. The final ACK goes once.
+#[test]
+fn an_ack_behind_the_grant_s_last_fragment_goes_once_more_when_the_owner_stays_silent() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 4, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    assert_eq!((get.kind, get.grant), (Kind::Get, 4));
+    let hit = hit_for(&get, 6 * 8192);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        client.tick(now);
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 1);
+    assert_eq!(acks(&mut client, 0), [(2, 4)]);
+    assert_eq!(
+        acks(&mut client, GAP_WAIT_US),
+        [],
+        "the grant admits two fragments more"
+    );
+    let second = 1_000;
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 2, second);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 3, second);
+    drop([0; 4].map(|_| client.take(id).unwrap()));
+    assert_eq!(acks(&mut client, second), [(4, 8)]);
+    assert_eq!(acks(&mut client, second + GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, second + GAP_WAIT_US),
+        [(4, 8)],
+        "the ACK behind the grant's last fragment, once more"
+    );
+    assert_eq!(acks(&mut client, second + GAP_WAIT_US + GAP_ACK_US), []);
+    let last = 2_500;
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 4, last);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 5, last);
+    assert_eq!(
+        client.outcome(id),
+        Some(Outcome::Complete),
+        "the last fragment decides the request"
+    );
+    assert_eq!(acks(&mut client, last), []);
+    assert_eq!(acks(&mut client, last + GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, last + GAP_WAIT_US),
+        [(6, 8)],
+        "the final ACK leaves one gap wait behind the outcome"
+    );
+    assert_eq!(
+        acks(&mut client, last + GAP_WAIT_US + GAP_ACK_US),
+        [],
+        "the final ACK goes once"
+    );
+    let report = client.report();
+    assert_eq!((report.gap_acks, report.ack_retries), (0, 0));
+}
+
+#[test]
+fn a_grant_raised_again_behind_the_grant_s_last_fragment_still_repeats_its_ack() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 4, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let hit = hit_for(&get, 12 * 8192);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        client.tick(now);
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    for index in 0..4 {
+        deliver(&mut client, &pool, crc, SESSION, &hit, index);
+    }
+    assert_eq!(acks(&mut client, 0), [(4, 4)]);
+    drop(client.take(id).unwrap());
+    assert_eq!(acks(&mut client, 100), [(4, 5)]);
+    drop([0; 3].map(|_| client.take(id).unwrap()));
+    assert_eq!(acks(&mut client, 200), [(4, 8)]);
+    assert_eq!(acks(&mut client, 200 + GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, 200 + GAP_WAIT_US),
+        [(4, 8)],
+        "the owner saw none of the three ACKs and sends nothing"
+    );
+    assert_eq!(acks(&mut client, 200 + GAP_WAIT_US + GAP_ACK_US), []);
+}
+
 /// A grant folded while the owner had credit becomes due once a fragment arrives that leaves the advertised grant within a burst of the highest fragment received: the owner reached its credit limit after the release, so the grant-only ACK carries the folded grant at once.
 #[test]
 fn a_folded_grant_becomes_due_when_a_later_fragment_runs_the_credit_low() {
@@ -4398,8 +4820,7 @@ fn a_folded_grant_becomes_due_when_a_later_fragment_runs_the_credit_low() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 12 * 8192);
-    client.start(SESSION, &start, 0);
+    let hit = hit_for(&get, 12 * 8192);
     let acks = |client: &mut Fetcher<'_>| {
         let mut acks = Vec::new();
         client.poll(0, 4, |ask| {
@@ -4408,9 +4829,8 @@ fn a_folded_grant_becomes_due_when_a_later_fragment_runs_the_credit_low() {
         });
         acks
     };
-    assert_eq!(acks(&mut client), [(0, 8)], "the manifest ACK");
-    deliver(&mut client, &pool, crc, SESSION, &start, 0);
-    deliver(&mut client, &pool, crc, SESSION, &start, 1);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 0);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 1);
     assert_eq!(acks(&mut client), [(2, 8)], "the receipt ACK");
     drop([client.take(id).unwrap(), client.take(id).unwrap()]);
     assert_eq!(
@@ -4419,7 +4839,7 @@ fn a_folded_grant_becomes_due_when_a_later_fragment_runs_the_credit_low() {
         "six fragments of credit cover the next burst, so the releases fold without an ACK"
     );
     // The owner spent the whole advertised grant; fragments 2 to 6 are in flight or lost.
-    deliver(&mut client, &pool, crc, SESSION, &start, 7);
+    deliver(&mut client, &pool, crc, SESSION, &hit, 7);
     assert!(
         client.due(),
         "the owner waits on credit the client already released"
@@ -4428,7 +4848,197 @@ fn a_folded_grant_becomes_due_when_a_later_fragment_runs_the_credit_low() {
     assert!(!client.due(), "the folded grant went out");
 }
 
-/// Across a seeded history of fetches, starts, deliveries, takes, releases, cancels and ticks, `due` holds exactly when the next poll sends a frame, and `wants` exactly when `data` holds the fragment.
+/// Each step records two lists of `(base, grant)` pairs: ACKs after delivery, then ACKs after release. Each batch contains at most `group` consecutive fragments with indices below the advertised grant.
+fn acks_of_a_get(window: u32, count: u32, group: u32) -> Vec<[Vec<(u32, u32)>; 2]> {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(window + 8, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, window, window);
+    let session = Admitted {
+        caps: Caps { slots: 8, window },
+        ..SESSION
+    };
+    let id = client
+        .fetch(session, [7; 32], 0, 1 << 22, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let hit = hit_for(&get, u64::from(count) * 8192);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            assert_eq!(ask.header.kind, Kind::Ack);
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    let (mut steps, mut next, mut advertised) = (Vec::new(), 0, window);
+    while next < count {
+        let end = (next + group).min(count).min(advertised);
+        assert!(end > next, "the owner holds credit for fragment {next}");
+        for index in next..end {
+            deliver(&mut client, &pool, crc, session, &hit, index);
+        }
+        next = end;
+        let mut receipts = acks(&mut client, 0);
+        // The final ACK leaves from the kept record one gap wait behind the outcome.
+        let now = if next == count { GAP_WAIT_US } else { 0 };
+        if next == count {
+            assert_eq!(receipts, [], "the final ACK waits");
+            client.tick(now);
+            receipts = acks(&mut client, now);
+        }
+        while let Some(lease) = client.take(id) {
+            drop(lease);
+        }
+        let alone = acks(&mut client, now);
+        assert!(!client.due(), "a poll with nothing new has no frame");
+        assert_eq!(acks(&mut client, now), [], "a poll with nothing new");
+        client.check_timers();
+        advertised = receipts
+            .iter()
+            .chain(&alone)
+            .fold(advertised, |grant, ack| grant.max(ack.1));
+        steps.push([receipts, alone]);
+    }
+    steps
+}
+
+/// After four receipts, grant 7 leaves three fragments of credit, above the one-fragment burst threshold. The fourth release raises the grant to the manifest count of 8, triggering grant-only ACK `(4, 8)` and authorizing fragment 7. The owner then holds credit for every fragment, so a receipt goes out for half the window, two fragments.
+#[test]
+fn a_grant_that_reaches_the_last_fragment_is_sent_without_a_receipt() {
+    assert_eq!(
+        acks_of_a_get(4, 8, 1),
+        [
+            [vec![(1, 4)], vec![]],
+            [vec![(2, 5)], vec![]],
+            [vec![(3, 6)], vec![]],
+            [vec![(4, 7)], vec![(4, 8)]],
+            [vec![], vec![]],
+            [vec![(6, 9)], vec![]],
+            [vec![], vec![]],
+            [vec![(8, 11)], vec![]],
+        ]
+    );
+}
+
+/// The first GET grants all thirty fragments of a hit, so the owner needs no ACK for credit. One leaves at half the window and the final one behind the last fragment, however few fragments each poll brings. A receipt in each poll that moves the base sends thirty ACKs at one fragment a poll.
+#[test]
+fn a_hit_that_its_get_granted_whole_sends_one_receipt_at_half_the_window() {
+    for (group, expected) in [
+        (1, [(16, 47), (30, 61)]),
+        (2, [(16, 46), (30, 60)]),
+        (3, [(18, 47), (30, 59)]),
+        (8, [(16, 40), (30, 56)]),
+    ] {
+        let acks: Vec<_> = acks_of_a_get(32, 30, group)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        assert_eq!(acks, expected, "{group} fragments a poll");
+    }
+    let whole: Vec<_> = acks_of_a_get(32, 30, 30)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert_eq!(whole, [(30, 32)], "one poll brings the hit");
+}
+
+/// The wait of a receipt runs from the first fragment it names. The fragment of 400 us moves the base and leaves the wait's end at 600 us, and the next receipt's wait runs from the fragment behind that ACK.
+#[test]
+fn a_receipt_waits_at_most_one_gap_wait_behind_the_first_fragment_it_names() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 8, 8);
+    client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let hit = hit_for(&get, 6 * 8192);
+    for (first, second, base) in [(100, 400, 2), (700, 1_000, 4)] {
+        for (index, now) in [(base - 2, first), (base - 1, second)] {
+            deliver_at(&mut client, &pool, crc, SESSION, &hit, index, now);
+            client.tick(now);
+            assert!(!client.due(), "fragment {index} waits for its receipt");
+            assert_eq!(client.deadline(), Some(first + GAP_WAIT_US));
+            client.check_timers();
+        }
+        client.tick(first + GAP_WAIT_US - 1);
+        assert!(!client.due());
+        client.tick(first + GAP_WAIT_US);
+        let ack = last_sent(&mut client, first + GAP_WAIT_US);
+        assert_eq!((ack.kind, ack.index, ack.offset), (Kind::Ack, base, 0));
+        assert_eq!(client.deadline(), Some(first + 2 * GAP_WAIT_US));
+        client.check_timers();
+    }
+    // Nothing follows the second ACK, so it goes once more and no third time ahead of the retry.
+    let again = 700 + 2 * GAP_WAIT_US;
+    client.tick(again);
+    assert_eq!(last_sent(&mut client, again).index, 4);
+    assert_eq!(client.deadline(), Some(1_000 + FETCH.retry_us));
+    client.check_timers();
+    assert_eq!(client.report().ack_retries + client.report().gap_acks, 0);
+}
+
+/// `sent_alone` pairs each post-release ACK with its step index.
+fn sent_alone(window: u32, count: u32, group: u32) -> Vec<(usize, (u32, u32))> {
+    acks_of_a_get(window, count, group)
+        .iter()
+        .enumerate()
+        .flat_map(|(at, step)| step[1].iter().map(move |ack| (at, *ack)))
+        .collect()
+}
+
+/// Each GET sends exactly one grant-only ACK: the third release brings the grant to the manifest count (7), while releasing the eighth pair takes the grant from 30 to 32, past the manifest count (31).
+#[test]
+fn a_grant_that_passes_the_last_fragment_of_two_windows_less_one_is_sent_without_a_receipt() {
+    assert_eq!(sent_alone(4, 7, 1), [(2, (3, 7))]);
+    assert_eq!(sent_alone(16, 31, 2), [(7, (16, 32))]);
+}
+
+/// A release can authorize the final fragment even when credit exceeds the largest batch received. An owner that holds credit for every fragment gets no further grant alone, and a receipt once half the window's fragments stand unacknowledged.
+#[test]
+fn a_get_sends_at_most_one_grant_that_low_credit_does_not_send() {
+    for window in [4, 16] {
+        for count in 1..=2 * window + window / 2 {
+            for group in [1, 2, 3, window / 2, window] {
+                let case = format!("window {window}, {count} fragments, {group} a poll");
+                let (mut received, mut burst, mut completing) = (0, 0, 0);
+                let (mut acked, mut advertised) = (0, window);
+                for [receipts, alone] in acks_of_a_get(window, count, group) {
+                    let base = (received + group).min(count).min(advertised);
+                    let waits = advertised >= count && base < count && base - acked < window / 2;
+                    burst = burst.max(base - acked);
+                    let grant = window + received;
+                    let expected = if waits { vec![] } else { vec![(base, grant)] };
+                    assert_eq!(receipts, expected, "{case}");
+                    if !waits {
+                        (acked, advertised) = (base, grant);
+                    }
+                    received = base;
+                    let grant = window + received;
+                    let low = advertised.saturating_sub(received) <= burst;
+                    let due = advertised < count && received < count && (low || grant >= count);
+                    let expected = if due { vec![(base, grant)] } else { vec![] };
+                    assert_eq!(alone, expected, "{case}");
+                    if due {
+                        (acked, advertised) = (base, grant);
+                    }
+                    completing += u32::from(due && !low);
+                }
+                assert!(
+                    completing <= 1,
+                    "{case}: {completing} ACKs beyond low credit"
+                );
+                assert_eq!(received, count, "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn due_agrees_with_what_poll_sends() {
     let crc = Crc32c::detect();
@@ -4447,26 +5057,28 @@ fn due_agrees_with_what_poll_sends() {
             0 if live.len() < 4 => {
                 if let Ok(id) = client.fetch(SESSION, [7; 32], 0, 1 << 20, now, 50_000) {
                     let get = last_sent(&mut client, now);
-                    live.push((id, start_for(&get, 6 * 8192), 0));
+                    live.push((id, hit_for(&get, 6 * 8192), 0));
                     open.push(id);
                 }
             }
             1 if !live.is_empty() => {
-                let (_, start, _) = live[rng.below(live.len() as u64) as usize];
-                client.start(SESSION, &start, now);
+                let (_, hit, next) = live[rng.below(live.len() as u64) as usize];
+                if next > 0 {
+                    deliver(&mut client, &pool, crc, SESSION, &hit, next - 1);
+                }
             }
             2 if !live.is_empty() => {
                 let at = rng.below(live.len() as u64) as usize;
-                let (_, start, next) = live[at];
+                let (_, hit, next) = live[at];
                 if next < 6 {
                     let header = Header {
                         kind: Kind::Data,
                         index: next,
-                        ..start
+                        ..hit
                     };
                     let wanted = client.wants(SESSION, &header);
                     let held_before = client.report().dropped + client.report().data_pressure;
-                    deliver(&mut client, &pool, crc, SESSION, &start, next);
+                    deliver(&mut client, &pool, crc, SESSION, &hit, next);
                     let dropped = client.report().dropped + client.report().data_pressure;
                     assert_eq!(
                         wanted,
@@ -4712,7 +5324,7 @@ fn a_tick_at_the_last_timestamp_leaves_decided_and_free_slots() {
     client.check_timers();
 }
 
-/// The retry count starts at 0 with the first GET sent and grows by one per retry-timer resend, and a retry timer that finds the count at the limit ends the request `OwnerUnavailable` before counting. At limit 0 the first retry timer ends the request with no resend; at `u32::MAX`, a count seeded one below the limit resends once and the next retry timer ends it.
+/// The retry count starts at 0 with the first GET sent and grows by one per retry-timer resend, and a retry timer that finds the count at the limit ends the request `OwnerUnavailable` before counting. At limit 0 the first retry timer behind the sent first GET ends the request with no resend; at `u32::MAX`, a count seeded one below the limit resends once and the next retry timer ends it.
 #[test]
 fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -4748,7 +5360,7 @@ fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     }
 }
 
-/// A retried GET the transport refuses is due again with its retry still counted, and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count.
+/// A retried GET the transport refuses is due again with its retry still counted and its next retry armed, since the first GET stays handed over; the resend leaves in a later turn without moving that retry, since the retry clock restarts on a counted retry and not on its frame's hand-over; and the fragment that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count and the retry clock, at the time of each: the binding fragment comes behind the resend's hand-over, and each later event 300 microseconds behind the retry that precedes it.
 #[test]
 fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
     let pool = pool8();
@@ -4781,15 +5393,44 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
         Some(1),
         "get-retry-unsend: the refusal returns no retry"
     );
-    let start = start_for(&get, 2 * 8192);
-    client.start(SESSION, &start, retry);
     assert_eq!(
-        client.core.attempts(&client.requests, id),
-        Some(0),
-        "get-retry-progress-reset: START restarts the count"
+        client.deadline(),
+        Some(retry + 2_000),
+        "get-retry-unsend: the next retry stays armed one doubled wait behind the counted one"
     );
+    assert_eq!(
+        last_sent(&mut client, retry + 700).kind,
+        Kind::Get,
+        "get-retry-unsend: the refused resend leaves in a later turn"
+    );
+    assert_eq!(
+        client.deadline(),
+        Some(retry + 2_000),
+        "get-retry-unsend: the late hand-over of the resend leaves the next retry where the counted one put it"
+    );
+    let hit = hit_for(&get, 3 * 8192);
+    let bound = retry + 900;
+    let receipted = |client: &mut Fetcher<'_>, at: u64| {
+        assert_eq!(
+            client.deadline(),
+            Some(at + GAP_WAIT_US),
+            "the receipt waits"
+        );
+        client.tick(at + GAP_WAIT_US);
+        assert_eq!(last_sent(client, at + GAP_WAIT_US).kind, Kind::Ack);
+    };
     let crc = Crc32c::detect();
-    for (event, now) in [("receipt", 2 * retry), ("release", 4 * retry)] {
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, bound);
+    receipted(&mut client, bound);
+    assert_eq!(
+        (
+            client.core.attempts(&client.requests, id),
+            client.deadline()
+        ),
+        (Some(0), Some(bound + 1_000)),
+        "get-retry-progress-reset: the fragment that binds the manifest restarts the count, and the next wait runs from it"
+    );
+    for event in ["receipt", "release"] {
         let due = client.deadline().unwrap();
         client.tick(due);
         assert_eq!(
@@ -4798,18 +5439,142 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
             "{event}"
         );
         client.poll(due, 4, |_| true);
+        let now = due + 300;
         if event == "receipt" {
-            deliver_at(&mut client, &pool, crc, SESSION, &start, 0, now);
+            deliver_at(&mut client, &pool, crc, SESSION, &hit, 1, now);
+            receipted(&mut client, now);
         } else {
             drop(client.take(id).expect("fragment 0"));
             client.poll(now, 4, |_| true);
         }
         assert_eq!(
-            client.core.attempts(&client.requests, id),
-            Some(0),
-            "get-retry-progress-reset: a {event} restarts the count"
+            (
+                client.core.attempts(&client.requests, id),
+                client.deadline()
+            ),
+            (Some(0), Some(now + 1_000)),
+            "get-retry-progress-reset: a {event} restarts the count, and the next wait runs from it"
         );
     }
+    client.check_timers();
+}
+
+/// A request whose first GET is still due waits on its deadline alone. `deadline` names the request's deadline from its admission, the first retry one retry wait behind the turn that hands the first GET over, and the request's deadline again once `unsend` puts that GET back; a tick at the time the put-back GET had armed counts no retry, ends nothing at a limit of zero and leaves the GET due.
+#[test]
+fn a_request_whose_first_get_is_due_waits_on_its_deadline_alone() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, 0);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, 900_000)
+        .unwrap();
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "no retry is armed ahead of the first hand-over"
+    );
+    let mut handed = None;
+    client.poll(300, 4, |ask| {
+        handed = Some(Asked::from(&ask));
+        true
+    });
+    assert_eq!(
+        client.deadline(),
+        Some(1_300),
+        "the first retry stands one retry wait behind the hand-over at 300"
+    );
+    client.unsend(handed.expect("the first GET"));
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "the put-back GET leaves no retry armed"
+    );
+    client.tick(1_300);
+    assert_eq!(
+        (
+            client.outcome(id),
+            client.due(),
+            client.report().get_retries
+        ),
+        (None, true, 0),
+        "the tick ends nothing, leaves the GET due and counts no retry"
+    );
+    client.check_timers();
+}
+
+/// After the transport refuses the first GET, the client drops fragment 0 and keeps the GET due even one retry interval later. Once the transport accepts the GET, the client accepts fragment 0, binds the manifest, sends an ACK one [`GAP_WAIT_US`] later, and starts the retry interval at fragment arrival.
+#[test]
+fn a_fragment_ahead_of_the_first_hand_over_is_ignored_and_one_behind_it_is_taken() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, 0);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, 900_000)
+        .unwrap();
+    let mut offered = None;
+    client.poll(0, 4, |ask| {
+        offered = Some(ask);
+        true
+    });
+    let get = offered.expect("the first GET");
+    client.unsend(Asked::from(&get));
+    let hit = hit_for(&get.header, 2 * 8192);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 100);
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "a fragment ahead of the first hand-over arms no retry"
+    );
+    client.tick(1_100);
+    assert_eq!(
+        (client.outcome(id), last_sent(&mut client, 1_100).kind),
+        (None, Kind::Get),
+        "one retry interval behind that fragment the request has not ended, and it sends its GET and no CANCEL"
+    );
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 1_200);
+    client.tick(1_200 + GAP_WAIT_US);
+    assert_eq!(
+        (
+            last_sent(&mut client, 1_200 + GAP_WAIT_US).kind,
+            client.deadline()
+        ),
+        (Kind::Ack, Some(2_200)),
+        "the fragment behind the hand-over binds the manifest: the ACK leaves one gap wait later and the retry runs from the fragment"
+    );
+    client.check_timers();
+}
+
+/// The count of GETs handed over stops at its field's end and stays above zero. Behind the first GET and 255 resends, a further resend that the transport refuses leaves the next retry armed one capped wait behind the counted one; a count that wrapped to zero would read the request as one whose first GET is still due and leave it on its deadline alone.
+#[test]
+fn a_refused_resend_behind_256_hand_overs_keeps_its_retry_armed() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, u32::MAX);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, u64::MAX)
+        .unwrap();
+    assert_eq!(last_sent(&mut client, 0).kind, Kind::Get, "the first GET");
+    for resend in 1..=255 {
+        let retry = client.deadline().unwrap();
+        client.tick(retry);
+        assert_eq!(
+            last_sent(&mut client, retry).kind,
+            Kind::Get,
+            "resend {resend}"
+        );
+    }
+    let retry = client.deadline().unwrap();
+    client.tick(retry);
+    let mut refused = None;
+    client.poll(retry, 4, |ask| {
+        refused = Some(Asked::from(&ask));
+        true
+    });
+    client.unsend(refused.expect("resend 256"));
+    assert_eq!(
+        (client.outcome(id), client.deadline()),
+        (None, Some(retry + 8_000)),
+        "the refused resend leaves the next retry armed one capped wait behind the counted one"
+    );
     client.check_timers();
 }
 
@@ -5004,7 +5769,7 @@ fn decider(client: &Fetcher<'_>, id: RequestId) -> Decider {
 /// The kind, wire request ID, fragment index, offset field and status of a frame.
 type Brief = (Kind, u64, u32, u64, u16);
 
-/// A core of four slots whose cursor stands at slot 1 and whose slots hold, in order: a request whose gap ACK is due at [`GAP_WAIT_US`] with base 1 and receipt mask `0b1`, a request whose GET is due, a cancelled request whose CANCEL is due, and a request whose GET is due. Returns the core and each request's frame, in slot order.
+/// A core of four slots whose cursor stands at slot 1 and whose slots hold, in order: a request whose gap ACK is due at twice [`GAP_WAIT_US`] with base 1 and receipt mask `0b1`, a request whose GET is due, a cancelled request whose CANCEL is due, and a request whose GET is due. Returns the core and each request's frame, in slot order.
 fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
     releases: &'p Releases,
     pool: &'p PacketPool,
@@ -5016,16 +5781,16 @@ fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut client, 0);
-    let start = start_for(&get, 4 * 8192);
-    client.start(SESSION, &start, 0);
-    deliver(&mut client, pool, crc, SESSION, &start, 0);
-    assert_eq!(last_sent(&mut client, 0).index, 1);
-    deliver(&mut client, pool, crc, SESSION, &start, 2);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver(&mut client, pool, crc, SESSION, &hit, 0);
     client.tick(GAP_WAIT_US);
+    assert_eq!(last_sent(&mut client, GAP_WAIT_US).index, 1);
+    deliver_at(&mut client, pool, crc, SESSION, &hit, 2, GAP_WAIT_US);
+    client.tick(2 * GAP_WAIT_US);
     let mut ids = [acked; 4];
     for (key, id) in (1u8..).zip(&mut ids[1..]) {
         *id = client
-            .fetch(SESSION, [key; 32], 0, 1 << 20, GAP_WAIT_US, 1_000_000)
+            .fetch(SESSION, [key; 32], 0, 1 << 20, 2 * GAP_WAIT_US, 1_000_000)
             .unwrap();
     }
     client.cancel(ids[2]);
@@ -5043,7 +5808,7 @@ fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
 /// The count `client.poll` returns at [`GAP_WAIT_US`] with `budget`, and the frames it hands to a transport that takes `take` of them.
 fn polled_frames(client: &mut Fetcher<'_>, budget: usize, take: usize) -> (usize, Vec<Brief>) {
     let mut frames = Vec::new();
-    let sent = client.poll(GAP_WAIT_US, budget, |ask| {
+    let sent = client.poll(2 * GAP_WAIT_US, budget, |ask| {
         if frames.len() == take {
             return false;
         }
@@ -5159,10 +5924,9 @@ fn core_with_gets_around_requests_holding_leases<'p>(
     });
     assert_eq!(gets.len(), ids.len());
     for get in &gets[1..] {
-        let start = start_for(get, 4 * 8192);
-        client.start(SESSION, &start, 0);
-        deliver(&mut client, pool, crc, SESSION, &start, 0);
-        deliver(&mut client, pool, crc, SESSION, &start, 1);
+        let hit = hit_for(get, 4 * 8192);
+        deliver(&mut client, pool, crc, SESSION, &hit, 0);
+        deliver(&mut client, pool, crc, SESSION, &hit, 1);
     }
     assert_eq!(
         client.poll(0, 8, |ask| ask.header.kind == Kind::Ack),
@@ -5313,4 +6077,119 @@ fn releases_inside_send_keep_the_waiting_slots_within_their_capacity() {
         (0, vec![], 0)
     );
     client.check_timers();
+}
+
+/// The headers of the frames `owner` sends when polled at `now_us`, each taken by the send.
+fn sent_by(owner: &mut Core<Chunk>, now_us: u64) -> Vec<Header> {
+    let mut sent = Vec::new();
+    owner.poll(now_us, 16, |frames| {
+        frames.map(|frame| sent.push(frame.header)).count()
+    });
+    sent
+}
+
+/// After fragment 0, the reader holds the manifest and retries with an ACK. If the initial ERROR is lost, the owner answers the repeat of the reader's one ACK, one [`GAP_WAIT_US`] behind it, and the reader completes the GET with `DeviceError`.
+#[test]
+fn a_lost_error_behind_a_fragment_ends_the_get_with_the_owner_s_status_at_the_first_retried_ack() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let mut owner = owner_of(8);
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut reader = Fetcher::new(
+        FetchConfig {
+            attempts: 3,
+            ..FETCH
+        },
+        RequestTable::new(4, 1, 4),
+        &releases,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .unwrap();
+    let id = reader
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut reader, 0);
+    let GetOutcome::Read { id: read, .. } = owner.get(SESSION, &get, 0) else {
+        panic!("a new request");
+    };
+    owner.read_started(read);
+    let manifest = Manifest {
+        allocation: 9,
+        metadata_len: 0,
+        body_len: 3 * 8192,
+    };
+    assert!(owner.chunk(read, manifest, 0..16_384, vec![1; 16_384].into(), &[], 0));
+    let sent = sent_by(&mut owner, 0);
+    assert_eq!(
+        (sent[0].kind, sent[0].index),
+        (Kind::Data, 0),
+        "premise: the owner sent the first fragment"
+    );
+    deliver(&mut reader, &pool, crc, SESSION, &sent[0], 0);
+    reader.tick(GAP_WAIT_US);
+    let ack = last_sent(&mut reader, GAP_WAIT_US);
+    assert_eq!(
+        (ack.kind, ack.index),
+        (Kind::Ack, 1),
+        "premise: the reader holds the manifest"
+    );
+    owner.ack(SESSION, &ack, GAP_WAIT_US);
+    // The read fails after fragment 0. The network loses the owner's one ERROR.
+    owner.read_done(read, ReadEnd::Failed(Status::DeviceError), 600);
+    let lost: Vec<_> = sent_by(&mut owner, 600)
+        .iter()
+        .map(|header| (header.kind, header.status))
+        .collect();
+    assert_eq!(
+        lost,
+        [(Kind::Error, Status::DeviceError as u16)],
+        "premise: the owner sent one ERROR"
+    );
+    let stale = owner.report().stale_acks;
+    let (mut now, mut acks) = (0, 0);
+    while reader.outcome(id).is_none() {
+        now = reader.deadline().expect("an undecided request has a timer");
+        reader.tick(now);
+        let mut asked = Vec::new();
+        reader.poll(now, 4, |ask| {
+            asked.push(ask.header);
+            true
+        });
+        for ask in &asked {
+            match ask.kind {
+                Kind::Ack => {
+                    acks += 1;
+                    owner.ack(SESSION, ask, now);
+                }
+                Kind::Cancel => owner.cancel(SESSION, ask, now),
+                kind => panic!("the reader sent {kind:?}"),
+            }
+        }
+        for reply in sent_by(&mut owner, now) {
+            assert_eq!(
+                reply.kind,
+                Kind::Error,
+                "the owner answers with its terminal alone"
+            );
+            reader.error(SESSION, &reply);
+        }
+    }
+    let terminal = reader.core.terminal(&reader.requests, id).unwrap();
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.decided_by,
+            now,
+            acks,
+            owner.report().stale_acks - stale
+        ),
+        (
+            Outcome::Failed(Status::DeviceError),
+            Decider::Owner,
+            2 * GAP_WAIT_US,
+            1,
+            0
+        ),
+        "the owner's status ends the get at the reader's repeated ACK"
+    );
 }

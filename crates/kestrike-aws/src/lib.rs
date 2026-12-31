@@ -9,9 +9,14 @@
 //!
 //! The package's binary `kestrike-owner` (`src/bin/kestrike-owner/`), the
 //! owner process of a lab host, refuses every invocation with exit status
-//! 2 in a default build, which prints one line, its refusal. A build under
+//! 2 in a default build, which prints one line, its refusal; where its
+//! standard error refuses that write the status is 2 still, standard
+//! output stays empty and no complete line is owed: the stream holds
+//! none of it or a prefix of it. A build under
 //! the lab cfg prints a line that names it a lab build first; it answers
-//! five words, `init`, `reset`, `run`, `supervise` and `status`, and refuses every other
+//! fourteen words, `init`, `reset`, `format-set`, `retire`, `abandon`, `run`,
+//! `supervise`, `status`, `launch`, `start`, `kill`, `supervised-restart`,
+//! `stop` and `page`, and refuses every other
 //! invocation behind that line.
 //! The serving composition of `kestrike::host` stands behind
 //! the host gate and the standby gate, whose lab constructors compile under
@@ -58,7 +63,7 @@ pub mod ec2;
 
 pub use client::{Call, Client, Fault, Stage};
 pub use clock::{Clock, SystemClock};
-pub use config::{Config, DYNAMODB, EC2, MAX_DEADLINE, Service};
+pub use config::{ASK, Config, DYNAMODB, EC2, MAX_DEADLINE, Service};
 pub use credentials::{REFRESH_MARGIN, REFRESH_SPACING, REFRESH_WAIT, Role};
 pub use dynamo::{CallFaults, Faults, OpenError, Table};
 pub use sign::sha256_hex;

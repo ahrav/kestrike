@@ -10,10 +10,10 @@
 mod clock;
 mod clock_record;
 #[cfg(test)]
-mod clock_record_tests;
+test_module! { mod clock_record_tests; }
 mod clock_writer;
 #[cfg(test)]
-mod clock_writer_tests;
+test_module! { mod clock_writer_tests; }
 mod contract;
 #[cfg(test)]
 mod contract_provider_tests;
@@ -26,7 +26,7 @@ mod pair;
 pub(crate) mod plant;
 mod reason;
 #[cfg(test)]
-mod reason_tests;
+test_module! { mod reason_tests; }
 pub(crate) mod recovery;
 #[cfg(test)]
 mod recovery_tests;
@@ -62,7 +62,8 @@ pub use expiry::Absent;
 pub(crate) use pair::PortableExpiry;
 pub use pair::{AbsentCounts, ClockReport};
 pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, ProviderCause};
+pub(crate) use segment_v2::START_IDLE_NS;
 pub use segment_v2::{
-    DEFAULT_MARKER, DEFAULT_SEGMENT, DEFAULT_WRITER_RECORD, MarkerRead, START_WAIT, SegmentV2,
-    SegmentV2Error, SegmentV2Inputs, StartClock,
+    DEFAULT_MARKER, DEFAULT_SEGMENT, DEFAULT_WRITER_RECORD, MarkerRead, READ_ATTEMPTS_MAX,
+    START_WAIT, SegmentV2, SegmentV2Error, SegmentV2Inputs, StartClock,
 };

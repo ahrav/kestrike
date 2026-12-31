@@ -4,7 +4,8 @@ use std::string::String;
 use std::vec::Vec;
 use std::{format, fs};
 
-use crate::metadata::{Answers, QUERIES, answers};
+use crate::answer::{BUILD, asked};
+use crate::metadata::{Answers, answers};
 use crate::select::{Install, OUTPUTS, digest_words, recorded};
 
 const GENERATOR_DIGEST: &str = "// Generator digest: ";
@@ -35,6 +36,7 @@ fn outputs() -> Vec<PathBuf> {
 fn script(name: &str, arg: Option<&Path>) -> String {
     let output = Command::new(crate_dir().join("native").join(name))
         .args(arg)
+        .env_remove("BASH_ENV")
         .output()
         .unwrap();
     assert!(
@@ -410,7 +412,7 @@ fn every_output_records_the_current_generator_digest() {
 
 #[test]
 fn the_output_digest_counts_file_boundaries() {
-    let out = Path::new(env!("OUT_DIR")).join("output-digest");
+    let out = crate::generators_tests::scratch("output-digest");
     let digest = |name: &str, bindings: &str, layout: &str| {
         let dir = out.join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -424,6 +426,7 @@ fn the_output_digest_counts_file_boundaries() {
         digest("shifted", "ab\ncd", "\n"),
         "the two outputs hold the same bytes split at another boundary"
     );
+    fs::remove_dir_all(&out).unwrap();
 }
 
 const CLOSURE_FIXTURE: &str = "# 1 \"<built-in>\" 1\n#define __FIXTURE_PREDEFINED 7\n# 1 \"fixture.h\" 2\n\
@@ -457,8 +460,7 @@ fn closure(header: &Path, output: &Path, allowlist: &str, cpp: &[&str]) -> std::
 }
 
 fn closure_dir(name: &str) -> (PathBuf, PathBuf) {
-    let dir = Path::new(env!("OUT_DIR")).join("macro-closure").join(name);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::generators_tests::scratch(&format!("closure-{name}"));
     let header = dir.join("all.h");
     fs::write(&header, CLOSURE_FIXTURE).unwrap();
     (dir, header)
@@ -484,6 +486,7 @@ fn the_macro_closure_keeps_reached_definitions_every_undef_and_pragma_operands_i
         CLOSURE_FIXTURE.split('\n').count(),
         "the output numbers every line as the header does"
     );
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -513,6 +516,7 @@ fn the_macro_closure_refuses_a_pasted_name_it_drops_and_keeps_one_it_reaches() {
     assert!(fs::read_to_string(&accepted).unwrap().ends_with(
         "#define PASTE(a, b) a ## b\n#define PART_ONE 3\n#define WANT_PASTED PASTE(PART_, ONE)"
     ));
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -539,6 +543,7 @@ fn the_macro_closure_fails_closed_on_a_failed_preprocessor_an_empty_allowlist_an
     assert!(!run.status.success());
     assert!(String::from_utf8_lossy(&run.stderr).contains("TICK names __COUNTER__"));
     assert!(!output.exists());
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -604,27 +609,13 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
     );
 }
 
-/// What the build keeps of the answers `pkg-config` gives its queries, `metadata::QUERIES`, from
+/// What the build keeps of the answers `pkg-config` gives the queries of `answer::BUILD`, from
 /// the metadata directory the build script reads: the one `SPDK_PKG_CONFIG_PATH` names, or
-/// `/usr/local/lib/pkgconfig` where the variable is unset.
+/// `/usr/local/lib/pkgconfig` where the variable is unset. The reader the build asks through
+/// starts the queries and checks each answer.
 pub(crate) fn install_answers() -> Answers {
-    let directory =
-        std::env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| "/usr/local/lib/pkgconfig".into());
-    answers(QUERIES.map(|query| {
-        let output = Command::new("pkg-config")
-            .args(query)
-            .env("PKG_CONFIG_PATH", &directory)
-            .env("PKG_CONFIG_LIBDIR", &directory)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "pkg-config {query:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(output.stdout)
-    }))
-    .unwrap()
+    let directory = crate::select_tests::install_metadata();
+    answers(asked(&directory, &BUILD)).unwrap()
 }
 
 /// The build script and `regenerate.sh` start `native/header-digest.sh` and
@@ -670,6 +661,7 @@ fn each_digest_script_prints_its_one_digest_under_a_cdpath() {
                 .args(args)
                 .current_dir(crate_dir())
                 .env("CDPATH", cdpath)
+                .env_remove("BASH_ENV")
                 .output()
                 .unwrap();
             let printed = String::from_utf8(output.stdout).unwrap();

@@ -53,7 +53,7 @@ use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::cut_tests::handed;
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
-    host_at, status_quiet, temp_base, tools, with_non_utf8_base,
+    host_at, owner_dir, status_quiet, temp_base, tools, with_non_utf8_base,
 };
 use super::kind::DeviceRequest;
 use super::lock::LOCK_NAME;
@@ -354,7 +354,7 @@ impl Replay {
     fn under(base: &Path) -> Self {
         let fixture = Fixture::under(base, 4096).unlisted();
         for owner in 0..2 {
-            fs::create_dir(fixture.root.join(format!("owner-{owner}"))).unwrap();
+            owner_dir(fixture.root.join(format!("owner-{owner}"))).unwrap();
         }
         let net = fixture.host.sys.join("class/net").join(ENI_NETDEV);
         fs::write(net.join("addresses"), ADDRESSES).unwrap();
@@ -784,8 +784,8 @@ impl Replay {
     fn network(&self) -> Result<i64, String> {
         let net = self.fixture.host.sys.join("class/net").join(ENI_NETDEV);
         let neighbors = self.fixture.root.join("neigh").join(ENI_NETDEV);
-        let hops = "10.0.1.9 lladdr 0a:00:00:00:01:09 REACHABLE\n\
-                    10.0.1.1 lladdr 0a:00:00:00:01:01 REACHABLE\n";
+        let hops = "{\"dst\":\"10.0.1.9\",\"lladdr\":\"0a:00:00:00:01:09\",\"state\":[\"REACHABLE\"]}\n\
+                    {\"dst\":\"10.0.1.1\",\"lladdr\":\"0a:00:00:00:01:01\",\"state\":[\"REACHABLE\"]}\n";
         let mut code = 0;
         for (bit, path, reset, restored) in [
             (1, net.join("mtu"), "1500\n", "9001\n"),

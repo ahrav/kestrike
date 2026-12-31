@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::task::Poll;
 
 use crate::sim::round::{Act, Actor, round};
 use crate::storage::seeded::SplitMix64;
@@ -12,18 +13,20 @@ use super::client::{
     AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, ClientRefusal, GetRefused,
     SessionState,
 };
+use super::client_namespace::ClientRequests;
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
-use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
-use super::frame::{Direction, Header, Kind, Status, encode, parse, seal};
+use super::fetch::{Decider, FetchConfig, GAP_WAIT_US, Outcome, OutcomeCounts, Releases, Terminal};
+use super::frame::{Direction, Header, Kind, PUT_AHEAD, Status, encode, parse, seal};
 use super::frame_tests::put_frame;
+use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{GetOutcome, Manifest, ReadEnd, ServeConfig, header};
 use super::serve_tests::Core;
 use super::session::{Bootstrap, CONFIRM_REPEATS, Caps, Role, Sessions};
-use super::upload::UploadOutcome;
+use super::upload::{UploadCore, UploadOutcome};
 
 const ENDPOINT: u32 = 0x00E1_0001;
 const PRINCIPAL: u32 = 0x0000_0C11;
@@ -139,6 +142,7 @@ struct Owner {
     refusal: Option<Status>,
     /// The owner takes no turn, as an owner that stopped answering.
     silent: bool,
+    ready_words: (u16, u16),
 }
 
 impl Owner {
@@ -169,6 +173,7 @@ impl Owner {
             objects,
             refusal: None,
             silent: false,
+            ready_words: (0, 0),
         }
     }
 
@@ -277,7 +282,7 @@ impl Owner {
     }
 
     fn get(&mut self, session: super::session::Admitted, header: &Header, now_us: u64) {
-        let GetOutcome::Read { id, .. } = self.serve.get(session, header, now_us) else {
+        let GetOutcome::Read { id, .. } = self.serve.take_get(session, header, now_us) else {
             return;
         };
         let object = self.objects.iter().find(|(key, _)| *key == header.key);
@@ -304,6 +309,10 @@ impl Owner {
 
     fn send_bootstrap<'a, D: Datagrams<'a>>(&mut self, end: &mut D, step: &Bootstrap) {
         let body = super::frame_tests::bootstrap_body(step);
+        let (cut_ahead, put_ahead) = match step.kind {
+            Kind::Ready => self.ready_words,
+            _ => (0, 0),
+        };
         let header = Header {
             principal: PRINCIPAL,
             key_epoch: 1,
@@ -312,6 +321,8 @@ impl Owner {
             sequence: step.sequence,
             epoch: step.epoch,
             datagram_len: body.len() as u32,
+            cut_ahead,
+            put_ahead,
             ..header(step.kind, 0, [0; 32])
         };
         sealed_send(self.crc, &self.ring, end, &header, [&body, &[]]);
@@ -419,7 +430,7 @@ fn a_session_and_gets_deliver_ordered_fragments_and_one_outcome() {
     let source = object(70_000, 1);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 3, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 3, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     assert_eq!(
@@ -496,7 +507,7 @@ fn a_session_and_gets_deliver_ordered_fragments_and_one_outcome() {
 fn pressure_outcomes_name_their_resource() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 4, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 4, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(1000, 2))]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -554,7 +565,7 @@ fn leases_outlive_poll_timeout_cancel_and_close() {
     let source = object(90_000, 5);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 5, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 5, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut held = Vec::new();
     let mut client = client(&pool, &releases, client_end);
@@ -638,7 +649,7 @@ fn an_absent_owner_yields_bounded_outcomes() {
     let pool = receive_pool();
     let releases = releases();
     {
-        let (client_end, _owner_end, _net) = network(64, 8384, 6, [Faults::default(); 2]);
+        let (client_end, _owner_end, _net) = network(64, 8400, 6, [Faults::default(); 2]);
         let mut client = client(&pool, &releases, client_end);
         client.session(0);
         let mut turn = 0;
@@ -651,7 +662,7 @@ fn an_absent_owner_yields_bounded_outcomes() {
             (u64::from(CONFIG.bootstrap_attempts) + 1) * CONFIG.bootstrap_retry_us / 100 + 2;
         assert!(turn <= bound, "failed at turn {turn}, bound {bound}");
     }
-    let (client_end, mut owner_end, net) = network(64, 8384, 7, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 7, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(500_000, 6))]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -705,7 +716,7 @@ fn an_absent_owner_yields_bounded_outcomes() {
 fn a_session_change_ends_old_requests() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 8, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 8, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -748,7 +759,7 @@ fn a_session_change_ends_old_requests() {
 fn a_restarted_owner_reusing_the_epoch_replaces_the_session() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 12, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -805,7 +816,7 @@ fn a_refused_send_goes_out_at_its_deadline() {
 fn refused_sends(at: u64, at_deadline: bool) {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     let refusing = Faults {
@@ -895,7 +906,7 @@ fn refused_sends(at: u64, at_deadline: bool) {
 fn a_refused_put_waits_one_upload_retry_not_one_fetch_retry() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let config = ClientConfig {
         fetch: FetchConfig {
@@ -936,7 +947,7 @@ fn a_refused_put_waits_one_upload_retry_not_one_fetch_retry() {
 fn a_due_put_frame_is_sent_beside_a_full_get_batch() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(2_000_000, 9))]);
     let mut client = client_with(
         &pool,
@@ -1057,7 +1068,7 @@ fn put_shape_member(
     let releases = releases();
     let shared = crate::storage::owner_fixture::arena(4);
     let sources = super::memory::sources(&shared, 4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, mut owner_end, net) = network(64, 8384, 41, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 41, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let memory = ClientMemory {
         receive: &pool,
@@ -1286,6 +1297,54 @@ fn a_foreign_shape_ready_before_ready_changes_nothing() {
     );
 }
 
+#[test]
+fn a_put_ready_that_carries_the_flag_readies_the_upload_as_one_that_carries_none() {
+    let (outcome, receipt, _) =
+        put_shape_member(PutPhase::Prepared, Kind::PutReady, SPLIT, |reply| {
+            reply.grant = 3;
+            reply.flags = PUT_AHEAD;
+        });
+    assert_eq!(
+        (outcome, receipt.map(|(_, base, grant)| (base, grant))),
+        (None, Some((0, 3))),
+        "the flag"
+    );
+}
+
+#[test]
+fn a_ready_that_names_a_cut_and_fragments_ahead_opens_the_session_as_one_that_names_neither() {
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8400, 11, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![]);
+    owner.ready_words = (4 << 13 | 112, 4);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let mut ready = None;
+    let mut turn = 0;
+    while client.state() != SessionState::Active && turn < 1_000 {
+        round(&mut [
+            Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(turn)),
+            Act::new(Actor::Client(0), &mut || {
+                let _ = client.poll(turn * 100);
+            }),
+            Act::new(Actor::Double(0), &mut || {
+                owner.turn(&mut owner_end, turn * 100);
+                net.borrow_mut().advance(turn + 1);
+                ready = net.borrow().peek(0).or(ready.take());
+            }),
+        ]);
+        turn += 1;
+    }
+    assert_eq!(client.state(), SessionState::Active);
+    let ready = ready.expect("the owner's READY was in flight");
+    assert_eq!(
+        (ready[10], &ready[14..16], &ready[122..124]),
+        (Kind::Ready as u8, &[0x80, 0x70][..], &[0, 4][..]),
+        "premise: the READY carried both words"
+    );
+}
+
 /// A matching READY raises the grant from 2 to 3.
 #[test]
 fn a_foreign_shape_ready_while_ready_changes_nothing() {
@@ -1356,7 +1415,7 @@ fn an_ack_past_the_prepared_count_once_received_changes_nothing() {
 fn a_put_frame_past_the_send_sequence_counts_as_dropped() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -1389,7 +1448,7 @@ fn a_put_frame_past_the_send_sequence_counts_as_dropped() {
 fn a_get_past_the_send_sequence_ends_with_its_session() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 8, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 8, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -1560,7 +1619,7 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     let source = object(20_000, 11);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 10, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 10, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let (transport, limits) = Throttled::new(client_end);
     let mut client = client(&pool, &releases, transport);
@@ -1670,7 +1729,7 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
 fn steady_state_client_paths_allocate_nothing() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 8, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 8, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(40_000, 8))]);
     let mut client = client(&pool, &releases, client_end);
     let mut turn = 0;
@@ -1844,7 +1903,7 @@ impl Datagrams<'_> for Counting<'_> {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
@@ -1896,7 +1955,7 @@ fn a_refused_initialization_returns_the_transport_it_was_given() {
 fn a_replayed_ready_leaves_an_opening_alone() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 11, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -1940,7 +1999,7 @@ fn a_replayed_ready_leaves_an_opening_alone() {
 fn a_confirm_gets_its_own_resends() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 13, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -2013,7 +2072,7 @@ fn older_boot_hello(owner: &Owner, nonce: [u8; 16], sequence: u64) -> Vec<u8> {
 fn a_stale_older_boot_hello_cannot_wedge_the_opening() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     let stale = older_boot_hello(&owner, [0x0D; 16], 1);
@@ -2061,7 +2120,7 @@ fn a_stale_older_boot_hello_cannot_wedge_the_opening() {
 fn close_sends_cancels_in_place_of_a_pending_opening() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 14, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 14, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(500_000, 14))]);
     let (transport, limits) = Throttled::new(client_end);
     let mut client = client(&pool, &releases, transport);
@@ -2110,16 +2169,18 @@ fn an_undersized_receive_pool_is_refused() {
         };
         let mut budget = EngineBudget::new(1 << 24);
         let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-        assert_eq!(
-            refused.err().map(|refused| refused.error),
-            Some(ClientError::Pool),
+        assert!(
+            matches!(
+                refused.err().map(|refused| refused.error),
+                Some(ClientError::Pool { .. })
+            ),
             "{count} buffers, {control_reserve} reserved"
         );
         assert_eq!(budget.used(), 0);
     }
 }
 
-/// A receive pool whose control reserve cannot hold the device ring's posted buffers plus one batch is refused at initialization; one buffer more is accepted.
+/// A receive pool whose control reserve cannot hold the device ring's posted buffers plus one batch is refused at initialization; one buffer more is accepted. The refusal carries the reserve, the ring and the batch its bound read, the ring as the transport reported it: a refusal that carries another ring, zero among them, fails the case.
 #[test]
 fn a_pool_below_the_ring_plus_a_batch_is_refused() {
     const PRIOR_USE: usize = 4096;
@@ -2135,7 +2196,7 @@ fn a_pool_below_the_ring_plus_a_batch_is_refused() {
         };
         let mut budget = EngineBudget::new(1 << 24);
         budget.charge(PRIOR_USE).unwrap();
-        let (mut end, _, _) = network(64, 8384, 0, [Faults::default(); 2]);
+        let (mut end, _, _) = network(64, 8400, 0, [Faults::default(); 2]);
         end.set_ring(ring);
         assert_eq!(end.rx_ring() as usize, ring);
         let started = Client::initialize(CONFIG, memory, end, &keys(), 1, &mut budget);
@@ -2147,10 +2208,17 @@ fn a_pool_below_the_ring_plus_a_batch_is_refused() {
         if accepted {
             assert!(budget.used() > PRIOR_USE);
         } else {
-            assert_eq!(
-                started.err().map(|refused| refused.error),
-                Some(ClientError::Pool)
-            );
+            // The refusal carries what the bound of the reserve read, the ring as the transport reported it, so its reader sees which bound failed and by how much.
+            let read = match started.err().map(|refused| refused.error) {
+                Some(ClientError::Pool {
+                    reserve,
+                    ring,
+                    batch,
+                    ..
+                }) => (reserve as usize, ring as usize, batch),
+                other => panic!("refused as the pool's: {other:?}"),
+            };
+            assert_eq!(read, (reserve as usize, ring, CONFIG.batch));
             assert_eq!(budget.used(), PRIOR_USE);
         }
     }
@@ -2185,7 +2253,7 @@ fn a_retired_receive_buffer_leaves_the_control_reserve_unchanged() {
             routes: routes(),
         };
         let mut budget = EngineBudget::new(1 << 24);
-        let (mut end, _, _) = network(64, 8384, 0, [Faults::default(); 2]);
+        let (mut end, _, _) = network(64, 8400, 0, [Faults::default(); 2]);
         end.set_ring(8);
         let started = Client::initialize(CONFIG, memory, end, &keys(), 1, &mut budget);
         assert_eq!(
@@ -2194,10 +2262,10 @@ fn a_retired_receive_buffer_leaves_the_control_reserve_unchanged() {
             "a reserve of {reserve} beside one retired buffer"
         );
         if !accepted {
-            assert_eq!(
+            assert!(matches!(
                 started.err().map(|refused| refused.error),
-                Some(ClientError::Pool)
-            );
+                Some(ClientError::Pool { .. })
+            ));
             assert_eq!(budget.used(), 0);
         }
     }
@@ -2209,7 +2277,7 @@ fn the_ring_stays_full_while_the_application_holds_every_grant() {
     let source = object(150_000, 61);
     let pool = super::packet::test_pool(40, 16).unwrap();
     let releases = releases();
-    let (mut client_end, mut owner_end, net) = network(64, 8384, 61, [Faults::default(); 2]);
+    let (mut client_end, mut owner_end, net) = network(64, 8400, 61, [Faults::default(); 2]);
     client_end.set_ring(8);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
@@ -2291,7 +2359,7 @@ fn the_ring_stays_full_while_the_application_holds_every_grant() {
 fn gets_beyond_the_negotiated_slot_cap_are_refused_locally() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(20_000, 21))]);
     owner.sessions = Sessions::new(
         Role::Owner,
@@ -2341,7 +2409,7 @@ fn gets_beyond_the_negotiated_slot_cap_are_refused_locally() {
 fn a_late_challenge_resumes_the_opening() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 22, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 22, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -2420,7 +2488,7 @@ fn a_late_challenge_resumes_the_opening() {
 fn close_sends_every_cancel_beyond_one_batch() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 23, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 23, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(500_000, 23))]);
     let memory = ClientMemory {
         receive: &pool,
@@ -2516,10 +2584,10 @@ fn a_pool_of_short_buffers_is_refused() {
     };
     let mut budget = EngineBudget::new(1 << 24);
     let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-    assert_eq!(
+    assert!(matches!(
         refused.err().map(|refused| refused.error),
-        Some(ClientError::Pool)
-    );
+        Some(ClientError::Pool { .. })
+    ));
     assert_eq!(budget.used(), 0);
 }
 
@@ -2528,7 +2596,7 @@ fn a_pool_of_short_buffers_is_refused() {
 fn close_after_a_blocked_poll_sends_the_cancels() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 24, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 24, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(500_000, 24))]);
     let (transport, limits) = Throttled::new(client_end);
     let mut client = client(&pool, &releases, transport);
@@ -2565,7 +2633,7 @@ fn every_put_kind_reaching_the_client_is_dropped_with_counters_only() {
     let source = object(20_000, 5);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -2711,7 +2779,7 @@ fn silent_client<'m>(
     releases: &'m Releases,
     config: ClientConfig,
 ) -> (Client<'m, LinkEnd<'m>>, Rc<RefCell<Net<'m>>>) {
-    let (client_end, _owner_end, net) = network(64, 8384, 51, [Faults::default(); 2]);
+    let (client_end, _owner_end, net) = network(64, 8400, 51, [Faults::default(); 2]);
     (client_with(pool, releases, client_end, config), net)
 }
 
@@ -2762,7 +2830,7 @@ fn a_client_without_timers_reports_none_at_the_first_and_last_timestamps() {
     assert_eq!(idle.next_deadline_us(), None, "client-timers-absent-zero");
     drop(idle);
 
-    let (client_end, mut owner_end, net) = network(64, 8384, 52, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 52, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(100, 52))]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -2811,7 +2879,7 @@ fn a_client_without_timers_reports_none_at_the_first_and_last_timestamps() {
 fn a_client_reports_the_earliest_timer_across_gets_and_puts() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 53, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 53, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let config = ClientConfig {
         fetch: FetchConfig {
@@ -2867,7 +2935,7 @@ fn a_client_reports_the_earliest_timer_across_gets_and_puts() {
 fn a_poll_at_the_last_timestamp_acts_on_each_core_only_for_its_own_requests() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 55, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 55, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     // Retries every `u64::MAX` microseconds leave each request's timer at its deadline.
     let config = ClientConfig {
@@ -2962,7 +3030,7 @@ fn bootstrap_resends_hold_at_zero_and_at_the_largest_limit() {
 fn bootstrap_counts_failed_sends_and_restarts_at_a_challenge() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 54, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 54, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let config = ClientConfig {
         bootstrap_retry_us: 1_000,
@@ -3033,10 +3101,11 @@ fn bootstrap_counts_failed_sends_and_restarts_at_a_challenge() {
 /// Witness `get-altered-same-crc`: an on-path change to a sealed GET DATA frame's body that keeps its crc32c is dropped at the client's receive boundary before any request or session state reads it, and the honest frame at the same send sequence, arriving after it, is admitted and delivered, so the GET completes with the owner's exact bytes.
 #[test]
 fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
-    let source = object(10_000, 89);
+    use crate::isa_witness::{Kernel, detected, runs};
+    let source = object(20_000, 89);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3053,8 +3122,9 @@ fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
         .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
         .unwrap();
     let crc = Crc32c::detect();
-    let (mut altered, mut bytes, mut dropped) = (false, Vec::new(), 0);
+    let (mut altered, mut bytes, mut dropped) = (0, Vec::new(), 0);
     let sessions = client.session_report();
+    let loops = runs(Kernel::PolyvalCrc);
     for turn in start..start + 2_000 {
         net.borrow_mut().advance(turn);
         let report = client.poll(turn * 100);
@@ -3066,42 +3136,89 @@ fn a_get_data_body_altered_on_path_is_dropped_before_delivery() {
             break;
         }
         owner.turn(&mut owner_end, turn * 100);
-        if !altered {
-            let mut queued = Vec::new();
-            net.borrow_mut().retain(0, |frame| {
-                queued.push(frame.to_vec());
-                false
-            });
-            for frame in queued {
-                let kind = parse(crc, &frame, false).map(|parsed| parsed.header().kind);
-                if !altered && kind == Ok(Kind::Data) {
-                    let mut changed = frame.clone();
-                    super::auth_tests::crc_preserving_flip(&mut changed, HEADER_LEN + 40);
-                    assert!(parse(crc, &changed, false).unwrap().check_body(crc).is_ok());
-                    net.borrow_mut().inject(0, &changed);
-                    altered = true;
-                }
-                net.borrow_mut().inject(0, &frame);
+        for frame in take_toward(&net, 0) {
+            let kind = parse(crc, &frame, false).map(|parsed| parsed.header().kind);
+            if kind == Ok(Kind::Data) {
+                let mut changed = frame.clone();
+                super::auth_tests::crc_preserving_flip(&mut changed, HEADER_LEN + 40);
+                assert!(parse(crc, &changed, false).unwrap().check_body(crc).is_ok());
+                net.borrow_mut().inject(0, &changed);
+                altered += 1;
             }
+            net.borrow_mut().inject(0, &frame);
+            dropped += client.poll(turn * 100).dropped;
         }
     }
-    assert!(altered, "a sealed GET DATA frame was altered on path");
-    assert_eq!(dropped, 1, "the client dropped one frame");
+    assert_eq!(altered, 3, "premise: each DATA frame was altered once");
+    let folds =
+        cfg!(target_endian = "little") && detected!(aarch64: "neon", "aes", "sha3", "crc").present;
+    assert_eq!(
+        runs(Kernel::PolyvalCrc) - loops,
+        if folds { 4 } else { 0 },
+        "premise: the first altered frame and its honest frame derive the data key, and the later two of each fold"
+    );
+    assert_eq!(dropped, altered, "the client dropped each altered frame");
     assert_eq!(
         client.session_report(),
         sessions,
-        "the altered frame never reached the session table, so the honest one's sequence stayed fresh"
+        "no altered frame reached the session table, so each honest one's sequence stayed fresh"
+    );
+    assert_eq!(
+        client.fetch_report().dropped,
+        0,
+        "no altered frame reached the fetch core"
     );
     assert_eq!(client.outcome(id), Some(Outcome::Complete));
     assert_eq!(bytes, source, "the GET delivered the owner's exact bytes");
 }
 
+/// The caller can supply a mismatched `body_crc` and still produce a valid seal.
+fn sealed_over(
+    crc: Crc32c,
+    ring: &KeyRing,
+    header: &Header,
+    body: &[u8],
+    body_crc: u32,
+) -> Vec<u8> {
+    let mut encoded = [0u8; HEADER_LEN];
+    super::frame::encode_with_body_crc(crc, header, [body, &[]], body_crc, &mut encoded).unwrap();
+    seal_encoded(ring, &mut encoded, [body, &[]], Direction::OwnerToClient);
+    [&encoded[..], body].concat()
+}
+
+/// Starting at turn `start`, `held_reply` intercepts owner-to-client datagrams for up to 100 turns and returns all datagrams collected through the first turn that brings the total to `count` or more, or through the final turn.
+fn held_reply<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    owner: &mut Owner,
+    owner_end: &mut LinkEnd<'_>,
+    net: &Rc<RefCell<Net<'_>>>,
+    start: u64,
+    count: usize,
+) -> Vec<Vec<u8>> {
+    let mut queued = Vec::new();
+    for turn in start..start + 100 {
+        net.borrow_mut().advance(turn);
+        let _ = client.poll(turn * 100);
+        owner.turn(owner_end, turn * 100);
+        queued.extend(take_toward(net, 0));
+        if queued.len() >= count {
+            break;
+        }
+    }
+    let crc = Crc32c::detect();
+    let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
+    let sent: Vec<Kind> = queued.iter().map(kinds).collect();
+    assert_eq!(sent, vec![Kind::Data; count], "premise: the reply");
+    queued
+}
+
+/// The session admits the validly sealed DATA frame, but the client drops it on a body crc mismatch. `poll` counts one dropped datagram; `client.admitted(id)` and `client.fetch_report().dropped` remain unchanged.
 #[test]
 fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
-    let source = object(4_000, 89);
+    let source = object(12_000, 89);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 89, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source.clone())]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3111,40 +3228,86 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
         .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
         .unwrap();
     let crc = Crc32c::detect();
-    let mut queued = Vec::new();
-    for turn in start..start + 100 {
-        net.borrow_mut().advance(turn);
-        let _ = client.poll(turn * 100);
-        owner.turn(&mut owner_end, turn * 100);
-        net.borrow_mut().retain(0, |frame| {
-            queued.push(frame.to_vec());
-            false
-        });
-        if queued.len() >= 2 {
-            break;
-        }
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 2);
+    let now = (start + 100) * 100;
+    let fragments = client.fetch_report().dropped;
+    for (at, honest) in queued.iter().enumerate() {
+        let honest = parse(crc, honest, false).unwrap();
+        let wrong = honest.body_crc() ^ 1;
+        let sealed = sealed_over(crc, &owner.ring, &honest.header(), honest.raw_body(), wrong);
+        let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
+        assert!(refused.is_err(), "premise: the body fails its crc");
+        net.borrow_mut().inject(0, &sealed);
+        let report = client.poll(now + 100 * (at as u64 + 1));
+        assert_eq!((report.accepted, report.dropped), (0, 1), "DATA {at}");
+        assert_eq!(client.admitted(id), 0, "the count leaves DATA {at} out");
     }
-    let kinds = |frame: &Vec<u8>| parse(crc, frame, false).unwrap().header().kind;
-    let sent: Vec<Kind> = queued.iter().map(kinds).collect();
-    assert_eq!(sent, [Kind::Start, Kind::Data], "premise: the reply");
-    let honest = parse(crc, &queued[1], false).unwrap();
-    let (header, body) = (honest.header(), [honest.raw_body(), &[]]);
-    let mut encoded = [0u8; HEADER_LEN];
-    let wrong = honest.body_crc() ^ 1;
-    super::frame::encode_with_body_crc(crc, &header, body, wrong, &mut encoded).unwrap();
-    seal_encoded(&owner.ring, &mut encoded, body, Direction::OwnerToClient);
-    let sealed = [&encoded[..], body[0]].concat();
-    let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
-    assert!(refused.is_err(), "premise: the body fails its crc");
+    assert_eq!(
+        client.fetch_report().dropped,
+        fragments,
+        "neither frame reached the fetch core"
+    );
+    let duplicates = client.session_report().duplicate;
+    for honest in &queued {
+        net.borrow_mut().inject(0, honest);
+    }
+    let _ = client.poll(now + 300);
+    assert_eq!(
+        client.session_report().duplicate,
+        duplicates + 2,
+        "premise: the session admitted each sealed frame's sequence"
+    );
+}
+
+#[test]
+fn a_fragment_the_window_refuses_is_dropped_without_a_body_crc_failure() {
+    let source = object(12_000, 89);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let (link, end) = (&net, &mut owner_end);
+    let start = drive(&mut client, &mut owner, end, link, 0, 1_000, active);
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let crc = Crc32c::detect();
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 2);
     let now = (start + 100) * 100;
     net.borrow_mut().inject(0, &queued[0]);
     let report = client.poll(now);
-    assert_eq!((report.accepted, client.admitted(id)), (1, 1), "the START");
+    assert_eq!(
+        (report.accepted, client.admitted(id)),
+        (1, 1),
+        "premise: the window took the first fragment"
+    );
+    let taken = parse(crc, &queued[0], false).unwrap();
+    let header = Header {
+        sequence: parse(crc, &queued[1], false).unwrap().header().sequence,
+        ..taken.header()
+    };
+    let wrong = taken.body_crc() ^ 1;
+    let sealed = sealed_over(crc, &owner.ring, &header, taken.raw_body(), wrong);
+    let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
+    assert!(refused.is_err(), "premise: the body fails its crc");
+    let (fragments, duplicates) = (
+        client.fetch_report().dropped,
+        client.session_report().duplicate,
+    );
     net.borrow_mut().inject(0, &sealed);
     let report = client.poll(now + 100);
-    assert_eq!((report.accepted, report.dropped), (0, 1));
-    assert_eq!(client.admitted(id), 1, "the count leaves the DATA out");
-    let duplicates = client.session_report().duplicate;
+    assert_eq!(
+        (report.accepted, report.dropped),
+        (1, 0),
+        "the poll counts no datagram dropped for its body crc"
+    );
+    assert_eq!(
+        client.fetch_report().dropped,
+        fragments + 1,
+        "the fetch core dropped the fragment its window had taken"
+    );
     net.borrow_mut().inject(0, &queued[1]);
     let _ = client.poll(now + 200);
     assert_eq!(
@@ -3152,6 +3315,520 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
         duplicates + 1,
         "premise: the session admitted the sealed frame's sequence"
     );
+}
+
+/// With the data key retained, each poll drops the wanted DATA frame sealed over a wrong body CRC and accepts its partner for the GET, whether the bad frame arrives first or second.
+#[test]
+fn a_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_pair() {
+    use crate::isa_witness::{Kernel, detected, runs};
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    let folds =
+        cfg!(target_endian = "little") && detected!(aarch64: "neon", "aes", "sha3", "crc").present;
+    for bad_first in [true, false] {
+        let source = object(3 * FRAGMENT, 89);
+        let pool = receive_pool();
+        let releases = releases();
+        let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
+        let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+        let mut client = client(&pool, &releases, client_end);
+        client.session(0);
+        let (link, end) = (&net, &mut owner_end);
+        let start = drive(&mut client, &mut owner, end, link, 0, 1_000, active);
+        let id = client
+            .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+            .unwrap();
+        let crc = Crc32c::detect();
+        let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 3);
+        let now = (start + 100) * 100;
+        net.borrow_mut().inject(0, &queued[0]);
+        let report = client.poll(now);
+        assert_eq!(
+            (report.accepted, client.admitted(id)),
+            (1, 1),
+            "premise: the first DATA frame verified, so the client keeps its data key"
+        );
+        let first = client.take(id).expect("premise: the first fragment");
+        assert_eq!(first.bytes(), &source[..FRAGMENT]);
+        drop(first);
+        let honest = parse(crc, &queued[2], false).unwrap();
+        let wrong = honest.body_crc() ^ 1;
+        let sealed = sealed_over(crc, &owner.ring, &honest.header(), honest.raw_body(), wrong);
+        let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
+        assert!(refused.is_err(), "premise: the body fails its crc");
+        let pair = if bad_first {
+            [&sealed, &queued[1]]
+        } else {
+            [&queued[1], &sealed]
+        };
+        let (fragments, duplicates) = (
+            client.fetch_report().dropped,
+            client.session_report().duplicate,
+        );
+        for frame in pair {
+            net.borrow_mut().inject(0, frame);
+        }
+        let scans = runs(Kernel::CrcPmull);
+        let report = client.poll(now + 100);
+        let scans = runs(Kernel::CrcPmull) - scans;
+        assert_eq!(
+            (report.received, report.accepted, report.dropped),
+            (2, 1, 1),
+            "the sealed frame first: {bad_first}"
+        );
+        assert_eq!(client.admitted(id), 2, "the count takes the honest frame");
+        let second = client.take(id).expect("the honest fragment is delivered");
+        assert_eq!(second.bytes(), &source[FRAGMENT..2 * FRAGMENT]);
+        drop(second);
+        assert!(
+            client.take(id).is_none(),
+            "the sealed frame delivers nothing"
+        );
+        assert_eq!(
+            client.fetch_report().dropped,
+            fragments,
+            "the sealed frame did not reach the fetch core"
+        );
+        if folds {
+            assert_eq!(
+                scans, 0,
+                "the client refused the folded checksum with no pass of the crc32c kernel"
+            );
+        }
+        net.borrow_mut().inject(0, &queued[2]);
+        let _ = client.poll(now + 200);
+        assert_eq!(
+            client.session_report().duplicate,
+            duplicates + 1,
+            "premise: the session admitted the sealed frame's sequence"
+        );
+    }
+}
+
+/// `Lodged` lends ranges of `bytes` as GET `id`'s destination.
+struct Lodged {
+    id: RequestId,
+    bytes: Vec<u8>,
+}
+
+impl super::client::Destinations for Lodged {
+    fn destination(&mut self, request: RequestId, offset: u64, len: usize) -> Option<&mut [u8]> {
+        let from = offset as usize;
+        (request == self.id)
+            .then(|| self.bytes.get_mut(from..from + len))
+            .flatten()
+    }
+}
+
+/// Each destination byte holds `MARK` before a poll.
+const MARK: u8 = 0xEE;
+
+/// `altered` returns `frame` with one body bit flipped, which fails the frame's tag.
+fn altered(frame: &[u8]) -> Vec<u8> {
+    let mut altered = frame.to_vec();
+    altered[HEADER_LEN + 4_000] ^= 0x10;
+    altered
+}
+
+/// `fragment_lodged` reports whether the destination's fragment `index` equals that fragment of `source`.
+fn fragment_lodged(lodged: &Lodged, source: &[u8], index: usize) -> bool {
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    let range = index * FRAGMENT..(index + 1) * FRAGMENT;
+    lodged.bytes[range.clone()] == source[range]
+}
+
+/// `fragment_reads` reports whether every byte of the destination's fragment `index` equals `byte`.
+fn fragment_reads(lodged: &Lodged, index: usize, byte: u8) -> bool {
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    lodged.bytes[index * FRAGMENT..(index + 1) * FRAGMENT]
+        .iter()
+        .all(|&at| at == byte)
+}
+
+/// After the client processes the first DATA frame of a three-fragment GET with a `MARK`-filled destination, `lodged_get` passes the client, the three reply frames, and the next poll time to `run`.
+fn lodged_get(
+    seed: u64,
+    run: impl for<'m> FnOnce(
+        &mut Client<'m, LinkEnd<'m>>,
+        &Rc<RefCell<Net<'m>>>,
+        &Owner,
+        (&mut Lodged, &[u8], &[Vec<u8>], u64),
+    ),
+) {
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    let source = object(3 * FRAGMENT, seed);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8400, seed, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let start = drive(
+        &mut client,
+        &mut owner,
+        &mut owner_end,
+        &net,
+        0,
+        1_000,
+        active,
+    );
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 3);
+    let mut lodged = Lodged {
+        id,
+        bytes: vec![MARK; 3 * FRAGMENT],
+    };
+    let now = (start + 100) * 100;
+    net.borrow_mut().inject(0, &queued[0]);
+    let report = client.poll_into(now, &mut lodged);
+    assert_eq!(
+        (report.accepted, client.admitted(id)),
+        (1, 1),
+        "premise: the first DATA frame is taken"
+    );
+    let first = client.take(id).expect("premise: the first fragment");
+    assert_eq!(first.bytes(), &source[..FRAGMENT]);
+    assert!(
+        first.copied() && fragment_lodged(&lodged, &source, 0),
+        "the session's first DATA frame, whose pass derives the data key, stands at its offset"
+    );
+    drop(first);
+    run(
+        &mut client,
+        &net,
+        &owner,
+        (&mut lodged, &source, &queued, now + 100),
+    );
+}
+
+/// When the client verifies two DATA frames as a pair, each body fills its fragment's destination range.
+#[test]
+fn a_pair_of_fragments_lands_each_at_its_own_offset_of_the_destination() {
+    lodged_get(89, |client, net, _, (lodged, source, queued, now)| {
+        let id = lodged.id;
+        net.borrow_mut().inject(0, &queued[1]);
+        net.borrow_mut().inject(0, &queued[2]);
+        let report = client.poll_into(now, lodged);
+        assert_eq!((report.received, report.accepted), (2, 2));
+        for index in [1, 2] {
+            let lease = client.take(id).expect("the fragment is delivered");
+            let range = index * FRAGMENT_LEN as usize..(index + 1) * FRAGMENT_LEN as usize;
+            assert_eq!(lease.bytes(), &source[range]);
+            assert_eq!(
+                (lease.copied(), fragment_lodged(lodged, source, index)),
+                (true, true),
+                "fragment {index}"
+            );
+        }
+    });
+}
+
+/// The client keeps the session's data key after verifying the first DATA frame's tag, but drops the frame on a body CRC mismatch before manifest binding. The client processes the GET's first two fragments as a pair before binding the manifest and copies each body into its destination range.
+#[test]
+fn a_get_s_first_fragments_land_at_the_destination_before_its_manifest_is_bound() {
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    let source = object(3 * FRAGMENT, 99);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8400, 99, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let (link, end) = (&net, &mut owner_end);
+    let start = drive(&mut client, &mut owner, end, link, 0, 1_000, active);
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 3);
+    let mut lodged = Lodged {
+        id,
+        bytes: vec![MARK; 3 * FRAGMENT],
+    };
+    let now = (start + 100) * 100;
+    let crc = Crc32c::detect();
+    let honest = parse(crc, &queued[0], false).unwrap();
+    let last = parse(crc, &queued[2], false).unwrap().header();
+    let header = Header {
+        sequence: last.sequence + 1,
+        ..honest.header()
+    };
+    let wrong = honest.body_crc() ^ 1;
+    let sealed = sealed_over(crc, &owner.ring, &header, honest.raw_body(), wrong);
+    net.borrow_mut().inject(0, &sealed);
+    let report = client.poll_into(now, &mut lodged);
+    assert_eq!(
+        (report.accepted, report.dropped, client.admitted(id)),
+        (0, 1, 0),
+        "premise: the sealed frame is dropped ahead of the fetch core"
+    );
+    net.borrow_mut().inject(0, &queued[0]);
+    net.borrow_mut().inject(0, &queued[1]);
+    let report = client.poll_into(now + 100, &mut lodged);
+    assert_eq!((report.received, report.accepted), (2, 2));
+    for index in [0, 1] {
+        let lease = client.take(id).expect("the fragment is delivered");
+        assert_eq!(
+            lease.bytes(),
+            &source[index * FRAGMENT..(index + 1) * FRAGMENT]
+        );
+        assert_eq!(
+            (lease.copied(), fragment_lodged(&lodged, &source, index)),
+            (true, true),
+            "fragment {index}"
+        );
+    }
+}
+
+/// The client rejects a DATA frame whose body fails tag verification, alone or in either position of a pair. Its destination range holds zeros where the client cleared it and `MARK` where it wrote nothing there. The honest frame fills its fragment’s destination range.
+#[test]
+fn a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination() {
+    for position in [None, Some(true), Some(false)] {
+        lodged_get(91, |client, net, _, (lodged, source, queued, now)| {
+            let id = lodged.id;
+            let bad = altered(&queued[1]);
+            let frames: Vec<&[u8]> = match position {
+                None => vec![&bad],
+                Some(true) => vec![&bad, &queued[2]],
+                Some(false) => vec![&queued[2], &bad],
+            };
+            for frame in &frames {
+                net.borrow_mut().inject(0, frame);
+            }
+            let report = client.poll_into(now, lodged);
+            assert_eq!(
+                (report.received as usize, report.dropped),
+                (frames.len(), 1),
+                "the altered frame is dropped: {position:?}"
+            );
+            assert!(
+                [0, MARK]
+                    .iter()
+                    .any(|&byte| fragment_reads(lodged, 1, byte)),
+                "the altered body left no byte at the destination: {position:?}"
+            );
+            if position.is_some() {
+                assert!(
+                    fragment_lodged(lodged, source, 2),
+                    "the honest partner stands at its offset: {position:?}"
+                );
+            }
+            assert!(client.take(id).is_none(), "the gap holds the next fragment");
+            net.borrow_mut().inject(0, &queued[1]);
+            let report = client.poll_into(now + 100, lodged);
+            assert_eq!(
+                report.accepted, 1,
+                "the honest frame is taken: {position:?}"
+            );
+            let lease = client.take(id).expect("the honest fragment is delivered");
+            assert_eq!(
+                lease.bytes(),
+                &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]
+            );
+            assert_eq!(
+                (lease.copied(), fragment_lodged(lodged, source, 1)),
+                (true, true),
+                "the honest fragment: {position:?}"
+            );
+        });
+    }
+}
+
+/// A DATA frame sealed over a wrong body crc passes tag verification, and the client rejects it for its crc. Its destination range holds zeros.
+#[test]
+fn a_data_frame_sealed_over_a_wrong_body_crc_leaves_no_byte_at_the_destination() {
+    for alone in [true, false] {
+        lodged_get(93, |client, net, owner, (lodged, _, queued, now)| {
+            let crc = Crc32c::detect();
+            let honest = parse(crc, &queued[1], false).unwrap();
+            let wrong = honest.body_crc() ^ 1;
+            let sealed = sealed_over(crc, &owner.ring, &honest.header(), honest.raw_body(), wrong);
+            net.borrow_mut().inject(0, &sealed);
+            if !alone {
+                net.borrow_mut().inject(0, &queued[2]);
+            }
+            let report = client.poll_into(now, lodged);
+            assert_eq!(
+                report.dropped, 1,
+                "the sealed frame is dropped: alone {alone}"
+            );
+            assert!(
+                fragment_reads(lodged, 1, 0),
+                "the body that failed its crc left no byte at the destination: alone {alone}"
+            );
+        });
+    }
+}
+
+/// The ERROR ends the GET, so the client discards the following DATA frame in the same pair. The fragment's destination range holds zeros.
+#[test]
+fn a_data_frame_behind_its_get_s_error_in_a_pair_leaves_no_byte_at_the_destination() {
+    lodged_get(97, |client, net, owner, (lodged, _, queued, now)| {
+        let id = lodged.id;
+        let crc = Crc32c::detect();
+        let data = parse(crc, &queued[1], false).unwrap().header();
+        let last = parse(crc, &queued[2], false).unwrap().header();
+        let error = Header {
+            principal: data.principal,
+            key_epoch: data.key_epoch,
+            owner_nonce: data.owner_nonce,
+            client_nonce: data.client_nonce,
+            sequence: last.sequence + 1,
+            epoch: data.epoch,
+            status: Status::StoragePressure as u16,
+            ..header(Kind::Error, data.request, data.key)
+        };
+        let sealed = sealed_header(
+            crc,
+            &owner.ring,
+            &error,
+            [&[], &[]],
+            Direction::OwnerToClient,
+        );
+        net.borrow_mut().inject(0, &sealed);
+        net.borrow_mut().inject(0, &queued[1]);
+        let report = client.poll_into(now, lodged);
+        assert_eq!(report.received, 2);
+        assert!(
+            client.outcome(id).is_some(),
+            "premise: the ERROR ended the GET"
+        );
+        assert!(
+            fragment_reads(lodged, 1, 0),
+            "the fragment behind the GET's ERROR left no byte at the destination"
+        );
+    });
+}
+
+/// When a pair contains honest and altered frames for the same fragment, the client delivers the honest bytes in either order. If the client reports the fragment as copied, its destination range also holds the honest bytes.
+#[test]
+fn two_frames_of_one_fragment_in_a_pair_leave_the_verified_body_at_the_destination() {
+    for bad_first in [true, false] {
+        lodged_get(95, |client, net, _, (lodged, source, queued, now)| {
+            let id = lodged.id;
+            let bad = altered(&queued[1]);
+            let pair: [&[u8]; 2] = if bad_first {
+                [&bad, &queued[1]]
+            } else {
+                [&queued[1], &bad]
+            };
+            for frame in pair {
+                net.borrow_mut().inject(0, frame);
+            }
+            let report = client.poll_into(now, lodged);
+            assert_eq!(
+                (report.received, report.accepted, report.dropped),
+                (2, 1, 1),
+                "the altered frame first: {bad_first}"
+            );
+            let lease = client.take(id).expect("the honest fragment is delivered");
+            assert_eq!(
+                lease.bytes(),
+                &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]
+            );
+            assert!(
+                !lease.copied() || fragment_lodged(lodged, source, 1),
+                "a fragment the engine reports copied stands at the destination: {bad_first}"
+            );
+            assert!(
+                fragment_lodged(lodged, source, 1)
+                    || fragment_reads(lodged, 1, 0)
+                    || fragment_reads(lodged, 1, MARK),
+                "no byte of the altered body stands at the destination: {bad_first}"
+            );
+        });
+    }
+}
+
+#[test]
+fn an_altered_frame_of_a_held_fragment_leaves_the_held_fragment_s_bytes() {
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    for index in [1usize, 2] {
+        lodged_get(97, |client, net, _, (lodged, source, queued, now)| {
+            let id = lodged.id;
+            net.borrow_mut().inject(0, &queued[index]);
+            let report = client.poll_into(now, lodged);
+            assert_eq!(report.accepted, 1, "premise: fragment {index} is held");
+            let held = fragment_lodged(lodged, source, index);
+            assert!(held, "premise: the held fragment's bytes: {index}");
+            net.borrow_mut().inject(0, &altered(&queued[index]));
+            let report = client.poll_into(now + 100, lodged);
+            assert_eq!(report.dropped, 1, "the altered frame is dropped: {index}");
+            assert_eq!(
+                fragment_lodged(lodged, source, index),
+                held,
+                "the held fragment's bytes stand as they did: {index}"
+            );
+            if index == 2 {
+                assert!(
+                    client.take(id).is_none(),
+                    "premise: fragment 2 is held above a gap"
+                );
+                net.borrow_mut().inject(0, &queued[1]);
+                let report = client.poll_into(now + 200, lodged);
+                assert_eq!(report.accepted, 1, "the gap's fragment is taken");
+            }
+            for at in 1..=index {
+                let lease = client.take(id).expect("the held fragment is delivered");
+                assert_eq!(lease.bytes(), &source[at * FRAGMENT..(at + 1) * FRAGMENT]);
+                assert_eq!(
+                    (lease.copied(), fragment_lodged(lodged, source, at)),
+                    (true, true),
+                    "fragment {at} of a run held to {index}"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn a_wanted_fragment_under_the_kept_key_takes_no_second_crc_pass() {
+    use crate::isa_witness::{Kernel, detected, runs};
+    let source = object(4 * FRAGMENT_LEN as usize, 89);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8400, 89, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let (link, end) = (&net, &mut owner_end);
+    let start = drive(&mut client, &mut owner, end, link, 0, 1_000, active);
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 4);
+    let now = (start + 100) * 100;
+    let mut polled = |frames: &[Vec<u8>], at: u64| {
+        for frame in frames {
+            net.borrow_mut().inject(0, frame);
+        }
+        let folds = runs(Kernel::CrcPmull);
+        let report = client.poll(now + at);
+        (
+            (report.accepted, report.dropped),
+            runs(Kernel::CrcPmull) - folds,
+        )
+    };
+    let derived = polled(&queued[..1], 100);
+    let alone = polled(&queued[1..2], 200);
+    let paired = polled(&queued[2..], 300);
+    assert_eq!(
+        [derived.0, alone.0, paired.0],
+        [(1, 0), (1, 0), (2, 0)],
+        "premise: the client accepts each frame"
+    );
+    assert_eq!(client.admitted(id), 4, "premise: the GET admits each frame");
+    if cfg!(target_endian = "little") && detected!(aarch64: "neon", "aes", "sha3", "crc").present {
+        assert!(
+            derived.1 > 0,
+            "premise: the check of the body whose digest derives the key runs the fold"
+        );
+        assert_eq!(
+            (alone.1, paired.1),
+            (0, 0),
+            "the fold runs over no body whose checksum the digest's pass returned"
+        );
+    }
 }
 
 /// A logical request's account in the campaign's ledger: the client's terminal observation, a refusal at
@@ -3248,7 +3925,7 @@ fn every_logical_request_reconciles_to_one_account_and_a_dropped_one_fails() {
     let source = object(20_000, 9);
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], source)]);
     let mut client = client(&pool, &releases, client_end);
     let early = client.get_intended([1; 32], 0, 1 << 20, 0, 0, 1_000_000);
@@ -3499,7 +4176,7 @@ fn restarted_owner_history(
 ) -> (u64, super::client::PollReport, u64, u64) {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 12, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3596,7 +4273,7 @@ fn a_cancel_queued_under_a_lost_session_with_another_epoch_is_dropped_unsent() {
 fn a_put_control_frame_past_the_send_sequence_ends_the_sessions_gets() {
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 13, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -3639,7 +4316,7 @@ fn a_put_data_frame_past_the_send_sequence_ends_the_sessions_gets() {
     let releases = releases();
     let shared = crate::storage::owner_fixture::arena(4);
     let sources = super::memory::sources(&shared, 4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, mut owner_end, net) = network(64, 8384, 14, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 14, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let memory = ClientMemory {
         receive: &pool,
@@ -3827,7 +4504,7 @@ fn a_ready_for_a_shard_the_full_table_does_not_hold_leaves_the_session_unrouted(
     use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
     let pool = receive_pool();
     let releases = releases();
-    let (client_end, mut owner_end, net) = network(64, 8384, 15, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 15, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let capacity = std::num::NonZeroU32::new(1).unwrap();
     let full = std::sync::Arc::new(
@@ -3959,7 +4636,7 @@ fn pinned_session<'m>(
     Rc<RefCell<Net<'m>>>,
     u64,
 ) {
-    let (client_end, mut owner_end, net) = network(64, 8384, 3, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 3, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(40_000, 5))]);
     let mut client = pinned_client(pool, releases, client_end);
     client.session(0);
@@ -3978,7 +4655,7 @@ fn pinned_session<'m>(
 }
 
 /// The 192 bytes of the lone GET [`a_lone_get_leaves_in_one_datagram_of_the_pinned_bytes`] sends.
-const LONE_GET: &str = "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000100000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e8010101010101010101010101010101010101010101010101010101010101010152daeed2000000000000000000000001a36fb71c159ee4c09030db3ccf0aeeba";
+const LONE_GET: &str = "494d474e455430310005050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000100000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101014753ba7b000000000000000000000001eb51b13b7a3f3f24627c449998c3f94b";
 
 /// One `Client::get` and one poll under fixed keys, boot nonces and times put one 192-byte datagram toward the owner,
 /// and its bytes equal [`LONE_GET`]: a lone GET's datagram is fixed byte for byte, so an owner that reads one frame
@@ -4011,40 +4688,34 @@ fn owner_turn(
     owner.turn(owner_end, turn * 100);
 }
 
-/// The datagrams toward the client that answer `request`'s START, taken off the link; every other datagram stays.
-fn take_start(net: &Rc<RefCell<Net<'_>>>, request: u64) -> Vec<u8> {
+/// `take_first` removes all client-bound datagrams for `request` and returns the one carrying DATA fragment 0.
+fn take_first(net: &Rc<RefCell<Net<'_>>>, request: u64) -> Vec<u8> {
     let crc = Crc32c::detect();
     let mut start = None;
     net.borrow_mut().retain(0, |bytes| {
         let header = parse(crc, bytes, false).expect("a frame").header();
-        if header.kind == Kind::Start && header.request == request {
+        if header.kind == Kind::Data && header.index == 0 && header.request == request {
             start = Some(bytes.to_vec());
         }
         header.request != request
     });
-    start.expect("the owner's START")
+    start.expect("the first fragment")
 }
 
 /// The two datagrams of [`a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams`] whose hand-out puts the GET
 /// first, in send order.
 const GET_THEN_ACK: [&str; 2] = [
-    "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000200000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101012cd4083a000000000000000000000001338ede8fe4c2da3ad7f9f7eb5c9f36de",
-    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000300000005000000010000000000009c400000000000009c40000000000000000500000000000000000000000000000008000000000000000001010101010101010101010101010101010101010101010101010101010101011a05d505000000000000000000000001d9c371515dbe9953ab11e496ab178968",
+    "494d474e455430310005050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000200000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e80101010101010101010101010101010101010101010101010101010101010101395d5c930000000000000000000000015dfe348c1604b489766e1ddf59e28a0c",
+    "494d474e455430310005080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000300000005000000010000000000009c400000000000009c4000000001000000050000000000000000000000000000000800000000000000000101010101010101010101010101010101010101010101010101010101010101b5db18ec0000000000000000000000010adc3946f507bf5355f65d1322fead39",
 ];
 
 /// The two datagrams of [`a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams`] whose hand-out puts the ACK
 /// first, in send order.
 const ACK_THEN_GET: [&str; 2] = [
-    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000400000005000000010000000000009c400000000000009c4000000000000000050000000000000000000000000000000800000000000000000101010101010101010101010101010101010101010101010101010101010101797248e200000000000000000000000187d882a53bb6c1fbbf1cb1022a360418",
-    "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0002000000000002000000000000000500000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e80101010101010101010101010101010101010101010101010101010101010101228da5fd00000000000000000000000139d9e654c2ab12017490ebf0a2ab467a",
+    "494d474e455430310005080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000400000005000000010000000000009c400000000000009c4000000001000000050000000000000000000000000000000800000000000000000101010101010101010101010101010101010101010101010101010101010101d6ac850b0000000000000000000000019581422f07a563645339142c7ee4e07e",
+    "494d474e455430310005050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0002000000000002000000000000000500000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101013704f154000000000000000000000001b02bd49d2c7edf0dbb42fe8b25255545",
 ];
 
-/// A poll that hands out one GET and one ACK sends two 192-byte datagrams in hand-out order, each frame under the next
-/// session sequence, and their bytes equal [`GET_THEN_ACK`] or [`ACK_THEN_GET`], by hand-out order. In the GET-first
-/// poll, request A's START arrives while B's GET waits in the slot after the cursor, so the hand-out reaches B's GET
-/// before it wraps to A's ACK. In the ACK-first poll, request D's START arrives alone first, so D's ACK leaves the
-/// cursor at A's slot, ahead of B's. Each setup poll hands out one GET, at one time and with no owner turn between
-/// them, so both GETs reach the owner in one turn as lone datagrams.
 #[test]
 fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
     let pools = [receive_pool(), receive_pool()];
@@ -4057,14 +4728,15 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
         panic!("A's GET")
     };
     owner_turn(&mut owner, &mut owner_end, &net, turn + 1);
-    let start = take_start(&net, wire_a);
+    let start = take_first(&net, wire_a);
     net.borrow_mut().clear(0);
     net.borrow_mut().inject(0, &start);
+    assert_eq!(client.poll(now + 100).sent, 0, "the receipt waits");
     let b = client
-        .get([1; 32], 0, 1 << 20, now + 100, 1_000_000)
+        .get([1; 32], 0, 1 << 20, now + 100 + GAP_WAIT_US, 1_000_000)
         .unwrap();
     assert_eq!((a.slot(), b.slot()), (0, 1));
-    assert_eq!(client.poll(now + 100).sent, 2);
+    assert_eq!(client.poll(now + 100 + GAP_WAIT_US).sent, 2);
     let sent = take_toward(&net, 1);
     let shape: Vec<_> = sent
         .iter()
@@ -4085,22 +4757,24 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
         panic!("D's and A's GETs")
     };
     owner_turn(&mut owner, &mut owner_end, &net, turn + 1);
-    let start = take_start(&net, wire_a);
-    let start_d = take_start(&net, wire_d);
+    let start = take_first(&net, wire_a);
+    let start_d = take_first(&net, wire_d);
     net.borrow_mut().clear(0);
     net.borrow_mut().inject(0, &start_d);
-    assert_eq!(client.poll(now + 100).sent, 1);
+    assert_eq!(client.poll(now + 100).sent, 0, "the receipt of D waits");
+    net.borrow_mut().inject(0, &start);
+    assert_eq!(client.poll(now + 500).sent, 0, "the receipt of A waits");
+    assert_eq!(client.poll(now + 100 + GAP_WAIT_US).sent, 1);
     let acked: Vec<_> = take_toward(&net, 1)
         .iter()
         .map(|datagram| kind_request_sequence(datagram))
         .collect();
     assert_eq!(acked, [(Kind::Ack, wire_d, 3)]);
-    net.borrow_mut().inject(0, &start);
     let b = client
-        .get([1; 32], 0, 1 << 20, now + 200, 1_000_000)
+        .get([1; 32], 0, 1 << 20, now + 500 + GAP_WAIT_US, 1_000_000)
         .unwrap();
     assert_eq!((d.slot(), a.slot(), b.slot()), (0, 1, 2));
-    assert_eq!(client.poll(now + 200).sent, 2);
+    assert_eq!(client.poll(now + 500 + GAP_WAIT_US).sent, 2);
     let sent = take_toward(&net, 1);
     let shape: Vec<_> = sent
         .iter()
@@ -4110,6 +4784,20 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
     assert!(sent.iter().all(|datagram| datagram.len() == HEADER_LEN));
     let sent: Vec<_> = sent.iter().map(|datagram| hex(datagram)).collect();
     assert_eq!(sent, ACK_THEN_GET);
+}
+
+/// A client's charge function sizes its wire slots by the peers and one peer's share and its upload core by the table's slots, at a shape whose three counts differ: each figure is held to the size function its own constructor charges by, called with the counts by name. A hosted start gives its one peer the whole table, so its cases cannot tell the upload core's slots from a peer's share, nor the wire slots' peers from either; a charge function that handed a part the wrong count passes them and fails here.
+#[test]
+fn a_client_s_charges_size_its_wire_slots_and_its_upload_core_by_their_own_counts() {
+    let (slots, peers, share) = (8, 2, 3);
+    let (_, wires, upload) = CONFIG.charges(slots, peers, share);
+    assert_eq!(wires, ClientRequests::charge_of(peers, share, slots));
+    assert_eq!(upload, UploadCore::charge(slots));
+    // The shape tells the counts apart: neither figure is the same under another of the three counts.
+    assert_ne!(upload, UploadCore::charge(share));
+    assert_ne!(upload, UploadCore::charge(u32::from(peers)));
+    assert_ne!(wires, ClientRequests::charge_of(1, share, slots));
+    assert_ne!(wires, ClientRequests::charge_of(peers, 1, slots));
 }
 
 /// The kind, request and sequence of each datagram in flight toward the owner; the link keeps them.
@@ -4124,6 +4812,46 @@ fn sent_frames(net: &Rc<RefCell<Net<'_>>>) -> Vec<(Kind, u64, u64)> {
 
 mod accepted;
 mod conforming_replies;
+mod first_send;
+mod late_writes;
 mod packed;
 mod policy_items;
+mod rekey;
 mod request_numbers;
+mod slower_flow;
+
+#[test]
+fn a_restarted_owner_that_reuses_the_epoch_states_its_words_anew() {
+    const BOTH: (u16, u16) = (0, 1 << 8 | 1);
+    for (first, second) in [(BOTH, (0, 0)), ((0, 0), BOTH)] {
+        let (pool, releases) = (receive_pool(), releases());
+        let (client_end, mut owner_end, net) = network(64, 8400, 12, [Faults::default(); 2]);
+        let mut client = client(&pool, &releases, client_end);
+        let (mut turn, mut stated) = (0, Vec::new());
+        for (boot, words) in [(0x0A, first), (0x0B, second)] {
+            let mut owner = Owner::booted(vec![], [boot; 16]);
+            owner.ready_words = words;
+            client.session(turn * 100);
+            turn = drive(
+                &mut client,
+                &mut owner,
+                &mut owner_end,
+                &net,
+                turn,
+                1_000,
+                active,
+            );
+            assert_eq!(
+                client.session_epoch(),
+                Some(1),
+                "premise: each boot counts anew"
+            );
+            let id = client
+                .put([boot; 32], CacheVersion(0), turn * 100, 10_000_000)
+                .unwrap();
+            stated.push(client.prepare(id, 0, 20_000, 60_000).is_ok());
+            net.borrow_mut().clear(1);
+        }
+        assert_eq!(stated, [first == BOTH, second == BOTH]);
+    }
+}

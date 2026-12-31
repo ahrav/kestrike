@@ -8,13 +8,22 @@
     reason = "these integration tests exercise host processes and their deadlines"
 )]
 
+use std::cell::{Cell, RefCell};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::net::Ipv4Addr;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kestrike::bind::{Kernel, Started, SysfsKernel};
+use kestrike::bind::{Census, Kernel, Started, SysfsKernel};
+
+#[path = "../src/scratch.rs"]
+mod scratch;
+
+#[path = "../src/bind/local_fs.rs"]
+mod local_fs;
 
 /// The PIDs of this thread's children the kernel still lists, running or unreaped.
 fn children() -> Vec<u32> {
@@ -92,8 +101,7 @@ fn a_missing_tool_is_not_found() {
 
 /// A run given a standard-output bound of its own captures up to that
 /// bound, where a plain run of the same tool is stopped at the first byte
-/// past the runner's 1 MiB. The tool prints one byte more than 1 MiB; a
-/// restore's route read runs within 2 MiB this way.
+/// past the runner's 1 MiB. The tool prints one byte more than 1 MiB.
 #[test]
 fn a_run_within_a_bound_of_its_own_returns_output_past_the_runner_s_bound() {
     const PRINTED: usize = (1 << 20) + 1;
@@ -219,6 +227,67 @@ fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listin
     assert_eq!(children(), before, "each tool is reaped");
 }
 
+/// A caller may read the standard error of a failed listing run as the
+/// run's answer to its whole input, as a neighbor read's keyed lookups
+/// are read, so that text stands only behind an input written whole. The
+/// tool closes its standard input with most of 1 MiB of input unread,
+/// prints the two lines `ip` prints for one absent proxy entry and exits
+/// with a failure. Each of the four listing forms answers with the
+/// write's error, and none with `Other`: a runner that answered a failed
+/// listing run with its text ahead of the short input would hand a caller
+/// the answer to an input the tool never read. Each form for every other
+/// run answers `Other` with the text, as it did. The control reads its
+/// whole input and fails the same way: each listing form answers `Other`
+/// with the whole text.
+#[test]
+fn a_failed_listing_run_whose_input_was_left_short_answers_with_the_write_s_error() {
+    const SAID: &str = "Error: Proxy neighbour entry not found.\nCommand failed -:1\n";
+    let said = "printf '%s\n' 'Error: Proxy neighbour entry not found.' 'Command failed -:1' >&2";
+    let short = format!("exec 0<&-; {said}; exit 1");
+    let whole = format!("cat > /dev/null; {said}; exit 1");
+    let input = "neigh get proxy 10.0.1.9 dev ens6\n".repeat(1 << 15);
+    let kernel = SysfsKernel;
+    let before = children();
+    let answers = |script: &str| {
+        let args = ["-c", script];
+        let now = Instant::now();
+        let end = |run: io::Result<String>| {
+            let error = run.expect_err("the tool exits with a failure");
+            match error.kind() {
+                io::ErrorKind::BrokenPipe | io::ErrorKind::WriteZero => "short".to_owned(),
+                io::ErrorKind::Other => error.to_string(),
+                other => format!("{other:?}"),
+            }
+        };
+        let listings = [
+            kernel.list("sh", &args, &input),
+            kernel.list_within("sh", &args, &input, 1 << 20),
+            kernel.list_at("sh", &args, &input, now),
+            (kernel.start_listing("sh", &args, None)).and_then(|run| run.feed(&input).finish()),
+        ];
+        let others = [
+            kernel.run("sh", &args, &input),
+            kernel.run_within("sh", &args, &input, 1 << 20),
+            kernel.run_at("sh", &args, &input, now),
+            (kernel.start("sh", &args)).and_then(|run| run.feed(&input).finish()),
+        ];
+        (listings.map(end), others.map(end))
+    };
+    assert_eq!(
+        [answers(&short), answers(&whole)],
+        [
+            (
+                ["short"; 4].map(str::to_owned),
+                [SAID; 4].map(str::to_owned)
+            ),
+            ([SAID; 4].map(str::to_owned), [SAID; 4].map(str::to_owned)),
+        ],
+        "(the four listing forms, the four forms for every other run) for a tool that leaves its \
+         input unread and for one that reads it whole"
+    );
+    assert_eq!(children(), before, "each tool is reaped");
+}
+
 /// The listing form with a bound of its own and the listing form with an
 /// instant each keep what the form adds, through the real runner, and
 /// each is a listing run still. The form with a bound returns a listing
@@ -338,9 +407,422 @@ fn a_listing_run_whose_output_is_no_valid_utf8_fails_and_every_other_run_decodes
     assert_eq!(children(), before, "each tool is reaped");
 }
 
-/// A kernel that forwards its two starts to the real runner, with every
+/// A settled listing run judges each of its runs as a listing run and
+/// tries no run again. The tool here, `sh`, notes each of its runs in a
+/// file and prints the same listing on every run. On the one run a case
+/// numbers it also writes the sentence `ip` prints for a listing the
+/// kernel flagged, or ends with a status that is not 0, or prints a byte
+/// that is no UTF-8. With the first run numbered the read fails behind one
+/// run, and with the second behind two: as `InvalidData` for the sentence
+/// and for the byte, and as `Other` for the status. A tool that fails on
+/// no run settles behind two. A read whose further run were no listing run
+/// would take the flagged second run, whose output equals the first's, as
+/// the listing, and one that tried a failed run again would start a third.
+#[test]
+fn a_settled_listing_run_ends_at_its_first_run_that_fails_and_starts_no_further_run() {
+    const COUNTED: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
+         cat; [ \"$runs\" = \"$2\" ] || exit 0; \
+         case \"$3\" in \
+         flagged) echo 'Dump was interrupted and may be inconsistent.' >&2 ;; \
+         status) exit 3 ;; \
+         bytes) printf '\\377\\n' ;; \
+         esac";
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    // A directory that this case alone made, so no entry of another process stands in it.
+    let scratch = scratch::own_dir(&scratch::temp_base(owner), "settled-runs", 0o700);
+    let before = children();
+    let read = |failing: &str, run: &str| {
+        let noted = scratch.join(format!("{failing}-{run}"));
+        let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+        let args = ["-c", COUNTED, "ip", path, run, failing, "-batch", "-"];
+        let answer = (SysfsKernel.start_settled_listing("sh", &args, None))
+            .and_then(|started| started.feed("route show\n").finish())
+            .map_err(|error| error.kind());
+        let runs = fs::read_to_string(&noted).map_or(0, |noted| noted.lines().count());
+        (answer, runs)
+    };
+    let seen = [
+        read("flagged", "0"),
+        read("flagged", "1"),
+        read("status", "0"),
+        read("status", "1"),
+        read("bytes", "0"),
+        read("bytes", "1"),
+        read("never", "0"),
+    ];
+    let invalid = |runs| (Err(io::ErrorKind::InvalidData), runs);
+    let other = |runs| (Err(io::ErrorKind::Other), runs);
+    assert_eq!(
+        seen,
+        [
+            invalid(1),
+            invalid(2),
+            other(1),
+            other(2),
+            invalid(1),
+            invalid(2),
+            (Ok("route show\n".to_owned()), 2)
+        ],
+        "(the answer, the tool's runs) for the sentence, the status and the byte on the first and \
+         on the second run, and for a tool that fails on none"
+    );
+    assert_eq!(children(), before, "each tool is reaped");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// A settled listing run starts a program that holds no `-batch -` once
+/// for each command of its input, the command's words behind the
+/// program's arguments and nothing on its standard input, and a run's
+/// output is those processes' outputs in the commands' order. The
+/// stand-in notes its start, prints its arguments behind the notes' path
+/// and then the count of bytes its standard input held. Fed a capture's
+/// three IPv4 commands it is started three times a run, six times for
+/// the two runs that settle, none of them at the settled run's own
+/// start, and each start reads an empty input. A runner that fed the
+/// commands to one process would print one line of arguments and the
+/// input's length.
+///
+/// A process that fails ends the read, and none is started behind it:
+/// with the second command failing, the read fails behind two starts.
+///
+/// The same stand-in under arguments that end in `-batch -` is one
+/// process a run, started with the settled run and fed the whole input,
+/// as a capture's IPv6 program is.
+///
+/// A run of a program with no batch that is dropped ahead of its feed, or
+/// behind its feed and ahead of its finish, has started no process.
+#[test]
+fn a_settled_listing_run_of_a_program_with_no_batch_starts_one_process_a_command() {
+    const ARGUMENTS: &str = "echo run >> \"$1\"; shift; \
+         case \"$*\" in *fail*) exit 3 ;; esac; \
+         printf '%s|' \"$@\"; echo; fed=$(cat; echo x); echo \"$(( ${#fed} - 1 ))\"";
+    const COMMANDS: &str = "route show table all dev ens6 \nroute show table all \nrule show \n";
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    // A directory that this case alone made, so no entry of another process stands in it.
+    let scratch = scratch::own_dir(&scratch::temp_base(owner), "settled-commands", 0o700);
+    let before = children();
+    let read = |name: &str, options: &[&str], input: &str| {
+        let noted = scratch.join(name);
+        let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+        let args: Vec<&str> = ["-c", ARGUMENTS, "ip", path]
+            .into_iter()
+            .chain(options.iter().copied())
+            .collect();
+        let started = (SysfsKernel.start_settled_listing("sh", &args, None))
+            .expect("premise: the settled run starts");
+        let at_the_start = children().len() - before.len();
+        let answer = started.feed(input).finish().map_err(|error| error.kind());
+        (at_the_start, answer, noted_runs(&noted))
+    };
+    let one = "-4|-o|route|show|table|all|dev|ens6|\n0\n\
+               -4|-o|route|show|table|all|\n0\n\
+               -4|-o|rule|show|\n0\n";
+    assert_eq!(
+        read("commands", &["-4", "-o"], COMMANDS),
+        (0, Ok(one.to_owned()), Some(6)),
+        "a program with no batch: (processes behind the start, the answer, the tool's starts)"
+    );
+    assert_eq!(
+        read(
+            "failing",
+            &["-4", "-o"],
+            "route show \nrule fail \nrule show \n"
+        ),
+        (0, Err(io::ErrorKind::Other), Some(2)),
+        "a second command that fails: (processes behind the start, the answer, the tool's starts)"
+    );
+    let batch = format!("-6|-batch|-|\n{}\n", COMMANDS.len());
+    assert_eq!(
+        read("batch", &["-6", "-batch", "-"], COMMANDS),
+        (1, Ok(batch), Some(2)),
+        "a batch: (processes behind the start, the answer, the tool's starts)"
+    );
+    for fed in [false, true] {
+        let noted = scratch.join(format!("dropped-{fed}"));
+        let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+        let args = ["-c", ARGUMENTS, "ip", path, "-4", "-o"];
+        let started = (SysfsKernel.start_settled_listing("sh", &args, None))
+            .expect("premise: the settled run starts");
+        match fed {
+            true => drop(started.feed(COMMANDS)),
+            false => drop(started),
+        }
+        assert_eq!(
+            (children() == before, noted_runs(&noted)),
+            (true, None),
+            "a run dropped unfinished, fed {fed}: (no process is left, the tool's starts)"
+        );
+    }
+    assert_eq!(children(), before, "each tool is reaped");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// The processes of a settled listing run that takes one command a process
+/// share one deadline, the runner's 30 seconds for a tool, counted from
+/// the settled run's start. The first command's process here sleeps 20
+/// seconds and ends well; the second would stay for a minute. The read
+/// ends as timed out some 30 seconds behind its start, behind two starts,
+/// with no process left. A runner that gave each process a deadline of
+/// its own would wait the second one's 30 seconds behind the first one's
+/// 20 and end near 50.
+#[test]
+fn the_processes_of_a_settled_listing_run_share_one_deadline() {
+    const SLEEPS: &str = "echo run >> \"$1\"; shift; \
+         case \"$*\" in *slow*) sleep 20 ;; *) exec sleep 60 ;; esac";
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    let scratch = scratch::own_dir(&scratch::temp_base(owner), "settled-deadline", 0o700);
+    let noted = scratch.join("starts");
+    let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+    let before = children();
+    let from = Instant::now();
+    let answer = (SysfsKernel.start_settled_listing("sh", &["-c", SLEEPS, "ip", path], None))
+        .and_then(|started| started.feed("slow\nstay\n").finish())
+        .map_err(|error| error.kind());
+    let took = from.elapsed();
+    assert_eq!(
+        (answer, noted_runs(&noted)),
+        (Err(io::ErrorKind::TimedOut), Some(2)),
+        "(the answer, the tool's starts)"
+    );
+    assert!(
+        took >= Duration::from_secs(29) && took < Duration::from_secs(45),
+        "the read took {took:?}: its second process has to end by the deadline of the settled run"
+    );
+    assert_eq!(children(), before, "each tool is reaped");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// The runs a tool noted in the file `noted`, one record `run` and a newline for each, or `None`
+/// where no file stands there. The file is opened without blocking and has to be a regular file.
+/// Six records, the most runs a settled listing run takes, and one byte more are read of it, so a
+/// seventh record fails the case, as a record other than `run` does.
+fn noted_runs(noted: &Path) -> Option<usize> {
+    let opened = (fs::OpenOptions::new().read(true))
+        .custom_flags(libc::O_NONBLOCK)
+        .open(noted);
+    let notes = match opened {
+        Ok(notes) => notes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("the run notes {}: {error}", noted.display()),
+    };
+    let status = notes.metadata().expect("the status of the run notes");
+    assert!(status.is_file(), "{} is no regular file", noted.display());
+    let mut records = String::new();
+    (notes.take(6 * 4 + 1).read_to_string(&mut records)).expect("the run notes are read");
+    let records: Vec<&str> = records.split_inclusive('\n').collect();
+    assert!(
+        records.iter().all(|record| *record == "run\n"),
+        "{} holds a record other than `run`, or more than six: {records:?}",
+        noted.display()
+    );
+    Some(records.len())
+}
+
+/// The bytes that wait unread in the pipe the process `pid` has as its standard input.
+fn unread_input(pid: u32) -> usize {
+    let pipe = (fs::OpenOptions::new().read(true))
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/{pid}/fd/0"))
+        .expect("the tool's standard input opens");
+    let mut waiting: libc::c_int = 0;
+    // SAFETY: `FIONREAD` stores one `c_int` through its argument, which points at `waiting` for the
+    // whole call, and `pipe` holds the descriptor open across it.
+    let answered = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &raw mut waiting) };
+    assert_eq!(answered, 0, "FIONREAD: {}", io::Error::last_os_error());
+    usize::try_from(waiting).expect("a count of bytes")
+}
+
+/// A settled listing run of the tool runner takes the readings of its
+/// census itself: none for an input of zero bytes, one in its feed for any
+/// other input, ahead of that input's first byte, and one behind each run,
+/// once the run has ended. The tool here, `sh`, notes each
+/// of its runs in a file of a directory that this case alone made
+/// (`scratch::own_dir`), so no note of another process or of an earlier
+/// run stands in its counts, reads its input and prints nothing, so an empty
+/// output stands beside an input that is not empty. The census is a
+/// closure that counts its calls and answers each by its place.
+///
+/// An input of zero bytes settles behind two runs with no reading, though
+/// each reading would fail. An input of one newline is blank and not
+/// empty, and takes its readings as a command does. Under a still census
+/// a command settles behind
+/// two runs and three readings, the first of them taken by the feed's
+/// return: that count tells a reading in the feed from one in the finish.
+/// The row `order` tells the order of the readings against the tool's
+/// input and its end. Its tool holds its read of the input until a gate
+/// file stands. The first reading finds no byte waiting in the held
+/// tool's input pipe (`FIONREAD`) and then makes the gate file; a runner
+/// that fed the run ahead of that reading would leave the command's bytes
+/// waiting there. Each later reading finds none of this thread's children
+/// left and as many runs noted as its place among those readings, one and
+/// then two. The tool notes a run ahead of its read of the input, so the
+/// run a reading follows has started, and with no child left that run has
+/// ended and was reaped and the next has not started. A runner that took
+/// a run's closing reading ahead of the run's end would find the tool
+/// among the children, and one that took it ahead of the run's start
+/// would find one run too few noted. A
+/// reading that fails, as the first, the second or the third, ends the
+/// read with the closure's own error and is the last one taken. Behind
+/// the first the fed run is left to its drop, which may come ahead of
+/// the tool's note of its run, so a file of no note counts as no run in
+/// that row alone. That row's tool stays alive behind its read of the
+/// input for longer than a run's 30 s: the feed and the finish return
+/// inside 10 s together, counted from behind the tool's start, with the
+/// closure's error and no child left, where a runner that waited for
+/// its tool in either of the two would return at the tool's deadline.
+/// Behind a later reading
+/// that fails no further run
+/// starts. Where one count alone differs from the second run's reading
+/// on, each of the seven in turn, that run does not count and the read
+/// settles behind three runs and four readings: the runner compares the
+/// whole reading it is given. A runner that left a count out would settle
+/// behind two.
+#[test]
+fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
+    const QUIET: &str = "echo run >> \"$1\"; cat > /dev/null";
+    // Holds its read of the input until the file its second argument names stands.
+    const GATED: &str =
+        "echo run >> \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.01; done; cat > /dev/null";
+    // Stays alive behind its read of the input, past a run's deadline.
+    const STAYING: &str = "echo run >> \"$1\"; cat > /dev/null; exec sleep 60";
+    const STILL: [u32; 7] = [3, 2, 0, 2, 0, 0, 0];
+    // What a read showed: the readings taken by the feed's return, the answer, the readings taken
+    // in all and the tool's runs, `None` where the tool's file of notes does not stand.
+    type Shown = (usize, Result<String, io::ErrorKind>, usize, Option<usize>);
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    let scratch = scratch::own_dir(&scratch::temp_base(owner), "settled-census", 0o700);
+    let gate = scratch.join("gate");
+    let before = children();
+    let failed = || io::Error::from(io::ErrorKind::ConnectionReset);
+    // How long the feed and the finish of the last read took together, from behind the tool's
+    // start.
+    let finished = Cell::new(Duration::ZERO);
+    let read =
+        |tool: &str, name: &str, input: &str, reading: &dyn Fn(usize) -> io::Result<[u32; 7]>| {
+            let noted = scratch.join(name);
+            let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+            let gate = gate.to_str().expect("premise: the scratch path is UTF-8");
+            let taken = Cell::new(0);
+            let census: Box<Census<'_>> = Box::new(|| {
+                taken.set(taken.get() + 1);
+                reading(taken.get() - 1)
+            });
+            let kernel = SysfsKernel;
+            let args = ["-c", tool, "ip", path, gate, "-batch", "-"];
+            let started = (kernel.start_settled_listing("sh", &args, Some(census)))
+                .expect("premise: the tool starts");
+            let from = Instant::now();
+            let fed = started.feed(input);
+            let by_the_feed = taken.get();
+            let answer = fed.finish().map_err(|error| error.kind());
+            finished.set(from.elapsed());
+            (by_the_feed, answer, taken.get(), noted_runs(&noted))
+        };
+    let reset = Err(io::ErrorKind::ConnectionReset);
+    let quiet = || Ok(String::new());
+    let fails_at = |place: usize| {
+        move |at: usize| {
+            if at == place {
+                Err(failed())
+            } else {
+                Ok(STILL)
+            }
+        }
+    };
+    let (by_the_feed, answer, taken, runs) = read(STAYING, "feed", "route show\n", &fails_at(0));
+    assert_eq!(
+        (by_the_feed, answer, taken, runs.unwrap_or(0) <= 1),
+        (1, reset.clone(), 1, true),
+        "a reading that fails in the feed: {runs:?} runs"
+    );
+    assert!(
+        finished.get() < Duration::from_secs(10),
+        "a reading that fails in the feed: the feed and the finish took {:?} beside a tool that \
+         stays alive",
+        finished.get()
+    );
+    assert_eq!(
+        children(),
+        before,
+        "a reading that fails in the feed: the tool that stays alive is reaped"
+    );
+    let shown: [Shown; 5] = [
+        read(QUIET, "empty", "", &|_| Err(failed())),
+        read(QUIET, "blank", "\n", &|_| Ok(STILL)),
+        read(QUIET, "still", "route show\n", &|_| Ok(STILL)),
+        read(QUIET, "first", "route show\n", &fails_at(1)),
+        read(QUIET, "second", "route show\n", &fails_at(2)),
+    ];
+    assert_eq!(
+        shown,
+        [
+            (0, quiet(), 0, Some(2)),
+            (1, quiet(), 3, Some(2)),
+            (1, quiet(), 3, Some(2)),
+            (1, reset.clone(), 2, Some(1)),
+            (1, reset, 3, Some(2)),
+        ],
+        "(the readings by the feed's return, the answer, the readings in all, the tool's runs) \
+         for an input of zero bytes, an input of one newline, a still census, and a reading that \
+         fails behind the first and behind the second run"
+    );
+    // The bytes that waited in the held tool's input at the first reading, and at each later
+    // reading this thread's children and the runs the tool has noted.
+    let (waiting, left) = (Cell::new(None), RefCell::new(Vec::new()));
+    let ordered = |at: usize| {
+        if at == 0 {
+            let started: Vec<u32> = (children().into_iter())
+                .filter(|pid| !before.contains(pid))
+                .collect();
+            let [tool] = started[..] else {
+                panic!("premise: one tool stands started at the first reading: {started:?}");
+            };
+            waiting.set(Some(unread_input(tool)));
+            fs::write(&gate, "").expect("premise: the gate file is made");
+        } else {
+            let noted = noted_runs(&scratch.join("order"));
+            left.borrow_mut().push((children(), noted));
+        }
+        Ok(STILL)
+    };
+    assert_eq!(
+        (
+            read(GATED, "order", "route show\n", &ordered),
+            waiting.get(),
+            left.take()
+        ),
+        (
+            (1, quiet(), 3, Some(2)),
+            Some(0),
+            vec![(before.clone(), Some(1)), (before.clone(), Some(2))]
+        ),
+        "(what the read showed, the bytes that waited in the held tool's input at the first \
+         reading, this thread's children and the tool's noted runs at the reading behind each \
+         run)"
+    );
+    for place in 0..STILL.len() {
+        let moved = |at: usize| {
+            let mut reading = STILL;
+            reading[place] += u32::from(at >= 2);
+            Ok(reading)
+        };
+        assert_eq!(
+            read(QUIET, &format!("moved-{place}"), "route show\n", &moved),
+            (1, quiet(), 4, Some(3)),
+            "count {place} alone differs from the second run's reading on"
+        );
+    }
+    assert_eq!(children(), before, "each tool is reaped");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// A kernel that forwards its three starts to the real runner, with every
 /// listing form the trait's own: what an implementation holds that wraps
-/// a kernel and overrides the listing primitive alone.
+/// a kernel and hands on the two listing starts alone.
 struct Forwarding;
 
 impl Kernel for Forwarding {
@@ -359,6 +841,15 @@ impl Kernel for Forwarding {
         stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         SysfsKernel.start_listing(program, args, stdout)
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        census: Option<Box<Census<'k>>>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        SysfsKernel.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, _: &str, _: Ipv4Addr) -> io::Result<()> {
@@ -402,8 +893,8 @@ impl Kernel for Forwarding {
     }
 }
 
-/// The three listing forms of a kernel are built on its one listing
-/// primitive, so a kernel that forwards that primitive alone to the real
+/// The three listing forms of a kernel are built on its plain listing
+/// primitive, so a kernel that forwards that primitive to the real
 /// runner has each form judged as a listing run, with the form's bound and
 /// its instant. Through such a kernel each form fails as `InvalidData` on
 /// the sentence `ip` prints for a listing the kernel flagged and on

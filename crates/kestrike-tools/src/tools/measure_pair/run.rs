@@ -13,6 +13,7 @@ use std::ops::Range;
 
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
+use crate::tools::measure_raw_pair::raw::Counters;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
@@ -71,7 +72,8 @@ impl Request {
 /// Which form of a samples file a run was read from, with what only that form states.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Form {
-    /// A measuring driver's file, form 2, with three things its header states.
+    /// A measuring driver's file, form 2, with three things its header states and the groups
+    /// of page lines around its saturation.
     Driven {
         /// The name of the run that its header states as `run`. The record names it, and no
         /// figure reads it.
@@ -85,10 +87,24 @@ pub(super) enum Form {
         /// and `None` where the header holds no such member. The record states it as the
         /// header does, and no figure and no note reads it.
         caller: Option<String>,
+        /// The group of page lines directly ahead of the saturation's opening line and the
+        /// one directly behind its closing line, each `None` where the file holds none there.
+        pages: Box<[Option<Group>; 2]>,
     },
     /// The file of the open-loop hit gate's client cell, with the request slots its header
     /// states. Such a run opens no phase, and each of its requests is a steady GET.
     Gate { slots: u64 },
+}
+
+/// One reading of the volume's statistics page, as a group of page lines of a driver's file
+/// states it: whether the word of its `page` is `close` and not `open`, and the page's
+/// counters, or the state and the reason of a reading that gave none. The stamps of a page
+/// stand on the clock of the owner that read it, and `returned_us` is the time of the
+/// reading's return: no time at which the device refreshed its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Group {
+    pub(super) close: bool,
+    pub(super) page: Result<Counters, (String, String)>,
 }
 
 /// The mark of a line from a driver's file whose writer linked no native install: its header's
@@ -344,7 +360,7 @@ pub(super) fn turned(ends: &mut BTreeSet<u64>, due: &Range<u64>) -> bool {
 }
 
 /// The JSON object of `members`, each a name and its value's JSON text, in the order given.
-pub(super) fn object(members: impl IntoIterator<Item = (String, String)>) -> String {
+pub(crate) fn object(members: impl IntoIterator<Item = (String, String)>) -> String {
     let members: Vec<String> = members
         .into_iter()
         .map(|(name, value)| format!("{}: {value}", quoted(&name)))

@@ -8,7 +8,7 @@ use super::adapters::FRAGMENT;
 use super::fetch::Outcome;
 use super::frame::Status;
 use super::owner::OwnerConfig;
-use super::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
+use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key, payload};
 use super::put_tests::{SOURCES, Scene, scene_built};
 use super::requests::RequestId;
 use super::serve::PressureRefusals;
@@ -203,6 +203,15 @@ fn a_reader_of_gets_and_acks_alone_keeps_no_upload_refused_across_the_refreshes_
             let empty = domain(&scene).free_units;
             upload(&mut scene, HOT, &payload(LONG, 31)).expect("the hot object published");
             let units = empty - domain(&scene).free_units;
+            // The reader's two open GETs take both wire slots of its session, so the scene's own GET ends and leaves its table first.
+            for _ in 0..40 {
+                turn(&mut scene);
+            }
+            let template = scene.template_id(READER);
+            assert!(
+                scene.clients[READER].retire(template),
+                "premise: the scene's own GET ended"
+            );
             let mut gets = Vec::new();
             for round in 0..2u8 {
                 gets.push(open_get(&mut scene));
@@ -239,11 +248,8 @@ fn a_reader_of_gets_and_acks_alone_keeps_no_upload_refused_across_the_refreshes_
 
 #[test]
 fn one_peers_open_gets_past_the_cap_refuse_that_peer_and_no_other_get_of_the_key() {
-    let owner = OwnerConfig {
-        request_slots: 8,
-        peer_requests: 4,
-        ..OWNER
-    };
+    // The reader holds three GETs open beside the scene's own: a session of four wire slots over a share of four.
+    let owner = FOUR_SLOTS;
     let storage = storage_apart(POOL, owner.request_slots, LONG, (1, 2, 1), 3);
     let client = client_config(0);
     scene_built(

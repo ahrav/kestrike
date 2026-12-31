@@ -15,13 +15,18 @@ use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy_by};
 use crate::bind::fixture::{not_run, quiet_noting, run_body};
 use crate::bind::held_directory_tests::{OWNER_ALONE, default_acl};
 
+#[path = "receipt_kept_tests.rs"]
+mod kept;
+
 /// Opens the receipt under the owner lock of `state`, as the soak does.
 ///
 /// A child cloned while a case holds an owner lock inherits a descriptor of the lock's open file description. If
 /// the case closes its descriptor first, the child's inherited descriptor keeps the lock held, and a nonblocking
 /// acquisition returns `WouldBlock` until the child closes it.
 fn open(path: &Path, state: &Path) -> Result<File, String> {
-    let lock = Held::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
+    use crate::bind::fixture::{once_free, would_block};
+    let lock = once_free(|| Held::acquire(state), would_block)
+        .map_err(|error| format!("owner lock: {error}"))?;
     open_receipt(path, &lock)
 }
 
@@ -1768,6 +1773,51 @@ fn a_dangling_link_at_a_listed_fixed_name_refuses_a_receipt_that_an_absent_fixed
     );
 }
 
+#[test]
+fn a_fixed_record_whose_read_behind_its_pin_answers_not_found_refuses_the_receipt() {
+    let state = state("receipt-fixed-unread");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"a receipt").unwrap();
+    fs::write(state.join(MAPPINGS_NAME), b"a record").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let shown = lock.state_dir().join(MAPPINGS_NAME);
+    let plain = open_receipt(&receipt, &lock).map(drop);
+    let operations = ["statx", "fstat"];
+    let refused = operations.map(|operation| {
+        let mut placed = operation == "statx";
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            let ours = opened.to_string() == MAPPINGS_NAME;
+            let failed = ours && asked == operation && placed;
+            placed |= ours && asked == "statx";
+            failed.then_some(libc::ENOENT)
+        })));
+        let opened = open_receipt(&receipt, &lock).map(drop);
+        crate::bind::STAND_IN_READ.set(None);
+        opened
+    });
+    drop(lock);
+    let kept = fs::read(&receipt).unwrap();
+    fs::remove_file(&receipt).unwrap();
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        plain,
+        Ok(()),
+        "premise: the receipt opens beside the record"
+    );
+    let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let expected = operations.map(|operation| {
+        Err(format!(
+            "receipt: {}: {operation} of {MAPPINGS_NAME} behind its open: {missing}",
+            shown.display()
+        ))
+    });
+    assert_eq!(refused, expected, "[the mount read, the metadata read]");
+    assert_eq!(kept, b"a receipt", "the receipt's bytes");
+}
+
 /// `BEHIND_OPEN` moves a fixed record or its staging file out of the state directory ahead of the fixed-name
 /// probes, and `BEHIND_FIXED` puts it back between those probes and the state listing. The receipt is a hard link
 /// in another directory, so its parent and its resolved path stand outside the state, and the state listing alone
@@ -1923,7 +1973,7 @@ fn still_store_refuses_a_file_at_the_store_name_behind_a_scan_that_listed_the_st
     let outside = state.with_extension("receipt");
     fs::write(&outside, b"a receipt").unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
-    let scanned = alias(&lock, &fs::metadata(&outside).unwrap());
+    let scanned = alias(&lock, &fs::metadata(&outside).unwrap(), &outside);
     let aside = state.with_extension("store-aside");
     fs::rename(&store, &aside).unwrap();
     fs::write(&store, b"no directory").unwrap();
@@ -2013,6 +2063,150 @@ fn an_existing_receipt_at_another_case_of_a_reserved_name_is_refused_and_a_same_
             "{name}: and keeps its bytes behind the open"
         );
     }
+}
+
+#[test]
+fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directory_is_refused_and_one_alone_in_its_directory_opens()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let [state, other] = ["receipt-own-owner", "receipt-other-owner"].map(state);
+    drop(Held::acquire(&other).unwrap());
+    let store = other.join(STORE_DIR);
+    let [outside, restored, alone, filed, linked, barred] =
+        ["receipts", "restored", "alone", "filed", "linked", "barred"]
+            .map(|name| state.with_extension(name));
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    for directory in [&outside, &restored, &alone, &filed, &linked, &barred] {
+        fs::create_dir(directory).unwrap();
+    }
+    for record in ["shard-1", "watermark"] {
+        fs::create_dir(filed.join(record)).unwrap();
+    }
+    fs::create_dir(barred.join("bind.lock")).unwrap();
+    let standing = [
+        store.join("shard-1"),
+        restored.join("watermark"),
+        other.join("mappings"),
+        alone.join("authority"),
+        filed.join("receipt"),
+        barred.join("mappings"),
+    ];
+    for file in &standing {
+        fs::write(file, b"an existing file").unwrap();
+    }
+    std::os::unix::fs::symlink(&standing[0], outside.join("link")).unwrap();
+    std::os::unix::fs::symlink(linked.join("absent"), linked.join("watermark")).unwrap();
+    let listed = |directory: &Path| {
+        let mut names: Vec<_> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let directories = [
+        &store, &outside, &restored, &other, &alone, &filed, &linked, &barred,
+    ];
+    let before = directories.map(|directory| listed(directory));
+    let rows = [
+        ("by its own name", standing[0].clone()),
+        ("through a link", outside.join("link")),
+        ("at the staging name beside it", store.join("shard-1.tmp")),
+        ("beside a watermark alone", restored.join("receipt")),
+        ("at a state directory's record", standing[2].clone()),
+        ("alone in its directory", standing[3].clone()),
+        (
+            "beside directories at a store's two names",
+            standing[4].clone(),
+        ),
+        (
+            "beside a link to no entry at a store's name",
+            linked.join("receipt"),
+        ),
+        (
+            "at a reserved name beside a directory at the lock's name",
+            standing[5].clone(),
+        ),
+    ];
+    let lock = Held::acquire(&state).unwrap();
+    let opened = rows.map(|(row, path)| (row, open_receipt(&path, &lock).map(drop)));
+    drop(lock);
+    let after = directories.map(|directory| listed(directory));
+    let kept = standing.each_ref().map(|file| fs::read(file).ok());
+    for directory in [&outside, &restored, &alone, &filed, &linked, &barred] {
+        fs::remove_dir_all(directory).unwrap();
+    }
+    remove(&other);
+    remove(&state);
+    let named = |record: &str| Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+    assert_eq!(
+        opened,
+        [
+            ("by its own name", named("soak-store/shard-1")),
+            ("through a link", named("soak-store/shard-1")),
+            (
+                "at the staging name beside it",
+                named("soak-store/shard-1.tmp")
+            ),
+            ("beside a watermark alone", named("soak-store/receipt")),
+            ("at a state directory's record", named("mappings")),
+            ("alone in its directory", Ok(())),
+            ("beside directories at a store's two names", Ok(())),
+            (
+                "beside a link to no entry at a store's name",
+                named("soak-store/receipt")
+            ),
+            (
+                "at a reserved name beside a directory at the lock's name",
+                Ok(())
+            ),
+        ],
+        "a receipt in a directory that holds a shard record or a watermark, or at a reserved name beside a lock file, replaces another owner's record"
+    );
+    assert_eq!(after, before, "no open makes or removes an entry");
+    assert_eq!(kept, [(); 6].map(|()| Some(b"an existing file".to_vec())));
+}
+
+#[test]
+fn a_receipt_whose_directory_fails_the_look_at_a_record_s_name_is_refused_and_keeps_its_bytes() {
+    let state = state("receipt-look-fails");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"a receipt").unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let marks = [LOCK_NAME.to_owned(), "watermark".to_owned(), shard_record()];
+    let results = marks.map(|mark| {
+        let entry = outside.join(&mark);
+        fs::create_dir(&entry).unwrap();
+        let plain = open_receipt(&receipt, &lock).map(drop);
+        let looked = mark.clone();
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            (asked == "fstat" && opened.to_string() == looked).then_some(libc::EIO)
+        })));
+        let failing = open_receipt(&receipt, &lock).map(drop);
+        crate::bind::STAND_IN_READ.set(None);
+        fs::remove_dir(&entry).unwrap();
+        (mark, plain, failing)
+    });
+    drop(lock);
+    let kept = fs::read(&receipt).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    let unread = std::io::Error::from_raw_os_error(libc::EIO);
+    for (mark, plain, failing) in results {
+        assert_eq!(
+            plain,
+            Ok(()),
+            "{mark}: premise: a directory at the name marks nothing, and the receipt opens"
+        );
+        assert_eq!(
+            failing,
+            Err(format!("receipt: {unread}")),
+            "{mark}: a look that fails shows no absent record"
+        );
+    }
+    assert_eq!(kept, b"a receipt", "the receipt's bytes");
 }
 
 #[test]
@@ -3574,27 +3768,56 @@ fn a_look_at_the_receipt_s_kind_that_outlasts_the_deadline_leaves_an_earlier_rec
 
 #[test]
 fn a_receipt_s_truncation_its_first_line_and_its_first_record_share_one_deadline() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
     let state = state("receipt-one-deadline");
     let path = state.join("receipt");
-    fs::write(&path, b"an earlier receipt").unwrap();
-    let stall = Duration::from_millis(600);
-    AT_ATTEMPT.set(Some(Box::new(move |attempt| {
-        if attempt != Attempt::Kind {
-            std::thread::sleep(stall);
+    let mut held = Vec::new();
+    let judged = [1, 2, 4, 8].into_iter().find_map(|scale| {
+        fs::write(&path, b"an earlier receipt").unwrap();
+        let stall = Duration::from_millis(600) * scale;
+        let deadline = Duration::from_secs(1) * scale;
+        let (stalled, stalls) = channel();
+        AT_ATTEMPT.set(Some(Box::new(move |attempt| {
+            if attempt != Attempt::Kind {
+                std::thread::sleep(stall);
+                let _ = stalled.send(attempt);
+            }
+            Ok(())
+        })));
+        let mut slow = receipt(&path, deadline);
+        let begun = Instant::now();
+        let first = put(&mut slow, b"record 1\n").map_err(|error| error.kind());
+        let waited = begun.elapsed();
+        drop(slow);
+        let mut acts = Vec::new();
+        let ended = loop {
+            match stalls.recv_timeout(Duration::from_secs(20) + stall) {
+                Ok(act) => acts.push(act),
+                Err(ended) => break ended,
+            }
+        };
+        assert_eq!(
+            ended,
+            RecvTimeoutError::Disconnected,
+            "the output thread never ended"
+        );
+        let left = fs::read(&path).unwrap();
+        if acts == [Attempt::Emptying, Attempt::Part] {
+            return Some((first, waited, deadline, left));
         }
-        Ok(())
-    })));
-    let mut slow = receipt(&path, Duration::from_secs(1));
-    let begun = Instant::now();
-    let first = put(&mut slow, b"record 1\n").map_err(|error| error.kind());
-    let waited = begun.elapsed();
-    drop(slow);
-    super::super::acceptance_tests::until("the write never landed", || {
-        fs::read(&path).unwrap() == b"the first line\nrecord 1\n"
+        held.push((deadline, acts, first, waited));
+        None
     });
     remove(&state);
-    assert_eq!(first, Err(io::ErrorKind::TimedOut));
-    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    let Some((first, waited, deadline, left)) = judged else {
+        panic!("premise: at no deadline did the write begin ahead of it: {held:?}");
+    };
+    assert_eq!(first, Err(io::ErrorKind::TimedOut), "{deadline:?}");
+    assert_eq!(
+        left, b"the first line\nrecord 1\n",
+        "{deadline:?}: the write that began ahead of the deadline lands whole behind it"
+    );
+    assert!(waited < deadline * 10, "{deadline:?}: {waited:?}");
 }
 
 #[test]
@@ -5734,4 +5957,105 @@ fn a_receipt_that_is_a_mount_point_is_refused_at_the_open_and_both_files_keep_th
             );
         },
     );
+}
+
+fn pool_file(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let state = state(tag);
+    let pool = crate::scratch::own_dir(state.parent().unwrap(), tag, 0o700);
+    let arena = pool.join("arena");
+    fs::write(&arena, [0xa5; 8192]).unwrap();
+    (state, pool, arena)
+}
+
+fn refused_in_a_pool(
+    path: &Path,
+    state: &Path,
+    arena: &Path,
+) -> (Result<(), String>, bool, Vec<u8>) {
+    use std::os::unix::fs::MetadataExt;
+    let stood = fs::metadata(arena).unwrap().ino();
+    POOLED.set(true);
+    let opened = open(path, state).map(drop);
+    POOLED.set(false);
+    let kept = fs::metadata(arena).unwrap().ino() == stood;
+    (opened, kept, fs::read(arena).unwrap())
+}
+
+fn pool_refusal(path: &Path) -> Result<(), String> {
+    Err(format!(
+        "KESTRIKE_SOAK_RECEIPT names a file of a hugepage pool: {} stands on hugetlbfs, where a run's \
+         device memory is held",
+        path.display()
+    ))
+}
+
+#[test]
+fn a_receipt_at_a_held_file_s_own_name_in_a_hugepage_pool_is_refused_and_the_file_stands_as_it_stood()
+ {
+    let (state, pool, arena) = pool_file("receipt-in-pool");
+    let seen = refused_in_a_pool(&arena, &state, &arena);
+    let names = (listed(&pool), records(&state));
+    fs::remove_dir_all(&pool).unwrap();
+    remove(&state);
+    assert_eq!(
+        (seen, names),
+        (
+            (pool_refusal(&arena), true, vec![0xa5; 8192]),
+            (vec![OsString::from("arena")], 0)
+        ),
+        "((the refusal; whether the held file keeps its inode; its bytes); (the pool directory's names; \
+         the state directory's records)). An open that goes on makes a partial receipt beside the held \
+         file and renames it over that file at the run's end"
+    );
+}
+
+#[test]
+fn a_receipt_that_links_a_held_file_of_a_hugepage_pool_is_refused_and_the_file_stands_as_it_stood()
+{
+    let (state, pool, arena) = pool_file("receipt-links-pool");
+    let outside = crate::scratch::own_dir(state.parent().unwrap(), "receipt-links-outside", 0o700);
+    let link = outside.join("receipt");
+    std::os::unix::fs::symlink(&arena, &link).unwrap();
+    let seen = refused_in_a_pool(&link, &state, &arena);
+    let names = (listed(&pool), listed(&outside), records(&state));
+    fs::remove_dir_all(&pool).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        (seen, names),
+        (
+            (pool_refusal(&link), true, vec![0xa5; 8192]),
+            (
+                vec![OsString::from("arena")],
+                vec![OsString::from("receipt")],
+                0
+            )
+        ),
+        "((the refusal; whether the held file keeps its inode; its bytes); (the pool directory's names; \
+         the link's directory's names; the state directory's records)). An open that goes on takes the \
+         run's lines in the held file, and the first of them empties it"
+    );
+}
+
+#[test]
+fn the_pool_s_test_of_a_receipt_reads_the_file_system_of_the_opened_file() {
+    let state = state("receipt-pool-type");
+    let plain = fs::File::open(&state).unwrap();
+    assert!(
+        !pooled(&plain).unwrap(),
+        "a directory of the cases' file system"
+    );
+    let pool = Path::new("/dev/hugepages");
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let mounted = mounts.lines().any(|line| {
+        let mut fields = line.split(' ').skip(1);
+        (fields.next(), fields.next()) == (pool.to_str(), Some("hugetlbfs"))
+    });
+    match (mounted, fs::File::open(pool)) {
+        (true, Ok(held)) => assert!(pooled(&held).unwrap(), "{}", pool.display()),
+        _ => crate::bind::fixture::not_run(
+            "this host mounts no readable hugetlbfs at /dev/hugepages",
+        ),
+    }
+    remove(&state);
 }

@@ -9,6 +9,7 @@ use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRec
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{Refused, Restarted};
+use crate::failover::sim::on_threads;
 use crate::failover::takeover::tests::shard_record;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::evidence::HostEvidence;
@@ -92,6 +93,7 @@ impl Handed {
         let mut client = owner(cell.store());
         let read = client.read::<ShardRecord>(key).unwrap();
         let session = Session::activate(client.bump(&read).unwrap()).unwrap();
+        cell.tick();
         let read = client.read::<ShardRecord>(key).unwrap();
         let judged = client.read::<VolumeRecord>(Key::Volume(volume)).unwrap();
         assert!(crate::host::lane::transferable(
@@ -213,7 +215,8 @@ fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_and_page
     use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus, VolumeEntry};
     use crate::failover::restart::Check;
     use crate::host::recover::held_status;
-    for reported in [true, false] {
+    on_threads(2, |at| {
+        let reported = at == 0;
         let mut cell = Cell::new(2, 1);
         cell.fixture.waiting = true;
         cell.run_until(80, |cell| {
@@ -265,7 +268,7 @@ fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_and_page
         assert_eq!(fired_rows(&parts), [&tickets[..], &[page]].concat());
         fires_first_at(UNSERVED, &parts, BOUND_TICKS);
         handed.cell.clean();
-    }
+    });
 }
 
 #[test]

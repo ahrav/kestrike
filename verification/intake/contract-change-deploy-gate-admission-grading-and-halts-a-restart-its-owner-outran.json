@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-restart-its-owner-outran",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one passage, behind the clause on the ends by a fault, and the record gains five tests. A restart whose owner ended between its admission and its copy stood at a tenure that no copy could reach, on the build it was to replace, until the progress bound halted the gate ProgressUnverified. The gate now ends it (Gate::end_outrun) on the tick that reads the owner's entry in service at a later tenure under another digest, with no grade against the restart, where it attempted no copy or where a report showed the next tenure with the exit label fault. The new passage opens \"the gate ends a restart that reads no evidence\" and ends \"halts by its grade\". Two cases fail on the earlier code, where the restart stands and nothing is admitted. The third, an_unsent_restart_whose_owner_moved_on_keeps_its_place_until_that_owner_serves, fails where the gate ends the restart ahead of the look at its grade and lets another host's restart leave beside an owner that cannot load. The fourth, a_release_restarts_a_shard_whose_owner_moved_on_more_often_than_a_gate_holds_rows, fails where the ended rows of one shard stay in the gate until they fill it. The fifth, a_sent_restart_whose_next_tenure_read_a_fault_ends_once_its_owner_serves_at_any_later_one, fails where the gate reads that label on the tick alone on which the owner serves.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states what ends an admitted action. Its new passage names the one restart that a tick ends with no evidence and no command, and each reading beside it that leaves the restart standing."
+  }
+}

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::json;
 
-use super::device::{io_shape, requested};
+use super::device::{io_shape, queue_depth};
 use super::inputs::{USAGE, Workload};
 use super::inputs_tests::{EMPTIED, admitted as variables_of, refusal};
 use super::measure::cell_checked;
@@ -22,7 +22,7 @@ use super::sim::Sim;
 use super::tape::Tape;
 use super::tools::sha256_of;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{Disk, IO_UNIT, MAX_READ_AHEAD, PoolKind, QuiesceStatus};
+use crate::storage::{Disk, IO_UNIT, MAX_READ_AHEAD, Platform, PoolKind, QuiesceStatus};
 
 const DEFAULT: &str = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
 const WIDE: &str = r#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
@@ -86,6 +86,93 @@ fn driven(rig: &mut Sim<'_>) -> (u32, u32) {
     (geometry.queue_depth, geometry.max_transfer)
 }
 
+/// The measuring cell's rule for its maintenance pool and the attach shape's function give one count for
+/// every shape: over tables from 1 to 40 slots, and from 1 to 20 metadata commands, the cell's
+/// `Values::maintenance` equals `AttachShape::maintenance` of the same members. So a cell and a planned owner
+/// of one shape hold one maintenance pool. A function that counted the funded read windows, one read length
+/// over the buffer, would give 16 where the cell holds 8 at its own table of 8 and buffers of 16,384 bytes. The
+/// start form, whose crate holds no attach shape, holds the cell's count of 8 alone.
+#[test]
+fn the_cell_s_maintenance_rule_and_the_attach_shape_s_function_give_one_count_for_every_shape() {
+    super::binding::head_form! {
+        for (table_depth, metadata_commands) in
+            (1..=40).flat_map(|depth| (1..=20).map(move |m| (depth, m)))
+        {
+            let cell = Values {
+                table_depth,
+                metadata_commands,
+                ..Values::absent(2)
+            };
+            let shape = crate::storage::AttachShape {
+                read_ops: cell.read_ops,
+                read_commands: cell.read_commands,
+                read_ahead: cell.read_ahead,
+                buffer_bytes: cell.buffer_bytes,
+                table_depth: cell.table_depth,
+                metadata_commands: cell.metadata_commands,
+                write_join: cell.write_join,
+            };
+            assert_eq!(cell.maintenance(), shape.maintenance(), "{cell:?}");
+        }
+    }
+    assert_eq!(Values::absent(2).maintenance(), 8);
+}
+
+/// The arena's and the storage's configuration name the node that the host states for the owner's processor.
+/// For node 0 they equal the ones of a shape without a processor, and so do they where the host states no node.
+#[test]
+fn the_arena_and_the_storage_stand_on_the_node_of_the_owner_s_processor_and_on_node_0_where_none_is_stated()
+ {
+    let bare = plan().shape;
+    let pair = super::owner::cpus_of(crate::storage::CpuSet::current(), Ok(u32::MAX)).unwrap();
+    let on = |node| Shape {
+        cpus: Some(pair.on(node)),
+        ..bare.clone()
+    };
+    let mask = |node| crate::storage::placement::NodeMask::from_nodes(&[node]).unwrap();
+    let placed = |shape: &Shape| {
+        let volume = shape.fixture(1 << 20, 4, 8).unwrap();
+        (volume.nodes, shape.placement().control_home)
+    };
+    let far = on(Some(1));
+    for pools in [far.pools().unwrap(), far.cell_pools().unwrap()] {
+        assert_eq!(*pools.nodes(), mask(1));
+    }
+    assert_eq!(placed(&far), (mask(1), 1));
+    for near in [on(Some(0)), on(None)] {
+        assert_eq!(near.pools(), bare.pools());
+        assert_eq!(near.cell_pools(), bare.cell_pools());
+        assert_eq!(placed(&near), (mask(0), 0));
+    }
+    let named = |node| (pair.on(node).node(), pair.on(node).memory_node());
+    assert_eq!(named(Some(1)), (Some(1), 1));
+    assert_eq!(named(None), (None, 0));
+    let past = on(Some(u32::MAX)).cell_pools();
+    assert_eq!(past, Err(format!("arena: node {}", u32::MAX)));
+}
+
+/// The kernel answers for each mapping of a storage that its first page lies on the node of the owner's
+/// processor.
+#[test]
+fn a_storage_s_mappings_lie_on_the_node_that_the_host_states_for_the_owner_s_processor() {
+    let shape = Shape {
+        cpus: Some(super::owner::cpus().unwrap()),
+        ..plan().shape
+    };
+    let Some(node) = shape.cpus.and_then(|cpus| cpus.node()) else {
+        return;
+    };
+    let storage = shape.storage(false).unwrap();
+    let mapped = storage.platform.log().mapped();
+    assert!(!mapped.is_empty());
+    for (base, _) in mapped {
+        let page = std::ptr::NonNull::new(base as *mut u8).unwrap();
+        // SAFETY: `storage` holds the live mapping that starts at `page`.
+        let answered = unsafe { crate::storage::os::LinuxPlatform.page_node(page) };
+        assert_eq!(answered, Ok(node as usize));
+    }
+}
+
 #[test]
 fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_values() {
     let absent = plan().shape;
@@ -99,6 +186,17 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         table_depth: 8,
         metadata_commands: 1,
         write_join: 0,
+        best_fit: false,
+        hold_full: false,
+        read_buffers: None,
+        write_buffers: None,
+        read_buffer_bytes: None,
+        fills: None,
+        gets: None,
+        packets: None,
+        kept_tails: false,
+        shared_tails: false,
+        kept_bytes: crate::storage::KeptBytes::NONE,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
     for warm in [false, true] {
@@ -119,7 +217,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
     };
     assert_eq!(wide.values().read_ops, 12);
     assert_eq!(pools(&wide)[..2], [(16, 16384), (32, 16384)]);
-    assert_eq!(requested(TABLE_DEPTH).queue_depth, 10);
+    assert_eq!(queue_depth(TABLE_DEPTH), 10);
     let arena = absent.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, absent.bytes);
     assert_eq!((rig.depth, driven(&mut rig)), (8, (8, 16384)));
@@ -480,7 +578,7 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         "    if backing > DRY_BACKING {\n        return Err(",
         "    let pools = arena.pools(shape)?;\n    budgeted(&pools)?;\n",
         "    let storage = shape.storage(false)?;\n",
-        "    let arena = unbudgeted_arena(&pools, TestPlatform::heap(PAGE))?;\n",
+        "    let arena = unbudgeted_arena(&pools, shape.platform())?;\n",
     ];
     let at = order.map(|line| (source.matches(line).count(), source.find(line)));
     assert!(at.iter().all(|at| at.0 == 1) && at.is_sorted(), "{at:?}");
@@ -584,6 +682,57 @@ fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_a
             unknown.as_ref().is_some_and(|text| text.ends_with(why)),
             "{unknown:?}"
         );
+    }
+}
+
+/// A record's `best_fit` and `hold_full` parse and plan, each by itself, in both forms: a switch that the record states false or leaves out reads false in its values, and its json leaves a false switch out and writes a true one. The plan's volume config holds each switch as the record's values give it, and the record of the kind `ebs` states both, in the head form alone: the start commit's config holds neither switch and its crate no attach shape.
+#[test]
+fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_states_both() {
+    let absent = plan().shape;
+    let fit = member(DEFAULT, "best_fit", "true");
+    // A record's text, then its `best_fit` and its `hold_full`. The two differ in three rows, so a switch that took the other's value fails there.
+    let rows = [
+        (DEFAULT.to_owned(), false, false),
+        (member(&fit, "hold_full", "true"), true, true),
+        (fit.clone(), true, false),
+        (member(DEFAULT, "hold_full", "true"), false, true),
+        (member(&fit, "hold_full", "false"), true, false),
+    ];
+    let json = |shape: &Shape| shape.record.as_ref().map(Record::json).unwrap();
+    let shown = |set: bool| set.then_some(&serde_json::Value::Bool(true));
+    for (text, best_fit, hold_full) in rows {
+        let shape = with(&absent, &text);
+        let values = shape.values();
+        assert_eq!(values.best_fit, best_fit, "{text}");
+        assert_eq!(values.hold_full, hold_full, "{text}");
+        let planned = shape.plan(false);
+        assert!(planned.is_ok(), "{:?}", planned.as_ref().err());
+        super::binding::head_form! {
+            let (_, validated, _) = planned.unwrap();
+            let volume = validated.volume();
+            assert_eq!(volume.best_fit, best_fit, "{text}");
+            assert_eq!(volume.hold_full, hold_full, "{text}");
+        }
+        let record = json(&shape);
+        assert_eq!(record.get("best_fit"), shown(best_fit), "{text}");
+        assert_eq!(record.get("hold_full"), shown(hold_full), "{text}");
+    }
+    let number = Record::parse(member(DEFAULT, "best_fit", "1").as_bytes()).err();
+    let why = "best_fit: is not a boolean";
+    assert!(
+        number.as_ref().is_some_and(|text| text.ends_with(why)),
+        "{number:?}"
+    );
+    super::binding::head_form! {
+        let rows = [
+            ("ebs", (true, true)),
+            ("hdd", (false, false)),
+            ("nvme", (true, false)),
+        ];
+        for (kind, row) in rows {
+            let values = Record::selected(kind, None).unwrap().expect(kind).values();
+            assert_eq!((values.best_fit, values.hold_full), row, "{kind}");
+        }
     }
 }
 
@@ -939,16 +1088,19 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
     let carried = [
         (
             measure,
-            "        depth: of.shape.values().table_depth,\n        budget: ENGINE_BUDGET,\n",
+            "        depth: of.shape.values().table_depth,\n        tick: of.shape.tick(),\n        bounded: of.shape.bounded(),\n        budget: ENGINE_BUDGET,\n",
         ),
-        (measure, "                        bench.under(budget),\n"),
+        (
+            measure,
+            "                        bench.under(budget).bounded(),\n",
+        ),
         (
             measure,
             "        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n    let mut now",
         ),
         (
             device,
-            "            depth: self.depth,\n            budget: self.budget,\n",
+            "            depth: self.depth,\n            tick: self.tick,\n            bounded: self.bounded,\n            budget: self.budget,\n",
         ),
         (
             device,
@@ -956,7 +1108,7 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
         ),
         (
             device,
-            "            table_depth: self.depth,\n            tick: TICK,\n            budget: self.budget,\n",
+            "            table_depth: self.depth,\n            tick: self.tick,\n            budget: self.budget,\n",
         ),
         (
             device,
@@ -975,7 +1127,10 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
             include_str!("commands.rs"),
             "        run: base.run.clone(),\n        cycle: base.cycle,\n",
         ),
-        (device, "            requested(self.depth),\n"),
+        (
+            device,
+            "        let config = asked(self.depth, self.lock);\n",
+        ),
         (
             device,
             "        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n",
@@ -1033,7 +1188,7 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
         ..with(&plan().shape, DEFAULT)
     };
     assert_eq!(vast.guard(), Ok(None));
-    let (values, arena) = (vast.values(), vast.arena(TestPlatform::heap(4096)));
+    let (values, arena) = (vast.values(), vast.cell_arena(TestPlatform::heap(4096)));
     let cold = Volume::attach_charge(
         &vast.storage(false).unwrap(),
         &arena,
@@ -1137,9 +1292,13 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_source_of_its_clea
     assert!(built.guard().unwrap().is_some());
     let bare = |ops: usize| charge_of(&with(&built, &record(ops)), None);
     let envelope = charge_of(&built, Some(1)) - charge_of(&built, None);
-    let each = (bare(2000) - bare(1000)) / 1000;
+    // The slot sets charge whole words of 64 bits. Sample whole words and keep the
+    // fractional bytes per operation until the final division, before probing adjacent counts.
+    const STEP: usize = 1024;
+    let base = bare(STEP);
+    let growth = bare(2 * STEP) - base;
     let band_middle = ENGINE_BUDGET - envelope / 2;
-    let mut ops = 1000 + (band_middle - bare(1000)) / each;
+    let mut ops = STEP + (band_middle - base) * STEP / growth;
     while bare(ops) > band_middle {
         ops -= 1;
     }
@@ -1286,7 +1445,7 @@ fn the_input_check_refuses_a_record_where_its_clean_stop_leaves_under_a_hundredt
 }
 
 #[test]
-fn the_kind_nvme_admits_the_record_of_131072_byte_buffers_that_each_other_kind_refuses() {
+fn nvme_and_hdd_admit_the_record_of_131072_byte_buffers_that_each_other_kind_refuses() {
     let Some(nvme) = committed("nvme") else {
         return;
     };
@@ -1302,8 +1461,8 @@ fn the_kind_nvme_admits_the_record_of_131072_byte_buffers_that_each_other_kind_r
     );
     let stop = |shape: &Shape| charge_of(shape, Some(stop_units(shape).unwrap()));
     let own = super::binding::attach_budget("nvme");
-    assert_eq!(own, 1 << 30);
-    let others = ["ebs", "hdd", "io2", "io2-served"];
+    assert_eq!((own, super::binding::attach_budget("hdd")), (1 << 30, own));
+    let others = ["ebs", "io2", "io2-served"];
     for shape in [&at_population, &sized] {
         let keys = shape.keys;
         assert_eq!(dry_checked(shape, own, Arena::Cell), Ok(()), "{keys}");

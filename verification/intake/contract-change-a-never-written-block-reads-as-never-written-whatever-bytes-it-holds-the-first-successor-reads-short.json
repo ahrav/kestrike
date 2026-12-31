@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-never-written-block-reads-as-never-written-whatever-bytes-it-holds-the-first-successor-reads-short",
+  "kind": "contract-change",
+  "changed": "The invariant of a-never-written-block-reads-as-never-written-whatever-bytes-it-holds changes one clause, on the fleet run with the loop's memory of the held-back entry planted off (FORMAT_HOLD_UNKEPT). The clause read: \"so the walk ends at the second host, the loop names the shard a standby, its status carries no blocker for the shard, and the run settles\". It reads: \"so the walk ends at the second host, the loop reads the successor's held-back final entry as a start short of service (MOVE-BOUND), its status carries MoveBound for the shard beside a standby that the last record names, and the run stalls at its settle with a reclaim due\". The cause is plan::short_of_service of crates/kestrike/src/failover/zone_loop/plan.rs, which reads an entry with no tenure and the exit label held as a start short of a tenure, whatever its role and phase: the successor's agent seals the final entry of its held-back start once, and behind one takeover the loop holds the shard from that report. The run with the memory on, the run with the agents' mark unread and the run with the count of moves off read as they did.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
+    "reason": "net::takeover_history_tests::fleet::volume_tests::a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serves_no_tenure states the second run by value: two held-back starts, three owners in the shard's history, the last record at three attempts with a standby named, first-format-held fired, the settle carrying MoveBound, and the stall at the host scenario's settle with a reclaim due. The case's helper takes the stall and the named standby as two values, where one value stood for both. Ahead of the rule the same run ended with no blocker; with the rule and the case's earlier values the case fails on that run. One run on an aarch64 host at the dev profile with opt-level 1. LIMITS: the run is one seed of the fleet double, and the horizon that ends it is the case's own."
+  }
+}

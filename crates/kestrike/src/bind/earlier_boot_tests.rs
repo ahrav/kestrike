@@ -5,14 +5,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::rc::Rc;
 
 use super::binder::{
-    BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, VFIO, mappings_path,
+    BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, OtherRecord, Released,
+    VFIO, mappings_path,
 };
 use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, PEERS, kernel_logs, new_binder, observed, put_back, rebooted, request,
     untouched,
 };
 use super::fixture::{
-    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME,
+    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME, owner_dir,
+    record_at,
 };
 use super::identity::IdentityError;
 use super::kind::{DeviceKind, DeviceRequest};
@@ -97,6 +99,11 @@ fn earlier(
     request: &BindRequest<'_>,
 ) -> Result<(String, Mappings), BindError> {
     binder.bind_earlier(request).0
+}
+
+fn named(boot: &str, at: &str) -> OtherRecord {
+    let (boot, at) = (boot.to_owned(), at.to_owned());
+    OtherRecord::Named { boot, at }
 }
 
 fn volume<'r>(device: DeviceRequest<'r>, wc: &'r WcManifest) -> BindRequest<'r> {
@@ -379,8 +386,8 @@ fn a_bind_over_an_earlier_record_refuses_a_controller_that_another_owner_s_recor
     let binder = new_binder(&fixture);
     let stale = rebooted(&fixture, &binder, (true, false));
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
-    fs::write(mappings_path(&other), &stale).unwrap();
+    owner_dir(&other).unwrap();
+    record_at(mappings_path(&other), &stale).unwrap();
     let manifest = Fixture::manifest_of(&binder.host);
     let others = [other.clone()];
     let beside = BindRequest {
@@ -390,8 +397,8 @@ fn a_bind_over_an_earlier_record_refuses_a_controller_that_another_owner_s_recor
     let writes = binder.kernel.writes.borrow().len();
     let refused = earlier(&binder, &beside);
     assert!(
-        matches!(&refused, Err(BindError::OtherOwner { bdf, state_dir })
-            if bdf == BDF && *state_dir == other),
+        matches!(&refused, Err(BindError::OtherOwner { bdf, state_dir, record })
+            if bdf == BDF && *state_dir == other && *record == named(BOOT, BDF)),
         "{refused:?}"
     );
     assert_eq!(
@@ -543,12 +550,7 @@ fn a_failed_step_of_the_publication_leaves_a_record_of_the_earlier_boot_and_the_
         let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
         let first = nth(step, 1, libc::ENOSPC);
         let (refused, _) = scripted_run(&first, |_| {}, || earlier(&binder, &request));
-        let Err(BindError::Step {
-            step: "mappings",
-            error: Some(error),
-            state,
-        }) = &refused
-        else {
+        let Err(BindError::EarlierKept { error, state }) = &refused else {
             panic!("{step:?}: {refused:?}");
         };
         assert_eq!(
@@ -656,9 +658,9 @@ fn a_publication_and_an_earlier_record_s_write_that_both_fail_ahead_of_their_ren
         (RecordStep::Create, Scripted::Errno(libc::ENOSPC)),
     ];
     let (refused, _) = scripted_run(&both, |_| {}, || earlier(&binder, &request));
-    let step = matches!(&refused, Err(BindError::Step { step: "mappings", error: Some(error), .. })
+    let kept = matches!(&refused, Err(BindError::EarlierKept { error, .. })
         if error.kind() == kind_of(libc::ENOSPC));
-    assert!(step, "{refused:?}");
+    assert!(kept, "{refused:?}");
     assert_eq!(
         (recorded(&binder), drivers(&fixture)),
         (standing(BOOT, BDF), kernel_drivers())
@@ -750,17 +752,19 @@ fn the_earlier_record_s_write_runs_under_the_lock_of_the_device_it_names() {
         });
         let (refused, _) = scripted_run(&publication, |_| {}, || earlier(&binder, &request));
         drop(ahead);
-        assert!(
-            matches!(&refused, Err(BindError::Step { step: at, .. }) if *at == step),
-            "{step}: {refused:?}"
-        );
+        let ended = match &refused {
+            Err(BindError::Step { step, .. }) => *step,
+            Err(BindError::EarlierKept { .. }) => "mappings",
+            _ => "another end",
+        };
+        assert_eq!(ended, step, "{refused:?}");
         assert_eq!(
             *probe.borrow(),
             Some(false),
             "{step}: the device's lock is held at the write"
         );
         assert!(
-            DeviceLock::acquire(&fixture.device_locks(), BDF).is_ok(),
+            super::fixture::device_acquired_once_free(&fixture.device_locks(), BDF).is_ok(),
             "{step}, premise: the lock is free behind the call"
         );
     }
@@ -820,6 +824,49 @@ fn a_record_of_another_address_binds_the_controller_where_its_serial_stands() {
         standing(LATER_BOOT, BDF),
         "the record file names this boot and the address the controller stands at"
     );
+}
+
+#[test]
+fn a_detached_release_keeps_an_earlier_boot_s_record_of_each_kind_whose_controller_stands_at_another_address()
+ {
+    for (case, fixture, device, ..) in admitted() {
+        let binder = new_binder(&fixture);
+        let manifest = Fixture::manifest_of(&binder.host);
+        binder.bind(&volume(device, &manifest)).expect(case);
+        let stale = record(&binder).expect(case);
+        binder.release(&[]).expect(case);
+        put_back(&binder, &stale);
+        boot_id(&fixture, LATER_BOOT);
+        let stale = recorded_at(&binder, EMPTY_BDF);
+        let logs = kernel_logs(&binder);
+        let refused = binder.release_expecting(&[], VOLUME, true).0;
+        let at_another = EarlierBoot::Serial {
+            bdf: EMPTY_BDF.to_owned(),
+            found: Ok(BDF.to_owned()),
+        };
+        assert!(
+            matches!(&refused, Err(BindError::EarlierBoot(unmet)) if *unmet == at_another),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(
+            (record(&binder), kernel_logs(&binder)),
+            (Some(stale), logs),
+            "{case}: the record and the kernel's logs"
+        );
+        let replaced = "AWS9F8E7D6C5B4A3210";
+        fixture.file("sys/class/nvme/nvme1/serial", &format!("{replaced:<20}\n"));
+        let cleared = binder.release_expecting(&[], VOLUME, true).0;
+        let boot = BOOT.to_owned();
+        assert!(
+            matches!(&cleared, Ok(Released::Cleared { boot: of }) if *of == boot),
+            "{case}, a controller of another serial in the place of the recorded one: {cleared:?}"
+        );
+        assert_eq!(
+            (record(&binder), kernel_logs(&binder)),
+            (None, logs),
+            "{case}: the cleared record and the kernel's logs"
+        );
+    }
 }
 
 #[test]

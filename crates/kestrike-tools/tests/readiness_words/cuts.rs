@@ -525,6 +525,9 @@ fn stray(line: &str) -> bool {
     matches!(bytes.get(marker), Some(b' ' | b'\t')) && !plain
 }
 
+const FIELD_CONTENT: usize = 2;
+const CODE_INDENT: usize = 4;
+
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
     std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1))
 }
@@ -538,6 +541,8 @@ fn item_end(item: &str, mask: &str) -> usize {
     let mut separator = None;
     let mut fence: Option<markdown::Fence> = None;
     let mut open = true;
+    let mut contents = vec![FIELD_CONTENT];
+    let mut coded = false;
     for start in line_starts(item).skip(1) {
         let line = line_at(item, start);
         let masked = line_at(mask, start);
@@ -557,7 +562,8 @@ fn item_end(item: &str, mask: &str) -> usize {
             open = false;
             continue;
         }
-        match separator.take() {
+        let parted = separator.take();
+        match parted {
             Some(at) if !continues => return at,
             None if !continues && (!open || markdown::interrupts(masked)) => return start,
             _ => {}
@@ -565,10 +571,40 @@ fn item_end(item: &str, mask: &str) -> usize {
         if !continues {
             continue;
         }
+        let column = columns(lead);
+        let shown = masked.trim_start_matches([' ', '\t']);
+        let marked = markdown::content(shown).filter(|_| !markdown::settles(shown));
+        if parted.is_some() || marked.is_some() {
+            while contents.len() > 1 && contents.last().is_some_and(|&content| column < content) {
+                contents.pop();
+            }
+        }
+        let innermost = contents.last().copied().unwrap_or(FIELD_CONTENT);
+        coded = column >= innermost + CODE_INDENT && (parted.is_some() || coded);
+        if coded {
+            open = false;
+            continue;
+        }
+        if let Some(rest) = marked {
+            let behind = shown.len() - rest.len();
+            let mark = shown[..behind].trim_end_matches([' ', '\t']).len();
+            let pad = match behind - mark {
+                blanks @ 1..=4 if !rest.is_empty() => blanks,
+                _ => 1,
+            };
+            contents.push(column + mark + pad);
+        }
         fence = markdown::opens(masked).ok().flatten();
-        open = fence.is_none() && !markdown::settles(masked.trim_start_matches([' ', '\t']));
+        open = fence.is_none() && !markdown::settles(shown);
     }
     item.len()
+}
+
+fn columns(lead: &str) -> usize {
+    lead.bytes().fold(0, |column, byte| match byte {
+        b'\t' => (column / CODE_INDENT + 1) * CODE_INDENT,
+        _ => column + 1,
+    })
 }
 
 /// `one_label` holds where exactly one line of `step` opens with the bare label of `field`,

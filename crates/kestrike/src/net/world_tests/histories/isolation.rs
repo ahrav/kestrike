@@ -113,7 +113,7 @@ fn issue_beside(world: &mut Mixed<'_, '_, '_>, now: u64, via: Via) -> u64 {
     if current.live < stopped.live
         || held != (stopped.buffers, stopped.writes, stopped.reads, stopped.sent)
     {
-        fail(world, Obligation::Isolation, RETURNED);
+        fail(world, Obligation::Isolation, rule!(RETURNED));
         return STAY;
     }
     let client = match via {
@@ -194,7 +194,7 @@ fn judge_served(
     bytes: &[u8],
 ) -> u64 {
     if !exact_within(world, now, outcome, bytes) {
-        return fail(world, Obligation::Isolation, STARVED);
+        return fail(world, Obligation::Isolation, rule!(STARVED));
     }
     mark(
         world,
@@ -223,7 +223,7 @@ fn judge_kept(world: &mut Mixed<'_, '_, '_>, live: u32) -> u64 {
         Some(QuiesceProgress::Draining { .. } | QuiesceProgress::Unproven { .. })
     );
     if !unproven {
-        return fail(world, Obligation::Isolation, UNPROVEN);
+        return fail(world, Obligation::Isolation, rule!(UNPROVEN));
     }
     let Some(beside) = world.history.at_beside else {
         world.first.record(Failure::Unsuccessful(
@@ -244,7 +244,7 @@ fn judge_kept(world: &mut Mixed<'_, '_, '_>, live: u32) -> u64 {
         )
     });
     if !kept || !unanswered || !commands_pending(world) {
-        return fail(world, Obligation::Isolation, RETURNED);
+        return fail(world, Obligation::Isolation, rule!(RETURNED));
     }
     mark(
         world,
@@ -538,7 +538,7 @@ mod tests {
 
     fn peer_record_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         assert!(
-            change_published(peer(world), 1),
+            change_published(&peer(world).media(), &peer(world).control, 1),
             "the peer's record changed"
         );
         stopped_kept(world, now)
@@ -546,7 +546,7 @@ mod tests {
 
     fn arm_peer_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         assert!(
-            change_published(peer(world), 1),
+            change_published(&peer(world).media(), &peer(world).control, 1),
             "the peer's record changed"
         );
         arm(world, now)
@@ -739,7 +739,7 @@ mod tests {
             let (_, first) = ran(name, script);
             assert_eq!(
                 first,
-                Some(Failure::Violation(Obligation::Isolation, rule)),
+                Some(Failure::Violation(Obligation::Isolation, cataloged(rule))),
                 "{script:?}"
             );
         }
@@ -750,7 +750,7 @@ mod tests {
             first,
             Some(Failure::Violation(
                 Obligation::Isolation,
-                "a failed owner returned custody its unproven stop retained"
+                rule!("a failed owner returned custody its unproven stop retained")
             ))
         );
     }

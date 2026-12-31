@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 
-use crate::failover::sim::layout;
+use crate::failover::single_reach::WINDOW_MAX_US;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::config::*;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -90,7 +90,7 @@ fn the_default_configuration_validates() {
             denominator: 4
         }
     );
-    assert_eq!((c.standbys_per_host_max, HOST_ROLES_MAX), (6, 10));
+    assert_eq!((c.standbys_per_host_max, HOST_ROLES_MAX), (10, 10));
     assert_eq!(c.population_cap, 8);
     assert_eq!((c.writes_per_tick, c.calls_per_tick), (32, 8));
     assert_eq!(c.controller, Controller::Absent);
@@ -388,6 +388,21 @@ fn each_invalid_relation_refuses_naming_it() {
         }),
         ConfigRefusal::Silence
     );
+    assert_eq!(
+        refusal(|c| {
+            c.detach_settle_us = c.standby_target_us;
+            c.debt_max_us = c.detach_settle_us + 1;
+        }),
+        ConfigRefusal::Dwell(Field::DetachSettleUs)
+    );
+    assert_eq!(
+        refusal(|c| c.create_settle_us = c.standby_target_us),
+        ConfigRefusal::Dwell(Field::CreateSettleUs)
+    );
+    assert_eq!(
+        refusal(|c| c.enroll_stuck_us = STANDBY_WAIT_US),
+        ConfigRefusal::EnrollStuck
+    );
 }
 
 #[test]
@@ -410,7 +425,7 @@ fn an_absence_span_past_u64_refuses_and_one_below_it_validates() {
 
 #[test]
 fn each_relation_validates_at_its_inside_edge() {
-    let inside: [fn(&mut ZoneConfig); 22] = [
+    let inside: [fn(&mut ZoneConfig); 25] = [
         |c| c.report_period_us = c.standby_target_us / 6 - 1,
         |c| c.fresh_periods = 2,
         |c| c.silent_periods = c.fresh_periods + 1,
@@ -441,6 +456,9 @@ fn each_relation_validates_at_its_inside_edge() {
         |c| c.name = "us-west-2-lax-1a".into(),
         |c| c.name = "0".into(),
         |c| c.silent_periods = 4,
+        |c| c.detach_settle_us = c.standby_target_us - 1,
+        |c| c.create_settle_us = c.standby_target_us - 1,
+        |c| c.enroll_stuck_us = STANDBY_WAIT_US + 1,
     ];
     for (row, change) in inside.into_iter().enumerate() {
         let mut config = config_with(8, 2 * TICK_US);
@@ -457,6 +475,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
     assert_eq!(debt_max_default(DETACH_SETTLE_US), DEBT_MAX_US);
     let validated = |settle_us: u64| {
         let mut config = config_of(8);
+        config.standby_target_us = u64::MAX;
         config.detach_settle_us = settle_us;
         config.debt_max_us = debt_max_default(settle_us);
         config.validate()
@@ -485,7 +504,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
 #[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 25] = [
+    let cases: [(Change, ConfigRefusal); 33] = [
         (
             |c| {
                 c.name.clear();
@@ -565,6 +584,21 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
         ),
         (
             |c| {
+                c.report_period_us = 3_000_000;
+                c.tick_us = 3_000_001;
+            },
+            ConfigRefusal::ReportPeriod,
+        ),
+        (
+            |c| {
+                c.report_period_us = 3_000_000;
+                c.tick_us = 1_000_000;
+                c.stopped_dwell_us = c.standby_target_us;
+            },
+            ConfigRefusal::ReportPeriod,
+        ),
+        (
+            |c| {
                 c.stopped_dwell_us = c.standby_target_us;
                 c.impaired_dwell_us = c.standby_target_us;
             },
@@ -604,6 +638,30 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.debt_max_us = 1;
             },
             ConfigRefusal::DetachSettle,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = DETACH_SETTLE_FLOOR_US;
+                c.owner.window = DETACH_SETTLE_FLOOR_US;
+            },
+            ConfigRefusal::DetachSettle,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = u64::MAX / FENCE_PERIODS + 1;
+                c.owner.window = u64::MAX;
+            },
+            ConfigRefusal::FenceBound,
+        ),
+        (
+            |c| {
+                c.owner.window = 300_000_000;
+                c.debt_max_us = c.detach_settle_us;
+            },
+            ConfigRefusal::WindowSettle {
+                window: 300_000_000,
+                detach_settle_us: 300_000_000,
+            },
         ),
         (
             |c| {
@@ -661,6 +719,27 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
             },
             ConfigRefusal::Overflow,
         ),
+        (
+            |c| {
+                c.report_period_us = c.standby_target_us / 6;
+                c.create_settle_us = c.standby_target_us;
+            },
+            ConfigRefusal::Silence,
+        ),
+        (
+            |c| {
+                c.detach_settle_us = c.standby_target_us;
+                c.create_settle_us = c.standby_target_us;
+            },
+            ConfigRefusal::Dwell(Field::DetachSettleUs),
+        ),
+        (
+            |c| {
+                c.create_settle_us = c.standby_target_us;
+                c.enroll_stuck_us = STANDBY_WAIT_US;
+            },
+            ConfigRefusal::Dwell(Field::CreateSettleUs),
+        ),
     ];
     for (row, (change, expected)) in cases.into_iter().enumerate() {
         assert_eq!(refusal(change), expected, "row {row}");
@@ -668,7 +747,7 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
 }
 
 #[test]
-fn the_name_path_owner_bounds_and_layout_refuse() {
+fn the_name_path_and_owner_bounds_refuse() {
     let names = [
         String::new(),
         "us east".into(),
@@ -836,13 +915,146 @@ fn a_tick_under_one_millisecond_is_refused_and_the_test_seam_admits_it() {
 }
 
 #[test]
+fn a_report_period_at_or_under_three_seconds_is_refused_and_the_test_seam_admits_it() {
+    const TICK: u64 = 1_000_000;
+    let judged = |report_period_us: u64, seam: bool| {
+        let mut config = config_with(8, report_period_us);
+        config.tick_us = TICK;
+        let bounds = match seam {
+            true => config.validate_under_settle_floor(DETACH_SETTLE_FLOOR_US + TICK),
+            false => config.validate(),
+        };
+        bounds.map(|bounds| bounds.config().report_period_us)
+    };
+    assert_eq!(REPORT_PERIOD_FLOOR_US, 3_000_000);
+    for report_period_us in [TICK, 2_999_999, 3_000_000] {
+        let refused = Err(ConfigRefusal::ReportPeriod);
+        assert_eq!(judged(report_period_us, false), refused);
+        assert_eq!(judged(report_period_us, true), Ok(report_period_us));
+    }
+    assert_eq!(judged(3_000_001, false), Ok(3_000_001));
+}
+
+#[test]
 fn the_unserved_bound_follows_the_silent_window_and_the_settle_time_and_saturates() {
     let of = |report_period_us, detach_settle_us: u64| {
         let mut config = config_with(8, report_period_us);
         (config.detach_settle_us, config.debt_max_us) = (detach_settle_us, u64::MAX);
+        config.standby_target_us = u64::MAX;
         config.validate().unwrap().unserved_us()
     };
     let s = 1_000_000;
     assert_eq!(of(20 * s, 150 * s), (120 + 63 + 450 + 120) * s);
     assert_eq!(of(10 * s, u64::MAX / 3), u64::MAX);
+}
+
+#[test]
+fn a_window_that_reaches_the_settle_time_on_drifting_clocks_is_refused_and_one_microsecond_less_validates()
+ {
+    const SETTLE_US: u64 = 306_500_000;
+    const WINDOW_US: u64 = 193_500_000;
+    let judged = |window: u64, detach_settle_us: u64| {
+        let mut config = config_of(8);
+        (config.owner.window, config.detach_settle_us) = (window, detach_settle_us);
+        config.validate().map(|bounds| bounds.bounds().window())
+    };
+    let refused = |window, detach_settle_us| {
+        Err(ConfigRefusal::WindowSettle {
+            window,
+            detach_settle_us,
+        })
+    };
+    let bound = "both fields in microseconds: 193,500,000 times 1,226,000 and 306,500,000 times 774,000 are \
+                 237,231,000,000,000 each";
+    assert_eq!(
+        judged(WINDOW_US - 1, SETTLE_US),
+        Ok(WINDOW_US - 1),
+        "{bound}"
+    );
+    assert_eq!(
+        judged(WINDOW_US, SETTLE_US),
+        refused(WINDOW_US, SETTLE_US),
+        "{bound}"
+    );
+    assert_eq!(
+        judged(WINDOW_US + 1, SETTLE_US),
+        refused(WINDOW_US + 1, SETTLE_US),
+        "{bound}"
+    );
+    assert_eq!(judged(SETTLE_US, SETTLE_US), refused(SETTLE_US, SETTLE_US));
+    assert_eq!(
+        judged(SETTLE_US - 1, SETTLE_US),
+        refused(SETTLE_US - 1, SETTLE_US)
+    );
+    let default =
+        "232,200,000,000,000 / 1,226,000 is 189,396,411.09 under the default settle time of 300 s";
+    assert_eq!(
+        judged(189_396_411, DETACH_SETTLE_US),
+        Ok(189_396_411),
+        "{default}"
+    );
+    assert_eq!(
+        judged(189_396_412, DETACH_SETTLE_US),
+        refused(189_396_412, DETACH_SETTLE_US),
+        "{default}"
+    );
+    let least_us = DETACH_SETTLE_FLOOR_US + TICK_US + 1;
+    for settle_us in [DETACH_SETTLE_US, least_us] {
+        assert_eq!(
+            judged(WINDOW_MAX_US, settle_us),
+            Ok(WINDOW_MAX_US),
+            "a window of 10 s under a settle time of {settle_us} us"
+        );
+    }
+}
+
+#[test]
+fn a_window_whose_scaled_product_passes_64_bits_is_refused() {
+    for window in [15_046_283_910_041, u64::MAX - 5, u64::MAX] {
+        let mut config = config_of(8);
+        (config.owner.window, config.owner.clock_error) = (window, 0);
+        assert_eq!(
+            config.validate().err(),
+            Some(ConfigRefusal::WindowSettle {
+                window,
+                detach_settle_us: DETACH_SETTLE_US,
+            }),
+            "a window of {window} us: 15,046,283,910,041 times 1,226,000 is 2^64 + 714,384, and 714,384 is below \
+             the default settle time's 232,200,000,000,000"
+        );
+    }
+}
+
+#[test]
+fn the_window_refusal_prints_both_values_and_the_fields_to_change() {
+    let refusal = ConfigRefusal::WindowSettle {
+        window: 250_000_000,
+        detach_settle_us: 300_000_000,
+    };
+    assert_eq!(
+        refusal.to_string(),
+        "`owner.window`, 250000000, times 1226000 must be below `detach_settle_us`, 300000000, times 774000: \
+         raise `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+    );
+}
+
+/// WINDOW-BELOW-SETTLE over the defaults. A serving window at the single-reach ceiling, on a clock 226,000 parts
+/// per million slow, ends inside the default settle time and the default stopped dwell, each on a clock as fast.
+/// The least settle time `validate` admits passes the same comparison, so each settle time a zone runs with
+/// covers a window at that ceiling. A default lowered to an owner's window fails here, and so does a ceiling
+/// raised to the settle floor.
+#[test]
+fn the_default_settle_time_and_stopped_dwell_outlast_a_window_at_the_ceiling_on_drifting_clocks() {
+    let config = config_of(8);
+    let (fastest, slowest) = (1_000_000 - 226_000, 1_000_000 + 226_000);
+    for (name, time_us) in [
+        ("the default `detach_settle_us`", config.detach_settle_us),
+        ("the default `stopped_dwell_us`", config.stopped_dwell_us),
+        ("`DETACH_SETTLE_FLOOR_US`", DETACH_SETTLE_FLOOR_US),
+    ] {
+        assert!(
+            time_us * fastest > WINDOW_MAX_US * slowest,
+            "{name}, {time_us} us on the fastest clock, outlasts a window of {WINDOW_MAX_US} us on the slowest"
+        );
+    }
 }

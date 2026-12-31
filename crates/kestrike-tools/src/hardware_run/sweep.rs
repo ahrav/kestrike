@@ -18,6 +18,14 @@
 //! for a role lasts until the role has exited and its pipe has ended: a role ends at its own
 //! deadlines, and its pipe ends once every process that inherited it has closed it.
 //!
+//! Each line the sweep composes goes out through [`answer`], so it is one line whatever a name or
+//! a path in it holds. Two kinds of text are no such line. The help, fixed text of several lines,
+//! and the text of a usage fault, which the option reader composes, go out through [`written`].
+//! The report of an ended role is `- <label> (episode <episode>): ` and the role's output as the
+//! sweep decoded it: each ill-formed sequence replaced by U+FFFD, `\r\n` and `\r` read as `\n`,
+//! and the white space at both ends stripped. [`write_report`] writes that report with no
+//! character escaped, several lines where the role wrote several.
+//!
 //! The caller supplies directories whose owners it trusts. The sweep makes the custody directory
 //! with its missing parents, opens `fis.lock` and the markers in it, reads each role's environment
 //! file, and reads the receipt a kill role's output names, each with the caller's authority.
@@ -36,12 +44,15 @@ use super::entry::{RoleHost, cases, object, readiness_wait, written};
 use super::environment::assignments;
 use super::lane::seconds_of;
 use super::options::{local_episode, option, seconds as seconds_given};
-use super::role::{CREDITED, REJECTED, write_line};
+use super::role::{CREDITED, REJECTED, answer};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::{self, Environ};
 use crate::fis_controller::SystemError;
 use crate::fixtures::close;
-use crate::hardware_host::{POLL, Reservation, held_custody, mark_dead_supervisor, reserve_host};
+use crate::hardware_host::{
+    POLL, RECEIPT_BYTES, Reservation, bytes_within, held_custody, mark_dead_supervisor,
+    reserve_host,
+};
 use crate::hardware_lane as hl;
 use crate::host_stop_controller::os_error_class;
 use crate::json::{self, Object, Value};
@@ -221,10 +232,17 @@ fn names_kill(case: &Value) -> Option<bool> {
 }
 
 /// `sent_kill` selects the first line that `Text::to_os` converts and whose bytes start with
-/// `receipt: `. If the suffix is nonempty, `sent_kill` reads the named path once. It returns
+/// `receipt: `. If the suffix is nonempty, `sent_kill` reads the named path once, through the
+/// host module's reader: without a wait for a FIFO's writer, as a regular file alone and within
+/// its budget of a receipt. A path whose last component is empty or `.` names no regular file,
+/// and `sent_kill` reads none for it: the reader opens a path's pure form, which drops such a
+/// component, and would read the file ahead of it. One limit stands with that form: a printed
+/// path longer than the kernel takes, which only its pure form shortens, is read by that form,
+/// where the read of the path as printed failed and held the host. The lane prints no such
+/// path. It returns
 /// `false` only when the file contains valid UTF-8 JSON, its `hardware.cases` iterates, and
 /// [`names_kill`] is `Some(false)` for each case. Every other output and receipt returns `true`,
-/// which holds the host.
+/// which holds the host: a receipt the reader does not return and one past the budget among them.
 fn sent_kill(output: &Text) -> bool {
     let lines = output.splitlines();
     let named = lines
@@ -234,8 +252,13 @@ fn sent_kill(output: &Text) -> bool {
     let Some(path) = named.filter(|path| !path.is_empty()) else {
         return true;
     };
-    let read = fs::read(OsStr::from_bytes(&path)).map(String::from_utf8);
-    let Ok(Ok(Ok(receipt))) = read.map(|text| text.map(|text| json::parse(&text))) else {
+    if matches!(path.rsplit(|byte| *byte == b'/').next(), Some(b"" | b".")) {
+        return true;
+    }
+    let Ok(Some(bytes)) = bytes_within(Path::new(OsStr::from_bytes(&path)), RECEIPT_BYTES) else {
+        return true;
+    };
+    let Ok(Ok(receipt)) = String::from_utf8(bytes).map(|text| json::parse(&text)) else {
         return true;
     };
     let cases = match &receipt {
@@ -548,6 +571,20 @@ fn unnamed(what: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, what)
 }
 
+/// `write_report` writes the report of an ended role, `line`, as it stands, with a line feed
+/// behind it, and flushes `out`: several lines where the role's output holds several, since no
+/// character of the report is escaped. A report that [`Text::to_os`] cannot encode is written as
+/// its [`Text::repr`].
+fn write_report(out: &mut dyn Write, line: &Text) -> io::Result<()> {
+    let mut bytes = match line.to_os() {
+        Some(os) => os.into_vec(),
+        None => line.repr().into_bytes(),
+    };
+    bytes.push(b'\n');
+    out.write_all(&bytes)?;
+    out.flush()
+}
+
 impl Sweep<'_> {
     /// The words that start `role`: `run`, then the profile, the role, the manifest, the platform
     /// row, the artifacts directory, the Cargo program, the episode, the observer directory and the
@@ -664,7 +701,7 @@ impl Sweep<'_> {
                 } else {
                     "this host is not provisioned for it"
                 };
-                write_line(out, &text!("- ", &role.label, ": unrun; ", reason))?;
+                answer(out, &text!("- ", &role.label, ": unrun; ", reason))?;
             }
         }
         let mut pending: Vec<usize> = (0..progress.started.len()).collect();
@@ -708,7 +745,7 @@ impl Sweep<'_> {
             self.host.boot,
         );
         if let Some(line) = unwritten {
-            let _ = write_line(out, &line);
+            let _ = answer(out, &line);
         }
     }
 
@@ -740,7 +777,7 @@ impl Sweep<'_> {
             "): ",
             output.strip()
         );
-        write_line(out, &line)?;
+        write_report(out, &line)?;
         let Exit::Ended(status) = role.exit else {
             unreachable!("a reported role has ended")
         };
@@ -751,7 +788,7 @@ impl Sweep<'_> {
                 -code,
                 " and its case's process group may still run"
             );
-            write_line(out, &text!("- ", &role.label, ": custody ", &custody))?;
+            answer(out, &text!("- ", &role.label, ": custody ", &custody))?;
             self.mark(plan, role, &custody, out);
             code = i32::from(hl::HELD);
         }
@@ -832,7 +869,7 @@ impl Sweep<'_> {
                     "): ",
                     output.strip()
                 );
-                let _ = write_line(out, &line);
+                let _ = write_report(out, &line);
             }
             let code = exit_code(status);
             if code < 0 {
@@ -844,7 +881,7 @@ impl Sweep<'_> {
             }
         }
         if held.is_empty() {
-            write_line(out, &text!("rejected input: ", reason))?;
+            answer(out, &text!("rejected input: ", reason))?;
             return Ok(REJECTED);
         }
         let line = text!(
@@ -854,7 +891,7 @@ impl Sweep<'_> {
             repr(&Value::Array(held)),
             "; contain the groups before releasing their memory"
         );
-        let _ = write_line(out, &line);
+        let _ = answer(out, &line);
         Ok(hl::HELD)
     }
 
@@ -863,7 +900,7 @@ impl Sweep<'_> {
     /// `self.failed`'s result. After all groups complete, the sweep returns 4 when custody is held
     /// or a kill was sent, else 5 when a signal is recorded, else the largest exit of its roles.
     fn swept(&self, plan: &Admitted, out: &mut dyn Write) -> io::Result<u8> {
-        write_line(out, &Text::from(OPERATORS_BIND))?;
+        answer(out, &Text::from(OPERATORS_BIND))?;
         let mut groups: Vec<Vec<&Profile>> = Vec::new();
         for profile in &plan.profiles {
             match groups.last_mut() {
@@ -889,11 +926,11 @@ impl Sweep<'_> {
         }
         if progress.killed {
             let line = "- the killed owner's host awaits the deployment owner's containment";
-            write_line(out, &Text::from(line))?;
+            answer(out, &Text::from(line))?;
         }
         let line = "- a profile credits only through `judge` over every role's receipt; a sweep \
                     credits none";
-        write_line(out, &Text::from(line))?;
+        answer(out, &Text::from(line))?;
         Ok(if progress.worst == hl::HELD || progress.killed {
             hl::HELD
         } else if self.interrupt.recorded().is_some() {
@@ -925,11 +962,11 @@ impl Sweep<'_> {
         };
         match refusal {
             Refusal::Rejected(reason) => {
-                write_line(out, &text!("rejected input: ", reason))?;
+                answer(out, &text!("rejected input: ", reason))?;
                 Ok(REJECTED)
             }
             Refusal::Held(line) => {
-                write_line(out, &line)?;
+                answer(out, &line)?;
                 Ok(hl::HELD)
             }
         }

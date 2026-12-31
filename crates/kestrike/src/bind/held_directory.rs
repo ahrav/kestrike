@@ -12,7 +12,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::behind_open::Opened;
+use super::behind_open::{BehindOpen, Opened};
 use super::walk::{Directory, RECORDS};
 
 /// [`open`](Self::open) opens the directory with `O_PATH | O_DIRECTORY`, requiring only search permission on
@@ -48,6 +48,7 @@ pub(crate) enum Misplaced {
     /// mount ID or inode.
     NoMountId(OsString),
     /// The parent directory's open or a mount ID read failed with the held error.
+    /// `reopened_for`, `HeldDirectory::link` and `reaches_held` hold an `Other` error here when they reach another file.
     Unread(OsString, io::Error),
 }
 
@@ -85,6 +86,30 @@ impl std::fmt::Display for Misplaced {
 
 impl std::error::Error for Misplaced {}
 
+/// What [`HeldDirectory::link_placed`] found at a name, on the directory's own mount, beside a caller's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlacedLink {
+    /// The entry the look pinned at the name is the caller's file, and the file has a link.
+    Linked,
+    /// The entry the look pinned is the caller's file, and the file has no link left: an unlink of its last
+    /// entry, or a rename of another file over that entry, went behind the pin or was under way at it.
+    Unlinked,
+    /// The entry the look pinned is another file than the caller's.
+    Another,
+}
+
+impl PlacedLink {
+    /// What an entry of the device and inode `named` is beside a caller's file of the device and inode `own`
+    /// that has `links` links: the identity first, and the link count only where the two are one file.
+    pub(super) fn of(named: (u64, u64), own: (u64, u64), links: u64) -> Self {
+        match (named == own, links) {
+            (false, _) => Self::Another,
+            (true, 0) => Self::Unlinked,
+            (true, _) => Self::Linked,
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// [`Place::of`] and the identity readers' `statx` clear these mask bits from each answer they read on the
@@ -105,8 +130,19 @@ thread_local! {
     pub(crate) static UNEXAMINED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// Setting `UNREAD` to `Some(errno)` makes the next mount comparison in [`HeldDirectory::placed`] on this thread fail with that errno.
     pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `MOUNTED` to `Some((file, directory))` makes the next [`HeldDirectory::mounts`] on this thread answer those two mount IDs with no `statx`, so the next mount comparison in [`HeldDirectory::placed`] answers an entry on another mount where they differ.
+    pub(crate) static MOUNTED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+    /// Setting `LINKS` to `Some(count)` makes the next [`HeldDirectory::link_placed`] on this thread that
+    /// reads its two files answer by that link count of the caller's file, which it leaves as it is.
+    pub(crate) static LINKS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// Setting `UNCOMPARED` to `Some(errno)` makes the next comparison of a reopened file with its pin on this thread fail with that errno.
     pub(crate) static UNCOMPARED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `UNPLACED` to `Some((directory, errno))` makes the next [`Place::of`] on this thread whose
+    /// descriptor is a directory, for `true`, or is none, for `false`, fail with that errno ahead of its
+    /// `statx`. Every other read of a place runs, so a case fails the directory's mount read of
+    /// [`HeldDirectory::mounts`] alone, or the entry's alone.
+    pub(crate) static UNPLACED: std::cell::Cell<Option<(bool, i32)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -119,6 +155,13 @@ impl Place {
     ///
     /// `of` propagates `statx` failures and returns `Unsupported` if the kernel omits the mount ID or inode.
     pub(crate) fn of(held: &File) -> io::Result<Self> {
+        #[cfg(test)]
+        if let Some((directory, errno)) = UNPLACED.get()
+            && held.metadata()?.is_dir() == directory
+        {
+            UNPLACED.set(None);
+            return Err(io::Error::from_raw_os_error(errno));
+        }
         let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
         // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
         // itself. The borrow of `held` keeps the descriptor open through the call, and `found` is writable for
@@ -491,6 +534,10 @@ impl HeldDirectory {
     /// `mounts` propagates `statx` errors and returns `Unsupported` if the kernel omits the mount ID or
     /// inode for either descriptor.
     pub(crate) fn mounts(&self, other: &File) -> io::Result<(u64, u64)> {
+        #[cfg(test)]
+        if let Some(scripted) = MOUNTED.take() {
+            return Ok(scripted);
+        }
         let directory = self.place()?.mount;
         Ok((Place::of(other)?.mount, directory))
     }
@@ -631,9 +678,39 @@ impl HeldDirectory {
         Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
     }
 
+    /// `link_placed` pins `name`, holds the pinned entry to this directory's mount
+    /// ([`placed`](Self::placed)) and compares it with `file`: by device and inode first, and then by the
+    /// link count of `file`. So a name that another file took reads [`PlacedLink::Another`] also where
+    /// `file` has lost its last link. The result applies only to the entry pinned during the lookup.
+    ///
+    /// # Errors
+    ///
+    /// `link_placed` propagates the pin's error, including `NotFound` when `name` links nothing. It returns
+    /// `InvalidData` carrying [`Misplaced::OtherMount`] with both mount IDs when the pinned entry stands on
+    /// another mount than the directory, [`Misplaced::NoMountId`] when [`mounts`](Self::mounts) returns
+    /// `Unsupported`, and [`Misplaced::Unread`] for every other error of [`mounts`](Self::mounts). An
+    /// `fstat` that fails returns an error that carries [`BehindOpen`] with the descriptor it read: `name`
+    /// for the pinned entry, and `file`'s descriptor number for `file`. That error keeps the read's kind,
+    /// except that `NotFound` becomes `Other`, so no caller reads it as a name that links nothing.
+    pub(crate) fn link_placed(&self, name: &OsStr, file: &File) -> io::Result<PlacedLink> {
+        let pinned = self.placed(name)?;
+        let named = stated(Opened::Named(name), &pinned)?;
+        let own = stated(Opened::Descriptor(file), file)?;
+        let (named, of) = ((named.dev(), named.ino()), (own.dev(), own.ino()));
+        #[cfg(test)]
+        if let Some(links) = LINKS.take() {
+            return Ok(PlacedLink::of(named, of, links));
+        }
+        Ok(PlacedLink::of(named, of, own.nlink()))
+    }
+
+    /// Whether [`link_placed`](Self::link_placed) answers [`PlacedLink::Linked`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`link_placed`](Self::link_placed).
     pub(crate) fn links_placed(&self, name: &OsStr, file: &File) -> io::Result<bool> {
-        let (named, own) = (self.placed(name)?.metadata()?, file.metadata()?);
-        Ok(own.nlink() > 0 && (named.dev(), named.ino()) == (own.dev(), own.ino()))
+        Ok(self.link_placed(name, file)? == PlacedLink::Linked)
     }
 
     /// `readable` opens the held directory for reading: a directory sync and a listing need such a descriptor.
@@ -651,13 +728,6 @@ impl HeldDirectory {
     /// # Errors
     ///
     /// `names` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the soak store's reset calls it, and that function compiles in tests and in a lab build"
-        )
-    )]
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
         self.names_where(|_| true)
     }
@@ -698,6 +768,24 @@ impl HeldDirectory {
         }
         Ok(names)
     }
+}
+
+/// Reads the metadata of `file`, the object `opened` names, by `fstat`. A read that fails returns an error
+/// that carries [`BehindOpen`] with `opened`, so the error names the descriptor it belongs to. The error
+/// keeps the read's kind, except that `NotFound` becomes `Other`, as [`Opened::read`] tells it.
+fn stated(opened: Opened<'_>, file: &File) -> io::Result<Metadata> {
+    let read = opened.read("fstat", || file.metadata());
+    read.map_err(|source| {
+        if (source.get_ref()).is_some_and(|cause| cause.is::<BehindOpen>()) {
+            return source;
+        }
+        let cause = BehindOpen {
+            operation: "fstat",
+            opened: opened.to_string(),
+            source,
+        };
+        io::Error::new(cause.source.kind(), cause)
+    })
 }
 
 /// `past_pin` maps `NotFound` from `step` to `Other` so callers can distinguish a failed step behind a pin from a missing entry.

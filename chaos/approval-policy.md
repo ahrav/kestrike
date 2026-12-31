@@ -78,8 +78,9 @@ request's branch and a new archive built from it.
   - a new or changed `probe.identity` or `probe.command` of a fence row, and a new
     or changed file that the probe's launcher builds or runs (`scripts/tool.sh`,
     the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`, `crates/kestrike-tools/`
-    and the workflow file that pins its toolchain), before `probe_fence.py` runs:
-    the script starts both strings as written, with the campaign's credentials, and
+    and the workflow file that pins its toolchain), before the tool `probe-fence`
+    runs (`bash scripts/tool.sh probe-fence LEDGER FENCE`): the tool starts both
+    strings as written, with the campaign's credentials, and
     they start the tools `chaos-reach-probe` and `chaos-run-scenario`, which
     `scripts/tool.sh` builds from the working tree, so those tools run with those
     credentials as the working tree holds them. A new

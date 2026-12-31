@@ -22,6 +22,14 @@
 //!
 //! Each row holds a rule of a frozen script. A change that departs from such a rule by intent
 //! retires the affected rows and records the reason for each retirement.
+//!
+//! One text of the validator departs from its script's by intent and retires no row, since no
+//! rule changes with it: the detail of `probe-missing` names the command of the tool
+//! `probe-fence`, where the script's names `scripts/probe_fence.py`, which the tree does not
+//! hold. A row of `contract_recorded.json`, `contract_host_rows.json` or `locale_host_rows.json`
+//! whose output holds that finding holds the validator's detail there, and where the row keeps
+//! its output as a length and a SHA-256, those of the script's output with that detail. The
+//! finding's code, the exit code and every other byte of such a row are the script's.
 
 mod command;
 mod contract;

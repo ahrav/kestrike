@@ -28,12 +28,13 @@ fn frame(case: &Case) -> String {
 }
 
 #[test]
-fn the_family_lists_the_cases_last_and_each_reads_the_model_with_its_own_mutation_alone() {
+fn the_family_lists_the_cases_together_and_each_reads_the_model_with_its_own_mutation_alone() {
     let family = (super::super::LOSS.module.cases)(None).unwrap();
     let own = cases().unwrap();
-    let at = family.len() - own.len();
-    assert_eq!(family[at..], own[..]);
-    assert!(family[..at].iter().all(|case| !owns(case)));
+    let at = family.iter().position(owns).unwrap();
+    let (ours, behind) = family[at..].split_at(own.len());
+    assert_eq!(ours, own);
+    assert!(behind.iter().all(|case| !owns(case)));
     let model = model();
     for case in &own {
         let f = case.fields();
@@ -51,19 +52,20 @@ fn the_family_lists_the_cases_last_and_each_reads_the_model_with_its_own_mutatio
 
 #[test]
 fn each_root_bounds_its_search_or_runs_it_to_the_end_behind_a_prefix_of_the_stated_length() {
-    for (root, prefix, bound, closed, depth) in [
-        ("generations", 0, 2, true, None),
-        ("flights", 0, 2, true, None),
-        ("labeled", 3, 5, true, None),
-        ("second", 19, 21, true, None),
-        ("stale", 20, 22, true, None),
-        ("stray", 21, 23, true, None),
-        ("shards", 2, 4, true, None),
-        ("whole", 0, 12, false, Some("13")),
-        ("moved", 19, 33, false, Some("34")),
-        ("contended", 12, 26, false, Some("27")),
-        ("crossed", 18, 32, false, Some("33")),
-        ("claimed", 9, 27, false, Some("28")),
+    for (root, prefix, bound, closed, depth, moves) in [
+        ("generations", 0, 2, true, None, "step"),
+        ("flights", 0, 2, true, None, "step"),
+        ("labeled", 3, 5, true, None, "step"),
+        ("second", 19, 21, true, None, "step"),
+        ("stale", 20, 22, true, None, "step"),
+        ("stray", 21, 23, true, None, "step"),
+        ("shards", 2, 4, true, None, "step"),
+        ("whole", 0, 12, false, Some("13"), "step"),
+        ("moved", 19, 33, false, Some("34"), "step"),
+        ("contended", 12, 26, false, Some("27"), "step"),
+        ("crossed", 18, 32, false, Some("33"), "step"),
+        ("omitted", 9, 27, false, Some("28"), "omitting"),
+        ("claimed", 9, 27, false, Some("28"), "step"),
     ] {
         let case = named(&format!("loss-succession-safety-{root}"));
         let f = case.fields();
@@ -79,7 +81,7 @@ fn each_root_bounds_its_search_or_runs_it_to_the_end_behind_a_prefix_of_the_stat
             "{root}"
         );
         assert!(
-            frame.contains(&format!("    all {{ turn >= {prefix}, step }},\n")),
+            frame.contains(&format!("    all {{ turn >= {prefix}, {moves} }},\n")),
             "{root}"
         );
         assert_eq!(
@@ -92,7 +94,7 @@ fn each_root_bounds_its_search_or_runs_it_to_the_end_behind_a_prefix_of_the_stat
             "{root}"
         );
     }
-    assert_eq!(roots().len(), 12);
+    assert_eq!(roots().len(), 13);
 }
 
 #[test]
@@ -134,9 +136,10 @@ fn a_search_for_a_violation_starts_at_its_root_s_stand_and_only_a_witness_keeps_
         assert_eq!(f.after, Some((root.prefix.len() + 1).into()), "{name}");
         let frame = frame(&case);
         let gate = format!(
-            "    all {{ turn == {}, {}, step }},\n",
+            "    all {{ turn == {}, {}, {} }},\n",
             root.prefix.len(),
-            root.stand
+            root.stand,
+            root.moves
         );
         assert!(frame.contains(&gate), "{name}");
         let bound = root.prefix.len() + 40;

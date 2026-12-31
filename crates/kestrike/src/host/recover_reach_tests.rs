@@ -55,15 +55,35 @@ pub(super) fn admitted<'a>() -> super::fencer::Admit<'a> {
 fn spdk_config() -> crate::storage::SpdkConfig {
     crate::storage::SpdkConfig {
         queue_depth: 8,
-        timeout_io_us: 1_000_000,
+        queue_pairs: 1,
+        timeout_io_us: Some(1_000_000),
         timeout_admin_us: 1_000_000,
+        slice: None,
     }
+}
+
+pub(crate) fn parked_on_device(
+    key: (
+        &crate::failover::poll::Holder,
+        crate::net::ownership::Shard,
+        super::link::Run,
+    ),
+    exit: &super::Exit,
+) -> Option<super::link::Status> {
+    super::recover::device_status(key, exit)
 }
 
 pub(super) fn admission_of(
     entry: crate::bind::NvmeBinding,
 ) -> crate::storage::device::connect::FreshAdmission {
-    let authority = crate::bind::AttachAuthority::of(fresh_tests::local_record(), entry);
+    admission_on(fresh_tests::local_record(), entry)
+}
+
+pub(crate) fn admission_on(
+    record: crate::failover::record::LocalRecord,
+    entry: crate::bind::NvmeBinding,
+) -> crate::storage::device::connect::FreshAdmission {
+    let authority = crate::bind::AttachAuthority::of(record, entry);
     crate::storage::device::connect::FreshAdmission::of(authority, spdk_config())
 }
 
@@ -150,6 +170,16 @@ impl crate::storage::ServingClock for PastWait {
         let waited = u64::from(crossed) * (crate::failover::single_reach::GENERATION_WAIT_US + 1);
         self.inner.now_us().map(|now| now + waited)
     }
+}
+
+pub(crate) fn past_the_wait(
+    inner: Box<dyn crate::storage::ServingClock>,
+    disk: SimControl,
+) -> Box<dyn crate::storage::ServingClock> {
+    Box::new(PastWait {
+        inner,
+        disk: Rc::new(std::cell::OnceCell::from(disk)),
+    })
 }
 
 pub(crate) fn recovered_past_the_wait<'a, R>(
@@ -533,7 +563,7 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
         crate::storage::OpenReason::SingleReach(refused.check.clone()).to_string(),
         "SpdkAttachError::Config"
     );
-    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert!(matches!(fencer.release(), Release::Refused));
     assert_eq!(shard_now(&store), record);
 }
 
@@ -563,7 +593,7 @@ fn a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps() {
             crate::storage::OpenReason::SingleReach(check)
         ))
     );
-    assert!(matches!(ended.device, Release::Unconnected));
+    assert!(matches!(ended.device, Release::Refused));
     assert_eq!(shard_now(&store), record);
 }
 
@@ -640,7 +670,7 @@ fn a_refused_single_reach_fencer_answers_each_later_start_with_its_attach_error(
             )),
             "{kept:?}"
         );
-        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert!(matches!(ended.device, Release::Refused), "{kept:?}");
         assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
     }
 }
@@ -704,7 +734,7 @@ fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
             )),
             "{kept:?}"
         );
-        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert!(matches!(ended.device, Release::Refused), "{kept:?}");
         assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
     }
 }
@@ -713,10 +743,22 @@ fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
 fn each_single_reach_refusal_ends_its_incarnation_with_one_exit_and_one_next_step() {
     use crate::failover::report::{RecoveryKind, RecoveryNext, RecoveryStatus};
     use crate::failover::single_reach::tests::single_exit_samples;
+    use crate::storage::store::StoreError;
     let shard = crate::failover::restart::tests::shard_record(3);
     let read = crate::failover::retire::Target::of(&shard);
+    let rereads = [
+        (StoreError::Unknown, "reruns"),
+        (StoreError::Withdrawn, "parks"),
+        (StoreError::Log, "parks"),
+        (StoreError::Namespace, "parks"),
+        (
+            StoreError::Successor(crate::failover::records::SuccessorRule::PageCap),
+            "parks",
+        ),
+    ]
+    .map(|(error, class)| (SingleReachCheck::Reread(error), class));
     let mut parked = 0;
-    for (check, class) in single_exit_samples() {
+    for (check, class) in single_exit_samples().into_iter().chain(rereads) {
         // The `Role::Fresh` rows refuse before the bump (`E = 0`) and after its acknowledgment (`E = 1`).
         // `Rerun::Unactivated` names a stop at `E = 0` and the same-host restart at `E = 1`.
         for (role, attempts) in [
@@ -2401,6 +2443,10 @@ impl crate::storage::store::Store for LostShardWrite {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2496,6 +2542,9 @@ fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
                 ..held
             },
         };
+        if raced == Unjudged::Suffix {
+            return crate::storage::store_tests::overwrite(&writer, &read, &next);
+        }
         other.replace(&read, next).unwrap();
     });
     let lost = LostShardWrite {
@@ -2947,7 +2996,7 @@ struct Lent {
         Option<super::cause::Cause>,
         Option<super::recover_tests::Class>,
     )>,
-    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding` or `unconnected`.
+    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding`, `unconnected` or `refused`.
     device: &'static str,
     /// The connects and the admissions that ran.
     calls: (u32, u32),
@@ -3041,6 +3090,7 @@ fn lent_recovery(
                 Release::Driver(_) => "driver",
                 Release::Outstanding(_) => "outstanding",
                 Release::Unconnected => "unconnected",
+                Release::Refused => "refused",
             };
             (Some((exit, cause, class_of(refusal))), device)
         }
@@ -3353,13 +3403,45 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
             .collect();
         assert_eq!(
             timed,
-            [("store-unknown-rate", "entries.store.unknown")],
-            "{reach:?}: the one timed entry-scoped row reads a store count, which the entry holds unchanged"
+            [
+                ("store-unknown-rate", "entries.store.unknown"),
+                ("store-refused-rate", "entries.store.refused"),
+                ("store-unavailable-rate", "entries.store.unavailable"),
+            ],
+            "{reach:?}: each timed entry-scoped row reads a store count, which the entry holds unchanged"
         );
         assert_eq!(
             row(&catalog(), "fresh-refused")["runbook"],
             "RB-blocker",
             "the row's runbook"
         );
+    }
+}
+
+#[test]
+fn a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none() {
+    use crate::storage::{FormatId, Head, HeadSlots};
+    let head = Head {
+        slots: HeadSlots::Roots(FormatId([0x22; 16]), None),
+        first: crate::storage::Labeled::Committed(FormatId([0x44; 16])),
+    };
+    for reach in reaches() {
+        for stated in [None, Some(head)] {
+            let record = single(crate::failover::restart::tests::shard_record(3), reach);
+            let store = restart_store(record);
+            let (device, arena) = (media(MEDIA), arena_with(16, 9));
+            let log = fresh_tests::Log::default();
+            let given = match stated {
+                Some(head) => inputs().headed(head),
+                None => inputs(),
+            };
+            let sources = (&given, |role| local_for(role, &store, &log));
+            let clocked = (
+                &arena,
+                Box::new(ZeroClock) as Box<dyn crate::storage::ServingClock>,
+            );
+            let (recovery, _) = recovered_under(&store, (&device, true), clocked, sources);
+            assert_eq!(tenure(recovery).authority.head(), stated, "{reach:?}");
+        }
     }
 }

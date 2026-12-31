@@ -4052,15 +4052,19 @@ fn a_fresh_build_starts_its_own_binary_and_leaves_the_shared_output() {
 fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     let at = |name: &str| tree.at(name).display().to_string();
-    for directory in ["empty", "held", "dotted", "hidden"] {
-        fs::create_dir(tree.at(directory)).expect("the directory is made");
+    let braced = ["{workspace-root}", "open{", "}close", "in{side}/empty"];
+    for directory in ["empty", "held", "dotted", "hidden"]
+        .into_iter()
+        .chain(braced)
+    {
+        fs::create_dir_all(tree.at(directory)).expect("the directory is made");
     }
     for file in ["file", "held/entry", "dotted/.entry", "hidden/entry"] {
         fs::write(tree.at(file), "").expect("the file is written");
     }
     symlink(tree.at("empty"), tree.at("link")).expect("the link is made");
     let unnamed = "--fresh-build names no absolute path".to_owned();
-    let rows: Vec<(&str, Vec<String>, String)> = vec![
+    let mut rows: Vec<(&str, Vec<String>, String)> = vec![
         ("no word", vec![], unnamed.clone()),
         ("an empty word", vec![String::new()], unnamed.clone()),
         (
@@ -4114,6 +4118,17 @@ fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
             format!("{} is not an empty directory", at("dotted")),
         ),
     ];
+    for directory in braced {
+        let line = format!(
+            "{} holds a brace, which Cargo reads as a template",
+            at(directory)
+        );
+        rows.push((
+            "an empty directory with a brace in its name",
+            vec![at(directory)],
+            line,
+        ));
+    }
     for (row, word, line) in rows {
         let mut args = vec!["--fresh-build"];
         args.extend(word.iter().map(String::as_str));
@@ -5226,6 +5241,9 @@ fn a_call_with_standard_error_closed_ends_as_with_it_open() {
     }
 }
 
+/// Bash saves an open redirection target on a descriptor numbered 10 or higher and closes the copy after processing the redirection list.
+const UNHELD: &str = "exec 9>&- 10>&- 11>&-";
+
 #[test]
 fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
@@ -5240,7 +5258,7 @@ fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
         command
             .args([
                 "-c",
-                r#"exec 9>&2 10>&2; exec "$@""#,
+                &format!(r#"{UNHELD}; exec 9>&2 10>&2; exec "$@""#),
                 "bash",
                 "/usr/bin/env",
             ])
@@ -5271,7 +5289,7 @@ fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
     command
         .args([
             "-c",
-            r#"exec 10>/dev/full; exec "$@""#,
+            &format!(r#"{UNHELD}; exec 10>/dev/full; exec "$@""#),
             "bash",
             "/usr/bin/env",
         ])
@@ -5385,9 +5403,10 @@ fn the_launcher_leaves_each_descriptor_of_the_caller_s_in_place() {
     for (build, (row, opens, fresh)) in (2..).zip(rows) {
         fs::write(&held, "").expect("the held file is written");
         fs::write(&stderr, "").expect("the standard error file is written");
+        let opened = format!("{UNHELD}; {opens}; shift 2; exec \"$@\"");
         let mut command = Command::new(bash());
         command
-            .args(["-c", &format!("{opens}; shift 2; exec \"$@\""), "bash"])
+            .args(["-c", &opened, "bash"])
             .arg(&held)
             .arg(&stderr)
             .arg(bash())

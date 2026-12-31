@@ -41,15 +41,15 @@ TMOUT=
 # `read`. Through a name reference, the coprocess's ID goes into another
 # variable, and another variable's value bounds each `read`.
 if [[ -R TMOUT || -R answer || -R archive || -R bash || -R batch_seconds || -R campaign ||
-  -R checkout || -R commit || -R family || -R first || -R firsts || -R flags || -R here ||
-  -R holder || -R holder_PID || -R host || -R last || -R line || -R lines || -R long ||
+  -R checkout || -R commit || -R extent || -R family || -R first || -R firsts || -R flags ||
+  -R here || -R holder || -R holder_PID || -R host || -R last || -R line || -R lines || -R long ||
   -R long_set || -R messages || -R name || -R out || -R processors || -R profile ||
   -R profiles || -R reach || -R recovery || -R report || -R restarted || -R restarts || -R root ||
   -R scratch || -R sites || -R state || -R status || -R stop || -R tool_seconds || -R tools ||
   -R width || -R workers || -R xargs ]] ||
-  ! builtin unset -v answer archive bash batch_seconds campaign checkout commit family first \
-    firsts flags here holder holder_PID host last line lines long long_set messages name out \
-    processors profile profiles reach recovery report restarted restarts root scratch sites \
+  ! builtin unset -v answer archive bash batch_seconds campaign checkout commit extent family \
+    first firsts flags here holder holder_PID host last line lines long long_set messages name \
+    out processors profile profiles reach recovery report restarted restarts root scratch sites \
     state status stop tool_seconds tools width workers xargs 2> /dev/null; then
   trap "" PIPE XFSZ
   builtin printf '%s\n' "measure.sh: a name that the script assigns is a name reference or a read-only variable" >&2 2> /dev/null || :
@@ -79,10 +79,13 @@ if ((workers > processors)); then workers=$processors; fi
 flags="-C instrument-coverage -C target-feature=+lse"
 # The named run is roots 1 to `last` of each profile, in batches of
 # `width` roots. The recovery profiles, which the worker's listing marks
-# `class=recovery`, run with `restarts` and `cluster-long` with `long`.
+# `class=recovery`, run with `restarts`, `cluster-long` with `long` and
+# `cluster-extent` with `extent`, the `same_time` limit under which its
+# roots end with a verdict.
 last=50
 width=5
 restarts=restarts=20
+extent=same_time=800
 long=(turns=100000000 records=10000000 bytes=480000000)
 builtin printf -v long_set '%s,' "${long[@]}"
 long_set=${long_set%,}
@@ -281,12 +284,14 @@ if [[ -n "$recovery" ]]; then
   freeze restarts --profiles "$(paste -sd, <<< "$recovery")" --set "$restarts"
 fi
 freeze long --profiles cluster-long --set "${long[0]}" --set "${long[1]}" --set "${long[2]}"
+freeze extent --profiles cluster-extent --set "$extent"
 for profile in $profiles; do
   root=default
   for restarted in $recovery; do
     if [[ $profile == "$restarted" ]]; then root=restarts; fi
   done
   if [[ $profile == cluster-long ]]; then root=long; fi
+  if [[ $profile == cluster-extent ]]; then root=extent; fi
   cp "$state/$root/manifests/$profile.manifest" "$scratch/manifests/"
 done
 
@@ -348,7 +353,7 @@ coproc holder {
     "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
     "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
     "$scratch" "$profiles" "$recovery" "$restarts" \
-    "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build" \
+    "$long_set" "$extent" "$commit" "$flags" "$last" "$width" "$archive/build" \
     3<&0 4>&1 < /dev/null >&"$out" {out}>&-
 }
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||

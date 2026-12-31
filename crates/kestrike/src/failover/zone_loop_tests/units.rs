@@ -22,6 +22,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::records::{ERA, EventKind, Host, RecordedPair, VolumeId, attachment_key};
 use crate::failover::report::Gauge;
 use crate::failover::retire::Target;
+use crate::failover::sim::on_threads;
 use crate::failover::standbys::{Census, Need};
 use crate::failover::zone_loop::actuate::Verdict;
 use crate::failover::zone_loop::plan::{ShardPlan, Step, Survey, Unit};
@@ -383,6 +384,7 @@ fn close(cell: &mut Cell, standby: Host) {
             host: outside,
             attach: other,
             pair,
+            limits: None,
         });
     });
 }
@@ -502,12 +504,10 @@ fn no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit() 
     let holds = |history: &&Vec<Event>| history.contains(&Event::Holds);
     assert!(all.iter().filter(restarts).count() > 1000);
     assert!(all.iter().filter(holds).count() > 1000);
-    let mut broken = Vec::new();
-    for history in &all {
-        if let Err(first) = run(history) {
-            broken.push((history.clone(), first));
-        }
-    }
+    let runs = on_threads(all.len(), |at| run(&all[at]).err());
+    let broken: Vec<_> = (all.iter().zip(runs))
+        .filter_map(|(history, first)| Some((history.clone(), first?)))
+        .collect();
     let shown = &broken[..broken.len().min(12)];
     assert!(
         broken.is_empty(),
@@ -661,6 +661,63 @@ fn a_named_standby_whose_bare_slot_opens_beside_another_start_waits_for_its_unit
     open(&mut cell);
     waits_behind_the_other_start(&mut cell, 6);
     takes_its_unit_behind_the_other_start(&mut cell);
+}
+
+#[test]
+fn a_named_standby_s_bare_slot_beside_an_unfenced_owner_gives_its_unit_to_the_other_start() {
+    use crate::failover::zone_loop::actuate::Reason;
+    let (mut cell, standby, _) = reserved_standby(1, true);
+    release_named(&mut cell, 1, standby);
+    let generation = cell.shard(1).generation.get();
+    super::unfenced::stamp(&cell, (generation << 32) | 3);
+    let (_, outcomes) = cell.tick();
+    let record = |outcome: &&crate::failover::zone_loop::actuate::Outcome| matches!(outcome.step, Step::RecordAttach { host, .. } if host == standby);
+    let waited: Vec<Verdict> = (outcomes.iter().filter(record))
+        .map(|outcome| outcome.verdict)
+        .collect();
+    assert_eq!(waited, [Verdict::Wait(Reason::OwnerNotReady)]);
+    assert_eq!(slot_host(&cell, 1), Some(standby));
+    assert!(cell.volume(1).live(standby).is_none());
+    let behind = cell.survey();
+    let plan = behind.plan();
+    assert_eq!((plan.shards[0].unit, plan.inflight), (Unit::Absent, 0));
+    let started: Vec<_> = (plan.steps.iter())
+        .filter(|step| reserves(step))
+        .map(Step::shard)
+        .collect();
+    assert_eq!(started, [shard(2)], "{plan:?}");
+}
+
+#[test]
+fn a_named_standby_s_bare_slot_gives_its_unit_to_the_other_start_while_its_host_reads_unknown() {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let (mut cell, standby, _) = reserved_standby(1, true);
+    cell.unenrolled.push(standby.get());
+    cell.silent.push(standby.get());
+    let unknown = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let seen = view.hosts.iter().find(|seen| seen.entry.host == standby);
+        seen.map(|seen| seen.verdict) == Some(HostEvidence::Unknown)
+    };
+    let silent = (0..6).any(|_| unknown(&tick(&mut cell).unwrap()));
+    assert!(silent, "the standby's host reads unknown");
+    release_named(&mut cell, 1, standby);
+    for at in 0..STUCK_TICKS + 4 {
+        let survey = tick(&mut cell).unwrap();
+        assert!(unknown(&survey), "tick {at}");
+        assert_eq!(survey.plan().shards[0].unit, Unit::Absent, "tick {at}");
+        assert!(
+            !attaches(&survey, 1),
+            "tick {at}: {:?}",
+            survey.plan().steps
+        );
+    }
+    assert_eq!(slot_host(&cell, 1), Some(standby));
+    assert!(cell.volume(1).live(standby).is_none());
+    assert!(
+        slot_host(&cell, 2).is_some(),
+        "shard 2's start took the unit"
+    );
 }
 
 /// A named standby whose entry binds `bound`, which the attach step refuses, stays in the stuck set on its own

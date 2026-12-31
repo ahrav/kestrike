@@ -44,7 +44,7 @@ fn walked(
         }
     })));
     let trusted = Trusted::read(euid()).unwrap();
-    let walked = trusted.judged_outside_proc(path, &[]);
+    let walked = trusted.judged_outside_proc(path);
     OPENED.set(None);
     walked
         .map(|(canonical, held)| (canonical, place(&held.metadata().unwrap())))

@@ -546,6 +546,14 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         (attempts.iter()).partition(|attempt| attempt.2 == Some("Stopped"));
     let moved: Vec<(u32, u64)> = taken.iter().map(|attempt| (attempt.0, attempt.1)).collect();
     assert_eq!(moved, [(1, H3)], "{attempts:?}");
+    let (_, versions) = &report.evidence.histories[0];
+    let owners: Vec<(u64, Option<u64>)> = (versions.iter())
+        .map(|version| (version.owner.get(), version.standby.map(|host| host.get())))
+        .collect();
+    assert!(
+        (owners.windows(2)).any(|pair| pair[0] == (H0, Some(H3)) && pair[1].0 == H3),
+        "s0's record moves from H0 to H3, the standby it named: {owners:?}"
+    );
     assert!(
         waited
             .iter()
@@ -1271,14 +1279,14 @@ fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
     let whole = lost_at(&Config::wave(1), &[]);
     let restarted = admitted_in_zone_1(&whole);
     assert_eq!(restarted.len(), 5, "{restarted:?}");
-    let losses = [12, 30, 80, 234, 252, 320, 376, 392];
+    let losses = [12, 30, 80, 214, 232, 300, 356, 368];
     for (lost, logged) in losses.into_iter().zip([0, 1, 1, 3, 4, 5, 5, 0]) {
         let report = lost_at(&Config::wave(1), &[lost]);
         assert_eq!(
             report.waves.replayed,
             [logged],
             "the loop lost at round {lost}: the log that the controller gives the successor's rebuild holds each \
-             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 386, \
+             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 366, \
              and none behind it; a log of the unreleased actions alone holds one row or none at each loss"
         );
         let states = gate_of_zone_1(&report);
@@ -1292,11 +1300,11 @@ fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
             "the loop lost at round {lost}: {states:?}"
         );
         assert_eq!((report.recon.restarts, report.credit()), (1, Verdict::Pass));
-        if lost == 252 {
+        if lost == 232 {
             assert_eq!(
                 rounds_in_zone_1(&report),
                 rounds_in_zone_1(&whole),
-                "the loop lost at round 252, between the fourth admission and the fifth: the successor holds \
+                "the loop lost at round 232, between the fourth admission and the fifth: the successor holds \
                  each verified restart by its record, so the wave admits and ends at the rounds of the run with \
                  no loss; a successor that grades those restarts again from the log's rows holds the fifth \
                  admission behind its canary: {states:?}"
@@ -1312,14 +1320,14 @@ fn a_restart_leaves_the_controller_s_log_at_the_admission_of_its_retry() {
     let whole = lost_at(&config, &[]);
     let restarted = admitted_in_zone_1(&whole);
     assert_eq!(restarted[..2], [(1001, 1), (1001, 1)], "{restarted:?}");
-    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 154]);
+    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 146]);
     for (lost, logged) in [(60, 1), (100, 1), (180, 2)] {
         let report = lost_at(&config, &[lost]);
         assert_eq!(
             report.waves.replayed,
             [logged],
             "the loop lost at round {lost}: the canary's restart is admitted at round 20, its retry at round \
-             70 and the next restart at round 154, and the restart leaves the log at the admission of its \
+             70 and the next restart at round 146, and the restart leaves the log at the admission of its \
              retry; a log that keeps it beside the retry holds 2 rows at round 100 and 3 at round 180"
         );
         assert_eq!(
@@ -1477,6 +1485,23 @@ fn restarted_in_sweep(config: &Config) -> Swept {
     }
 }
 
+/// Returns whether zone 1's second color started with the restart complete: the gate then read no partner of a
+/// candidate in flight, and the run's verdict lacks that one witness. A run whose gate read one passes.
+fn started_behind_the_restart(report: &Report, more: u8) -> bool {
+    let behind = report.waves.partnered.is_empty();
+    let verdict = match behind {
+        true => Verdict::Unrun(hosts::PARTNER_IN_FLIGHT),
+        false => Verdict::Pass,
+    };
+    assert_eq!(
+        report.credit(),
+        verdict,
+        "{more} objects more: {}",
+        report.summary()
+    );
+    behind
+}
+
 #[test]
 fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_its_tenure_down() {
     let fetch = crate::net::owner_tests::client_config(0).fetch;
@@ -1485,20 +1510,31 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
         (3_000, 30, 100),
         "`LADDER_ROUNDS`: 3,000 us x (1 + 2 + 4 + 28 x 8) = 693,000 us, which is 6,930 rounds of 100 us"
     );
-    let legal = restarted_in_sweep(&Config::wave_case(1, WaveCase::Apart));
-    assert_eq!(
-        legal.report.credit(),
-        Verdict::Pass,
-        "{}",
-        legal.report.summary()
-    );
-    assert_eq!(
-        (legal.waited, legal.cut),
-        (0, false),
-        "under the unplanted gate the tenure withdraws behind its sweep, and its owner answers every GET"
+    let apart = |root: u64| {
+        let mut config = Config::wave_case(root, WaveCase::Apart);
+        config.shape.objects += 3;
+        config
+    };
+    // Varying the object count exercises both report timings: a report shows the restart in flight, or the restart
+    // completes between two reports.
+    let behind = (1..=8u8).filter(|&more| {
+        let mut config = Config::wave_case(1, WaveCase::Apart);
+        config.shape.objects += more;
+        let run = restarted_in_sweep(&config);
+        assert_eq!(
+            (run.waited, run.cut),
+            (0, more >= 3),
+            "{more} objects more: under the unplanted gate the restart takes the publication that stands and no GET waits; the sweep of one or two objects more ends ahead of the exit, and from three on the tenure withdraws inside its sweep"
+        );
+        started_behind_the_restart(&run.report, more)
+    });
+    let behind = behind.count();
+    assert!(
+        (1..8).contains(&behind),
+        "premise: among one to eight objects more, one count's exit ends between two reports of its host and another count's exit shows in a report: {behind} of 8"
     );
     let planted = [1, 2].map(|root| {
-        let config = Config::wave_case(root, WaveCase::Apart).hostile(Plant::HealthyAtBump, 0);
+        let config = apart(root).hostile(Plant::HealthyAtBump, 0);
         let run = restarted_in_sweep(&config);
         assert!(run.report.planted, "root {root}: the plant fired");
         (run.answered, run.waited, run.cut)
@@ -1507,4 +1543,101 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
         planted.iter().any(|&(.., cut)| cut),
         "premise: under `HealthyAtBump` a tenure names its exit inside its sweep on root 1 or on root 2, and the sweep ends at that exit: {planted:?}"
     );
+}
+
+/// The apart wave settles at each object count from its own to eight more: s2 restarts twice, and the run passes or
+/// lacks only the witness of a partner in flight.
+#[test]
+fn the_apart_wave_settles_at_each_object_count_with_its_restart_shown_in_a_report_or_complete() {
+    let behind = (0..=8u8).filter(|&more| {
+        let mut config = Config::wave_case(1, WaveCase::Apart);
+        config.shape.objects += more;
+        let report =
+            run(&config).unwrap_or_else(|stopped| panic!("{more} objects more: {stopped:?}"));
+        let restarts = report.shards[super::waves::APART].recoveries.len();
+        assert_eq!(
+            restarts, 3,
+            "{more} objects more: the boot and two restarts"
+        );
+        started_behind_the_restart(&report, more)
+    });
+    let behind = behind.count();
+    assert!(
+        (1..9).contains(&behind),
+        "premise: among zero to eight objects more, one count's exit ends between two reports of its host and another count's exit shows in a report: {behind} of 9"
+    );
+}
+
+const SECOND_NS: u64 = 1_000_000_000;
+
+pub(super) struct PastAnEndedMember {
+    pub(super) report: Report,
+    pub(super) standing: Option<usize>,
+    pub(super) load: (u64, u64, u64),
+}
+
+pub(super) fn played_past_an_ended_member(config: &Config, at: usize) -> PastAnEndedMember {
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let _agent = AgentPlant::set(config);
+    let _inline = Inline::set();
+    let (mut standing, mut load) = (None, None);
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let member = fleet.config.shape.objects + 2;
+        let serving = live[at].as_mut().expect("the boot tenure");
+        let world = &mut fleet.cells[at].world;
+        let published = serving.fill_ending(world, member, SECOND_NS, |serving, _| {
+            serving.step();
+        });
+        assert!(published, "the member's publication");
+        fleet.clock_ahead_ns = SECOND_NS;
+        fleet.turn(live);
+        let boot = live[at].as_ref().expect("the boot tenure");
+        standing = boot.storage.expired_in_place();
+        let ran = fleet.run_hosts(live, slots);
+        load = live[at].as_ref().map(|serving| {
+            let warm = serving.owner.recovery_report().warm;
+            (warm.installed, warm.omitted, warm.expired)
+        });
+        ran
+    });
+    PastAnEndedMember {
+        report: ran.expect("a run inside the limits"),
+        standing,
+        load: load.expect("a tenure that holds the cell at the run's end"),
+    }
+}
+
+#[test]
+fn a_deploy_wave_restarts_its_canary_past_an_ended_resident_and_goes_on() {
+    let past = played_past_an_ended_member(&Config::wave(1), super::waves::RETRIED);
+    assert_eq!(past.standing, Some(1), "the member ended in place");
+    let (installed, omitted, expired) = past.load;
+    assert!(installed > 0, "the restart installed its living members");
+    assert_eq!((omitted, expired), (0, 1), "the restart's load");
+    let log = &past.report.waves;
+    let halted: Vec<_> = (log.states.iter())
+        .filter(|(_, _, state, _)| *state == State::Halted)
+        .collect();
+    assert!(halted.is_empty(), "{halted:?}");
+    let mut admitted: Vec<(u16, u64, u32)> = (log.admitted.iter())
+        .map(|&(_, zone, host, shard)| (zone, host, shard))
+        .collect();
+    admitted.sort_unstable();
+    assert_eq!(
+        admitted,
+        [
+            (1, H0, 1),
+            (1, H0, 2),
+            (1, H0, 3),
+            (1, H2, 5),
+            (1, H3, 4),
+            (2, H6, 7)
+        ]
+    );
+    assert_eq!(log.restarted.len(), admitted.len(), "{log:?}");
+    for zone in [1, 2] {
+        let last = log.states.iter().rev().find(|(_, of, ..)| *of == zone);
+        assert_eq!(last.map(|&(_, _, state, _)| state), Some(State::Done));
+    }
 }
