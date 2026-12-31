@@ -2523,7 +2523,8 @@ as many gets as stand at the device and one more, and one command for
 each further get. So with no get at the device 6 large writes leave in 4
 parts each, and the next 4 as one command. At most 16 writes stand open.
 While a write of the journal in 4 parts is out, 5 of them leave in 4 parts
-and the next 4 as one command, and a further one waits for that write's end.
+and the next 4 as one command, and a further one waits until one of those
+commands ends.
 A queue pair of 46 entries or fewer cuts none. On one `st1` volume of
 12,800 GiB behind 64 entries, at half of its rate, 99 of 100 fills ended
 within [held] ms with their large writes in parts and within [held] ms
