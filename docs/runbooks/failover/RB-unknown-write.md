@@ -370,7 +370,8 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   reconcile) is the same strongly consistent read, made by a capture of its own. The capture saves a usable item raw with its read time and `ver`. If the reply
   holds no usable item, the capture saves it as it came with the read time and any `ver`: take this step's Deviation. A usable
   item, once decoded, decides in place of the previous item if the read follows step 1's initial entry read, was
-  issued after this write's unknown reply, and the comparisons pass. For a transfer first seen in a report or through the ticket `exit-restarting`, both entry-read
+  issued after this write's unknown reply, and the comparisons pass. For a transfer first seen in a report or through the ticket `exit-restarting`, and for a page
+  `unknown-recovery-write` with no entry of the volume in a readable report, both entry-read
   conditions above use completion of the initial lookup in the writer's readable report if it omitted the entry.
   Where that lookup ended with no readable report, they use the time of that end: record it with the cause, and
   issue the second record read behind it.

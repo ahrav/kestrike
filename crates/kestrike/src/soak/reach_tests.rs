@@ -1091,9 +1091,10 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
 
 /// The shipped loop hands its store handle to each step: a run of the loop over a blank single-reach disk serves
 /// and drains, and the same loop with the record read planted out ends `NeverServing`. The loop runs for a time of the
-/// wall clock, and a loaded host can end the shortest ahead of the turn that serves: such a run is made again on a
-/// new disk and a new state for ten times as long, and the last one's end is judged. The planted run takes the time
-/// that the other one served in.
+/// wall clock, and a loaded host can end the shortest while the volume still looks at the disk, ahead of the first turn
+/// that could serve. Such a run ends with the reason `Bootstrapping`, and it is made again on a new disk and a new
+/// state for ten times as long. A run that ends unserved behind its look fails the case at any length. The planted run
+/// takes the time that the other one served in.
 #[test]
 fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_disk() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
@@ -1105,7 +1106,8 @@ fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_d
             let (state, mut lock) = scratch("reach-loop");
             let device = media(MEDIA);
             let run = run_with(&mut lock, &device, (WIDE, Some(time)), |_, _| {}).unwrap();
-            if run.failure != Some(SoakFailure::NeverServing) || time == last {
+            let looking = code(&run.line, "MetadataOutcome::Bootstrapping");
+            if run.failure != Some(SoakFailure::NeverServing) || !looking || time == last {
                 break (state, lock, device, run);
             }
             drop(lock);

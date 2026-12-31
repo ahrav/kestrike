@@ -1821,11 +1821,13 @@ impl Fleet<'_> {
             let candidate = (beside.or(waiting))
                 .map(|(of, ..)| of)
                 .filter(|&of| self.topology.members[of].host == record.owner && runs(of));
-            // The plant withholds that period, and marks the run where the period would run.
-            let unwaited = self.config.planted_at(super::Plant::TargetUnwaited, at);
+            // The plant withholds that period, and marks the run, where the period would run. A wait that runs no
+            // period here stands under the plant as it does without it.
             let ran = |of| self.runs_period(at, of, record.active);
-            self.planted |= unwaited && candidate.is_some_and(ran);
-            let target = candidate.filter(|_| !unwaited);
+            let withheld = self.config.planted_at(super::Plant::TargetUnwaited, at)
+                && candidate.is_some_and(ran);
+            self.planted |= withheld;
+            let target = candidate.filter(|_| !withheld);
             // A process that the record stopped naming standby, that holds the shard, or whose host stopped publishes
             // no `Standby` for the shard: its wait reads another role, or no wait runs.
             for (of, ..) in [waiting, beside].into_iter().flatten() {

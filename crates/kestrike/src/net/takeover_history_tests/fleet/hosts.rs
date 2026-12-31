@@ -6449,15 +6449,19 @@ impl<'c> Fleet<'c> {
 
     /// Stands `wait` in cell `at` and keeps the wait of another process there. Of two waiting processes, the one whose
     /// host the stored record names owner is the target of a planned handoff and waits beside the standby's
-    /// (`Cell::target_waits`), whichever of the two stands its wait last.
+    /// (`Cell::target_waits`), whichever of the two stands its wait last. A process that the record names neither
+    /// owner nor standby read an earlier record: its wait leaves that of the standby that the record names in place.
     pub(super) fn stand_waiting(&mut self, at: usize, wait: super::Waiting) {
-        let owner = self.member_of(self.record_now(at).owner);
+        let record = self.record_now(at);
+        let owner = self.member_of(record.owner);
+        let standby = record.standby.and_then(|standby| self.member_of(standby));
         let cell = &mut self.cells[at];
         let other = |&(of, ..): &super::Waiting| of != wait.0;
         let (waiting, beside) = (cell.waiting.filter(other), cell.target_waits.filter(other));
         (cell.waiting, cell.target_waits) = match waiting {
             Some(_) if Some(wait.0) == owner => (waiting, Some(wait)),
             Some((of, ..)) if Some(of) == owner => (Some(wait), waiting),
+            Some((of, ..)) if Some(of) == standby => (waiting, beside),
             _ => (Some(wait), beside),
         };
     }

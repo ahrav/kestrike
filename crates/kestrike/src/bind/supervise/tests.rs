@@ -1037,12 +1037,17 @@ fn ended_with_its_starter(
 /// drops a request for a signal at the starter's end where the exec changes the domain, so no launch of the stub
 /// holds one there. A unit that names a script as its program runs it in the service manager's own domain, which
 /// an exec of `/bin/sh` leaves; one that names `/usr/bin/bash` with the script does not.
+///
+/// A kernel that gives no domain to read has none to change, and the check then holds.
 fn an_exec_keeps_the_domain() {
     let text = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
         text.trim_matches(['\0', '\n']).to_owned()
     };
-    let own = text(&fs::read("/proc/self/attr/current").unwrap_or_default());
+    let Ok(own) = fs::read("/proc/self/attr/current") else {
+        return;
+    };
+    let own = text(&own);
     let words = "read -r domain < /proc/$$/attr/current; echo \"$domain\"";
     let started = std::process::Command::new("/bin/sh")
         .args(["-c", words])
@@ -1059,7 +1064,6 @@ fn an_exec_keeps_the_domain() {
 /// with the child handed back. The case's thread then judges the child's end inside `bound`
 /// ([`ended_with_its_starter`]).
 fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), String> {
-    an_exec_keeps_the_domain();
     let dir = stage.dir.as_os_str().to_owned();
     let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
     let own = ["1", "none", "serve"].map(OsString::from);
@@ -1098,6 +1102,7 @@ fn a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it() {
         "bind::supervise::tests::a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it",
         CHILD_DEADLINE,
         || {
+            an_exec_keeps_the_domain();
             let stage = Stage::new("supervise-orphan");
             assert_eq!(orphaned(&stage, None, REACHED), Ok(()));
             assert_eq!(no_child_stands(&stage), Ok(()));

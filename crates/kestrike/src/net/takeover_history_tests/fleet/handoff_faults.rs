@@ -373,8 +373,8 @@ thread_local! {
     /// When true, [`target_due`] fires once the gate has admitted the transfer.
     pub(crate) static LOST_AT_ADMISSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When set, the target of [`HandoffFault::TargetDies`] loses the store in the place of its crash: no request of
-    /// its host, its owner process's among them, gets an answer, or none of its owner process alone where the flag is
-    /// true, for the rounds that the second word names, and for good at `None`.
+    /// its host, the wait's and its owner process's among them, gets an answer, or none of a start of its owner process
+    /// where the flag is true, for the rounds that the second word names, and for good at `None`.
     pub(crate) static STORELESS: std::cell::Cell<Option<(bool, Option<u64>)>> =
         const { std::cell::Cell::new(None) };
 }

@@ -203,7 +203,11 @@ fn the_page_s_last_steps_are_the_actions_that_the_cases_declare() {
     let [failover, recovery] = &tables[..] else {
         panic!("the page holds two tables of last steps: {tables:?}");
     };
-    assert!(!failover.is_empty() && !recovery.is_empty(), "{tables:?}");
+    let rows = [failover.len(), recovery.len()];
+    assert!(
+        !rows.contains(&0) && rows.iter().sum::<usize>() > 20,
+        "{tables:?}"
+    );
     for (name, steps) in tables.into_iter().flatten() {
         let case = declared.iter().find(|case| case.name == name);
         let case = case.unwrap_or_else(|| panic!("the page names no case: {name}"));

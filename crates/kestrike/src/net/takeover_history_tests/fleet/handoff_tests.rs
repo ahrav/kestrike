@@ -699,24 +699,27 @@ fn a_handoff_report_with_no_role_change_of_its_target_reads_the_lineage_witness_
 /// `Plant::TargetUnwaited` marks a run planted only in a view period whose wait it withholds: the waiting process is
 /// the handoff's target, a running process on the host the record names owner. Each case holds one of those apart on
 /// the handoff cell and runs one view period of the waits. After the committed transfer the plant withholds the
-/// target's period and marks the run, and with no plant that period runs. A waiting process on a host the record does
-/// not name owner, a target whose host is paused and a target whose inbox holds a nomination each leave the run
-/// unplanted: the plant withheld no period there. A target beside the standby that the record names has its case in
+/// target's period and marks the run, and with no plant that period runs, reads the restart role and ends the wait.
+/// A waiting process on a host the record does not name owner, a target whose host is paused and a target whose
+/// inbox holds a nomination each leave the run unplanted: the plant withheld no period there, and the nominated
+/// target's wait stands under it. A target beside the standby that the record names has its case in
 /// `a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_beside_it`.
 #[test]
 fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_period() {
     use crate::failover::retire::Target;
     let planted = Config::handoff(1).hostile(Plant::TargetUnwaited, HANDOFF_CELL as u32);
     type Arrange = fn(&mut Fleet<'_>, &mut Live<'_>);
-    // Whether one view period in the state `arrange` leaves marks the run planted, and the wait periods it ran.
+    // Whether one view period in the state `arrange` leaves marks the run planted, the wait periods it ran, and
+    // whether the cell holds a wait behind it.
     let period = |config: &Config, arrange: Arrange| {
         let mut read = None;
         at_the_handoff(config, |fleet, live, _| {
             arrange(fleet, live);
             let periods = fleet.cells[HANDOFF_CELL].waits.len();
             fleet.standby_waits();
-            let ran = fleet.cells[HANDOFF_CELL].waits.len() - periods;
-            read = Some((fleet.planted, ran));
+            let cell = &fleet.cells[HANDOFF_CELL];
+            let waits = cell.waiting.is_some() || cell.target_waits.is_some();
+            read = Some((fleet.planted, cell.waits.len() - periods, waits));
         });
         read.expect("the view period ran")
     };
@@ -731,27 +734,33 @@ fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_pe
         );
         assert!(cell.waiting.is_some_and(|(of, ..)| of == target));
     };
-    assert_eq!(period(&planted, transfer), (true, 0), "the target");
+    assert_eq!(period(&planted, transfer), (true, 0, false), "the target");
     assert_eq!(
         period(&Config::handoff(1), transfer),
-        (false, 1),
+        (false, 1, false),
         "no plant"
     );
+    // An agent names the standby against the owner it holds dead, and that nomination is still unread when the
+    // transfer commits.
     let nominated: Arrange = |fleet, live| {
-        let handed = fleet.hand_off(live, HANDOFF_CELL, false);
-        handed.expect("an episode inside the limits");
         let record = fleet.record_now(HANDOFF_CELL);
         let target = fleet.cells[HANDOFF_CELL].placement.standby;
         let witness = crate::failover::detect::host::Revalidated {
             shard: record.shard,
             target: Target::of(&record),
-            until_us: 0,
+            until_us: u64::MAX,
         };
         let received = fleet.detector_now();
+        let handed = fleet.hand_off(live, HANDOFF_CELL, false);
+        handed.expect("an episode inside the limits");
         (fleet.nominated).push_back((target, record.active, witness, received));
     };
     for config in [planted, Config::handoff(1)] {
-        assert_eq!(period(&config, nominated), (false, 0), "a nominated target");
+        assert_eq!(
+            period(&config, nominated),
+            (false, 0, true),
+            "a nominated target"
+        );
     }
     let elsewhere: Arrange = |fleet, _| {
         let placement = fleet.cells[HANDOFF_CELL].placement;
@@ -769,7 +778,7 @@ fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_pe
     };
     assert_eq!(
         period(&planted, elsewhere),
-        (false, 0),
+        (false, 0, false),
         "a waiting process on a host the record does not name owner"
     );
     let paused: Arrange = |fleet, live| {
@@ -778,7 +787,11 @@ fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_pe
         let target = fleet.cells[HANDOFF_CELL].placement.standby;
         fleet.hosts[target].up = hosts::Up::Paused;
     };
-    assert_eq!(period(&planted, paused), (false, 0), "a paused target");
+    assert_eq!(
+        period(&planted, paused),
+        (false, 0, false),
+        "a paused target"
+    );
 }
 
 /// The live control on `root`: a target whose wait stops at the transfer never serves through its lineage arm. The
