@@ -8,7 +8,7 @@ use crate::storage::FillFailure;
 
 use super::adapters::{FRAGMENT, upload};
 use super::datagram::PeerId;
-use super::fetch::Outcome;
+use super::fetch::{FetchConfig, Outcome};
 use super::frame::{Kind, Status};
 use super::link::Faults;
 use super::owner::OwnerConfig;
@@ -22,6 +22,7 @@ use super::upload::UploadOutcome;
 mod answers;
 mod ladder;
 mod reads;
+mod seats;
 
 /// The key every test uploads.
 pub(super) const NAME: u8 = 6;
@@ -37,8 +38,21 @@ pub(super) fn scene(put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
 }
 
 /// [`scene`] under `config`, an owner of eight request slots.
-pub(super) fn scene_with(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
-    super::put_tests::scene_four_slots(config, put, body);
+pub(super) use super::put_tests::scene_four_slots as scene_with;
+
+/// The length of a fetch ladder under `fetch`, in microseconds: the waits
+/// ahead of each of its `attempts` resends and the wait behind the last,
+/// `retry_us × Σ(i = 0..attempts) 2^min(i, 3)`.
+pub(super) fn ladder_us(fetch: &FetchConfig) -> u64 {
+    (0..=fetch.attempts)
+        .map(|resend| fetch.retry_us << resend.min(3))
+        .sum()
+}
+
+/// The capped retry wait of a fetch ladder under `fetch`, in microseconds:
+/// the wait from its fourth resend on, `retry_us × 2^3`.
+pub(super) fn capped_us(fetch: &FetchConfig) -> u64 {
+    fetch.retry_us << 3
 }
 
 fn fragment(object: &[u8], index: u32) -> &[u8] {
@@ -65,8 +79,17 @@ pub(super) fn drive(scene: &mut Scene<'_, '_>, turns: u64) {
 /// owner's READY holds back, so the fill stays open until the second
 /// fragment arrives.
 pub(super) fn open_upload(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
+    open_upload_for(scene, 30_000_000)
+}
+
+/// [`open_upload`] with the upload's own wait at `wait_us`. Where the
+/// upload has not published by then, the owner ends its fill `TimedOut` at
+/// the deadline which that wait gives it there, and the uploader reads
+/// `Failed(TimedOut)` once the owner's PUT ERROR has arrived; at its own
+/// deadline alone a handed upload reads `Unknown`.
+pub(super) fn open_upload_for(scene: &mut Scene<'_, '_>, wait_us: u64) -> (RequestId, Vec<u8>) {
     let object = payload(2 * FRAGMENT, 61);
-    let id = upload(scene, NAME, &object, 30_000_000);
+    let id = upload(scene, NAME, &object, wait_us);
     let supplied = (0..400).any(|_| {
         let taken = scene.clients[0].supply(id, 0, fragment(&object, 0)).is_ok();
         if !taken {
@@ -87,10 +110,7 @@ fn finish_upload(scene: &mut Scene<'_, '_>, id: RequestId, object: &[u8]) {
 
 /// Client `reader`'s GET of [`NAME`] waiting at most `wait_us`.
 fn get(scene: &mut Scene<'_, '_>, reader: usize, wait_us: u64) -> RequestId {
-    let now = scene.turn * 100;
-    scene.clients[reader]
-        .get(key(NAME), 0, 1 << 20, now, wait_us)
-        .unwrap()
+    get_of(scene, reader, NAME, wait_us)
 }
 
 /// Drives until client `reader`'s GET `id` decides, collecting its bytes.
@@ -216,7 +236,8 @@ fn the_largest_wake_allowance_parks_and_wakes_a_get() {
 
 /// The first follower's own deadline ends it `TimedOut` while the producer
 /// uploads on, and the second follower then reads the published version.
-fn first_times_out_second_reads() {
+#[test]
+fn the_first_follower_times_out_and_the_second_reads() {
     scene(&PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
         let first = get(&mut scene, 1, 3_000);
@@ -244,36 +265,56 @@ fn first_times_out_second_reads() {
     });
 }
 
-#[test]
-fn the_first_follower_times_out_and_the_second_reads() {
-    first_times_out_second_reads();
-}
-
 /// The planted owner aborts the producer when the first follower detaches,
 /// which the producer-independence check rejects.
 #[test]
 #[should_panic(expected = "the producer outlives its first follower")]
 fn negative_control_a_first_detach_that_aborts_the_producer_fails() {
     PLANT.with(|plant| plant.set(Plant::DetachAborts));
-    first_times_out_second_reads();
+    the_first_follower_times_out_and_the_second_reads();
+}
+
+/// `turns` turns, with the frames the owner sent toward client 1 taken off
+/// the link behind each: the ERROR frames among them that name `request`,
+/// each with the scene's count of the turn it left in and its status.
+fn errors_in(scene: &mut Scene<'_, '_>, request: u64, turns: u64) -> Vec<(u64, u16)> {
+    let mut errors = Vec::new();
+    for _ in 0..turns {
+        let turn = scene.turn;
+        drive(scene, 1);
+        errors.extend(
+            (scene.sent(1).iter())
+                .filter(|frame| frame.kind == Kind::Error && frame.request == request)
+                .map(|frame| (turn, frame.status)),
+        );
+    }
+    errors
 }
 
 /// A duplicate GET naming a longer wait leaves the parked request's deadline
-/// where it was: the request ends `TimedOut` at its first deadline.
-fn a_duplicate_tightens_only() {
+/// where it was: the request ends `TimedOut` at its first deadline. The
+/// first frame names 3 ms, thirty turns, so the request's one ERROR leaves
+/// in the thirtieth turn behind the one that took that frame, and none
+/// leaves ahead of it; the scene's pacer holds a token for it throughout.
+/// The ended request's follower detaches within five turns of the ERROR's
+/// turn: the case reads the parked count there, ahead of the rest of its
+/// window.
+#[test]
+fn a_duplicate_only_tightens_the_parked_deadline() {
     scene(&PRINCIPALS, |mut scene| {
         let (_put, _object) = open_upload(&mut scene);
         let at = request(2, 1);
         let mut short = scene.get(1, at, NAME);
         short.remaining_ms = 3;
         scene.inject(1, &short);
-        drive(&mut scene, 5);
+        let due = scene.turn + 30;
+        let mut errors = errors_in(&mut scene, at, 5);
         assert_eq!(parked(&scene), 1);
         let deadline = scene.owner.parked_view().deadlines;
         let mut long = scene.get(1, at, NAME);
         long.remaining_ms = 60_000;
         scene.inject(1, &long);
-        drive(&mut scene, 1);
+        errors.extend(errors_in(&mut scene, at, 1));
         if !super::parked::planted(Plant::DuplicateExtends) {
             assert_eq!(
                 scene.owner.parked_view().deadlines,
@@ -281,34 +322,37 @@ fn a_duplicate_tightens_only() {
                 "the deadline held"
             );
         }
-        let mut ended = None;
-        for turn in 0..60 {
-            drive(&mut scene, 1);
-            if scene
-                .sent(1)
-                .iter()
-                .any(|frame| frame.kind == Kind::Error && frame.request == at)
-            {
-                ended = Some(turn);
-                break;
-            }
+        let to_detach = due + 6 - scene.turn;
+        errors.extend(errors_in(&mut scene, at, to_detach));
+        if !errors.is_empty() {
+            assert_eq!(
+                parked(&scene),
+                0,
+                "the ended request's follower detached within five turns of the ERROR's turn"
+            );
         }
+        errors.extend(errors_in(&mut scene, at, 60 - to_detach));
         assert!(
-            ended.is_some(),
+            !errors.is_empty(),
             "the duplicate left the first deadline in place"
+        );
+        assert_eq!(
+            errors,
+            [(due, Status::TimedOut as u16)],
+            "the request's one ERROR, with its turn and its status: timed out, in the turn of the first frame's deadline"
         );
         drive(&mut scene, 5);
         assert_eq!(parked(&scene), 0);
     });
 }
 
-#[test]
-fn a_duplicate_only_tightens_the_parked_deadline() {
-    a_duplicate_tightens_only();
-}
-
 /// A duplicate naming a shorter wait moves the parked request's deadline
-/// earlier: the request ends `TimedOut` at the duplicate's deadline.
+/// earlier: the request ends `TimedOut` at the duplicate's deadline. The
+/// duplicate names 3 ms, thirty turns, so the request's one ERROR leaves in
+/// the thirtieth turn behind the one that took the duplicate, and none
+/// leaves ahead of it. The ended request's follower detaches within five
+/// turns of the ERROR's turn: the case reads the parked count there, ahead
+/// of the rest of its window.
 #[test]
 fn a_shorter_duplicate_tightens_the_parked_deadline() {
     scene(&PRINCIPALS, |mut scene| {
@@ -317,19 +361,24 @@ fn a_shorter_duplicate_tightens_the_parked_deadline() {
         let mut long = scene.get(1, at, NAME);
         long.remaining_ms = 60_000;
         scene.inject(1, &long);
-        drive(&mut scene, 5);
+        let mut errors = errors_in(&mut scene, at, 5);
         assert_eq!(parked(&scene), 1);
         let mut short = scene.get(1, at, NAME);
         short.remaining_ms = 3;
         scene.inject(1, &short);
-        let ended = (0..60).any(|_| {
-            drive(&mut scene, 1);
-            scene
-                .sent(1)
-                .iter()
-                .any(|frame| frame.kind == Kind::Error && frame.request == at)
-        });
-        assert!(ended, "the duplicate's shorter wait ended the request");
+        let due = scene.turn + 30;
+        errors.extend(errors_in(&mut scene, at, 36));
+        assert_eq!(
+            (errors.as_slice(), parked(&scene)),
+            (&[(due, Status::TimedOut as u16)][..], 0),
+            "the request's ERROR left in the turn of the duplicate's deadline, and its follower detached within five turns of that turn"
+        );
+        errors.extend(errors_in(&mut scene, at, 24));
+        assert_eq!(
+            errors,
+            [(due, Status::TimedOut as u16)],
+            "the duplicate's shorter wait ended the request: its one ERROR, with its turn and its status, timed out in the turn of the duplicate's deadline"
+        );
         drive(&mut scene, 5);
         assert_eq!(parked(&scene), 0);
         assert_eq!(scene.owner.report().parked.detached, 1);
@@ -370,7 +419,7 @@ fn negative_control_a_parked_slot_released_before_its_detach_fails_the_census() 
 #[should_panic(expected = "the duplicate left the first deadline in place")]
 fn negative_control_a_duplicate_that_extends_the_wait_fails() {
     PLANT.with(|plant| plant.set(Plant::DuplicateExtends));
-    a_duplicate_tightens_only();
+    a_duplicate_only_tightens_the_parked_deadline();
 }
 
 /// Each follower cap, once full, refuses a further joining GET

@@ -257,7 +257,7 @@ fn orphan_ends(starter: u32, term: &libc::sigset_t, asks: bool) -> io::Result<()
 /// file's bytes, with no era of a build beside it. `None` where a read fails.
 fn sha256(file: File) -> Option<[u8; 32]> {
     let mut hash = Sha256::new();
-    Host::drain(file, |chunk| hash.update(chunk))?;
+    Host::drain(file, |chunk| hash.update(chunk)).ok()?;
     Some(hash.finalize().into())
 }
 

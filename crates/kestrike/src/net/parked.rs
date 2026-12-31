@@ -1,5 +1,13 @@
 //! Parked GETs: requests whose lookup proved the key missing and that joined
-//! the key's fill in progress, waiting for its producer's terminal.
+//! a joinable fill of the key: a fill in progress, whose producer's terminal
+//! they wait for, or one that departed with its own publication, which the
+//! visit that the join owes them tries to acquire for a read. A read that
+//! the acquisition binds reads that publication. A GET that finds no read
+//! seat there gives the publication's right back and then waits for a seat
+//! or ends with its refusal's status; what its read finds when a seat comes
+//! is decided where the owner starts a waiting read, `Owner::seat_waiting`
+//! in `net/owner.rs`. The acquisition itself can end the GET too, as
+//! `Missing` where it finds no publication to read.
 //!
 //! Invariants owned by this module:
 //!
@@ -208,9 +216,27 @@
 //!
 //! - A GET parks when its lookup proves its key missing and the join that
 //!   follows finds a joinable fill of the key. While it is parked it holds
-//!   one place in each of the three follower counts, which a wake that
-//!   acquires its read or a visit that detaches its ended request's
-//!   follower releases. Its request-table entry and one request of its
+//!   one place in each of the three follower counts. Two visits release all
+//!   three, since both drop the follower: one that detaches its ended
+//!   request's follower, and one that ends the request where it stands,
+//!   with the owner's admission status, its deadline or the observation's
+//!   refusal. A wake's visit takes the follower of an ended fill out of the
+//!   table for the acquisition, which lowers the owner's and the peer's
+//!   counts and not yet the fill's count of observers. The acquisition
+//!   binds a read of the published version, leaves the GET to wait for a
+//!   read seat, or ends the request with the producer's recorded failure,
+//!   with `Missing` where the fill left neither, or with a lasting refusal
+//!   of its own. The fill's count falls once the acquisition has counted
+//!   its right on the version, or with the follower's drop where the
+//!   acquisition ends the request. An acquisition that a busy gate or a
+//!   short budget turns back parks the same follower again, which raises
+//!   the owner's and the peer's counts once more, with its place in the
+//!   fill's count held throughout. Its wire slot's binding has a release of
+//!   its own, which can come ahead of the end of its drain: the send of the
+//!   ERROR it ends with unbinds the slot; so do the request's own CANCEL,
+//!   one that names its session and its key, and its peer's retirement,
+//!   neither of which sends an ERROR; and so does a GET, a CANCEL or a PUT
+//!   BEGIN of a later generation on that slot. Its request-table entry and one request of its
 //!   peer's share last until the request
 //!   drains, so a peer whose parked GETs fill its share has its next GET or
 //!   PUT refused `RequestPressure` until one of them has ended and drained.
@@ -220,6 +246,32 @@
 //! - At the fill's end the GET reads the version the producer published, or
 //!   ends with the producer's recorded failure under its status, or ends
 //!   `Missing` when the fill left neither.
+//! - A GET whose read of that version finds no read seat, on an owner that
+//!   counts its GETs by bytes, leaves the parked table and waits for a seat
+//!   in the owner's seat lists under its deadline. It holds no right on the
+//!   version while it waits, and its place in the list carries the
+//!   version's identity, the allocation's slot and incarnation. When a seat
+//!   comes free the owner looks the key up, joins no fill, and starts the
+//!   read only where the object the lookup finds is that allocation: the
+//!   GET then reads the version it joined. The lookup goes by the key's
+//!   fingerprint and compares no full key, so what it finds is that
+//!   version, a later upload's object of the key, or another key's object
+//!   under the same fingerprint. Where it finds no live object, behind an
+//!   eviction, an invalidation or the object's expiry, the GET ends with
+//!   the lookup's status, `Missing` or `Expired`. Where it finds another
+//!   object than that version, the read is declined at its comparison of
+//!   the allocation and the GET ends `RequestPressure`, the status of a
+//!   declined read; the lookup's limits and the read's own checks of the
+//!   object found (the holder's rights, the response buffer, the operation
+//!   record) stand ahead of that comparison, and one that refuses ends the
+//!   GET with its own status, whichever object was found. Under a pressure
+//!   status a client's GET ends with no byte, and its caller may submit a
+//!   fresh GET, which the owner looks up by its key as it does any GET. In
+//!   each case the GET reads the version it joined or ends with a status,
+//!   no byte of another object is read for it, and it follows no later
+//!   fill. An owner that does not count its GETs by bytes keeps no seat
+//!   list: a joined read that finds no seat there ends at the fill's end
+//!   with its refusal's status, as the entry on refusals below states.
 //! - The owner ends it `TimedOut` at its deadline: the lesser of the wait
 //!   its GET named and the owner's `max_wait_us`, counted from admission.
 //!   The wire carries the wait as a count of milliseconds in 32 bits, about
@@ -249,10 +301,20 @@
 //!   visit. Every other refusal there, and a refusal of the joined read,
 //!   ends it with the refusal's status, pressure among them
 //!   (`ObjectPressure` at the object's rights, the read's own pressure
-//!   after the acquisition); a corrupt joined read ends it
-//!   `OwnerUnavailable`.
+//!   after the acquisition). A fill record or a row that no longer
+//!   describes the joined fill, `Corrupt` at the observation or the
+//!   acquisition, ends it `OwnerUnavailable` and counts as an owner defect;
+//!   an integrity failure of the read itself ends it with the read's own
+//!   status, `IntegrityError` for a chunk that fails its checksum, as it
+//!   ends any read.
 //! - Each of those endings but the read of the published version leaves
-//!   the owner as one ERROR. Where that ERROR reaches the reader ahead of
+//!   the owner as one ERROR, in a send that the serving authority admits.
+//!   A send that the authority denies, at the round's start or ahead of one
+//!   of its transport calls, hands the transport nothing from there on, and
+//!   an ERROR that the round handed to no transport call stays due for a
+//!   later poll, unless a CANCEL of the request, a later generation on its
+//!   wire slot or its peer's retirement clears it first. Where that ERROR reaches the
+//!   reader ahead of
 //!   an ending of its own, the reader records the owner as its decider
 //!   ([`Decider::Owner`](super::Decider::Owner)), an answering owner's own
 //!   `OwnerUnavailable` included.
@@ -261,15 +323,33 @@
 //!   ends it by an ending of its own.
 //! - The reader's own endings name another decider: its deadline
 //!   (`TimedOut`, with a CANCEL), its caller's cancel (`Cancelled`, with a
-//!   CANCEL), its session's end (`SessionMismatch`, with none), and a spent
+//!   CANCEL), its session's end, which a shard's route that no longer
+//!   admits the session's tenure brings as well (`SessionMismatch`, with
+//!   none), and a spent
 //!   ladder (with a CANCEL). The ladder is spent
-//!   once `attempts` retries of its GET in a row fell due with no PARKED
-//!   answer and the wait behind the last of them passed: the GET then ends
+//!   once `attempts` retries of its GET in a row fell due with no answer
+//!   that the reader accepts and the wait behind the last of them passed:
+//!   the GET then ends
 //!   `OwnerUnavailable` by the reader's wait
-//!   ([`Decider::Wait`](super::Decider::Wait)). An owner that answers keeps
-//!   the ladder open, so the reader's own `OwnerUnavailable` means an owner
-//!   whose answers did not arrive, and its decider tells it from the status
-//!   of an owner that answered.
+//!   ([`Decider::Wait`](super::Decider::Wait)). The reader accepts a PARKED
+//!   frame as an answer where its session and its shard's route admit the
+//!   frame and it names the undecided GET by its session, its wire request
+//!   and its key; any other PARKED frame counts as none. A frame that the
+//!   shard's route refuses counts as none too, and the poll that refuses it
+//!   ends the undecided GETs of the session that the route withholds, that
+//!   GET among them, as the session's end ends them: `SessionMismatch`,
+//!   with no CANCEL, ahead of the poll's retries. Under a count of
+//!   `attempts` above zero, an owner whose answers the reader accepts
+//!   ahead of each spent count keeps the ladder open; at a count of zero
+//!   the first retry that falls due ends the GET, whatever PARKED frames
+//!   the reader accepted. The reader's own
+//!   `OwnerUnavailable` therefore means that the count was spent: that many
+//!   retries in a row fell due with no accepted answer between them. An
+//!   owner's answers lost on the way or refused at the reader's session
+//!   are among its causes, and so are resends that the transport refused
+//!   or the link lost, which gave the owner no frame to answer: the status
+//!   says nothing of which end failed, and its decider tells it from the
+//!   status of an owner that answered.
 
 use crate::index::ShardIndex;
 use crate::storage::{FillFailure, FillFollower, JoinedReadError, Platform};
@@ -350,7 +430,10 @@ impl FollowConfig {
 pub struct ParkedReport {
     /// GETs that joined a fill and parked.
     pub joined: u64,
-    /// Parked GETs that acquired the published version and started a read.
+    /// Parked GETs that acquired the published version and left the parked
+    /// table for its read: the read started or, on an owner that counts its
+    /// GETs by bytes, found no read seat and went to wait for one in the
+    /// owner's seat list.
     pub woke: u64,
     /// Parked GETs a wake visit ended: by the producer's terminal, the
     /// observation's or the acquisition's refusal, the read's refusal

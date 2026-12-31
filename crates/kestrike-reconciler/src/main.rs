@@ -18,6 +18,11 @@
 //! `config::load_unguarded`, prints its own lines and returns its exit code, so the dispatch hands each its
 //! words and ends with what it returns. Neither takes a file lock or a lock of the state directory, writes a
 //! file or sends a request.
+//!
+//! `running-file` is a function of the library as well (`running_file`): the dispatch hands it the kept paths
+//! of the command line and the function that asks the service manager, and ends with what it returns. It loads
+//! no configuration, opens neither the state directory nor the store table, takes no lock, writes no file and
+//! sends no request, and `/usr/bin/systemctl` is the one program it starts.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -37,7 +42,7 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::{LockedState, StateError};
-use kestrike_reconciler::{base, directory, status, viewers};
+use kestrike_reconciler::{base, directory, running_file, status, viewers};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
@@ -130,6 +135,9 @@ fn main() -> ExitCode {
             return ExitCode::from(viewers::sealed(&config, field.as_ref()));
         }
         Command::Report { config, file } => return ExitCode::from(viewers::report(&config, &file)),
+        Command::RunningFile { kept } => {
+            return ExitCode::from(running_file::word(&kept, running_file::manager));
+        }
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),

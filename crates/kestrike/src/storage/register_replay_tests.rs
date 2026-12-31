@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::RegistrationIndex;
 use super::grace::ERA_FIRST;
@@ -21,6 +20,7 @@ use super::register::{
     RegistrationReport,
 };
 use super::test_platform::TestPlatform;
+use crate::replay_trace::{self, Trace};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/register.qnt");
 const STATE: &str = "registerCase::register::st";
@@ -65,23 +65,6 @@ fn close(cutoff: &AtomicBool) {
     cutoff.store(true, Ordering::SeqCst);
 }
 
-/// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) {
-    match v {
-        Value::Object(map) if map.contains_key("#bigint") => {
-            *v = map["#bigint"]
-                .as_str()
-                .unwrap()
-                .parse::<i64>()
-                .unwrap()
-                .into();
-        }
-        Value::Object(map) => map.values_mut().for_each(plain),
-        Value::Array(list) => list.iter_mut().for_each(plain),
-        _ => {}
-    }
-}
-
 fn n(v: &Value, key: &str) -> i64 {
     v[key].as_i64().unwrap()
 }
@@ -117,25 +100,13 @@ fn modelled(model: &Value) -> Result<Held, String> {
 ///
 /// # Errors
 ///
-/// A trace that fails to parse or whose model digest or length is wrong; a step whose field the replay cannot read or that names an unknown action; a step whose hook did not run; an entry the storage refuses `Contended`; otherwise the first step whose action name, storage return or storage state differ from the model's event and state, named with its index.
+/// A trace that fails to parse, whose model digest or length is wrong, or that holds a number the replay cannot take as an `i64`; a trace whose first state is another than `init`; a step whose field the replay cannot read or that names an unknown action; a step whose hook did not run; an entry the storage refuses `Contended`; otherwise the first step whose action name, storage return or storage state differ from the model's event and state, named with its index.
 ///
 /// # Panics
 ///
-/// If a number the trace records is missing or is not an integer, a recorded record lies outside the model's, or a step names a record whose handle the replay does not hold.
+/// If a number of a state that the replay reads is missing or is no number, a recorded record lies outside the model's, or a step names a record whose handle the replay does not hold.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
-    let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let digest: String = Sha256::digest(MODEL)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if trace["#meta"]["register"]["model_sha256"] != digest {
-        return Err("fixture model digest".into());
-    }
-    plain(&mut trace);
-    let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as i64 != n(&trace["#meta"]["register"], "steps") + 1 {
-        return Err("fixture length".into());
-    }
+    let Trace { states, .. } = replay_trace::opened::<i64>(json, MODEL, "register")?;
     let storage = unclaimed_storage(1, RECORDS);
     let mut handles: [Option<Registration<'_, TestPlatform>>; RECORDS] = [None, None];
     let mut reached = Vec::new();
@@ -146,6 +117,9 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             ev["act"].as_str().ok_or("event action")?,
             ev["res"].as_str().ok_or("event outcome")?,
         );
+        if i == 0 && act != "init" {
+            return Err(format!("action 0: the trace starts at {act}, not at init"));
+        }
         // A trace of the model's `step` names the action or the wrapper that draws its record.
         let wrapper = match act {
             "interval" => "someInterval",
@@ -323,6 +297,15 @@ fn a_perturbed_register_trace_fails_the_replay_at_the_changed_state() {
     *intervals = "2".into();
     let error = replay(&trace.to_string(), Driver::Faithful).unwrap_err();
     assert!(error.starts_with("state at 2: "), "{error}");
+}
+
+/// A trace that starts past `init` is refused at state 0, and one of another length than its steps ahead of any state.
+#[test]
+fn negative_control_a_register_trace_that_is_not_whole_is_refused() {
+    let json = FIXTURES.iter().find(|(n, _)| *n == "step_a").unwrap().1;
+    replay_trace::refuses_a_partial_trace(json, ("register", STATE), |json| {
+        replay(json, Driver::Faithful)
+    });
 }
 
 /// The register replay requires `mbt::actionTaken` to match the model's action label exactly, including case and wrapper. A mismatch fails the replay at that state's index.
