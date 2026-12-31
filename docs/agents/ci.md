@@ -1306,14 +1306,29 @@ the workflow's pins in its environment; a whole run of the lane on `main`'s
 tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
-Before starting a full gate, reserve the batch and its base in the shared
-queue under [Landing](../DECISIONS.md#landing). Record the assigned
-worker, batch order, base commit, pull request heads, merged tree, gate
-profile and required commands. When the run ends, the assigned worker
-adds the path and SHA-256 digest of its completed record to the result
-for that reservation. Before publishing to `main`, read the worker's
-original record, check its digest against the result and match the run
-to the reservation. A missing record or a mismatch holds the batch.
+Before the gate starts, the driver assigns a worker and reserves the
+batch in the shared queue under [Landing](../DECISIONS.md#landing).
+The reservation names the worker, base commit, final tree and gate
+profile. In merge order, list each pull request head, its merge commit
+and every command required at that commit, including the base each
+command uses. The parents of each merge must be the preceding merge
+(the reserved base for the first) and the listed head, in that order.
+
+Each worker record names the merge commit it checked, its tree and
+the gate profile. Record each command with its exit status and any
+base it used. The arguments suffice if they name the commit or use
+`HEAD^1` at the recorded merge. For a variable such as `$base`, record
+its value. A batch base alone cannot show which base each command used.
+Keep a record for each intermediate merge. The worker reports the path
+and SHA-256 digest of each completed record with the reservation.
+
+Before updating `main`, the driver reads each original record from the
+assigned worker. Check the source, path and digest against the
+reservation. Verify each commit's tree and both parents in Git. The
+second parents must give the reserved heads in order. For every
+required command, check the profile, commit, base and passing exit
+against the reservation. Hold the batch on any missing field, mismatch,
+omitted check or failed check.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
