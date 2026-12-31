@@ -493,7 +493,8 @@ fn appending(file: &File) -> io::Result<()> {
 
 /// The two record files of the state directory `state` that stand, each opened for writing, for a reset to
 /// empty behind its removals: the supervisor's record and the open file. Each name is read through the held
-/// directory with no link followed, and `kept` names the files a reset keeps, by device and inode, each with
+/// directory with no link followed and held to the directory's mount, as [`Record::open`] holds it, and `kept`
+/// names the files a reset keeps, by device and inode, each with
 /// the words a refusal names it by. The device, the inode and the link count are those of the opened file,
 /// which is the file [`emptied_in_place`] empties.
 ///
@@ -507,7 +508,9 @@ fn appending(file: &File) -> io::Result<()> {
 /// # Errors
 ///
 /// As text for the caller's operator, with no file emptied: an entry under one of the two names that cannot
-/// be read or opened, that is no regular file, that is a file of `kept` under another name, or that has
+/// be read or opened, that is no regular file, that stands on another mount than the state directory, as a
+/// file that is mounted at the name does, or whose mount cannot be read, that is a file of `kept` under another
+/// name, or that has
 /// more than one link, since a second name of a file that is emptied in place would lose its bytes.
 pub(crate) fn reset_files(
     state: &HeldDirectory,
@@ -531,7 +534,9 @@ pub(crate) fn reset_files(
                  reset empties records alone; nothing is removed"
             ));
         }
-        let file = state.regular(name.as_ref(), true).map_err(|error| {
+        // A file that is mounted at the name stands outside the state directory: emptied in place, it would
+        // lose bytes that are no record of this directory.
+        let file = state.regular_placed(name.as_ref(), true).map_err(|error| {
             format!(
                 "supervisor's records: the entry {name:?} does not open, and nothing is removed: {error}"
             )

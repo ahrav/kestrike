@@ -39,7 +39,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::super::authority_tests::{private, states};
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
-use super::super::held_directory::PINNED;
+use super::super::held_directory::{HeldDirectory, MOUNTED, PINNED, UNREAD};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::mappings_tests;
 use super::super::tool_tests::{forbid, refuse};
@@ -7337,5 +7337,51 @@ fn a_report_counts_each_range_of_a_drive_from_the_third_start_in_a_row_that_send
             let counted = read.into_inner().expect("the counts the script read");
             assert_eq!(counted, [Some(0), Some(0), Some(0), Some(2)]);
         },
+    );
+}
+
+/// A reset's look at the supervisor's two record files holds each to the state directory's mount, as the record's
+/// own open does. Under an answer of two mounts that differ, as for a file that is mounted at the record's name,
+/// the look refuses with both mount IDs, and under a mount that cannot be read it refuses as well; each time it
+/// hands no file to the emptying and the record keeps its bytes. With nothing scripted it hands the record's
+/// file. Rejects a look that opens the record with no comparison of its mount.
+#[test]
+fn a_reset_s_look_refuses_a_record_file_on_another_mount_than_the_state_directory() {
+    let dir = crate::scratch::own_dir(&temp_base(), "supervise-reset-mount", 0o700);
+    let record = dir.join(RECORD_NAME);
+    fs::write(&record, b"a supervisor's line\n").unwrap();
+    let state = HeldDirectory::open(&dir).unwrap();
+    MOUNTED.set(Some((7, 3)));
+    let elsewhere = reset_files(&state, &[]).map(|files| files.len());
+    let spent = MOUNTED.take().is_none();
+    UNREAD.set(Some(libc::EACCES));
+    let unread = reset_files(&state, &[]).map(|files| files.len());
+    let read = UNREAD.take().is_none();
+    let kept = fs::read(&record).unwrap();
+    let opened = reset_files(&state, &[]).map(|files| {
+        let names: Vec<&str> = files.iter().map(|(name, _)| *name).collect();
+        names
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    let other = format!(
+        "supervisor's records: the entry {RECORD_NAME:?} does not open, and nothing is removed: the file \
+         {RECORD_NAME} stands on another mount (mount ID 7) than its directory (mount ID 3)"
+    );
+    assert_eq!(
+        (elsewhere, spent),
+        (Err(other), true),
+        "(a record on another mount, the scripted mounts were read)"
+    );
+    let unread = unread.expect_err("a record whose mount cannot be read");
+    let words = format!(
+        "supervisor's records: the entry {RECORD_NAME:?} does not open, and nothing is removed: the mount of \
+         the file {RECORD_NAME} or of its directory could not be read: "
+    );
+    assert!(unread.starts_with(&words) && read, "{unread}");
+    assert_eq!(kept, b"a supervisor's line\n", "the record's bytes");
+    assert_eq!(
+        opened,
+        Ok(vec![RECORD_NAME]),
+        "a record on the directory's mount"
     );
 }
