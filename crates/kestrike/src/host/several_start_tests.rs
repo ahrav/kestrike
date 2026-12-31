@@ -375,6 +375,20 @@ fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_the_host_s_table_and_eve
     assert!(!touched.get() && world.mark().exists());
 }
 
+#[test]
+fn a_listed_host_whose_boot_does_not_read_is_refused_with_no_mark_and_no_directory() {
+    let world = World::new(true);
+    let started = world.changed(|site| site.shown = None, |_| Ok(()));
+    let Err(Unreadied::Failed(line)) = started.map(drop) else {
+        panic!("a mark that names no boot cannot hold a later start");
+    };
+    assert!(
+        line.starts_with("the host's boot id cannot be read, so no mark of the boot is laid"),
+        "{line}"
+    );
+    assert_eq!((world.mark().exists(), world.starts()), (false, 0));
+}
+
 /// A process that served from `owner.<k>` by itself, or a client there, ended with no stop shown. Its mark stands in
 /// that directory alone.
 #[test]
