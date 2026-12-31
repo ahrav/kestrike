@@ -99,8 +99,8 @@ use super::publish::{
 use super::recovery::delta::{Cause, Identity};
 use super::shards::{Hold, ShardControl, ShardImage};
 use crate::index::{
-    BucketView, Busy, Key, KeyRoute, OverflowLink, Prefetch, RouteError, ShardIndex, TERMINAL,
-    Unstable, control_without, held_pairs, read_stable,
+    BucketView, Busy, CONTROL_MASK, Key, KeyRoute, OverflowLink, Prefetch, RouteError, ShardIndex,
+    TERMINAL, Unstable, control_without, held_pairs, read_stable,
 };
 use crate::storage::AllocationId;
 
@@ -962,8 +962,78 @@ fn carried_chain_holds(
     Ok(OverflowLink::decode(link).is_none())
 }
 
+/// The overflow bucket that `bucket` links, where it holds no pair: its
+/// overflow index and the link it carries, for [`clear`] to unlink it in the
+/// commit of a removal whose pair's bucket stays linked. `bucket` is the
+/// found pair's, reached after `followed` links. A refund leaves such a
+/// bucket linked and empty (`place_claim`), and no removal clears a pair
+/// of it, so the removal from the bucket that links it returns it to the
+/// free stack.
+///
+/// The read of the linked bucket debits one visit and
+/// [`carried_chain_holds`] one for each bucket behind it, together at most
+/// the `hold.depth - followed` visits the depth bound leaves behind the
+/// walk. A budget short of those leaves the bucket linked and refuses
+/// nothing: the answer is `None`, as it is for a bucket that links none,
+/// that links one with a held pair, or that stands `hold.depth` links deep.
+///
+/// [`clear`] unlinks the bucket by the two link stores it makes for a
+/// bucket its own removal emptied, in that order and behind the store that
+/// clears the found pair's lane: `bucket` takes the link the empty bucket
+/// carries, and the empty bucket's link is cleared. All three are `Relaxed`
+/// inside the removal's bracket, or bare behind the removal's fence in a
+/// terminal shard; the free stack's entry and top are the gate holder's
+/// alone. Snapshot coherence, the `sequence` module's obligation, holds as
+/// for every bracket: a reader whose copy spans the stores fails its second
+/// sequence load. A copy taken behind them holds every pair that still
+/// stands, since the bucket that leaves holds none and the buckets behind
+/// it stay linked through `bucket`. The chain's shape holds too: a
+/// linked bucket is reached from its base bucket within the depth bound,
+/// and a bucket on the free stack is linked from nowhere and holds no pair
+/// and no link. A bucket with a pending pair stays linked, so a place word
+/// names a pair of a linked bucket.
+///
+/// # Errors
+///
+/// `Corrupt` for a link past the overflow count or the bucket array, for a
+/// reserved bit in the linked bucket's control word, and for a chain behind
+/// the empty bucket that [`carried_chain_holds`] refuses.
+#[inline(always)]
+fn linked_empty(
+    shard: &ShardImage,
+    hold: &Hold<'_>,
+    (bucket, followed): (usize, usize),
+    budget: &mut WorkBudget,
+) -> Result<Option<(usize, usize)>, Refusal> {
+    let left = hold.depth.saturating_sub(followed);
+    let Some(next) = OverflowLink::decode(hold.buckets[bucket].next()) else {
+        return Ok(None);
+    };
+    if left == 0 || budget.preflight(left).is_err() {
+        return Ok(None);
+    }
+    budget.debit(WorkKind::Visit)?;
+    let linked = (next < shard.geometry.overflow)
+        .then(|| hold.buckets.get(shard.geometry.base + next))
+        .flatten()
+        .ok_or(Refusal::Corrupt)?;
+    let word = linked.control();
+    if word & !CONTROL_MASK != 0 {
+        return Err(Refusal::Corrupt);
+    }
+    if held_pairs(word) != 0 {
+        return Ok(None);
+    }
+    let carried = linked.next();
+    if !carried_chain_holds(shard, hold, (next, followed + 1), carried, budget)? {
+        return Err(Refusal::Corrupt);
+    }
+    Ok(Some((next, carried)))
+}
+
 /// The commit of one ended mapping, or of an empty step: clears the found
-/// pair, unlinks and recycles its overflow bucket when it emptied, lowers
+/// pair, unlinks and recycles its overflow bucket when it emptied, or else
+/// the empty overflow bucket that its bucket links, lowers
 /// `V`, revokes the attempt `joint` names, and moves the sequence. In a
 /// terminal shard the stores happen without a bracket. Without a found pair
 /// and with `Step::OnlyIfFound` nothing changes; `Step::Required` never
@@ -1033,7 +1103,15 @@ fn clear(
                     }
                     Some((prev, overflow, carried))
                 }
-                _ => None,
+                // The pair's bucket stays linked: the bucket it links goes
+                // back to the stack where a refund left it with no pair.
+                Place { bucket, .. } => {
+                    let linked = linked_empty(shard, &hold, (bucket, found.followed), budget)?;
+                    if linked.is_some() && top >= hold.stack.len() {
+                        return Err(Refusal::Corrupt.into());
+                    }
+                    linked.map(|(overflow, carried)| (bucket, overflow, carried))
+                }
             };
             (after, recycle)
         }
@@ -1120,8 +1198,10 @@ fn clear(
         let record = &hold.buckets[found.place.bucket];
         record.clear_pair(found.place.pair, found.place.control);
         if let Some((prev, overflow, carried)) = recycle {
-            // The emptied overflow bucket: the predecessor takes its link, it
-            // forgets its own, and it returns to the stack.
+            // The empty overflow bucket, the pair's own or the one its
+            // bucket links: the predecessor takes its link, it forgets its
+            // own, and it returns to the stack.
+            let record = &hold.buckets[shard.geometry.base + overflow];
             hold.buckets[prev].link(OverflowLink::from_raw(carried));
             record.link(OverflowLink::NONE);
             hold.stack[top] = overflow;
