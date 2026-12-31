@@ -119,7 +119,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/driver.rs",
-   "sha256": "05486d38bbd4e763290d038cadb8c9169bbf8c8e42ae34a667f4f1429e7da36d"
+   "sha256": "7377a02238b0044804aef3be3021a8419e3a0798e538136925ea9fd59d6a9914"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/mod.rs",
@@ -263,11 +263,11 @@
   },
   {
    "path": "crates/kestrike/benches/end_to_end/program.rs",
-   "sha256": "83d4d0d5de3378e2486aa7412df06dd22e8d15ab6b080298ccfcb8ce2446b224"
+   "sha256": "3c5e8d92e210a869325013de8c92a5d658f8c55a6a6e1f81c4a0b61ea892e60f"
   },
   {
    "path": "crates/kestrike/benches/end_to_end/settings.rs",
-   "sha256": "a7c37f4cb284b1d59aab7c4da1347a73f6206e18499c20077eb1568901ad91c4"
+   "sha256": "e95aaf438929a0c16984207c6fe12717f2a8bfeb606fe03cde1a3764cc29d769"
   },
   {
    "path": "crates/kestrike/src/net/host_pair_tests/raw_wire.rs",
