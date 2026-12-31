@@ -715,8 +715,9 @@ fn found(held: &[u8], byte: u8, mut take: impl FnMut(usize) -> bool) -> bool {
 /// `python` and its version directly behind a `"`, the first of the pair, or directly behind a
 /// `/`, the second, with a quote mark, a backslash, white space, a shell operator or the end of
 /// `held` behind the version. A name behind a backslash at a line's end and the white space
-/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it, and so does
-/// one behind a backslash and a lone carriage return, which [`spelled`] leaves apart.
+/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it in a literal
+/// with escapes, and so does one behind the same bytes of a raw literal and one behind a backslash
+/// and a lone carriage return, which [`spelled`] leaves apart.
 fn spells(held: &[u8]) -> (bool, bool) {
     let (mut alone, mut path) = (false, false);
     found(held, b'y', |at| {
@@ -846,8 +847,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// gives for it. The function reads one source by its text, so these pass it: a name whose
 /// letters `python` the source spells in pieces alone, with an escape or builds at run time, a
 /// name in a literal of the first two forms with an escape or a backslash at a line's end
-/// inside it or directly ahead of it, as in `Command::new("python\x33")`, a name in a script's
-/// text whose version holds another escape than [`spelled`] reads, a
+/// inside it or directly ahead of it, as in `Command::new("python\x33")`, a constant's absolute path
+/// whose first `/` the source spells with an escape, as `"\x2fusr/bin/python3"`, of which the
+/// second form takes no line, a name in a script's
+/// text with another escape than [`spelled`] reads inside it or directly ahead of or behind it, a
 /// name that a `let`, a parameter or
 /// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
 /// source that no constant of this source shares its name with, a
@@ -856,7 +859,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// `host_program("python3")`, a line of a
 /// script's text that the shell itself joins with the next, a literal in parentheses, a
 /// `Command::new` in parentheses that close ahead of its call, as in
-/// `(Command::new)("python3")`, and the code of a doctest, which stands in a comment. As cases
+/// `(Command::new)("python3")`, and the code of a doctest, which stands in a comment. A start by a
+/// name is refused by the first form all the same where a constant or static of this source under
+/// that name holds the interpreter's, whatever the name means at the start: a `let`, a parameter or
+/// a constant whose own value passes. A field behind a dot is no such name. As cases
 /// pin, three starts by the `new` of
 /// another type pass, `Pair::<Command, u8>::new("python3")`,
 /// `<Factory<Command>>::new("python3")` and `(<&Command>::new)("python3")`, and two draw their
@@ -890,8 +896,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// each harmless, and the reader draws no line for it.
 /// An `exec` of the bare name in a script's text, which
 /// the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of this function,
-/// and the second form of [`invokes`] takes both where [`words`] finds the name in the source's
-/// spelling of the line with the `exec` and [`executed`] accepts the spelled bytes behind it.
+/// and the second form of [`invokes`] takes both where [`executed`] accepts the spelled bytes behind
+/// the `exec` on a line that [`invokes`] reads: the first line of each literal that [`heads`] or
+/// [`words`] takes, and each later line in whose spelling by the source [`words`] finds the name.
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, where the
 /// search for a constant's value ends from each piece, which [`valued`] records for a source
@@ -924,9 +931,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
     // that names `Command`, and every other form spells the name behind a `/`. `spells` reads
-    // both with or without a backslash between the two. A source that spells neither, its
-    // comments among its bytes, is read no further, which spares each build the cutting of
-    // nearly every source.
+    // both with nothing between the two or with a backslash that a line feed or a carriage return
+    // follows. A source that spells neither, its comments among its bytes, is read no further,
+    // which spares each build the cutting of nearly every source.
     let (alone, path) = spells(held);
     let starts = || found(held, b'C', |at| held[at..].starts_with(b"Command"));
     if !(path || alone && starts()) {
@@ -1850,11 +1857,13 @@ fn calls(ahead: &[u8]) -> bool {
 /// alone, and a start added or rewritten on any of them is a line with no row. A line of the
 /// source that holds white space alone, which the backslash takes with the line feed, or only
 /// the backslash that carries the text on, holds no such byte. The first form stands on
-/// the line on which its literal opens, where its `#!` stands. So does an `exec` of an
-/// absolute path that the second form takes on a later line of a script's text, where
-/// [`executes`] takes that line, the test by which [`launches`] takes the line on
-/// which the literal opens: the form stays on that line, so the two readings give the one start
-/// one finding. A
+/// the line on which its literal opens, where its `#!` stands. So does each start by the second
+/// form on a later line of a script's text that [`executes`] takes, the test by which [`launches`]
+/// takes the line on which the literal opens: the `exec` of an absolute path and every other start
+/// of that line of the text stand on the literal's line alone. Where [`launches`] takes that line
+/// as well, the two readings give the one start one finding. Where [`spells`] stops it ahead of the
+/// source, as for a name behind two backslashes that each end a line, the line is a line of this
+/// function alone. A
 /// literal is read for a form only where its text holds the letters as the source spells them,
 /// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
 /// is that of its own bytes. The function reads one source by its text, so these pass it: a
@@ -1863,7 +1872,9 @@ fn calls(ahead: &[u8]) -> bool {
 /// file that the text calls by its name with neither `exec` nor `env` ahead of it, a name
 /// whose letters `python` the source spells in pieces alone, with another escape than
 /// [`spelled`] reads or builds at run
-/// time, and a name with such an escape in its version, as in `"exec python\x33"`.
+/// time, and a name with such an escape inside it or directly ahead of or behind it in the word
+/// behind an `exec` or an `env`, as in `"exec python\x33"`. The first form asks for the letters
+/// alone, so it takes `"#!/usr/bin/python\x33"`.
 ///
 /// The pieces of the source, the counts that [`pieces`] gives beside them and the two lists the
 /// reader makes of the pieces, the places of its findings and its lines, take `most` bytes at
@@ -1949,9 +1960,9 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             }
                         }
                         if runs(&spelled) {
-                            // A later line of a script's text that `executes` takes is a
-                            // line of the class on a program's name, on the line on which
-                            // the literal opens.
+                            // A later line of a script's text that `executes` takes stands on
+                            // the line on which the literal opens, where `launches` puts such a
+                            // line where it takes one, with every start of that line of the text.
                             if scripted && lines.any(executes) {
                                 formed(&mut opened, open)?;
                             } else {
