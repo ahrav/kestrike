@@ -236,6 +236,10 @@ pub struct Counters {
     pub last_failure: Option<Option<i32>>,
     /// Datagrams the hub dropped at its receive as of no configured endpoint: the transport attributed them to no peer, or to a peer index the driver holds no client for. No client saw them.
     pub strangers: u64,
+    /// Datagrams the transport handed the hub's receives, a dropped one among them: [`Datagrams::rx_drawn`].
+    pub received: u64,
+    /// Of `received`, the frames of an endpoint's active session that its client refused because their sequence lies below the session's replay window, summed over the endpoints. Such a frame arrived whole and too late.
+    pub stale: u64,
 }
 
 /// A request driver over transport `D`, borrowing its clients' receive pool and release boards for `'m`.
@@ -1002,6 +1006,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             failed_polls: self.failed_polls,
             last_failure: self.last_failure,
             strangers: self.hub.borrow().strangers(),
+            received: self.hub.borrow().received(),
+            stale: self.clients.iter().map(Client::stale).sum(),
         }
     }
 

@@ -673,24 +673,15 @@ fn connected<'l, D, T>(
              keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
         ),
     );
-    match pending.part_grant() {
-        Some(((read, write), commands)) if read < write => said(
+    if let Some(((read, write), commands)) = pending.part_grant() {
+        said(
             err,
             format_args!(
-                "part_bytes={read} write_part_bytes={write}: the queue is short, so a read above {read} bytes leaves as \
-                 up to {} equal parts while the reads' share of the queue holds them, a write of at most {write} bytes \
-                 leaves as one command, and one queue pair holds {commands} commands",
-                write / read
+                "read_part_bytes={read} write_part_bytes={write}: a large read and a large write beside another leave \
+                 in parts of about these lengths as far as the queue's free commands hold them, and one queue pair \
+                 holds {commands} commands"
             ),
-        ),
-        Some(((part, _), commands)) => said(
-            err,
-            format_args!(
-                "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
-                 bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
-            ),
-        ),
-        None => {}
+        );
     }
     let connected = installed(pending);
     // The run's last line names either refusal of an install. The fencer keeps an install's attach error
@@ -806,7 +797,7 @@ where
         format_args!(
             "the owner writes the forms of a shared page (record header 4, journal kinds 4 and 5, checkpoint \
              version 4): {}",
-            plan.shares_tails()
+            plan.writes_tails()
         ),
     );
     let composition = Composition {

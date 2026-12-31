@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-pressed-pass-on-nvme-takes-a-unit-each-15-360-ns-and-lowers-the-journal-s-charge",
+  "kind": "contract-change",
+  "changed": "The invariant of a-capture-pass-takes-its-kinds-share-and-the-pressed-rate-under-journal-pressure gave a pressed pass on nvme 400,000,000 bytes a second, a unit each 20,480 ns, and charged every command but the pass's units its whole bytes. A pressed pass on nvme takes 533,333,334 bytes a second now, a unit each 15,360 ns, and a journal block beside a pressed pass is charged the part that a unit is charged. The invariant also gave ebs one rate for both states, where a pressed pass on ebs takes 268,435,456 bytes a second and a unit each 30,518 ns where the volume states no bytes a second; it states those figures now, and the plan is as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-capture-pass-takes-its-kinds-share-and-the-pressed-rate-under-journal-pressure",
+    "reason": "Two listed cases are new. host::plan::tests::pressed::an_nvme_owner_s_uploads_go_on_through_each_pass_that_a_journal_of_13_200_blocks_a_second_presses drives two passes over 3,000,000 objects and a region of 65,539 blocks: with a unit each 20,480 ns and the journal charged whole, an upload waits 475 ms for room in the journal and fills are refused. storage::volume::warm::suffix_sim_tests::a_journal_block_beside_a_pressed_pass_is_charged_the_part_that_a_unit_is_charged reads 1,536 bytes for a block at a price of three eighths with one unit command out, and 4,096 at the price of a pass on hdd, whose two intervals are equal."
+  }
+}

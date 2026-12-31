@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-a-journal-write-the-driver-refused",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers said that write_errors counts the writes that the device ended with an error status or short of their length. It also counts a journal block's write that the driver refused or of which the device took only a part.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "a_journal_block_refused_at_each_try_ends_the_metadata_and_counts_each_try_as_a_failed_write refuses one journal block three times and reads three counted failures with no command sent. a_planted_refusal_behind_the_first_part_of_a_journal_command_reads_failed_never_written_and_ends_the_metadata has the device take one part of a journal command and reads one. a_journal_block_that_takes_no_write_ends_each_tenure_that_reaches_it_once_the_journal_came_round reads three failed writes in each of three tenures over a block that takes no write."
+  }
+}

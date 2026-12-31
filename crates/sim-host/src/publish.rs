@@ -314,12 +314,20 @@ fn run(
     if output.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    let reason = format!(
-        "{name} {} exited {}: {}",
-        args.join(" "),
-        output.code,
+    // Git can report a second failure during maintenance after the fetch.
+    let detail = if args.first() == Some(&"fetch") {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .map(str::trim)
+            .find(|line| {
+                line.starts_with("error:") || line.starts_with("fatal:") || line.starts_with('!')
+            })
+            .map(|line| line.chars().take(512).collect())
+            .unwrap_or_else(|| output.reason())
+    } else {
         output.reason()
-    );
+    };
+    let reason = format!("{name} {} exited {}: {detail}", args.join(" "), output.code);
     let archive = args.first() == Some(&"sim");
     if output.code > 128 || (archive && [HOST_FAULT, INTERRUPTED].contains(&output.code)) {
         Err(Failure::Retry(reason))
@@ -329,7 +337,12 @@ fn run(
 }
 
 fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
-    run(Path::new("git"), checkout, args, &[], GIT_WAIT).map_err(|failure| match failure {
+    let env: &[(&str, &str)] = if args.first() == Some(&"fetch") {
+        &[("LC_ALL", "C")]
+    } else {
+        &[]
+    };
+    run(Path::new("git"), checkout, args, env, GIT_WAIT).map_err(|failure| match failure {
         Failure::Refused(reason) | Failure::Retry(reason) => reason,
     })
 }
@@ -419,7 +432,6 @@ fn once(
         checkout,
         &[
             "fetch",
-            "--quiet",
             "--no-tags",
             "origin",
             "refs/heads/verified:refs/remotes/origin/verified",
