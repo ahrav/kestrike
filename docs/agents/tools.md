@@ -7341,7 +7341,7 @@ the lookups of the bundled DPDK's configuration, which SPDK's `dpdkbuild/Makefil
 `CC` and with compile and link arguments of its own (`-Dc_args` and `-Dc_link_args`, line 229
 at `SPDK_COMMIT`): that configuration reads neither variable, so a header or a library that the
 host reaches through one of them alone is one it does not find, and the probes do not find it
-either. No quoting is read in `CC`, since the pinned `scripts/detect_cc.sh` (line 87) and
+either. No quoting is read in `CC`, since `detect_cc.sh` in the pinned SPDK's `scripts` directory (line 87) and
 `configure` (line 183) expand `$CC` unquoted: a `CC` with a quoted blank is not served. `build`
 starts the word from a directory of its own in the scratch tree, where a compiler writes each
 output that its words name by a relative path, and the link probe writes its program to the
