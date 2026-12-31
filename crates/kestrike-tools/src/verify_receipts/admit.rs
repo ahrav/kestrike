@@ -48,85 +48,18 @@ const INTAKE: &str = "verification/intake";
 const CONTROL_LESS: &str = "verification/control-less.json";
 const SAVED_JOIN_ONLY: &str = "saved-join-only";
 
-/// `WITH` matches the line that opens a step's inputs, and captures its indentation. Blanks and a
-/// comment may stand behind the key.
-static WITH: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"\n([ ]+)with:(?:[ \t]+(?:#[^\n]*)?)?\n"));
-
-/// `QUINT_UPLOAD` matches the name of the Quint join's evidence among the inputs of its upload step,
-/// from the key of the artifact's name, whose indentation it captures, and captures the leading run
-/// of lines behind `path: |` that open with an expression, of which [`block`] keeps what stands in
-/// the list. The name opens with `evidence-quint-` directly behind `name:`, on the key's line or
-/// folded on the line behind `>-`, with blanks, tabs or a comment behind that mark or none. A name
-/// that only ends in those words, behind a blank or behind any other character, is another step's.
+/// `QUINT_UPLOAD` matches the upload step of the Quint join's evidence from the line `with:`
+/// ahead of the key of its artifact's name, and captures the leading run of lines behind
+/// `path: |` that open with an expression, of which [`block`] keeps what stands in the list.
+/// The name opens with `evidence-quint-` directly behind `name:`, on the key's line or folded on
+/// the line behind `>-`, with blanks, tabs or a comment behind that mark or none. A name that only ends
+/// in those words, behind a blank or behind any other character, is another step's, and so is a
+/// `name:` in another mapping than a `with:`.
 static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"\n([ ]+)name:(?:[ ]+>-(?:[ \t]+(?:#[^\n]*)?)?\n)?[ ]+evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
+        r"\n[ ]+with:\n[ ]+name:(?:[ ]+>-(?:[ \t]+(?:#[^\n]*)?)?\n)?[ ]+evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
     ))
 });
-
-/// The blanks that `line` opens with, and `None` for a line that is blank or a comment, which ends no
-/// mapping of a workflow wherever it stands.
-fn depth(line: &str) -> Option<usize> {
-    let held = line.trim_start_matches(' ');
-    let kept = !held.trim().is_empty() && !held.starts_with('#');
-    kept.then(|| line.len() - held.len())
-}
-
-/// The action whose steps save a job's evidence.
-const UPLOAD: &str = "actions/upload-artifact@";
-
-/// `uploads` says whether the step whose key at `key` blanks stands between `ahead` and `behind` holds
-/// `uses:` with [`UPLOAD`] at the same depth. The step's lines are those around that key which stand
-/// no shallower, from the one that opens the step with a dash, so the inputs of another action's step,
-/// and lines inside a script's text, are none of an upload's.
-fn uploads(ahead: &str, behind: &str, key: usize) -> bool {
-    let opens = |line: &str| {
-        line.get(..key)
-            .is_some_and(|dash| dash.trim_matches(' ') == "-")
-    };
-    let within = |line: &str| depth(line).is_none_or(|depth| depth >= key);
-    let uses = |line: &str| {
-        let own = opens(line) || depth(line) == Some(key);
-        let action = line.get(key..).and_then(|said| said.strip_prefix("uses:"));
-        own && action.is_some_and(|action| action.trim_start().starts_with(UPLOAD))
-    };
-    let mut above = ahead.lines().rev();
-    let first = above.find(|line| uses(line) || opens(line) || !within(line));
-    let mut below = behind
-        .lines()
-        .take_while(|line| !opens(line) && within(line));
-    first.is_some_and(uses) || below.any(uses)
-}
-
-/// `quint_upload` is the captured path list of the first upload step, by [`uploads`], whose inputs
-/// hold the name of the Quint upload, by [`QUINT_UPLOAD`], and the text of `workflow` ahead of it. A
-/// step's inputs are the lines behind its `with:` up to the first that stands no deeper than that
-/// key, and the name is one of theirs where it stands as deep as their first key, wherever it stands
-/// among them: a `name:` of another mapping, or one inside another input's value, is none. A script's
-/// text that holds a whole upload step is read as one.
-fn quint_upload(workflow: &str) -> Option<(&str, &str)> {
-    WITH.captures_iter(workflow).find_map(|with| {
-        let (behind, key) = (with.get(0)?.end(), with.get(1)?.len());
-        let (mut end, mut own) = (behind, None);
-        for line in workflow[behind..].split_inclusive('\n') {
-            match depth(line) {
-                Some(depth) if depth <= key => break,
-                depth => own = own.or(depth),
-            }
-            end += line.len();
-        }
-        if !uploads(&workflow[..with.get(0)?.start()], &workflow[end..], key) {
-            return None;
-        }
-        // The line feed at the end of the key's own line stands ahead of the first input.
-        let ahead = behind - 1;
-        let mut named = QUINT_UPLOAD.captures_iter(&workflow[ahead..end]);
-        let found = named.find(|found| found.get(1).map(|name| name.len()) == own)?;
-        let list = found.get(2)?;
-        Some((&workflow[..ahead + list.start()], list.as_str()))
-    })
-}
 
 /// `Checkout` holds the committed inputs every command but `gate` reads: the catalog, the inventory
 /// as it is committed and as the selector declares it, and the qualified lanes of the committed
@@ -531,8 +464,10 @@ pub(crate) fn quint_withheld(top: &Path, catalog: &Value) -> Result<HashSet<Text
 /// it reads, and the fault of the workflow's read.
 fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
     let workflow = read_text(&path(top, WORKFLOW))?;
-    let list = quint_upload(&workflow)
-        .and_then(|(ahead, list)| block(ahead, list))
+    let found = QUINT_UPLOAD.captures(&workflow);
+    let list = found
+        .and_then(|found| found.get(1))
+        .and_then(|list| block(&workflow[..list.start()], list.as_str()))
         .ok_or_else(|| {
             Fault::new(
                 "Crash",

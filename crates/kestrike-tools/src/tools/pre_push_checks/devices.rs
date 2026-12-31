@@ -257,25 +257,37 @@ impl From<PathError> for Stray {
 /// [`Made::stands`], and whether the last two are joined, by [`Worktree::joined`]: a directory that
 /// another one replaced is named with none of its entries listed. A caller that still `needs` the
 /// three wants each to stand. It then looks for the first directory of another device below the
-/// outermost of the first two, by [`crossed`], and below Git's own. `None` lets the removals run.
+/// outermost of the first two, by [`crossed`], and below Git's own, and asks the first question once
+/// more behind the two walks, which take their time in a large tree: one that was replaced by then is
+/// not the one that they read. `None` lets the removals run.
 pub(crate) fn strayed(outer: Option<&Made>, worktree: &Worktree, needs: bool) -> Option<Stray> {
+    asked(outer, worktree, needs, &fs::DirEntry::metadata).err()
+}
+
+/// `asked` is the question of [`strayed`], whose walks read a directory's entry by `status`.
+fn asked(
+    outer: Option<&Made>,
+    worktree: &Worktree,
+    needs: bool,
+    status: &dyn Fn(&fs::DirEntry) -> io::Result<fs::Metadata>,
+) -> Result<(), Stray> {
     let tree = &worktree.tree;
-    let asked = || {
+    let stand = || {
         for made in [outer, Some(tree)].into_iter().flatten() {
             made.stands(needs)?;
         }
-        let registration = worktree.joined(needs)?;
-        for top in [Some(outer.unwrap_or(tree)), registration]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(entry) = crossed(&top.path, top.device, &fs::DirEntry::metadata)? {
-                return Err(Stray::Crossed(entry));
-            }
-        }
-        Ok(())
+        worktree.joined(needs)
     };
-    asked().err()
+    let registration = stand()?;
+    for top in [Some(outer.unwrap_or(tree)), registration]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(entry) = crossed(&top.path, top.device, status)? {
+            return Err(Stray::Crossed(entry));
+        }
+    }
+    stand().map(drop)
 }
 
 /// `present` is what a read of the entry at `path` gave, and `None` where nothing stands there.

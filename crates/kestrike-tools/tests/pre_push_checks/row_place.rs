@@ -535,12 +535,43 @@ fn no_check_starts_in_a_worktree_that_an_earlier_check_left_at_other_files_or_an
     }
 }
 
-/// What a base's tree lacks is read of a worktree that is known to hold the base. The stand-in Git
-/// leaves another state behind the add of the base's worktree: one without the ledger, or a link at
-/// its name to a directory that holds none. A tree without the ledger would read as one that the tip
-/// adds it to, against which the row passes: the push fails by the file and by the link, and the
-/// base's check does not start. What the tip adds is read of its commit: a check that takes the ledger
-/// out of the tip's worktree leaves a base without one skipped as before.
+/// The comparison with the commit starts Git in the worktree and passes through a link at its name,
+/// so the worktree is asked for once more behind it. The stand-in Git moves the worktree behind the
+/// comparison's first question and leaves a link to it there: no check starts, the push fails by
+/// that link, and the moved directory holds no build directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_check_starts_in_a_worktree_that_was_moved_during_its_comparison() {
+    let fx = Fixture::checking();
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    fx.wrap_git_around(
+        "case \"$1:$2:$3:$4\" in -C:*/kestrike-pre-push-*:rev-parse:HEAD)\n\
+         \"${0%/*}/../delegate/git\" \"$@\" || exit\n\
+         [ -h \"$2\" ] || { mv \"$2\" \"$2-aside\" && ln -s \"$2-aside\" \"$2\"; }\nexit;;\nesac",
+    );
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    let failures = run.failures();
+    assert_eq!(failures.len(), 1, "{}", run.stderr);
+    assert!(
+        failures[0].contains("another entry stands at "),
+        "{}",
+        failures[0]
+    );
+    let moved = entries(&own(&fx));
+    let moved = moved.iter().filter(|name| name.ends_with("-aside"));
+    let moved: Vec<_> = moved.map(|name| own(&fx).join(name)).collect();
+    assert_eq!(moved.len(), 1, "the comparison ran");
+    assert!(!moved[0].join("target").exists(), "nothing is built there");
+}
+
+/// What a base's tree lacks is read of its commit, and its worktree is held to the base ahead of the
+/// base's check. The stand-in Git leaves another state behind the add of the base's worktree: one
+/// without the ledger, or a link at its name to a directory that holds none. The push fails by the
+/// file and by the link, and the base's check does not start. What the tip adds is read of its
+/// commit too: a check that takes the ledger out of the tip's worktree leaves a base without one
+/// skipped as before.
 #[test]
 fn a_base_s_worktree_that_does_not_hold_the_base_decides_no_comparison() {
     let ledger = [
@@ -583,7 +614,35 @@ fn a_base_s_worktree_that_does_not_hold_the_base_decides_no_comparison() {
     assert!(!run.failures().iter().any(compared), "{}", run.stderr);
 }
 
-/// The base's worktree is asked for again behind the last Git child ahead of its build. The stand-in
+/// A file that the checkout leaves in the base's worktree under the ledger's name, and that the base
+/// does not hold, is not the base's: the comparison with the commit passes such a file over. The
+/// stand-in Git leaves one behind the add, and the base is skipped as one that the tip adds the
+/// ledger to, with no contract check started in its worktree.
+#[test]
+fn a_marker_that_stands_in_the_base_s_worktree_alone_is_not_the_base_s() {
+    let fx = Fixture::checking();
+    let base = &fx.base;
+    let head = fx.commit(&[
+        ("chaos/ledger.json", "{}\n"),
+        ("chaos/project.yaml", PROJECT),
+    ]);
+    fx.wrap_git_around(&format!(
+        "if [ \"$1 $2 $6\" = 'worktree add {base}' ]; then\n\
+         \"${{0%/*}}/../delegate/git\" \"$@\" && mkdir -p \"$5/chaos\" && echo '{{}}' > \"$5/chaos/ledger.json\"\n\
+         exit\nfi"
+    ));
+    let run = fx.push(&[(&head, base)]);
+    let ran = fx.ran();
+    let contract = ran.iter().filter(|ran| **ran == CONTRACT_CHECK).count();
+    assert_eq!(
+        contract, 1,
+        "the tip's contract check alone starts: {ran:?}"
+    );
+    let adds = ": the tip adds chaos/ledger.json to this commit's tree, so ";
+    assert!(run.stderr.contains(adds), "{}", run.stderr);
+}
+
+/// The base's worktree is asked for behind each Git child ahead of its build. The stand-in
 /// Git puts an empty directory at the worktree's name while it lists the base's entry of the
 /// validator: the push fails by that directory, the base's check does not start, and nothing is
 /// written into the directory.

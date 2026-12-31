@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{Made, Stray, Worktree, crossed, strayed};
+use super::{Made, Stray, Worktree, asked, crossed, strayed};
 use crate::measurement_frame::tracked_tree::{commit, environ, git, output};
 use crate::paths::tests::Scratch;
 
@@ -296,4 +296,24 @@ fn a_replaced_directory_is_named_with_none_of_its_entries_read() {
     for needs in [true, false] {
         assert!(matches!(strayed(None, &made, needs), Some(Stray::Moved(at)) if at == path));
     }
+}
+
+/// The walks take their time in a large tree, and a directory of the same device that takes the
+/// worktree's name meanwhile is no entry that they name. The question is asked again behind them:
+/// here the reading of the first directory's status puts another one there, and it is named.
+#[test]
+fn a_directory_that_is_replaced_during_the_walk_is_named_behind_it() {
+    let scratch = Scratch::new("pre-push-replaced-walk");
+    let [path, aside] = ["made", "aside"].map(|name| scratch.0.join(name));
+    fs::create_dir_all(path.join("below")).expect("the directories are made");
+    let made = Worktree::new(Made::at(path.clone()).expect("its status"));
+    let replaces = |entry: &DirEntry| {
+        let status = entry.metadata();
+        fs::rename(&path, &aside).expect("it moves");
+        fs::create_dir(&path).expect("another one takes its name");
+        status
+    };
+    let stray = asked(None, &made, false, &replaces).err();
+    assert!(matches!(stray, Some(Stray::Moved(at)) if at == path));
+    assert!(aside.join("below").is_dir(), "the walk read an entry");
 }
