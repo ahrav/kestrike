@@ -338,9 +338,12 @@ impl<T: Timer> Shared<T> {
         self.parked[entry as usize].load(Relaxed) > 0
     }
 
-    /// AN EMPTY TURN TAKES NO LOCK: writes the word from the table, inside the close's, the stop's, a containment's and the turn's own section, ahead of the section's release: `locked` is the proof. The store is sequentially consistent, as the read behind a turn's time is. The close, the stop and a containment call the storage clock's barrier behind it; the turn's own section calls none, since the polling thread alone reads the word and a thread reads its own stores.
+    /// AN EMPTY TURN TAKES NO LOCK: writes the word from the table, inside the close's, the stop's, a containment's and the turn's own section, ahead of the section's release: `locked` is the proof. The store is sequentially consistent, as the read behind a turn's time is. The close, the stop and a containment call the storage clock's barrier behind it; the turn's own section calls none, since the polling thread alone reads the word and a thread reads its own stores. The test build tells the lock's probe of each store of the word, this one and the one of [`note_changed`](Self::note_changed), behind the store.
     fn note_waiting(&self, locked: &MutexGuard<'_, Table>) {
-        self.waiting.store(locked.waiting(), SeqCst);
+        let has = locked.waiting();
+        self.waiting.store(has, SeqCst);
+        #[cfg(all(test, not(loom)))]
+        probe::stored(has);
     }
 
     /// AN EMPTY TURN TAKES NO LOCK: writes the word inside a section where that section changed the table's answer, from `had`, the answer at the section's start, ahead of the section's release. A section that changed nothing of it makes no store and no read of the word, so a call the table refused leaves the word's line to the turn, and so do a take and a wait but one that ends the last work the table held for the polling side. No barrier stands behind this store: on AArch64 it can stand in its processor's buffer behind the section's release, and the rule claims for it the one order of the stores and the reads alone.
@@ -348,6 +351,8 @@ impl<T: Timer> Shared<T> {
         let has = locked.waiting();
         if has != had {
             self.waiting.store(has, SeqCst);
+            #[cfg(all(test, not(loom)))]
+            probe::stored(has);
         }
     }
 
@@ -629,6 +634,15 @@ impl<T: Timer> Shared<T> {
         let table = self.lock();
         let polling = self.polling_parked(&table);
         (polling, self.parked[entry as usize].load(Relaxed))
+    }
+
+    /// Whether a thread holds the table's mutex at this call, the calling thread among them, for a case's clock that reads by it: one try of the mutex, which is given back at once where the try took it.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn held(&self) -> bool {
+        matches!(
+            self.table.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     /// The start of a polling turn: moves each cancel, each queued request and a rekey that waits for its claim into `work`, wakes the waiters of a request that reached its deadline unstarted, and returns the turn's time, read inside this section, with whether admission is closed. Once admission is closed it moves cancels alone: a queued request starts no more and ends at its deadline, at the stop or at a containment. A `work` with room for twice the table's entries takes a turn's work without allocating. AN EMPTY TURN TAKES NO LOCK: a turn that reads the word false ahead of its read of the clock and behind it takes no section, moves nothing, and returns that time with admission open.

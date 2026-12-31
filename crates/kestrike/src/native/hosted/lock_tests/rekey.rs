@@ -38,12 +38,7 @@ fn asking(lock: &Lock, key_epoch: u32, wait_us: u64) -> JoinHandle<Rekeyed> {
 
 /// The caller's answer, which a lost wake keeps past the case's bound.
 fn answered(caller: JoinHandle<Rekeyed>) -> Rekeyed {
-    let began = Instant::now();
-    while !caller.is_finished() {
-        assert!(began.elapsed() < PROMPT, "the rekey's caller is woken");
-        thread::yield_now();
-    }
-    caller.join().expect("the caller returned")
+    ended(caller, Instant::now(), "the rekey's caller is woken")
 }
 
 fn counts(lock: &Lock) -> (u32, u64) {
@@ -104,11 +99,7 @@ fn a_rekey_wakes_the_parked_polling_thread() {
             }
         })
     };
-    let began = Instant::now();
-    while !lock.sleepers(0).0 {
-        assert!(began.elapsed() < PROMPT, "the polling thread parks");
-        thread::yield_now();
-    }
+    idle_parked(&lock, Instant::now());
     let caller = {
         let lock = Arc::clone(&lock);
         thread::spawn(move || rekey(&lock, 2, FAR_US))
