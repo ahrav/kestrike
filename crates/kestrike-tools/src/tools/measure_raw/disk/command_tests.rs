@@ -115,8 +115,14 @@ fn moved(root: &Path) -> io::Result<[u64; 2]> {
     Ok([own.next().unwrap_or(0), own.next().unwrap_or(0)])
 }
 
-fn twenty_seconds(begun: Instant, _: Duration) -> Duration {
-    begun.elapsed().max(Duration::from_secs(20))
+fn twenty_seconds(_: Instant, _: Duration) -> Duration {
+    Duration::from_secs(20)
+}
+
+/// `case` returns `false` when the bound expires before the event. `bounded` doubles the bound on each retry and panics if `case` returns `false` at 320 s.
+fn bounded(case: impl FnMut(u64) -> bool) {
+    let mut bounds = std::iter::successors(Some(10), |bound| Some(bound * 2)).take(6);
+    assert!(bounds.any(case), "no bound of 10 s to 320 s held the event");
 }
 
 impl Cell {
@@ -137,7 +143,9 @@ impl Cell {
                 runs_least: 6,
                 most: Duration::from_secs(5_400),
             },
-            clock: |begun, asked| begun.elapsed().max(asked).max(Duration::from_secs(1)),
+            // The stand-in returns at once and states a run of the seconds it was asked for, so
+            // the clock gives the command those seconds and none of the time that a start took.
+            clock: |_, asked| asked.max(Duration::from_secs(1)),
             now_us,
             pause: std::thread::sleep,
             file_size: || Ok(u64::MAX),
@@ -225,9 +233,9 @@ impl Cell {
         pause: fn(Duration),
     ) {
         (self.host.now_us, self.host.pause) = (now_us, pause);
-        self.host.clock = |begun, asked| match asked.is_zero() {
-            true => begun.elapsed().max(Duration::from_secs(60)),
-            false => begun.elapsed().max(asked),
+        self.host.clock = |_, asked| match asked.is_zero() {
+            true => Duration::from_secs(60),
+            false => asked,
         };
     }
 
@@ -1107,54 +1115,72 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
 
 #[test]
 fn the_command_s_limit_ends_fio_and_leaves_no_process() {
-    let cell = Cell::new("measure-raw-limit");
-    cell.write("behavior", "exec sleep 600\n");
-    let line = format!("{} --cpus 0 --limit-s 11 {POINT}", cell.drive(0));
-    let begun = Instant::now();
-    let refusal = cell
-        .run(Word::Point, &line)
-        .expect_err("a run past the limit");
-    let took = begun.elapsed();
-    let within = Duration::from_secs(11)..Duration::from_secs(40);
-    assert!(within.contains(&took), "{took:?}");
-    assert_eq!(refusal, "the command reached its 11 s and killed fio");
-    let id = kept(&cell, "fio.pid");
-    assert!(
-        !Path::new("/proc").join(id.trim()).exists(),
-        "fio is reaped"
-    );
-    assert_eq!(*of(&cell.record(), "refusal"), text(&refusal));
+    bounded(|limit| {
+        let cell = Cell::new("measure-raw-limit");
+        cell.write("behavior", "exec sleep 600\n");
+        let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
+        let begun = Instant::now();
+        let refusal = cell
+            .run(Word::Point, &line)
+            .expect_err("a run past the limit");
+        let took = begun.elapsed();
+        if !cell.at("fio.pid").exists() {
+            return false;
+        }
+        let within = Duration::from_secs(limit)..Duration::from_secs(limit + 29);
+        assert!(within.contains(&took), "{took:?}");
+        assert_eq!(
+            refusal,
+            format!("the command reached its {limit} s and killed fio")
+        );
+        let id = kept(&cell, "fio.pid");
+        assert!(
+            !Path::new("/proc").join(id.trim()).exists(),
+            "fio is reaped"
+        );
+        assert_eq!(*of(&cell.record(), "refusal"), text(&refusal));
+        true
+    });
 }
 
+/// The stand-in writes the limit's seconds into the mark `late`. The check that finds the mark
+/// sleeps for those seconds, which end behind the limit, and then moves the mark to `outlasted`.
 fn number_that_outlasts_the_limit(path: &Path) -> Result<u64, String> {
     let root = fs::canonicalize(path).map_err(|error| error.to_string())?;
     let late = root.parent().expect("the cell").join("late");
-    if late.exists() {
-        fs::remove_file(late).expect("the mark goes");
-        std::thread::sleep(Duration::from_secs(15));
+    if let Ok(limit) = fs::read_to_string(&late) {
+        let limit = limit.trim().parse().expect("the limit's seconds");
+        std::thread::sleep(Duration::from_secs(limit));
+        fs::rename(&late, late.with_file_name("outlasted")).expect("the mark moves");
     }
     number(path)
 }
 
 #[test]
 fn a_point_that_finished_ahead_of_the_limit_stands_in_a_record_that_ends_1() {
-    let mut cell = Cell::new("measure-raw-finished");
-    cell.write("behavior", "touch \"$dir/late\"\n");
-    cell.host.number = number_that_outlasts_the_limit;
-    let line = format!("{} --cpus 0 --limit-s 15 {POINT}", cell.drive(0));
-    let refusal = cell
-        .run(Word::Point, &line)
-        .expect_err("the limit passed behind the point");
-    assert_eq!(refusal, "the command reached its 15 s");
-    assert_eq!(cell.starts(), 1);
-    let record = cell.record();
-    assert_eq!(*of(&record, "exit"), Value::Integer(1));
-    assert_eq!(*of(&record, "refusal"), text(&refusal));
-    assert_eq!(items(of(&record, "rungs")).len(), 1);
-    assert_eq!(
-        *of(&record, "rungs.0.requests_per_s"),
-        Value::Integer(2_000)
-    );
+    bounded(|limit| {
+        let mut cell = Cell::new("measure-raw-finished");
+        cell.write("behavior", &format!("echo {limit} > \"$dir/late\"\n"));
+        cell.host.number = number_that_outlasts_the_limit;
+        let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
+        let refusal = cell
+            .run(Word::Point, &line)
+            .expect_err("the limit passed behind the point");
+        if !cell.at("outlasted").exists() {
+            return false;
+        }
+        assert_eq!(refusal, format!("the command reached its {limit} s"));
+        assert_eq!(cell.starts(), 1);
+        let record = cell.record();
+        assert_eq!(*of(&record, "exit"), Value::Integer(1));
+        assert_eq!(*of(&record, "refusal"), text(&refusal));
+        assert_eq!(items(of(&record, "rungs")).len(), 1);
+        assert_eq!(
+            *of(&record, "rungs.0.requests_per_s"),
+            Value::Integer(2_000)
+        );
+        true
+    });
 }
 
 #[test]
@@ -1814,24 +1840,31 @@ fn a_sustained_run_is_held_to_the_time_that_is_left_behind_the_drives_locks() {
 
 #[test]
 fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
-    let mut cell = Cell::new("measure-raw-settled-end");
-    cell.host.overwrites = Limits {
-        runs_least: 5,
-        most: Duration::from_secs(30),
-    };
-    cell.write("behavior", "[ \"$count\" = 8 ] && sleep 31\n");
-    let line = format!(
-        "{} --condition sustained --span 4194304 {COMMON} {POINT}",
-        cell.drive(0)
-    );
-    cell.run(Word::Point, &line)
-        .expect("the point runs 31 s, past the 30 s of the overwrites");
-    let record = cell.record();
-    let step = of(&record, "condition.steps.2");
-    assert_eq!(*of(step, "step"), text("overwrite"));
-    assert_eq!(*of(step, "settled"), Value::Bool(true));
-    assert_eq!(cell.starts(), 8);
-    assert_eq!(items(of(&record, "rungs")).len(), 1);
+    bounded(|most| {
+        let mut cell = Cell::new("measure-raw-settled-end");
+        cell.host.overwrites = Limits {
+            runs_least: 5,
+            most: Duration::from_secs(most),
+        };
+        let outlasts = format!("[ \"$count\" = 8 ] && sleep {}\n", most + 1);
+        cell.write("behavior", &outlasts);
+        let line = format!(
+            "{} --condition sustained --span 4194304 --cpus 0-1 --limit-s 3600 {POINT} --seconds \
+             {most}",
+            cell.drive(0)
+        );
+        let ran = cell.run(Word::Point, &line);
+        let record = cell.record();
+        let step = items(of(&record, "condition.steps")).get(2);
+        if step.is_none_or(|step| *of(step, "settled") != Value::Bool(true)) {
+            return false;
+        }
+        ran.expect("the point runs a second past the time of the overwrites");
+        assert_eq!(*of(&record, "condition.steps.2.step"), text("overwrite"));
+        assert_eq!(cell.starts(), 8);
+        assert_eq!(items(of(&record, "rungs")).len(), 1);
+        true
+    });
 }
 
 #[test]
@@ -2308,12 +2341,19 @@ fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
     );
 }
 
+thread_local! {
+    /// The microseconds that the clock of a case reads. Only that case's pause moves them.
+    static NOW_US: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 #[test]
 fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
-    let cell = Cell::new("measure-raw-side");
+    let mut cell = Cell::new("measure-raw-side");
+    cell.host.now_us = || Ok(NOW_US.get());
+    cell.host.pause = |length| NOW_US.set(NOW_US.get() + length.as_micros() as u64);
     cell.write("behavior", "echo \"$*\" > \"$dir/words\"\n");
     let drives = format!("{} {}", cell.drive(0), cell.drive(1));
-    let at = now_us().expect("the clock") + 300_000;
+    let at = NOW_US.get() + 300_000;
     let side = format!("--start-at-us {at} --seconds 30 --burst-s 20");
     let line = format!(
         "{drives} {COMMON} --workload {} --load random-read --depth 2 --queues 1 {side}",

@@ -122,8 +122,7 @@ fi
 const PLUGIN: &str = "an engine of SPDK v25.05.1 git sha1 44b23be";
 
 fn seated(label: &str) -> Cell {
-    let mut cell = Cell::new(label);
-    cell.host.clock = |_, asked| asked.max(Duration::from_secs(1));
+    let cell = Cell::new(label);
     crate::stand_in::executable(&cell.at("binder"), BINDER);
     cell.write("behavior", ENGINE);
     for (name, text) in [("plugin.so", PLUGIN), ("manifest", "kernel=made\n")] {
@@ -203,12 +202,6 @@ fn ran_within(
     let mut asked = asked(cell, word, road, line);
     asked.spdk.as_mut().expect("the road through SPDK").grace = grace;
     done(&cell.host, word, &asked, Instant::now())
-}
-
-/// `case` returns `false` when the bound expires before the event. `bounded` doubles the bound on each retry and panics if `case` returns `false` at 320 s.
-fn bounded(case: impl FnMut(u64) -> bool) {
-    let mut bounds = std::iter::successors(Some(10), |bound| Some(bound * 2)).take(6);
-    assert!(bounds.any(case), "no bound of 10 s to 320 s held the event");
 }
 
 fn lines(cell: &Cell, name: &str) -> Vec<String> {
@@ -1132,11 +1125,11 @@ fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
         let drives = format!("{} {}", cell.drive(0), cell.drive(1));
         let line = format!("{drives} --cpus 0-1 --limit-s {limit} {POINT}");
         let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("the limit");
-        assert_eq!(refusal, format!("the command reached its {limit} s"));
         let order = lines(&cell, "order");
         if order.is_empty() {
             return false;
         }
+        assert_eq!(refusal, format!("the command reached its {limit} s"));
         assert_eq!(order, ["bind wc-manifest", "bind release"]);
         true
     });
