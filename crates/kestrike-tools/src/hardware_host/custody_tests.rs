@@ -1132,3 +1132,30 @@ fn a_process_that_joins_the_group_behind_the_listing_is_not_read() {
     assert_eq!(control.judged().expect("judged").len(), 1);
     assert!(control.stands());
 }
+
+/// A FIFO at a marker's name holds no census. The marker's open waits for no writer, and the
+/// marker reads as one that cannot be read, which holds the host and stays. A read whose open
+/// waits is released by a writer the case opens, and fails the case.
+#[test]
+fn a_fifo_at_a_marker_s_name_holds_the_host_as_unreadable_and_its_open_waits_for_no_writer() {
+    let one = One::new("custody-marker-fifo", "");
+    let marker = one.scratch.0.join("custody/m.json");
+    fs::remove_file(&marker).expect("the marker's file goes");
+    fifo(&marker);
+    let (custody, table, boot) = (
+        one.scratch.0.join("custody"),
+        one.proc(),
+        one.scratch.0.join("boot"),
+    );
+    let pipe = marker.clone();
+    let judged = released(
+        "the census beside a marker that is a FIFO with no writer",
+        move || held_custody(&custody, &table, &boot).map_err(|error| error.to_string()),
+        move || partner(&pipe),
+    );
+    assert_eq!(
+        judged.expect("judged"),
+        [Text::from(format!("{} (unreadable)", marker.display()))]
+    );
+    assert!(one.stands());
+}
