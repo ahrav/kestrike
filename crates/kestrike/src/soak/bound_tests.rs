@@ -5768,8 +5768,9 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
     // opening and the reader. The file reads the posture directly twice, through whichever port: the read it
     // hands to the look at the mark of the boot, which the rows above hold between the owner lock and the
     // entry's next step, and the read it hands to the start. It names the native port three times: in its
-    // import and in those two reads. The counts cover the direct call sites of the start's own file: a read
-    // behind an alias or a helper, or in another file, stands outside them.
+    // import and in those two reads. The counts cover the direct call sites of the start's own file, and the
+    // count of the reads holds the plain path `DmaObserved::read` alone: a read through a qualified path, as
+    // `<DmaObserved>::read`, a read behind an alias or a helper, or one in another file stands outside them.
     let callers = [
         (
             include_str!("bound.rs"),
