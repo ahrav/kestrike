@@ -864,6 +864,13 @@ pub(crate) fn holds_refused() -> Twin<[u32; 2]> {
     }
 }
 
+pub(crate) fn command_unanswered() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// The twins isolate the 10% `free_units` boundary at the 64-slot floor: `fault` reaches the threshold and `clean`
 /// falls one unit short.
 pub(crate) fn volume_slot_bound() -> Twin<Holdings> {
@@ -1080,7 +1087,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 114] = [
+    let rows: [(&'static str, Build); 115] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1738,6 +1745,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = holds_refused().pick(f);
             entries(span(row), |at, e| {
                 e.holds_refused = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("command_unanswered", |row, f| {
+            let counts = command_unanswered().pick(f);
+            entries(span(row), |at, e| {
+                e.unanswered = Some(counts[(at as usize).min(1)])
             })
         }),
         ("volume_slot_bound", |row, f| {
