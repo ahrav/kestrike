@@ -67,6 +67,7 @@ mod disk_contract_control_tests;
 test_module! { mod dropped_posting_tests; }
 #[cfg(test)]
 mod fault_tests;
+mod fenced;
 #[cfg(test)]
 mod fidelity_tests;
 #[cfg(test)]
@@ -160,6 +161,7 @@ mod torn_write;
 #[cfg(test)]
 mod write_cache;
 
+use crate::failover::{bounds, evidence, identity as key};
 #[cfg(test)]
 pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
@@ -190,6 +192,7 @@ pub use disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, LossLatch, LossWord, QuiesceStatus,
     RefusalReason, SubmitRefusal,
 };
+pub use fenced::{Basis, Fenced};
 pub use geometry::{
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, ValidDeviceGeometry,
 };
@@ -211,12 +214,13 @@ pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
 };
-pub use reach::SingleReach;
+pub use reach::{Reach, SingleReach};
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;
 pub(crate) use reservation::{
-    AboveBound, held_by_recorded, own_record, parse_above_bound, unheld_among_recorded,
+    AboveBound, EndedRecords, held_by_recorded, own_record, parse_above_bound,
+    unheld_among_recorded,
 };
 pub use reservation::{
     EndedPreempt, EndedRefusal, HolderRefusal, LineagePreempt, ReportError, ReservationCommand,
@@ -241,6 +245,8 @@ pub(crate) use spdk::held;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::page_reading;
 #[cfg(kestrike_lab)]
 pub(crate) use spdk::withheld;
 #[cfg(test)]

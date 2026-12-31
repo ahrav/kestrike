@@ -622,9 +622,9 @@ pub use datagram::{
 #[cfg(test)]
 pub(crate) use fetch::GAP_WAIT_US;
 pub use fetch::{
-    Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
-    FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
-    OutcomeCounts, Releases, Terminal, Wanted,
+    Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchBoxesError, FetchConfig, FetchCore,
+    FetchCoreError, FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease,
+    Outcome, OutcomeCounts, Releases, Terminal, Wanted,
 };
 pub use frame::{
     AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError,
