@@ -550,6 +550,17 @@ impl HeldDirectory {
         Ok(file == directory)
     }
 
+    /// `mounts_below` returns the mount ID of `below`, a directory opened below the held one, and then the held
+    /// directory's, as [`mounts`](Self::mounts) reads them. A directory that is mounted at its name stands on
+    /// another mount than the directory above it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`mounts`](Self::mounts).
+    pub(crate) fn mounts_below(&self, below: &Self) -> io::Result<(u64, u64)> {
+        self.mounts(&below.0)
+    }
+
     pub(crate) fn placed(&self, name: &OsStr) -> io::Result<File> {
         let pinned = self.pinned(name)?;
         #[cfg(test)]

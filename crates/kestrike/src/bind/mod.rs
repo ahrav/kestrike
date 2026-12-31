@@ -625,7 +625,7 @@ pub(crate) use held_directory::{
 };
 #[cfg(test)]
 pub(crate) use held_directory::{
-    CALLS, EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
+    CALLS, EXCHANGE_ERRNO, INTERRUPTED, MOUNTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
 };
 pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]

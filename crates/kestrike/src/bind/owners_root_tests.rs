@@ -2,6 +2,7 @@
 //! for each owner's network function.
 
 use std::fs;
+use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
@@ -15,10 +16,12 @@ use super::boot_mark::{BOOT_MARK_NAME, BootMarkRefusal};
 use super::fake_links::{Address, Link, address_listing, addressed};
 use super::fixture::{
     BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, neighbor_entry, owner_dir,
-    record_at,
+    record_at, temp_base,
 };
+use super::held_directory::{HeldDirectory, UNREPORTED};
 use super::kind::DeviceRequest;
 use super::mappings::Mappings;
+use super::owners_root::own_directory;
 
 struct Function {
     id: &'static str,
@@ -436,4 +439,45 @@ fn a_mark_in_the_drive_s_directory_bars_each_bind_and_release_below_it_and_leave
     root.release(root.owner(0), &[root.drive(), root.owner(1)])
         .expect("a mark of another boot bars no release");
     assert!(mark.exists(), "neither removes the drive's mark");
+}
+
+/// OWN-DIRECTORY: the opener holds the directory at an owner's name to the root's mount. Asked below the host's root
+/// for `proc`, a mount point of its own on the hosts that run the cases, it refuses with both mount IDs, by the
+/// kernel's own answer and with nothing scripted. A directory of the root's mount opens, and one whose mount ID the
+/// kernel does not report is refused. Rejects an opener that compares no mount, and one that takes a directory
+/// whose mount it could not read.
+#[test]
+fn the_opener_of_an_owner_s_directory_refuses_a_directory_of_another_mount_than_the_root_s() {
+    let root = HeldDirectory::open(Path::new("/")).unwrap();
+    let proc = HeldDirectory::open(Path::new("/proc")).unwrap();
+    let (above, below) = (root.place().unwrap().mount, proc.place().unwrap().mount);
+    assert_ne!(above, below, "premise: `/proc` is a mount point of its own");
+    let mounted = own_directory(&root, Path::new("/proc"));
+    let mounted = mounted
+        .map(drop)
+        .map_err(|error| (error.kind(), error.to_string()));
+    let other = format!(
+        "a directory of another mount (mount ID {below}) than the root's (mount ID {above}) stands at its name"
+    );
+    assert_eq!(mounted, Err((io::ErrorKind::InvalidData, other)));
+
+    let dir = crate::scratch::own_dir(&temp_base(), "own-directory-mount", 0o700);
+    let own = dir.join("owner.0");
+    fs::create_dir(&own).unwrap();
+    let root = HeldDirectory::open(&dir).unwrap();
+    let same = own_directory(&root, &own)
+        .map(drop)
+        .map_err(|error| error.kind());
+    UNREPORTED.set(libc::STATX_MNT_ID);
+    let unread = own_directory(&root, &own);
+    UNREPORTED.set(0);
+    let unread = unread
+        .map(drop)
+        .map_err(|error| (error.kind(), error.to_string()));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(same, Ok(()), "a directory of the root's mount");
+    let refused = unread.expect_err("a directory whose mount ID the kernel does not report");
+    assert_eq!(refused.0, io::ErrorKind::Unsupported, "{refused:?}");
+    let words = "its mount cannot be compared with the root's: ";
+    assert!(refused.1.starts_with(words), "{refused:?}");
 }

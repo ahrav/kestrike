@@ -11,8 +11,9 @@
 //!   `owner.<k>` and whatever that directory records. A start that lays the root's mark and takes the lock of
 //!   `owner.<k>` behind it reads the record that stands there for as long as the mark does.
 //! - OWN-DIRECTORY: the process of a root's owners and the start that lifts its mark open `owner.<k>` through the root
-//!   they hold and follow no link there. A directory that a link leads to has another name, so a binder that is
-//!   given the link reads no mark of the root.
+//!   they hold, follow no link there and take no directory of another mount than the root's. A directory that a
+//!   link leads to has another name, so a binder that is given the link reads no mark of the root. A directory
+//!   that is mounted at the name is another tree's: its lock, its mark and its records are not the root's.
 //!
 //! [`check`] reads the other directories without their locks, so two concurrent binds in one root can each miss
 //! the other's record.
@@ -104,21 +105,40 @@ pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsE
     Ok(drive.map(|drive| OwnerPlace { root, index, drive }))
 }
 
-/// OWN-DIRECTORY: `own_directory` opens the directory at the last name of `state_dir` below the held `root`.
+/// OWN-DIRECTORY: `own_directory` opens the directory at the last name of `state_dir` below the held `root` and
+/// holds it to the root's mount.
 ///
 /// # Errors
 ///
 /// `NotADirectory` for a link, one that leads nowhere among them, and for every other entry that is no directory.
-/// The other errors are those of [`HeldDirectory::subdirectory`].
+/// `InvalidData`, with both mount IDs in its text, for a directory on another mount than the root, as one that is
+/// mounted at the name; the error of the two mount IDs' read, behind the words that the mounts cannot be
+/// compared, with `Unsupported` where the kernel reports no mount ID. The other errors are those of
+/// [`HeldDirectory::subdirectory`].
 pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Result<HeldDirectory> {
     let (_, name) = HeldDirectory::split(state_dir)?;
-    root.subdirectory(name).map_err(|error| match error.kind() {
-        kind @ io::ErrorKind::NotADirectory => {
-            let other = "a link or another entry that is no directory stands at its name";
-            io::Error::new(kind, other)
+    let own = root
+        .subdirectory(name)
+        .map_err(|error| match error.kind() {
+            kind @ io::ErrorKind::NotADirectory => {
+                let other = "a link or another entry that is no directory stands at its name";
+                io::Error::new(kind, other)
+            }
+            _ => error,
+        })?;
+    match root.mounts_below(&own) {
+        Ok((below, above)) if below == above => Ok(own),
+        Ok((below, above)) => {
+            let other = format!(
+                "a directory of another mount (mount ID {below}) than the root's (mount ID {above}) stands at its name"
+            );
+            Err(io::Error::new(io::ErrorKind::InvalidData, other))
         }
-        _ => error,
-    })
+        Err(error) => {
+            let unread = format!("its mount cannot be compared with the root's: {error}");
+            Err(io::Error::new(error.kind(), unread))
+        }
+    }
 }
 
 /// `recorded_owners` returns each `k` whose `owner.<k>` below the directory that `root` holds has an entry at the

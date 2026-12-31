@@ -19,7 +19,8 @@ use crate::bind::fixture::{acquired_once_free, once_free, would_block};
 use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
-    DeviceKind, HeldDirectory, Host, Mappings, NvmeBinding, OwnerLock, PROCFS_USER, identity_reach,
+    DeviceKind, HeldDirectory, Host, MOUNTED, Mappings, NvmeBinding, OwnerLock, PROCFS_USER,
+    ahead_of, identity_reach,
 };
 use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -3206,6 +3207,56 @@ fn an_owner_s_file_of_another_host_drive_or_count_is_refused_by_name_and_nothing
     };
     let why = "the host key that stands is another than the one in the drive's state directory";
     refused(&other_key, why);
+}
+
+/// Waits until the lock of each of the rig's two owners reads as free, as the case of the reset of two owners does
+/// ahead of a reset that it asks once: it asks for the lock on an open file of its own, for `once_free`'s ten
+/// seconds at the most, and ends its take by an unlock.
+fn owners_unheld(rig: &Rig) {
+    for owner in 0..RANGES.len() {
+        let lock = fs::File::open(rig.owner(owner, "bind.lock")).unwrap();
+        let asked = once_free(|| lock.try_lock().map_err(io::Error::from), would_block);
+        asked.expect("an owner's lock, once no copy of an earlier open file holds it");
+        lock.unlock().unwrap();
+    }
+}
+
+/// OWN-DIRECTORY: a reset refuses a root in which the directory at an owner's name stands on another mount than the
+/// root, as a directory that is mounted there does. Its line names the owner and both mounts, and every record
+/// stands as it stood. The mounts' answer is scripted for the comparison of owner 1's directory, which is the first
+/// comparison of two mounts behind the take of owner 0's lock, so the case makes no mount. The same root with
+/// nothing scripted is reset whole. Rejects a reset that takes an owner's lock in whatever directory stands at its
+/// name.
+#[test]
+fn a_reset_of_a_root_whose_owner_s_directory_stands_on_another_mount_removes_no_record() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    let records = [
+        rig.state.path("authority"),
+        rig.owner(0, "authority"),
+        rig.owner(1, "authority"),
+    ];
+    for record in &records {
+        fs::write(record, b"a local record").unwrap();
+    }
+    let before = rig.all();
+    owners_unheld(&rig);
+    let provision = rig.provision().0;
+    let mut lock = rig.free("");
+    let scripted = ahead_of("ownerLockDirectory", || MOUNTED.set(Some((7, 3))));
+    let ended = provision.reset(&mut lock);
+    let unspent = MOUNTED.take().is_some();
+    drop((scripted, lock));
+    let refused = format!(
+        "owner 1 in {}: the state directory's lock: a directory of another mount (mount ID 7) than the root's \
+         (mount ID 3) stands at its name; nothing is removed",
+        rig.state.path("owner.1").display()
+    );
+    assert_eq!((ended, unspent), (Err(refused), false));
+    assert_eq!(rig.all(), before, "each record");
+    owners_unheld(&rig);
+    let ended = rig.provision().0.reset(&mut rig.free(""));
+    assert_eq!(ended, Ok(records.len()), "the same root with no mount");
 }
 
 /// A root that is not bound for the count of owners that the configuration names gets no file: an owner's directory
