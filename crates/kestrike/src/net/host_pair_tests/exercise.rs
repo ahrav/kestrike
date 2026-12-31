@@ -313,7 +313,8 @@
 //! A third form of the step stops nothing, in the two cases of the profile
 //! `owner-standby-takeover-unstopped`. The owner's case prints
 //! `owner serves and nothing was stopped: unit=U start volume=V incarnation=N serving_us=T` and sends no
-//! signal and asks its unit nothing while the standby's case runs `nominate --config FILE --former-runs`
+//! signal of its own and asks its unit nothing while the standby's case runs
+//! `nominate --config FILE --former-runs`
 //! beside it. The former owner reads the end of its attach entry at its next view of the records and
 //! withdraws. The owner's case reads its own supervisor's record: at the first look that shows the
 //! serving child withdrawn or ended it runs `kestrike-owner shard --config FILE` and prints its line
@@ -321,7 +322,8 @@
 //! child's end, an exit under `rerun` or `deposed` with a withdrawal label, and prints
 //! `observe: end volume=V incarnation=N label=L` and `observe: withdrawal=W`. At the end of its hold it
 //! holds that no later child of its host served, stops the unit with `stop-proven`, whose proof it
-//! prints, and releases. That stop ends the child the supervisor started behind the withdrawal, which
+//! prints, and releases. That stop is the unit's own, the manager's `SIGTERM` as in the orderly form,
+//! and it ends the child the supervisor started behind the withdrawal, which
 //! parks or waits as a standby and, with no IOMMU, holds the mark of the boot until then.
 //! A cycle of this form counts where `check` passes under `KESTRIKE_NOMINATED_LINE`, the carried copy of
 //! the standby's `nominate` line, which states the form. The former owner's record is then required
@@ -4532,7 +4534,9 @@ fn names_its_host(line: &str) -> bool {
 /// host; it then holds that child's end ([`stood_down`]) and prints its two lines. At the end of the
 /// hold it holds that no later child served and stops the unit with the proof of an orderly end. That
 /// stop ends the child that the supervisor started behind the withdrawal, which parks or waits as a
-/// standby and, on a host with no IOMMU, holds the mark of the boot until then.
+/// standby and, on a host with no IOMMU, holds the mark of the boot until then. The proof names that
+/// child, which `stop-proven` held as the record's newest with no end and a process that runs, and not
+/// the child that served.
 fn stood_down_beside([binary, config, unit, state]: [&str; 4], serving: &str, hold: Duration) {
     use crate::bind::supervise::{RECORD_NAME, runs};
     use crate::failover::report::Phase;
