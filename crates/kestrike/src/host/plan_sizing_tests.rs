@@ -5710,8 +5710,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states("No volume stated between 16,000 and 256,000 operations was read with two hosts.");
     page.states(
-        "In one run it carried 16,958 bodies of 241,011 bytes a second, 32.7 gigabits, on an i9g.48xlarge beside one \
-         owner on a local drive.",
+        "In one run on an i9g.48xlarge, beside one owner on a local drive, it carried 16,938 bodies of 241,011 bytes a \
+         second where 17,000 were asked, 32.7 gigabits, and 14,653 where 20,000 were.",
     );
     page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     page.states(
