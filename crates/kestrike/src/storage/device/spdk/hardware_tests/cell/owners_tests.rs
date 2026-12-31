@@ -1369,6 +1369,61 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
     assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
 }
 
+/// At its end the run replaces a regular file at its record's path in full, so the reader refuses a record in or below a state directory that the same start names. Rejects a compare of the two paths as text, which refuses the sibling directory whose name extends the state directory's, a compare by components that reads past a `..`, and one that takes an empty `STATE` as the start of every path.
+#[test]
+fn the_record_of_two_owners_lies_outside_each_state_directory_that_the_start_names() {
+    const STATE: (&str, &str) = ("STATE", "/var/lib/cell");
+    let read = |words: &[(&str, &str)]| worded(&[&TWO[..], words].concat());
+    for (words, fault) in [
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/cell/owners.json")][..],
+            "in the state directory",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/cell/runs/1/owners.json")],
+            "below the state directory",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/owners/owner.0/owners.json")],
+            "in an owner's state directory",
+        ),
+        (
+            &[("OWNERS_RECORD", "/var/lib/owners/owners.json")],
+            "in the owners' directory with no STATE set",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/other/../cell/owners.json")],
+            "in the state directory through a .. component",
+        ),
+        (
+            &[STATE, ("OWNERS_STATE", "/var/lib/other/../owners")],
+            "an owners' directory that no compare by components finds",
+        ),
+        (&[("STATE", "")], "an empty state directory"),
+        (&[("STATE", "cell")], "a relative state directory"),
+    ] {
+        let (name, path) = words[words.len() - 1];
+        let several = read(words);
+        let opens = format!("KESTRIKE_CELL_{name}: {path}: ");
+        assert!(
+            (several.as_ref()).is_err_and(|refused| refused.starts_with(&opens)),
+            "{fault}: {several:?}"
+        );
+    }
+    let outside = read(&[]).unwrap().expect("several owners");
+    assert_eq!(read(&[STATE]), Ok(Some(outside.clone())));
+    let record = "/var/lib/cell-records/owners.json";
+    let beside = Several {
+        record: PathBuf::from(record),
+        ..outside
+    };
+    assert_eq!(
+        read(&[STATE, ("OWNERS_RECORD", record)]),
+        Ok(Some(beside)),
+        "a sibling directory whose name extends the state directory's"
+    );
+}
+
 /// On a full range the oldest laid keys are evicted, and a get of one is a miss that the drive never answers.
 #[test]
 fn the_gets_of_each_of_two_owners_ask_its_youngest_laid_keys_alone() {

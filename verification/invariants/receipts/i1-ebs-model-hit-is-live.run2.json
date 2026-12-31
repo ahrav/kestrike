@@ -1,0 +1,38 @@
+{
+  "key": {
+    "row": "i1-ebs-model-hit-is-live",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i1-ebs-model-hit-is-live",
+      "--job",
+      "quint",
+      "--record",
+      "key-operations-model"
+    ],
+    "inputs": {
+      "quint/keyops.qnt": "d73e9f4dd93fc6ed077cdaecacd09e5b37fe15a5a229a8d9da1f17d651544299"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "key-operations-model: quint credited at a131ec793089df6a134441aae75a8d140e292ae5; keyops-typecheck: ok; keyops-safety: ok safety; keyops-safety-two-units: ok safety; keyops-replay: ok; keyops-HitIsLive: ok HitIsLive; keyops-NoServeAtDeadline: ok NoServeAtDeadline; keyops-ExpiredIsLapsed: ok ExpiredIsLapsed; keyops-PublishComplete: ok PublishComplete; keyops-RevokedNeverPublishes: ok RevokedNeverPublishes; keyops-ReuseAtZero: ok ReuseAtZero; keyops-EvictNoReuse: ok EvictNoReuse; keyops-RejectOwnsNothing: ok RejectOwnsNothing; keyops-RefusalKeepsIncumbent: ok RefusalKeepsIncumbent; keyops-OneMapping: ok OneMapping; keyops-OneAttempt: ok OneAttempt; keyops-UnitsConserved: ok UnitsConserved; keyops-RemovalLegal: ok RemovalLegal; keyops-ClosedAdmitsNothing: ok ClosedAdmitsNothing; keyops-reach-witnessHit: violation unreached; keyops-reach-witnessExpired: violation unreached; keyops-reach-witnessReplaced: violation unreached; keyops-reach-witnessRevoked: violation unreached; keyops-reach-witnessSuperseded: violation unreached; keyops-reach-witnessIncomplete: violation unreached; keyops-reach-witnessLatePublish: violation unreached; keyops-reach-witnessSwept: violation unreached; keyops-reach-witnessEvicted: violation unreached; keyops-reach-witnessReplacing: violation unreached; keyops-reach-witnessHeld: violation unreached; keyops-reach-witnessLateTerminal: violation unreached; keyops-reach-witnessInProgress: violation unreached; keyops-reach-witnessFillSlotsFull: violation unreached; keyops-reach-witnessRetainLimit: violation unreached; keyops-reach-witnessClosedRefusal: violation unreached; keyops-reach-witnessCleanReserve: violation unreached; keyops-run-expiry: ok runSafety; keyops-run-expiry-reached: violation unreached; keyops-run-replace: ok runSafety; keyops-run-replace-reached: violation unreached; keyops-run-revoke: ok runSafety; keyops-run-revoke-reached: violation unreached; keyops-run-refuse: ok runSafety; keyops-run-refuse-reached: violation unreached; keyops-run-abandon: ok runSafety; keyops-run-abandon-reached: violation unreached; keyops-run-evict: ok runSafety; keyops-run-evict-reached: violation unreached; keyops-run-close: ok runSafety; keyops-run-close-reached: violation unreached; keyops-run-shut: ok runSafety; keyops-run-shut-reached: violation unreached; control keyops-mutant-invalidate-keeps-mapping: violation HitIsLive; control keyops-mutant-lookup-serves-at-deadline: violation NoServeAtDeadline; control keyops-mutant-publish-at-deadline: violation NoServeAtDeadline; control keyops-mutant-expired-early: violation ExpiredIsLapsed; control keyops-mutant-publish-before-terminal: violation PublishComplete; control keyops-mutant-publish-after-failure: violation PublishComplete; control keyops-mutant-publish-ignores-revocation: violation RevokedNeverPublishes; control keyops-mutant-service-ignores-count: violation ReuseAtZero; control keyops-mutant-service-skips-grace: violation ReuseAtZero; control keyops-mutant-replace-frees-incumbent: violation EvictNoReuse; control keyops-mutant-abort-cancels-written: violation EvictNoReuse; control keyops-mutant-refused-reserve-keeps-slot: violation RejectOwnsNothing; control keyops-mutant-refused-receive-submits: violation RejectOwnsNothing; control keyops-mutant-refused-publish-displaces: violation RefusalKeepsIncumbent; control keyops-mutant-publish-keeps-incumbent: violation OneMapping; control keyops-mutant-begin-ignores-current: violation OneAttempt; control keyops-mutant-return-skips-ledger: violation UnitsConserved; control keyops-mutant-expire-ignores-deadline: violation RemovalLegal; control keyops-mutant-expire-removes-leased: violation RemovalLegal; control keyops-mutant-evict-ignores-attempt: violation RemovalLegal; control keyops-mutant-lookup-ignores-close: violation ClosedAdmitsNothing"
+  },
+  "run": {
+    "started": "2026-12-31T20:58:00Z",
+    "seconds": 27.401,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4219f591420a7bc07ee9197c55c28137d73ce7fe2129dd7961dc330583e7c2b9"
+  }
+}

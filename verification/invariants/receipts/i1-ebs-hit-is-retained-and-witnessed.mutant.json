@@ -1,0 +1,44 @@
+{
+  "key": {
+    "row": "i1-ebs-hit-is-retained-and-witnessed",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i1-ebs-hit-is-retained-and-witnessed",
+      "--job",
+      "loom",
+      "--module",
+      "lookup_model",
+      "--package",
+      "kestrike",
+      "--target",
+      "lib",
+      "--test",
+      "storage::lookup_model::a_hit_is_retained_under_protection_and_witnessed_on_a_visible_mapping"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/lookup_model.rs": "81a160ccfae8db77794148bcf38cd19a887028da3340dc5f479e48c6f042bfbf"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "mismatch",
+    "detail": "storage::lookup_model::a_hit_is_retained_under_protection_and_witnessed_on_a_visible_mapping FAILED: witness violated: a hit on a mapping removed before its sample"
+  },
+  "run": {
+    "started": "2026-12-31T16:50:05Z",
+    "seconds": 301.389,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "ac43f2f692ce6ff4afc26cd758d2cb1b8db402a6044a97ec25d1b15b8a36d1ac"
+  }
+}
