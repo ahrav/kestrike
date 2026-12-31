@@ -16,6 +16,7 @@
   {"case": "a_committed_zone_hold_bounds_a_build_that_takes_out_the_owners_its_hosts_stand_by_for",
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"section": "## What the code does"}],
-   "in": ["An owner that falls silent is outside that rule: a standby that gathers its quorum still nominates it, and its shard is taken over under the hold.",
+   "in": ["A silent owner is outside that rule: a standby that gathers its quorum still nominates it, also under the hold. A nomination takes no shard over.",
+          "one that only reads makes none. So count neither the reports nor a nomination as a takeover, and read the owner in the shard's record.",
           "give the next one only once the color before it has served as long as a fault should have had to show."]}
 ]}

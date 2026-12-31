@@ -86,14 +86,15 @@ one shard on them
 
 The same hold bounds a build that, some time behind a host's restart, takes out the owners that the host stands by
 for. The gate stops the wave once such an owner has been out for longer than one observation window, so the build
-stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts. Once
-three hosts report themselves unhealthy, no standby nominates an owner on such a report any more: that would take a
-second kind of observer, and this build has one kind. So the shard of an owner on such a host is taken over only where
-the owner bears the mark of a fence that began ahead of that. An owner that falls silent is outside that rule: a standby
-that gathers its quorum still nominates it, and its shard is taken over under the hold.
-With the hold kept 400 seconds behind the first restart it stood on one host in
-each of six simulated zones of 8 to 24 hosts, the shards that it took out were taken over, and a `Rollback` brought
-every host back
+stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts. A
+standby that itself counts three unhealthy hosts, its own host included, nominates no owner on such a report: that would
+take a second kind of observer, and this build has one kind. A silent owner is outside that rule: a standby that gathers
+its quorum still nominates it, also under the hold. A nomination takes no shard over. The standby writes its ownership
+only once the volume's record bears the mark of a fence on the owner (`Unfenced` in `failover/takeover.rs`), and the
+hold permits a reconciler that actuates to make that fence; one that only reads makes none. So count neither the
+reports nor a nomination as a takeover, and read the owner in the shard's record.
+With the hold kept 400 seconds behind the first restart such a build stood on one host of a simulated zone of 8 hosts,
+and the four shards that it took out were taken over
 (`failover::zone_loop::tests::bad_build::a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_300_s_to_one_host`).
 Each color goes out by a `Start` of its own: give the next one only once the color before it has
 served as long as a fault should have had to show.

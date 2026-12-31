@@ -2392,12 +2392,19 @@ Bring the zone back in this order:
    then takes the drained file as its first directory and prints each edit as a change of it. A start that exits
    4 because the state directory is gone or holds no watermark goes to
    [RB-store-degraded step W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) by step 3's branch for that status.
-   That Rollback can leave the unit stopped: one that read `inactive` or `failed` ahead of the holds, one whose last
-   exit calls for no start, one under another hold and one whose table check refused get no start from it. Go on only
-   once `systemctl is-active kestrike-reconciler` prints `active` and `run.invocation` of `status.json` equals the
-   running unit's `InvocationID` (step 1). Where the unit stands stopped, take
-   [step 3](#step-3-restart-a-stopped-service) with its own checks ahead of a start. Where that step gives no start
-   either, leave the hosts `draining` and the zone's hold set, and escalate to `{escalation_owner}`.
+   That Rollback gives no start to a unit recorded as `inactive` or `failed` ahead of the holds, to one whose last
+   exit calls for no start, to one under another hold and to one whose table check refused. Where the unit stands
+   stopped, take [step 3](#step-3-restart-a-stopped-service) with its own checks ahead of a start, and count this run
+   among the runs whose recorded `TableId` that step reads again. Behind either road, and whoever made the start, go on
+   only where each of these reads so inside step 1's timeout:
+   - step 3's read of `{hold_file}` under the unit's lock prints `whole` and shows no hold;
+   - step 1's Action reads a document that counts as the running unit's, and in it `run.directory` reads
+     `{directory_file}`, `directory_version` the version of the drained file and `holds.operator` true;
+   - `systemctl is-enabled kestrike-reconciler` prints the `<enabled>` word of the `hold` line whose state that Rollback
+     returns.
+
+   Otherwise, also where step 3 gives no start to a unit that stays stopped, leave the hosts `draining` and the zone's
+   hold set, change neither the unit nor its boot setting, and escalate to `{escalation_owner}` with the reads.
 3. Set the hosts from `draining` to `active` by one edit.
 4. Where hosts of the zone stopped, return them and clear the zone's hold by [RB-zone-return](RB-zone-return.md),
    from its step 1, with the two readings of the way out as its baselines. Where none stopped, that runbook has no
