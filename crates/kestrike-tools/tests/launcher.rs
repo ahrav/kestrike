@@ -25,7 +25,7 @@
 //! Eight cases start stand-ins of their own through [`finish_within`], the loop of [`finish`]: one
 //! holds that the limit's group signal finds an ended leader unreaped, one that the helper kills
 //! and waits through its handle and sends nothing where a look through it finds no child, two that
-//! the row of its kills holds beside a link and beside a FIFO at the names of the stand-ins, one that
+//! a link and a FIFO at the name of the sleeper's id change nothing for two stand-ins, one that
 //! a call that hangs still ends in the limit's kill and panic, one that a leader that no group
 //! signal reaches ends in the helper's own kill of it, one that a member of the call's group that
 //! the signal function spares outlives the call, and one that a call whose leader ends ahead of a
@@ -517,8 +517,8 @@ const TOKEN: &str = "LAUNCHER_CASE_TREE";
 /// leader's standard input, and a row puts in the place of `@REST@` the redirections that take from
 /// the job each output stream it is not to hold. The leader writes the sleeper's id to the
 /// descriptor whose number is `$1`, the write end that [`handing`] gives it, and ends with status 0:
-/// the write opens no name. The sleeper starts with that descriptor closed, so the pipe ends with
-/// the leader. A sleeper that no case ends runs for a minute.
+/// the write opens no name. The sleeper starts with that descriptor closed, so it holds no end of
+/// the pipe while it sleeps. A sleeper that no case ends runs for a minute.
 const LEAVER: &str = r#"set -m; eval "sleep 60 @REST@ $1>&- &"; echo "$!" >&"$1""#;
 
 /// [`LEAVER`] with job control off, so that the sleeper stays in the leader's group, with
@@ -594,44 +594,74 @@ fn inheriting(command: &mut Command, end: impl AsRawFd + Send + Sync + 'static) 
     }
 }
 
-/// Makes the pipe over which a stand-in that `command` starts hands its case one process id, and
-/// returns the read end. The write end is the next argument of `command`, by [`inheriting`]. A read
-/// waits for nothing: where no id stands in the pipe it fails or finds the pipe's end.
-fn handing(command: &mut Command) -> io::PipeReader {
-    let (ids, sink) = io::pipe().expect("the case makes its pipe");
-    fcntl_setfl(&ids, OFlags::NONBLOCK).expect("the read end takes its flag");
+/// The read end of a pipe over which a stand-in hands its case one process id, and the bytes that
+/// reads have taken from it.
+struct Ids {
+    pipe: io::PipeReader,
+    taken: Vec<u8>,
+}
+
+impl Ids {
+    /// Makes the pipe and returns it with its write end. A read waits for nothing: where the pipe
+    /// holds no byte it fails or finds the pipe's end.
+    fn new() -> (Self, io::PipeWriter) {
+        let (pipe, sink) = io::pipe().expect("the case makes its pipe");
+        fcntl_setfl(&pipe, OFlags::NONBLOCK).expect("the read end takes its flag");
+        let taken = Vec::new();
+        (Self { pipe, taken }, sink)
+    }
+
+    /// The process id that was written to the pipe with a line feed behind it. The line feed ends
+    /// the line, so an id that is read with it is whole, and a read that meets a part of the line
+    /// keeps that part for the next.
+    ///
+    /// # Errors
+    ///
+    /// The bytes that this read and the ones ahead of it took are no such line.
+    fn read(&mut self) -> io::Result<libc::pid_t> {
+        let read = self.pipe.read_to_end(&mut self.taken);
+        std::str::from_utf8(&self.taken)
+            .ok()
+            .and_then(|id| id.strip_suffix('\n'))
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| {
+                let taken = &self.taken;
+                let what = format!("the pipe gave {taken:?}, which is no process id: {read:?}");
+                io::Error::new(io::ErrorKind::InvalidData, what)
+            })
+    }
+}
+
+/// Makes the pipe over which a stand-in that `command` starts hands its case one process id. The
+/// write end is the next argument of `command`, by [`inheriting`].
+fn handing(command: &mut Command) -> Ids {
+    let (ids, sink) = Ids::new();
     inheriting(command, sink);
     ids
 }
 
-/// Takes the process id that a stand-in wrote, with a line feed behind it, to the pipe of `ids`. The
-/// line feed is the last byte of the write, so an id that is read with it is whole.
-///
-/// # Errors
-///
-/// The read fails, as it does where no id stands in the pipe yet, or it gives no such id.
-fn handed(mut ids: &io::PipeReader) -> io::Result<libc::pid_t> {
-    let mut bytes = [0; 32];
-    let count = ids.read(&mut bytes)?;
-    let bytes = &bytes[..count];
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|id| id.strip_suffix('\n'))
-        .and_then(|id| id.parse().ok())
-        .ok_or_else(|| {
-            let what = format!("the pipe gives {bytes:?}, which is no process id");
-            io::Error::new(io::ErrorKind::InvalidData, what)
-        })
-}
-
-/// Pins the process whose id a stand-in of `tree` wrote to the pipe of `ids`, as [`handed`] takes
+/// Pins the process whose id a stand-in of `tree` wrote to the pipe of `ids`, as [`Ids::read`] gives
 /// it, once that process's environment names the tree under [`TOKEN`].
 ///
 /// # Errors
 ///
-/// The errors of [`handed`], or [`Pinned::carrying`] refuses the process.
-fn published(tree: &Tree, ids: &io::PipeReader) -> io::Result<Pinned> {
-    Pinned::carrying(handed(ids)?, TOKEN, tree.root.as_os_str())
+/// The errors of [`Ids::read`], or [`Pinned::carrying`] refuses the process.
+fn published(tree: &Tree, ids: &mut Ids) -> io::Result<Pinned> {
+    Pinned::carrying(ids.read()?, TOKEN, tree.root.as_os_str())
+}
+
+/// A shell may write an id and its line feed apart, and a poll can fall between two writes. A
+/// reader that drops what it took ahead of the line's end reads no id here, or another.
+#[test]
+fn an_id_that_comes_in_parts_is_read_whole() {
+    let (mut ids, mut sink) = Ids::new();
+    for part in ["", "12", "34"] {
+        sink.write_all(part.as_bytes())
+            .expect("the pipe takes the part");
+        assert!(ids.read().is_err(), "{part:?}: a line with no end is no id");
+    }
+    sink.write_all(b"\n").expect("the pipe takes the line feed");
+    assert_eq!(ids.read().ok(), Some(1234));
 }
 
 /// The signals that were sent to the process `pid` as a whole and that it has not acted on, a bit
@@ -700,13 +730,20 @@ fn killed(process: &Pinned, adopted: bool) {
 #[test]
 fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
     let full = vec![b'x'; FULL];
-    let rows: [(&str, &str, &[u8]); 3] = [
-        ("the writer runs", ">/dev/null 2>&1", &full),
-        ("the reader of standard output runs", "2>/dev/null", b""),
-        ("the reader of standard error runs", ">/dev/null", b""),
-    ];
-    for (runs, rest, stdin) in rows {
-        let tree = Tree::new(workflow_text("\n").as_bytes());
+    ended_leaders(
+        &Tree::new(workflow_text("\n").as_bytes()),
+        &[
+            ("the writer runs", ">/dev/null 2>&1", &full),
+            ("the reader of standard output runs", "2>/dev/null", b""),
+            ("the reader of standard error runs", ">/dev/null", b""),
+        ],
+    );
+}
+
+/// Makes `rows` of the case above over `tree`, each with the thread that runs to the limit, the
+/// redirections of the sleeper and the bytes of the call's standard input.
+fn ended_leaders(tree: &Tree, rows: &[(&str, &str, &[u8])]) {
+    for &(runs, rest, stdin) in rows {
         let mut command = Command::new(bash());
         command
             .args(["-c", &LEAVER.replace("@REST@", rest), "bash"])
@@ -714,7 +751,7 @@ fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
             .env_clear()
             .env("PATH", PATH_TAIL)
             .env(TOKEN, &tree.root);
-        let ids = handing(&mut command);
+        let mut ids = handing(&mut command);
         let mut seen = None;
         let ended = catch_unwind(AssertUnwindSafe(|| {
             finish_within(command, stdin, SHORT, |group| {
@@ -726,7 +763,7 @@ fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
             })
         }));
         // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
-        let sleeper = published(&tree, &ids);
+        let sleeper = published(tree, &mut ids);
         let payload = match ended {
             Err(payload) => payload,
             Ok(output) => {
@@ -797,9 +834,7 @@ fn counting(
 
 /// The rows of the case below, each with the name that a run of its own carries under [`ROW`].
 const ROWS: [(&str, fn()); 5] = [
-    ("kills", || {
-        kills_through_the_handle(&Tree::new(workflow_text("\n").as_bytes()));
-    }),
+    ("kills", kills_through_the_handle),
     ("waits", waits_through_the_handle),
     ("waits by the handle", waits_name_the_handle),
     ("first look", || a_first_look_that_fails(libc::ECHILD)),
@@ -807,19 +842,6 @@ const ROWS: [(&str, fn()); 5] = [
         a_first_look_that_fails(libc::EPERM)
     }),
 ];
-
-/// Makes `row` of the case `name` in a run of the test executable of its own, whose environment
-/// names the row under [`ROW`], and requires that the run passes.
-fn passes_alone(name: &str, row: &str) {
-    let mut again = Command::new(std::env::current_exe().expect("the test executable has a path"));
-    again
-        .args(["--exact", &crate::case_id(module_path!(), name)])
-        .args(["--nocapture", "--test-threads=1"])
-        .env(ROW, row);
-    let output = finish(again, b"");
-    let passed = String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;");
-    assert!(output.status.success() && passed, "{row}: {output:?}");
-}
 
 /// [`finish_within`] kills and waits through its handle, and sends nothing where a look through
 /// the handle fails. Each row reads the calls of one number through a filter on the helper's
@@ -832,60 +854,23 @@ fn the_helper_kills_and_waits_through_its_handle_and_sends_nothing_where_a_look_
         let name = stringify!(
             the_helper_kills_and_waits_through_its_handle_and_sends_nothing_where_a_look_finds_no_child
         );
+        let executable = std::env::current_exe().expect("the test executable has a path");
         for (row, _) in ROWS {
-            passes_alone(name, row);
+            let mut again = Command::new(&executable);
+            again
+                .args(["--exact", &crate::case_id(module_path!(), name)])
+                .args(["--nocapture", "--test-threads=1"])
+                .env(ROW, row);
+            let output = finish(again, b"");
+            let passed =
+                String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;");
+            assert!(output.status.success() && passed, "{row}: {output:?}");
         }
         return;
     };
     let made = ROWS.iter().find(|(name, _)| row.to_str() == Some(*name));
     let (_, run) = made.unwrap_or_else(|| panic!("{row:?} names no row of the case"));
     run();
-}
-
-/// Makes the row of the `kill` calls, in a run of its own, over a tree where `place` has put an
-/// entry at each name, `sleeper` and `leader`, that a stand-in which published its ids by name
-/// would open. The row's assertions hold there as they do with no entry, and each entry stands
-/// behind the row as it was put.
-fn kills_beside(name: &str, place: impl Fn(&Path)) {
-    if std::env::var_os(ROW).is_none() {
-        return passes_alone(name, "kills");
-    }
-    let tree = Tree::new(workflow_text("\n").as_bytes());
-    let entries = ["sleeper", "leader"].map(|name| tree.at(name));
-    entries.iter().for_each(|at| place(at));
-    let stand = || {
-        entries.each_ref().map(|at| {
-            let entry = fs::symlink_metadata(at).expect("the entry stands");
-            let written = (entry.mtime(), entry.mtime_nsec());
-            (entry.ino(), entry.mode(), written)
-        })
-    };
-    let before = stand();
-    kills_through_the_handle(&tree);
-    assert_eq!(
-        stand(),
-        before,
-        "the inode, the mode and the last write of the entries at the two names"
-    );
-}
-
-/// A shell's write by name goes through a link to a device, under `noclobber` as well, and the
-/// case then reads no id.
-#[test]
-fn a_link_to_a_device_at_a_stand_in_s_name_takes_no_process_id() {
-    let name = stringify!(a_link_to_a_device_at_a_stand_in_s_name_takes_no_process_id);
-    kills_beside(name, |at| {
-        symlink("/dev/null", at).expect("the link is made");
-    });
-}
-
-/// A shell's write by name blocks in the open of a FIFO that nobody reads.
-#[test]
-fn a_fifo_at_a_stand_in_s_name_blocks_no_stand_in() {
-    let name = stringify!(a_fifo_at_a_stand_in_s_name_blocks_no_stand_in);
-    kills_beside(name, |at| {
-        mknodat(CWD, at, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
-    });
 }
 
 /// The row of the `kill` calls. At its limit the helper sends nothing by the number of a leader
@@ -914,8 +899,9 @@ fn a_fifo_at_a_stand_in_s_name_blocks_no_stand_in() {
 /// no `kill` call, and behind the panic the calling thread has no such child. The leader ends by
 /// itself after five seconds, so a helper whose kill the filter refuses still returns inside the
 /// outer run's limit and fails the row by its count.
-fn kills_through_the_handle(tree: &Tree) {
+fn kills_through_the_handle() {
     push::subreaper();
+    let tree = Tree::new(workflow_text("\n").as_bytes());
     let leaver = LEAVER.replace("@REST@", "2>/dev/null $2>&-");
     let mut command = Command::new(bash());
     command
@@ -928,14 +914,14 @@ fn kills_through_the_handle(tree: &Tree) {
         .env_clear()
         .env("PATH", PATH_TAIL)
         .env(TOKEN, &tree.root);
-    let (sleeper, leader) = (handing(&mut command), handing(&mut command));
+    let (mut sleeper, mut leader) = (handing(&mut command), handing(&mut command));
     let begun = Instant::now();
     let mut signalled = None;
     let (ended, took, planted, met) = thread::scope(|scope| {
         let other = scope.spawn(|| {
             let mut read = None;
             waited(|| {
-                read = handed(&leader).ok();
+                read = leader.read().ok();
                 read.is_some()
             });
             let leader = read?;
@@ -968,7 +954,7 @@ fn kills_through_the_handle(tree: &Tree) {
     }));
     let unreaped = calls(taken.2);
     // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
-    let sleeper = published(tree, &sleeper);
+    let sleeper = published(&tree, &mut sleeper);
     let payload = match ended {
         Err(payload) => payload,
         Ok(output) => panic!("the call ended with no panic: {output:?}; the sleeper: {sleeper:?}"),
@@ -1427,12 +1413,19 @@ fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
 /// sleeper's group keeps from every other process while the sleeper runs.
 #[test]
 fn a_member_that_the_signal_function_spares_outlives_the_call() {
-    let rows = [
-        ("the limit", ">/dev/null", SHORT, true),
-        ("a return", ">/dev/null 2>&1", LIMIT, false),
-    ];
-    for (row, rest, limit, held) in rows {
-        let tree = Tree::new(workflow_text("\n").as_bytes());
+    spared_members(
+        &Tree::new(workflow_text("\n").as_bytes()),
+        &[
+            ("the limit", ">/dev/null", SHORT, true),
+            ("a return", ">/dev/null 2>&1", LIMIT, false),
+        ],
+    );
+}
+
+/// Makes `rows` of the case above over `tree`, each with the redirections of the sleeper, the limit
+/// of the call and whether the sleeper holds the call to that limit.
+fn spared_members(tree: &Tree, rows: &[(&str, &str, Duration, bool)]) {
+    for &(row, rest, limit, held) in rows {
         let mut command = Command::new(bash());
         command
             .args(["-c", &STAYER.replace("@REST@", rest), "bash"])
@@ -1440,13 +1433,13 @@ fn a_member_that_the_signal_function_spares_outlives_the_call() {
             .env_clear()
             .env("PATH", PATH_TAIL)
             .env(TOKEN, &tree.root);
-        let ids = handing(&mut command);
+        let mut ids = handing(&mut command);
         let mut spared = None;
         let ended = catch_unwind(AssertUnwindSafe(|| {
             finish_within(command, b"", limit, |group| spared = Some(group))
         }));
         // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
-        let sleeper = published(&tree, &ids);
+        let sleeper = published(tree, &mut ids);
         let group: u32 = match ended {
             Err(payload) if held => {
                 assert_eq!(
@@ -1499,6 +1492,49 @@ fn a_member_that_the_signal_function_spares_outlives_the_call() {
             i64::from(stat.parent) == i64::from(std::process::id()),
         );
     }
+}
+
+/// Makes a row of [`LEAVER`]'s case and one of [`STAYER`]'s over a tree where `place` has put an
+/// entry at the name `sleeper`, which a stand-in that published the sleeper's id by name would
+/// open. The rows hold what they hold with no entry there, and the entry stands behind them as it
+/// was put.
+fn beside_an_entry(place: impl Fn(&Path)) {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let at = tree.at("sleeper");
+    place(&at);
+    let stand = || {
+        let entry = fs::symlink_metadata(&at).expect("the entry stands");
+        (entry.ino(), entry.mode(), entry.mtime(), entry.mtime_nsec())
+    };
+    let before = stand();
+    ended_leaders(
+        &tree,
+        &[("the reader of standard output runs", "2>/dev/null", b"")],
+    );
+    spared_members(&tree, &[("a return", ">/dev/null 2>&1", LIMIT, false)]);
+    assert_eq!(
+        stand(),
+        before,
+        "the entry's inode, its mode and its last write"
+    );
+}
+
+/// A shell's write by name goes through a link to a device, under `noclobber` as well, so a case
+/// that waits for an id at the name reads none. The device keeps no mark of a write: a stand-in
+/// that hands its id over the pipe and writes it through the link as well passes here, and fails
+/// beside the FIFO.
+#[test]
+fn a_link_to_a_device_at_a_stand_in_s_name_takes_no_process_id() {
+    beside_an_entry(|at| symlink("/dev/null", at).expect("the link is made"));
+}
+
+/// A shell's write by name blocks in the open of a FIFO that nobody reads, whether the stand-in
+/// hands its id over the pipe as well or not.
+#[test]
+fn a_fifo_at_a_stand_in_s_name_blocks_no_stand_in() {
+    beside_an_entry(|at| {
+        mknodat(CWD, at, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
+    });
 }
 
 /// A call whose leader ends while a process of its group still writes returns the leader's status
