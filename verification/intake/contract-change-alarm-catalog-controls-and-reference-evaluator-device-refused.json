@@ -1,7 +1,7 @@
 {
   "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-device-refused",
   "kind": "contract-change",
-  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator in verification/obligations.json gains the clause of the row the catalog gains, device-refused, which begins \"device-refused reads entries.metadata other-device or blank-device where entries.phase reads parked and entries.ended reads refused\" and stands behind the clause of first-format-held. The catalog holds 111 rows where it held 110. The report's schema, its labels and both contracts stand, and every earlier row stands as it was. The record's tests list gains host::incarnation::tests::single_reach::an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded_device_opens_warm.",
+  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator in verification/obligations.json gains the clause of the row the catalog gains, device-refused, which begins \"device-refused reads entries.metadata other-device or blank-device where entries.phase reads parked and entries.ended reads refused\" and stands behind the clause of first-format-held. The catalog gains three rows, of which device-refused is the one that this record states, and holds 113 where it held 110. The report's schema, its labels and both contracts stand, and every earlier row stands as it was. The record's tests list gains host::incarnation::tests::single_reach::an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded_device_opens_warm.",
   "property_action": {
     "action": "added",
     "place": "obligation",
