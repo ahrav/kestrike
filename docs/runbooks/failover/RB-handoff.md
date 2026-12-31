@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 133 |
+| Revision | 134 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it moved to that standby and the target's warm load ended refused with no request to retire, behind which the target holds with the checkpoint still named and serves nothing, under every recorded cause and under none, unless the cause is `saved` or `limit` and the cold fallback clears the shard record's checkpoint for a cold start of the target's next incarnation (step 4), or that load ended refused with `entries.flip` true, a request to retire that [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) takes, or it moved to that standby and nothing read gives step 4's service evidence, which is recorded as moved with the service unverified, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -33,7 +33,9 @@
   check resume `cut`. A resume consumes no attempt.
 - A transfer withdraws only once the device has posted a success for every payload write and every checkpoint-unit
   write of the owner's tenure (`Planned::wrote_out` in `failover/planned/machine.rs`). That such a write lands no
-  later is an assumption on a shared `io2` volume and no guarantee of the device. The stop of mutations gives up
+  later is an assumption on a shared `io2` volume and no guarantee of the device. `docs/storage-assumptions.md`
+  names that assumption COMPLETED-LANDS-NO-LATER. That such a write is then on the volume, and that a host's loss
+  reverts none of it, is another assumption of that document, DURABLE. The stop of mutations gives up
   each payload write the owner has yet to submit (`Owner::drain` in `net/owner.rs`), and the owner reads the writes
   in the turn of the withdrawal. The request's deadline bounds the wait: with a write still open there the exit
   reads `resumed-deadline` and the owner serves on. Where the owner's authority ended ahead of the deadline, nothing
@@ -51,9 +53,16 @@
   blocks of the cut it published (`Duties::publish_ahead`), so `checkpoint-stale` can
   fire on it behind 900 s.
 - A same-host restart and a roll wait for no such write. The owner's own drain proves the stop of its device ahead
-  of the next start (`teardown` in `host/serve.rs`). A restart behind a killed process has no such drain and rests on
-  the next connect, which disables the controller (STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`). On a
-  shared `io2` volume that is an assumption, measured with one attached host alone.
+  of the next start (`teardown` in `host/serve.rs`). That a write of the ended owner without an observed completion
+  cannot land behind that stop is an assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. A restart
+  behind a killed process has no such drain and rests on
+  the first disable of the controller behind the kill (STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`). A start's
+  proof under a mark of the running boot may make that disable; its landing cutoff is unmeasured. Otherwise the assumed
+  end is the disable by the first connect behind the kill, where that connect finds the controller enabled, whether or
+  not its start goes on to serve. On a
+  shared `io2` volume that is an assumption, measured with one attached host alone. No step of this procedure rests
+  on END-self, the statement that a restart's successful preempt of its own registration ends every attempt which
+  that registration submitted before it: the statement was measured false on `io2` volumes with one host attached.
 - A standby states the limits of its present process in its pair. It states them as it enrolls. Over a pair that
   is already enrolled it states them in the first view period whose role read shows the pair with other limits or
   with none: one write of the volume record, then the write-back of the shard record (`stand_by`,
@@ -75,7 +84,11 @@
   neither. From
   `withdrawn` the owner leaves only by an exit or one restart (WITHDRAWN-EXITS-ONLY-TO-CLOSED). **The transfer
   write is the point of no return.**
-- The target activates only through its own restart's acknowledged bump, at `E + 2`, and serves warm. The
+- The target activates only through its own restart's acknowledged bump, at `E + 2`, and serves warm. Where the
+  target's restart preempts the former owner's key, the target's fence rests on two assumptions of
+  `docs/storage-assumptions.md`: END-foreign, that a successful preempt ends every attempt that the former owner's
+  registration submitted before it, and NEW-EXCLUSION, that the reservation admits no new command from that
+  registration after it. A transfer that completes does not prove either of them. The
   ordinary enrollment path then designates a new standby for the shard; this procedure has no standby step.
   The planner counts the former owner for that role from its first accepted report whose entry for the volume
   reads no standing serving machine, `entries.serving` `withdrawn` or `closed` or no serving state (DEPOSED-WAITS
