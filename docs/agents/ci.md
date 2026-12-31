@@ -6006,6 +6006,15 @@ the copy can stay behind in part. A copy stays too where the Cargo that reads
 its configuration was not seen to end, or a process still held that Cargo's
 output open when the time of the reading was over.
 
+No CI job starts the command. Its cases run in the `workspace` suite:
+`verify_receipts_replay::row::` and `verify_receipts_replay::row_selection::`
+of `cargo test -p kestrike-tools --test tools`, and `verify_receipts::row::`
+and `verify_receipts::row_` of the library. The command-line fixture starts
+Git, a stand-in of the lane, and the reproducer over a Cargo stand-in, and
+its cases send signals; the four `row_selection` cases use the host's Cargo.
+A process that SIGKILL ends during the receipt's write can also leave a
+`.receipt-*` directory in the receipt's directory.
+
 A row of the Loom lane names its module and selects one record of that
 module, or exact tests of the library that holds the module as
 `--package <package> --target lib`: the package is the one whose targets in
