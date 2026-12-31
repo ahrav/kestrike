@@ -1324,9 +1324,9 @@ gate runs each known case that reads such a file from outside the file's
 own top directory: the [whole-tree scans](#whole-tree-scans) and the
 readers beside them. A reader in the file's own top directory may wait
 for the full gate, since the author runs that directory's tests on the
-reviewed head. Check that result as for any change. Repeat the check
-for readers at the reserved tree. When a case is found that the table lacks,
-add it, and use the full gate first for the files it reads until then.
+reviewed head. Check that result as for any change. Check the class's
+readers at the reserved tree as above. Where a reader is missing,
+add it to the table. Until then, use the full gate first for files it reads.
 
 Always use the full gate first for
 [a file that another crate reads or includes by path](#sources-read-from-another-crate)
@@ -1492,8 +1492,7 @@ input lists in data files too.
 | `crates/kestrike/tests/support/store_check.rs` | The store record tests of `kestrike-aws` |
 | `index/sequence.rs`, `storage/credit.rs`, `storage/credit_steps.rs`, `storage/grace.rs`, `storage/word.rs`, `storage/fill.rs` and `storage/row.rs` under `crates/kestrike/src/` | The GenMC kernels in `verification/genmc/packages/kernels/src/` |
 | `client.rs`, `closed.rs`, `content.rs`, `driver.rs`, `plan.rs`, `samples.rs`, `steady.rs` and `tape.rs` under `crates/kestrike-tools/src/tools/measure_drive/` | The cases of `kestrike-end-to-end` |
-| `measure/fio.rs` and `tools/measure_judge.rs` under `crates/kestrike-tools/src/` | The io2 characterization tests of `kestrike` |
-| `rule.rs` and `tree.rs` under `crates/kestrike-tools/src/tools/no_python/` | The index check of `no-python` |
+| `crates/kept-threads/Cargo.toml` | The exact child tests of `kestrike` |
 | `crates/spdk-sys/native/cpu.c` | The command line tests of `kestrike-reconciler` |
 | `crates/spdk-sys/src/cpu_tests/hwcap.c` | The AArch64 load tests of `kestrike-c` |
 | `crates/campaign-supervisor/testdata/retire-dispose.args` | The retirement tests of `sim-host` |
