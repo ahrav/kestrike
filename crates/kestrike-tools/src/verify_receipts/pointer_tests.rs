@@ -2512,27 +2512,41 @@ fn the_rule_reads_a_loom_row_s_link_and_holds_its_exact_tests_to_the_module_s_li
 }
 
 #[test]
-fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_tests() {
+fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exact_tests_of_either()
+{
     const CATALOG: &str = r#"{"records": [
-        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []}]}"#;
+        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
+        {"id": "churn", "job": "long-run", "tests": [], "controls": []}]}"#;
     let rows = [
-        ("linked", "--module pr --record trace", None),
+        ("linked", "--job tlc --module pr --record trace", None),
         (
             "of-another-profile",
-            "--module scheduled --record trace",
+            "--job tlc --module scheduled --record trace",
             Some(
                 "its judge names the module \"scheduled\", and its record trace states the module \"pr\"",
             ),
         ),
         (
+            "linked-with-no-module",
+            "--job long-run --record churn",
+            None,
+        ),
+        (
+            "of-long-run-tests",
+            "--job long-run --package p --target t --test a",
+            Some(
+                "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
+            ),
+        ),
+        (
             "of-tests",
-            "--module pr --package p --target lib --test a",
+            "--job tlc --module pr --package p --target lib --test a",
             Some(
                 "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
             ),
         ),
     ];
-    let scratch = Scratch::new("pointer-tlc");
+    let scratch = Scratch::new("pointer-tlc-long-run");
     let top = scratch.0.as_path();
     let write = |path: &str, text: &str| {
         let place = top.join(path);
@@ -2545,7 +2559,7 @@ fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_t
     );
     let row = |(id, words, _): &(&str, &str, Option<&str>)| {
         format!(
-            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job tlc {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
         )
     };
     let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");

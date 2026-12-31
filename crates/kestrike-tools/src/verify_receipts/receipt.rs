@@ -763,8 +763,10 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
             }
         },
     };
-    if matches!(job.to_str(), Some("workspace" | "loom" | "tlc"))
-        && let Some(record) = held.bytes(COMMIT_RECORD)?
+    if matches!(
+        job.to_str(),
+        Some("workspace" | "long-run" | "loom" | "tlc")
+    ) && let Some(record) = held.bytes(COMMIT_RECORD)?
         && let Some(stated) = other_commit(&record, lane.revision.as_bytes())
     {
         let reason = text!(

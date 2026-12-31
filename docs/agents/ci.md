@@ -5790,8 +5790,9 @@ or listed file that is no ledger; `ledger-argument`, a `--ledger` value
 that names no file of the tree or of the base; `ledger-deleted`, a ledger
 the merge base holds and the head lacks; `ledger-list`, a list that is
 malformed, names a missing path or drops a line the base's list holds. A
-row links a record of the job `workspace`, `quint`, `loom` or `tlc`, and a
-property a record of the job `quint`; a link to a record of another job is
+row links a record of the job `workspace`, `long-run`, `quint`, `loom` or
+`tlc`, and a property a record of the job `quint`; a link to a record of
+another job is
 refused under `ledger-link`. Two notices are lines of the same form that
 refuse nothing: `ledger-left` names each property with no link and no check
 of the lane form, which the rule leaves to the formal validator, and
@@ -5846,10 +5847,10 @@ its deadline. Make no edit,
 commit or checkout between the lane's start and the `credit` step. Each
 `workspace` row of a ledger is then judged with `EVIDENCE` naming that
 directory, so those rows cost one lane run.
-A stored run of the `workspace`, the `loom` or the
+A stored run of the `workspace`, the `long-run`, the `loom` or the
 `tlc` lane is judged where its evidence holds `commit.txt` with the
 judged commit's id and one line feed: evidence with no such record, or
-with another commit, is exit 2. Each of the three lanes writes the record
+with another commit, is exit 2. Each of the four lanes writes the record
 ahead of its main build, where its starting directory is the top of a
 repository at a commit where Git's status shows no tracked change and the
 index marks each entry as a plain tracked file, where every path under
@@ -5857,8 +5858,8 @@ index marks each entry as a plain tracked file, where every path under
 `.cargo`, `.gitattributes` or `.gitignore` stands, an ignored one among them.
 An ignored directory is read by its own name and not for what it holds. It reads `HEAD`,
 the status and the marks again behind the suite and ahead of the selection's judgment
-for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
-lane, and at the script's end for all three. Each of these
+for the `workspace`, the `long-run` and the `loom` lane, ahead of its judge
+for the `tlc` lane, and at the script's end for all four. Each of these
 reads has 60 seconds, and one that runs past them is a read that Git
 cannot make. Where `HEAD` names another
 commit, the status or a mark shows a change, or Git cannot read them, it
@@ -6070,6 +6071,12 @@ the row's line and reruns each test of the selection through
 `LOOM_` variable in the rerun's environment and a watchdog of 3,600
 seconds a test; the reproducer starts the test executable itself, so no
 `env` table of Cargo reaches a rerun.
+
+A row of the `long-run` lane selects one record, whose cases the lane's
+`qualified` entry lists
+([the test inventory](#the-test-inventory-and-the-obligation-catalog));
+`bash scripts/tool.sh verify-receipts -h` states the row's recipe and its
+rerun.
 
 A row of the TLC lane names its profile as its module and selects one
 record of that profile; exact tests, a record of another profile and a
@@ -8599,9 +8606,9 @@ pull request that cites a mutation report, follow
 
   | Lane | Where its commit stands | What reads it |
   | --- | --- | --- |
-  | `workspace`, `loom` | `commit.txt`, read again ahead of the selection's judgment | the receipt binds it; `credit`, `aggregate`, `row` |
+  | `workspace`, `long-run`, `loom` | `commit.txt`, read again ahead of the selection's judgment | the receipt binds it; `credit`, `aggregate`, `row` |
   | `tlc` | `commit.txt`, read again ahead of the judge | the judge's receipt binds it; `credit`, `aggregate`, `row` |
-  | `long-run`, `campaigns`, `search`, `search-nightly`, `isa-x86-64`, `isa-aarch64`, `miri`, `sweep`, `asan` | `commit.txt`, read again ahead of the selection's judgment | `credit`, `aggregate` |
+  | `campaigns`, `search`, `search-nightly`, `isa-x86-64`, `isa-aarch64`, `miri`, `sweep`, `asan` | `commit.txt`, read again ahead of the selection's judgment | `credit`, `aggregate` |
   | `qemu`, `fuzz`, `fuzz-smoke` | `commit.txt`, read again ahead of the selection's judgment for `qemu` and ahead of each worker target's count for the fuzz lanes | `credit`, `aggregate` |
   | `rc11`, `verus`, `genmc` | `commit.txt`; the receipt names `HEAD` as the judge reads it behind the run | `credit`, `aggregate` |
   | `kani` | `commit.txt`; `kani-run.json` names `HEAD` at each batch | `credit`, `aggregate`; the judge reads the run record |

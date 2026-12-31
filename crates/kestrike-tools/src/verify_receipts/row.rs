@@ -62,6 +62,7 @@ use super::pointer_sides::{Side, Stands, Tree, plain};
 use super::receipt::{COMMIT_RECORD, recorded_commit};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
+use super::row_long_run::LongRun;
 use super::row_loom::Loom;
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
@@ -300,7 +301,7 @@ pub(super) trait Arm {
 }
 
 /// The arms, one a lane.
-const ARMS: [&dyn Arm; 4] = [&Workspace, &Quint, &Loom, &Tlc];
+const ARMS: [&dyn Arm; 5] = [&Workspace, &LongRun, &Quint, &Loom, &Tlc];
 
 /// `ran_on` holds a stored lane run to `commit`, the judged commit: the [`COMMIT_RECORD`] of
 /// `evidence` is that commit's id and one line feed. The lane writes the record ahead of its

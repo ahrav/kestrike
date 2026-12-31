@@ -147,8 +147,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     or /tmp where it names none: a TMPDIR inside the tree, its Git directories or the evidence, or\n\
     one at or under a directory that a user other than the caller and root owns, or that its group\n\
     or others can write with no sticky bit, is exit 2.\n\
-    A stored run of the workspace, the loom or the tlc lane is judged where its evidence\n\
-    holds commit.txt, which the lane writes ahead of its first build, with HEAD's commit and\n\
+    A stored run of the workspace, the long-run, the loom or the tlc lane is judged where its\n\
+    evidence holds commit.txt, which the lane writes ahead of its first build, with HEAD's commit and\n\
     one line feed: evidence with no such record, or with another commit, is exit 2, and so is\n\
     a lane receipt that binds another digest of the record than row's own read gives, or none.\n\
     The rc11, genmc, verus, kani, tlc and quint lanes record their own end behind their judge.\n\
@@ -176,6 +176,14 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     path; no such control, or two, is exit 2. Exit 1 names that control with its declared\n\
     outcome, where the row's expected text ends that line and holds the outcome whole; with\n\
     another expected text it is exit 2.\n\
+    For the long-run lane row judges a record of the lane, and exact tests are exit 2. With no\n\
+    EVIDENCE row runs the long-run job's two steps, the lane's and its summary's, in a clean copy\n\
+    as HEAD's workflow states them and under the values that the workflow states for every job; a\n\
+    job that states one of those values itself, and one that states either step in no form that\n\
+    row reads, are exit 2. --mutant reruns each case of the record through reproduce-test in the\n\
+    one target that HEAD's inventory names for the lane, built by its package alone, with a\n\
+    watchdog of 1800 seconds a case; a record with a case that no row of the lane lists there is\n\
+    exit 2 ahead of the live judgment.\n\
     For the loom lane row judges a record of the judge's module, or exact tests of the\n\
     library that holds the module, named as --package and --target lib. A credited or a\n\
     mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\

@@ -184,7 +184,8 @@ Beside the section, three rules hold:
   yourself.
 - Judge a row of a verification ledger with
   `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
-  add no second one: a further lane is one arm of that command.
+  add no second one: a further lane is one arm of that command. Its arms
+  serve the jobs `workspace`, `long-run`, `quint`, `loom` and `tlc`.
   Read [The row judge](docs/agents/ci.md#the-row-judge) before you write or
   edit a row, start the command or cite a run's result, and when a run exits
   above 0 or is killed.

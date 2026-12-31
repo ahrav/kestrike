@@ -24,6 +24,7 @@ use super::super::quint_declaration::QuintDeclaration;
 use super::super::receipt::COMMITTED;
 use super::super::row_copy::Scratch as Copy;
 use super::super::row_copy_tests::Temporary;
+use super::super::row_long_run::LONG_RUN;
 use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
 use super::super::row_tlc::{TLC, Tlc};
@@ -143,7 +144,14 @@ fn an_unknown_or_ambiguous_target_is_refused() {
 /// outside all arms.
 #[test]
 fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
-    let served = [(WORKSPACE, 1), (QUINT, 1), (LOOM, 1), (TLC, 1), ("", 0)];
+    let served = [
+        (WORKSPACE, 1),
+        (LONG_RUN, 1),
+        (QUINT, 1),
+        (LOOM, 1),
+        (TLC, 1),
+        ("", 0),
+    ];
     let unserved = KEYED.into_iter().filter(|job| ![LOOM, TLC].contains(job));
     for (job, arms) in served.into_iter().chain(unserved.map(|job| (job, 0))) {
         let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));

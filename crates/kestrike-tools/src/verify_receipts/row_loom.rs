@@ -57,7 +57,7 @@ const RERUN_BUILD: Build = Build {
     },
 };
 
-fn held<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+pub(super) fn held<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
     match value {
         Value::Object(members) => members.get(name),
         _ => None,

@@ -1633,7 +1633,7 @@ pub(super) fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
 ///
 /// The refusal of [`entries`], and the refusal of [`pin`] for the first pin that the workflow
 /// does not state.
-fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
+pub(super) fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
     let stated = entries(workflow)?;
     for name in TOOLCHAINS.into_iter().chain(NATIVE) {
         environ::set(environ, name, pin(&stated, name)?.into());
