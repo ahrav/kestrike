@@ -9578,17 +9578,23 @@ job for an event of any other App or bot. Its model token is a secret of the
 `claude-review` environment, which admits `main` and no other ref. A pull
 request stacked on another branch is reviewed when it is retargeted to `main`.
 A change under `.github/` is reviewed by the workflow reviewer, a role that an
-agent holds, with a named successor. The review has two parts, both on the exact
-head that lands: a complete read that ends in LAND, by a reader whose model comes
-from another maker than the writer's, and then the workflow reviewer's own word.
-Nobody reviews a change that he wrote. A new head needs both again, and silence
-is no word.
-GitHub holds a rule of its own beside it. `.github/CODEOWNERS` names an account
-for `.github/`, and a ruleset on `main` requires one approving review and that
-account's review of a change under it. An agent gives no approval in the name of
-that account's holder and passes the ruleset by no other right. Where GitHub
-holds a change for that approval, the change stays a draft, its record names the
-setting, and other work goes on.
+agent holds, with a named successor. The build lead keeps both names in the
+shared queue, and no writer of the change names them. The review is two words in
+this order: LAND by a reader who read the whole change and whose model comes from
+another maker than any writer's, then LAND by the workflow reviewer. Each names
+the full commit it read and stands in the record of the head's reviews that
+[Publishing a batch](#publishing-a-batch) asks for. The driver reads both on the
+exact head before the queue admits it and again before it is published. Nobody
+reviews a change that he wrote, and one agent gives one word: where the workflow
+reviewer wrote the change or does not answer, the successor gives it. A refusal,
+silence, a passed deadline or a word on another commit holds the change. A
+frozen path keeps its own route beside this review.
+GitHub holds a rule of its own beside it. `.github/CODEOWNERS` lists a code
+owner for `.github/`, and a ruleset on `main` requires one approving review of
+each pull request and the code owner's review of a change under `.github/`. For
+such a change no agent approves in the code owner's name or passes the ruleset
+by another right. Where GitHub holds it for that approval, it stays a draft, its
+record names the setting, and other work goes on.
 
 Keep the build roles on separate registrations. Each registration takes one
 job at a time; there is no shared job-level lock. Preserve legacy labels while old jobs drain, then
