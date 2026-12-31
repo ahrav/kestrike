@@ -448,7 +448,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SBegin",
       "anchors": [
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "42ba350cd9094dc78172eddf7eb27bcf49bb5a11c7a8cc99c03be2dcfafb287e"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "a6627547379f200636254994830b4cf3e8f50ac797d0720d499b1eb769e51a64"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn begin_fill(", "digest": "26ef04ca63467bdebf57d18c61caec33bf0fe2515a8db8614dd545c03f5ae3b6"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "2a5b287ebc0c8513966015cb17c9091fe16eca59ed1b442b3578d7bb75c67f71"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "dd406129f4c08bb776b6905455e7b668c6b086882b46a78fa1df6938619d72af"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "31c474adaf0747ef9729cd8ab1cc055feea5de0c73d942580df1f50f6530b82a"},
