@@ -1,0 +1,221 @@
+//! Holds the joins' trace writer to its committed traces over a stand-in Quint, and to the text of every file it lays.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use kestrike_tools::json::{self, Value};
+
+use crate::fixture_writers::{BINARY, top, write_script};
+use crate::paths::tests::Scratch;
+
+const FIXTURES: &str = "crates/kestrike/src/storage/join_replay_fixtures";
+const WITNESSES: [(&str, usize); 5] = [
+    ("witnessSavedExcluded", 18),
+    ("witnessSavedKept", 16),
+    ("witnessReuseAfterDurable", 25),
+    ("witnessLostMidPass", 11),
+    ("witnessRefusedInPass", 12),
+];
+const FILES: [&str; 3] = ["joins.qnt", "capture.qnt", "suffix.qnt"];
+
+/// The recipe of `witnessLostMidPass`, as its case text ends.
+const LOST_MID_PASS: &str = "  action recipe = any {
+    all { turn == 0, bind(0, 1) },
+    all { turn == 1, publish(0) },
+    all { turn == 2, seal },
+    all { turn == 3, blockDone },
+    all { turn == 4, bind(1, 2) },
+    all { turn == 5, publish(1) },
+    all { turn == 6, seal },
+    all { turn == 7, blockDone },
+    all { turn == 8, start },
+    all { turn == 9, lose },
+    all { turn == 10, recover },
+  }
+}
+";
+
+/// Replies with the committed trace of the work directory's name, less the writer's own record, and refuses a work
+/// directory without the case text and the three models.
+const STAND_IN: &str = r#"#!/bin/sh
+set -eu
+root=$(dirname "$0")
+printf '%s\n' "${PWD##*/}" "$@" >> "$root/calls"
+for file in case.qnt joins.qnt capture.qnt suffix.qnt; do
+  [ -s "$file" ] || { echo "the work directory lacks $file" >&2; exit 3; }
+done
+cat "$root/${PWD##*/}.reply" > quint.itf.json
+"#;
+
+fn write(top: &Path, quint: &OsStr, output: &Path) -> Output {
+    let mut command = Command::new(BINARY);
+    command.arg(top).arg("joins_fixtures");
+    command.arg("--quint").arg(quint);
+    command.arg("--output").arg(output);
+    command.args(["--jobs", "1"]).output().unwrap()
+}
+
+fn committed(witness: &str) -> String {
+    let leaf = format!("{witness}.itf.json");
+    fs::read_to_string(top().join(FIXTURES).join(leaf)).unwrap()
+}
+
+/// `text`, a committed trace, as Quint wrote it: its `#meta` holds the format and a member the writer drops.
+fn raw(text: &str) -> String {
+    let Value::Object(mut trace) = json::parse_unique(text).unwrap() else {
+        panic!("a trace is an object")
+    };
+    let Some(Value::Object(meta)) = trace.get_mut("#meta") else {
+        panic!("a trace holds its #meta")
+    };
+    assert!(meta.remove("joins").is_some());
+    meta.insert("description", Value::Bool(true));
+    json::dump(&Value::Object(trace))
+}
+
+#[test]
+fn each_committed_joint_trace_is_written_byte_for_byte_beside_the_three_models() {
+    let scratch = Scratch::new("joins-writer");
+    let (quint, output) = (scratch.0.join("quint"), scratch.0.join("out"));
+    write_script(&quint, STAND_IN);
+    for (witness, _) in WITNESSES {
+        let reply = scratch.0.join(format!("{witness}.reply"));
+        fs::write(reply, raw(&committed(witness))).unwrap();
+    }
+    let done = write(&top(), quint.as_os_str(), &output);
+    assert_eq!(
+        done.status.code(),
+        Some(0),
+        "{}",
+        done.stderr.escape_ascii()
+    );
+    assert!(done.stdout.is_empty() && done.stderr.is_empty());
+    let model = |file: &str| fs::read(top().join("quint").join(file)).unwrap();
+    for (witness, steps) in WITNESSES {
+        let written = fs::read_to_string(output.join(format!("{witness}.itf.json"))).unwrap();
+        assert!(
+            written == committed(witness),
+            "{witness} differs from its committed trace"
+        );
+        for file in FILES {
+            let laid = fs::read(output.join(witness).join(file)).unwrap();
+            assert!(
+                laid == model(file),
+                "{witness}: {file} differs from the model's"
+            );
+        }
+        let case = fs::read_to_string(output.join(witness).join("case.qnt")).unwrap();
+        let bound: Vec<_> = case
+            .lines()
+            .filter(|line| line.contains("val BOUND ="))
+            .collect();
+        assert_eq!(bound, [format!("  pure val BOUND = {steps}")], "{witness}");
+    }
+    let calls = fs::read_to_string(scratch.0.join("calls")).unwrap();
+    // Each argument stands on a line of its own.
+    let wanted = WITNESSES.map(|(witness, steps)| {
+        format!(
+            "{witness}\nrun\ncase.qnt\n--main\njoinsCase\n--step\nrecipe\n--backend\ntypescript\n--mbt\n\
+             --invariant\nsafety and (BOUND == {steps}) and ({witness} iff turn == {steps})\n\
+             --seed\n0x1015\n--max-samples\n1\n--max-steps\n{steps}\n--n-traces\n1\n\
+             --out-itf\nquint.itf.json\n"
+        )
+    });
+    assert_eq!(calls, wanted.concat());
+    // The case text is the projection's module of `joins.qnt` under another name and with its bound set, with the recipe
+    // ahead of its closing brace.
+    let joins = String::from_utf8(model("joins.qnt")).unwrap();
+    let from = joins.find("module captureSuffix {\n").unwrap();
+    let end = from + joins[from..].find("\n}\n").unwrap() + 1;
+    let module = joins[from..end]
+        .replacen("module captureSuffix {", "module joinsCase {", 1)
+        .replacen("  const BOUND: int\n", "  pure val BOUND = 11\n", 1);
+    let case = fs::read_to_string(output.join("witnessLostMidPass/case.qnt")).unwrap();
+    assert!(case == module + LOST_MID_PASS, "{case}");
+}
+
+/// A source that the checkout lacks or that is no UTF-8, and a text of `joins.qnt` that does not hold the projection's
+/// module once with one parameter for its bound and the scheduler that the recipes were read against, end the writer ahead
+/// of its first run of Quint.
+#[test]
+fn a_missing_source_or_projection_module_starts_no_quint() {
+    const OPENING: &str = "module captureSuffix {\n  const BOUND: int\n";
+    let model = |file: &str| fs::read_to_string(top().join("quint").join(file)).unwrap();
+    let joins = |new: &str| model("joins.qnt").replacen(OPENING, new, 1).into_bytes();
+    let twice = "module captureSuffix {\n}\nmodule captureSuffix {\n  const BOUND: int\n";
+    let doubled =
+        "/*\nmodule captureSuffix {\n}\n*/\nmodule captureSuffix { \n  const BOUND: int\n";
+    let bound = "module captureSuffix {\n  pure val BOUND = 40\n";
+    const STEP: &str = "  action step = any {\n";
+    const BIND: &str = "any { bind(s, u), publish(s), remove(s), release(s) },";
+    let held = "any { all { turn != 1, bind(s, u) }, publish(s), remove(s), release(s) },";
+    let scheduler = model("joins.qnt");
+    let scheduler = &scheduler[scheduler.find(STEP).unwrap()..];
+    let scheduler = &scheduler[..scheduler.find("\n  }\n").unwrap() + 5];
+    let commented = format!("/*\n{scheduler}*/\n");
+    let held = scheduler.replacen(BIND, held, 1);
+    let unread = [held.clone(), commented.clone(), commented + &held];
+    let unread = unread.map(|step| {
+        model("joins.qnt")
+            .replacen(scheduler, &step, 1)
+            .into_bytes()
+    });
+    let [held, step_commented, held_beside_comment] = unread;
+    let unread = "captureSuffix: replay recipes have not been checked against this scheduler";
+    let bytes = [b"\xff", model("suffix.qnt").as_bytes()].concat();
+    let absent = "No such file or directory (os error 2)";
+    let refused = "joins_fixtures: joins.qnt";
+    for (edited, text, error) in [
+        ("suffix.qnt", None, format!("quint/suffix.qnt: {absent}")),
+        ("capture.qnt", None, format!("quint/capture.qnt: {absent}")),
+        (
+            "suffix.qnt",
+            Some(bytes),
+            "quint/suffix.qnt: invalid utf-8 sequence of 1 bytes from index 0".into(),
+        ),
+        (
+            "joins.qnt",
+            Some(joins("module other {\n")),
+            format!("{refused} declares no module captureSuffix"),
+        ),
+        (
+            "joins.qnt",
+            Some(joins(twice)),
+            format!("{refused} opens the module captureSuffix more than once"),
+        ),
+        (
+            "joins.qnt",
+            Some(joins(doubled)),
+            format!("{refused} opens the module captureSuffix more than once"),
+        ),
+        ("joins.qnt", Some(held), unread.into()),
+        ("joins.qnt", Some(step_commented), unread.into()),
+        ("joins.qnt", Some(held_beside_comment), unread.into()),
+        (
+            "joins.qnt",
+            Some(joins(bound)),
+            format!("{refused} gives captureSuffix no single parameter BOUND"),
+        ),
+    ] {
+        let scratch = Scratch::new("joins-writer-absent");
+        let (quint, output) = (scratch.0.join("stand-in"), scratch.0.join("out"));
+        write_script(&quint, STAND_IN);
+        fs::create_dir(scratch.0.join("quint")).unwrap();
+        for file in FILES {
+            let text = match file == edited {
+                true => text.clone(),
+                false => Some(model(file).into_bytes()),
+            };
+            if let Some(text) = text {
+                fs::write(scratch.0.join("quint").join(file), text).unwrap();
+            }
+        }
+        let ended = write(&scratch.0, quint.as_os_str(), &output);
+        assert_eq!(ended.status.code(), Some(1), "{error}");
+        let told = String::from_utf8(ended.stderr).unwrap();
+        assert!(told.ends_with(&format!("{error}\n")), "{error}: {told}");
+        assert!(!scratch.0.join("calls").exists(), "{error}: Quint ran");
+    }
+}

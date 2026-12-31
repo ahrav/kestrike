@@ -518,6 +518,9 @@ fn transferred(drain: &Option<Drain>) -> bool {
     (drain.as_ref()).is_some_and(|drain| drain.plan.state() == Stage::Transferred)
 }
 
+/// The destinations among which [`loaded`]'s reader routes the entries.
+pub(in crate::storage) const DESTINATIONS: usize = 4;
+
 /// What the slot reader loads from `image`, a prefix of `layout`: the checkpoint that `named` names, with the suffixes
 /// that stand beside it from its cut on, for a reader of `session` under `limits`.
 pub(in crate::storage) fn loaded(
@@ -538,7 +541,7 @@ pub(in crate::storage) fn loaded(
         named,
         session,
         (limits, &EngineBudget::unlimited()),
-        routing(4),
+        routing(DESTINATIONS),
     )
     .map_err(|error| format!("reader: {error:?}"))?;
     drive(&mut reader, image, |_| 0);
