@@ -282,7 +282,10 @@ earlier write handed it a file; where none did, it has nothing to compare an ent
 writes over a regular file at the name. Where a write
 of the record, that look or the record's removal finds such an entry, the merge writes no record again and
 removes its samples file, and the entry stands in the place of the merge's record; where that look fails, the
-merge writes no record again either, and names the look's failure on standard error as a rewrite that failed. Where its write of
+merge writes no record again either, and names the look's failure on standard error as a rewrite that failed.
+An entry of another writer at cell-record.tmp refuses such a write as well: the merge writes no record again,
+removes its record and its samples file, and names the refusal there as a rewrite that failed with AlreadyExists.
+Where its write of
 the samples file found one, the record reads exit 1 with cell-samples and the error's kind in its refusal.
 The merge removes and writes over no file that it has seen to be another writer's. That is no guard against a
 writer that moves between the look and the act: an entry that takes the name between the comparison and the

@@ -6485,9 +6485,16 @@ fn a_merge_names_a_look_that_failed_ahead_of_its_rewrite_beside_the_failed_print
         let pair = Pair::golden();
         let run = pair.run.path();
         let staging = run.join(format!("{RECORD}.tmp"));
+        let _reopened = super::binding_tests::Reopened(run.to_path_buf());
         let mode = |mode| std::fs::set_permissions(run, PermissionsExt::from_mode(mode)).unwrap();
+        let mut planted = None;
         let mut out = Refusing(|| match staged {
-            true => std::fs::write(&staging, "another writer's file\n").unwrap(),
+            true => {
+                planted.get_or_insert_with(|| {
+                    std::fs::write(&staging, "another writer's file\n").unwrap();
+                    std::fs::File::open(&staging).unwrap()
+                });
+            }
             false => mode(0o000),
         });
         let mut records = 0;
@@ -6506,7 +6513,12 @@ fn a_merge_names_a_look_that_failed_ahead_of_its_rewrite_beside_the_failed_print
         assert_eq!(notes, [UNPRINTED, unwritten.as_str()]);
         assert_eq!(read_file(&pair, RECORD), None);
         assert_eq!(read_file(&pair, CELL_SAMPLES), None);
-        assert_eq!(staging.exists(), staged, "the other writer's file");
+        let read = read_file(&pair, &format!("{RECORD}.tmp"));
+        assert_eq!(read.as_deref(), staged.then_some("another writer's file\n"));
+        if let Some(file) = planted {
+            let identity = super::measure_steps_tests::held_identity(&file);
+            assert_eq!(super::measure_steps_tests::identity_of(&staging), identity);
+        }
     }
 }
 

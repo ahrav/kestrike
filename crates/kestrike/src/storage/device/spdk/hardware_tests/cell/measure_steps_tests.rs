@@ -1085,7 +1085,7 @@ fn assert_failure_record(refused: &super::record::Ended) {
 }
 
 /// The device and inode of an open file.
-fn held_identity(file: &File) -> (u64, u64) {
+pub(super) fn held_identity(file: &File) -> (u64, u64) {
     let meta = file.metadata().unwrap();
     (meta.dev(), meta.ino())
 }
