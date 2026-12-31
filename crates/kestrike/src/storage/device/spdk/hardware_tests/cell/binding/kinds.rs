@@ -32,7 +32,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::super::commands::{Owner, owner_of, start_of, stop_of};
-use super::super::device::{no_iommu_allowed, pooled, started};
+use super::super::device::{no_iommu_allowed, pooled, started, untenured};
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
@@ -546,17 +546,17 @@ impl Steps for Local {
         boot: &str,
         cpus: Option<Cpus>,
     ) -> Result<(OwnerLock, Environment), Untenured> {
-        let refused = |refused: Refused| Untenured::refused(refused.code);
-        let lock = OwnerLock::acquire(state).map_err(|_| refused(Refused::new("lock")))?;
-        state_held(Some(&lock), state).map_err(|_| refused(Refused::new("lock")))?;
+        let refused = |why: String| untenured(Refused::because("lock", why));
+        let lock = OwnerLock::acquire(state).map_err(|error| refused(format!("{error:?}")))?;
+        state_held(Some(&lock), state).map_err(refused)?;
         let pair = self.host().instance_and_boot();
-        let (instance, now) = pair.ok_or_else(|| refused(Refused::new("host")))?;
+        let (instance, now) = pair.ok_or_else(|| untenured(Refused::new("host")))?;
         let serial = binding.serial();
         let nvme = self.admitted(&lock, (&instance, &now), serial, Some(binding));
-        let nvme = nvme.map_err(refused)?;
+        let nvme = nvme.map_err(untenured)?;
         quiet(self.host(), &nvme, &held_state(&lock), boot).map_err(Untenured::marked)?;
         let start = pooled(self.host(), no_iommu_allowed(), started(cpus));
-        let env = start(&nvme).map_err(refused)?;
+        let env = start(&nvme).map_err(untenured)?;
         Ok((lock, env))
     }
 

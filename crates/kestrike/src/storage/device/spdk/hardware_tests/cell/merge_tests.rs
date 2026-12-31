@@ -13,8 +13,8 @@ use super::commands_tests::{private_scratch, stalled, stalled_child_root};
 use super::measure::{PATTERN_BYTES, generator, hugepaged, published, sealed, share_ppm};
 use super::measure_tests::{WORKLOAD, inputs, provenance};
 use super::merge::{
-    BOUND_PPM, Effects, Given, Listed, Part, apart, command, in_step, merged, parts, prepared,
-    read_units, summed,
+    BOUND_PPM, Given, Listed, Part, apart, command, in_step, merged, parts, prepared, read_units,
+    summed,
 };
 use super::owner::{Shape, cpus, cpus_of};
 use super::owner_tests::Scratch;
@@ -155,6 +155,49 @@ fn merging(run: &Path, units: &[&Path], bound: Option<&str>) -> (i32, Value) {
 }
 
 type Publish<'p> = dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()> + 'p;
+type Remove<'r> = dyn FnMut(&Path, &str) -> std::io::Result<()> + 'r;
+
+/// The effects of a merge whose case scripts a publication's result and each removal by its name.
+struct Effects<'e> {
+    built: &'e dyn Fn() -> std::io::Result<String>,
+    placed: &'e dyn Fn(&Path) -> std::io::Result<(u64, u64)>,
+    lock: &'e mut dyn FnMut(&Path) -> std::io::Result<OwnerLock>,
+    publish: &'e mut Publish<'e>,
+    remove: &'e mut Remove<'e>,
+    told: &'e mut dyn FnMut(&str),
+}
+
+/// Runs the merge's command under `effects`. The script's publications hand no file back, and its `remove` takes
+/// each retirement as well, so these cases hold when the merge asks for a removal and what it says of one that
+/// fails. The cases that call [`retired`](super::merge::retired) hold which entry a retirement removes.
+fn commanded(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    out: &mut impl std::io::Write,
+    effects: Effects<'_>,
+) -> i32 {
+    let Effects {
+        built,
+        placed,
+        lock,
+        publish,
+        remove,
+        told,
+    } = effects;
+    let remove = std::cell::RefCell::new(remove);
+    let effects = super::merge::Effects {
+        built,
+        placed,
+        lock,
+        publish: &mut |dir, name, bytes| (None, publish(dir, name, bytes)),
+        remove: &mut |dir, name| (remove.borrow_mut())(dir, name),
+        retire: &mut |dir, name, _| {
+            let removed = (remove.borrow_mut())(dir, name);
+            removed.err().into_iter().collect()
+        },
+        told,
+    };
+    command(var, out, effects)
+}
 
 fn merging_through(
     run: &Path,
@@ -188,7 +231,7 @@ fn merging_with(
         variables.insert("KESTRIKE_CELL_GENERATOR_PPM", bound.to_owned());
     }
     let mut out = Vec::new();
-    let exit = command(
+    let exit = commanded(
         &|name| variables.get(name).cloned().map(Into::into),
         &mut out,
         effects,
@@ -705,7 +748,7 @@ fn a_malformed_variable_or_a_run_directory_of_a_unit_is_a_usage_refusal_with_no_
             remove: &mut state::remove,
             told: &mut super::merge::told,
         };
-        let exit = command(
+        let exit = commanded(
             &|name| variables.get(name).cloned().map(Into::into),
             &mut out,
             effects,
@@ -1748,29 +1791,21 @@ fn a_merge_reads_a_unit_from_the_directory_its_lock_holds_behind_a_re_pointed_un
 fn a_record_or_samples_file_replaced_behind_its_rename_is_neither_published_again_nor_removed() {
     for replaced in [RECORD, CELL_SAMPLES] {
         let pair = Pair::golden();
-        let (run, units) = (
-            pair.run.path(),
-            [pair.units[0].path(), pair.units[1].path()],
-        );
-        let other = run.join("another-file");
-        std::fs::write(&other, b"").unwrap();
-        let other = std::fs::File::open(&other).unwrap();
         let mut puts = 0;
         let mut replacing = |dir: &Path, name: &str, bytes: &[u8]| {
-            if name != replaced {
-                return state::publish(dir, name, bytes);
-            }
-            puts += 1;
-            state::publish(dir, name, bytes)?;
-            state::installed(&dir.join(name), &other)
+            (name == replaced).then(|| {
+                puts += 1;
+                published_under_another(dir, name, bytes).0
+            })
         };
-        let (exit, printed) = merging_through(run, &units, None, &mut replacing);
+        let (exit, printed, notes) = retiring(&pair, &mut replacing);
         assert_eq!((exit, puts), (1, 1), "{replaced}: {printed}");
         assert_eq!(
-            read(run, CELL_SAMPLES).is_some(),
+            read_file(&pair, CELL_SAMPLES).is_some(),
             replaced == CELL_SAMPLES,
             "{replaced}: the samples file stays where it was the replaced entry"
         );
+        assert_eq!(notes, [format!("{replaced}: {KEPT}")]);
     }
 }
 
@@ -2035,7 +2070,6 @@ fn a_unit_of_another_executable_than_the_merge_s_is_refused_ahead_of_the_build_s
 
 #[test]
 fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_running_image() {
-    let _memory = crate::host::plan::tests::holding_mib(790);
     use std::os::fd::AsRawFd;
     const CASE: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_running_image";
     const DIGEST: &str = "KESTRIKE_CELL_CASE_DIGEST";
@@ -2051,11 +2085,15 @@ fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_runni
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
-    let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    let expected = sha256_of(&bytes);
     let mut image = super::tools::memory_file(super::tools::anonymous).unwrap();
-    image.write_all(&bytes).unwrap();
-    drop(bytes);
+    let mut digest = <sha2::Sha256 as sha2::Digest>::new();
+    crate::exact_child::executable_blocks(|block| {
+        sha2::Digest::update(&mut digest, block);
+        image.write_all(block).unwrap();
+    })
+    .unwrap();
+    let digest = sha2::Digest::finalize(digest);
+    let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let mut command = std::process::Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
     command
         .args(["--exact", CASE, "--test-threads=1"])
@@ -5370,6 +5408,13 @@ fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases
             with(&phased, "cell-samples: permission denied"),
         ),
         (
+            "five phases beside another writer's entry of a kind that the merge writes with none",
+            with(
+                &phased,
+                "cell-samples: another writer's entry stays: StorageFull",
+            ),
+        ),
+        (
             "units of one device beside a text of no step",
             with(&one_device, "x"),
         ),
@@ -5427,6 +5472,10 @@ fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases
         (
             "five phases beside a rewrite's notes",
             with(&phased, rewritten),
+        ),
+        (
+            "five phases beside another writer's entry",
+            with(&phased, "cell-samples: another writer's entry stays: Other"),
         ),
         (
             "five phases beside a failed print",
@@ -5938,7 +5987,7 @@ fn unprinted(pair: &Pair, effects: Effects<'_>) -> i32 {
         ("KESTRIKE_CELL_UNITS", units.join(":")),
     ]);
     let var = |name: &str| variables.get(name).cloned().map(Into::into);
-    command(&var, &mut Broken, effects)
+    commanded(&var, &mut Broken, effects)
 }
 
 fn stored(pair: &Pair) -> Option<Value> {
@@ -6016,6 +6065,631 @@ fn a_record_whose_print_fails_is_written_again_with_exit_1_and_its_samples_file_
     );
     assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
     assert_eq!(again["phases"], record["phases"]);
+}
+
+/// The merge of `pair` as [`retiring_to`] runs it, printed to a buffer. Returns the exit, the record as printed
+/// and the lines on standard error.
+fn retiring(pair: &Pair, scripted: &mut Scripted<'_>) -> (i32, Value, Vec<String>) {
+    let mut out = Vec::new();
+    let (exit, notes) = retiring_to(pair, &mut out, scripted, &mut super::merge::retired);
+    let printed = String::from_utf8(out).unwrap();
+    let record = printed.trim().strip_prefix("RECORD ").unwrap();
+    (exit, serde_json::from_str(record).unwrap(), notes)
+}
+
+/// The merge of `pair` through its own publication and through `retire`, with `scripted` in the place of the
+/// publication for the calls where it returns an answer. Returns the exit and the lines on standard error.
+fn retiring_to(
+    pair: &Pair,
+    out: &mut impl Write,
+    scripted: &mut Scripted<'_>,
+    retire: &mut Retire<'_>,
+) -> (i32, Vec<String>) {
+    let units = [&pair.units[0], &pair.units[1]].map(|unit| unit.path().to_str().unwrap());
+    let run = pair.run.path().to_str().unwrap().to_owned();
+    let variables = HashMap::from([
+        ("KESTRIKE_CELL_STATE", run),
+        ("KESTRIKE_CELL_UNITS", units.join(":")),
+    ]);
+    let var = |name: &str| variables.get(name).cloned().map(Into::into);
+    let mut notes = Vec::new();
+    let effects = super::merge::Effects {
+        built: &executable,
+        placed: &super::merge::identity,
+        lock: &mut OwnerLock::acquire,
+        publish: &mut |dir, name, bytes| {
+            scripted(dir, name, bytes).unwrap_or_else(|| state::published(dir, name, bytes))
+        },
+        remove: &mut state::remove,
+        retire,
+        told: &mut |note| notes.push(note.to_owned()),
+    };
+    (command(&var, out, effects), notes)
+}
+
+type Published = (Option<std::fs::File>, std::io::Result<()>);
+type Scripted<'s> = dyn FnMut(&Path, &str, &[u8]) -> Option<Published> + 's;
+type Retire<'r> = dyn FnMut(&Path, &str, &[std::fs::File]) -> Vec<std::io::Error> + 'r;
+
+/// A standard output that refuses every write and runs its act ahead of each refusal.
+struct Refusing<A: FnMut()>(A);
+
+impl<A: FnMut()> Write for Refusing<A> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        (self.0)();
+        Broken.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Renames a file of another writer to `named` and returns its device and inode.
+fn another_takes(named: &Path) -> (u64, u64) {
+    let side = named.with_file_name("side");
+    std::fs::write(&side, "another writer's file\n").unwrap();
+    std::fs::rename(&side, named).unwrap();
+    super::measure_steps_tests::identity_of(named)
+}
+
+/// A publication through [`state::published`] at whose directory sync, which fails, another writer renames a file
+/// of its own over the written one. Returns the publication's answer and that file's device and inode.
+fn published_under_another(dir: &Path, name: &str, bytes: &[u8]) -> (Published, (u64, u64)) {
+    use super::binding::{RecordStep, eio_on};
+    let other = b"another writer's file\n".to_vec();
+    let (observe, planted) =
+        super::measure_steps_tests::replaced_at_a_sync_by(dir.join(name), other);
+    let unsynced = vec![(RecordStep::DirectorySync, eio_on(dir))];
+    let publish = || state::published(dir, name, bytes);
+    let (published, reached) = super::owner_tests::scripted(unsynced, observe, publish);
+    let failed = |(step, took): &(RecordStep, Option<super::binding::Scripted>)| {
+        *step == RecordStep::DirectorySync && *took == Some(eio_on(dir))
+    };
+    assert!(reached.iter().any(failed), "the sync took the error");
+    (
+        published,
+        planted.get().expect("the other file took the name"),
+    )
+}
+
+const KEPT: &str = "another writer's entry stays: Other";
+
+/// The merge removes no entry of another writer. The first write of the record fails at its directory sync while
+/// another writer's file takes the record's name: the merge writes no record again, that file keeps its inode
+/// and its bytes, and the merge names it on standard error and in the printed record of exit 1. The merge's own
+/// samples file is removed, also where the further sync of the record's retirement fails, which the merge names
+/// behind that file.
+#[test]
+fn a_merge_leaves_another_writer_s_file_that_took_its_record_s_name_at_a_failed_sync() {
+    use super::binding::{RecordStep, eio_on};
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let unsynced = format!("{RECORD}: its removal failed: {eio:?}");
+    for behind in [None, Some(unsynced)] {
+        let pair = Pair::golden();
+        let (mut records, mut planted) = (0, None);
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name != RECORD {
+                return None;
+            }
+            records += 1;
+            let (published, other) = published_under_another(dir, name, bytes);
+            planted = Some(other);
+            Some(published)
+        };
+        let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+            let fails = behind.is_some() && name == RECORD;
+            let outcomes = (fails.then(|| (RecordStep::DirectorySync, eio_on(dir)))).into_iter();
+            let retire = || super::merge::retired(dir, name, held);
+            super::owner_tests::scripted(outcomes.collect(), Box::new(|_| {}), retire).0
+        };
+        let mut out = Vec::new();
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, &mut retire);
+        let printed = String::from_utf8(out).unwrap();
+        assert_eq!((exit, records), (1, 1), "{printed}");
+        let named = pair.run.path().join(RECORD);
+        assert_eq!(
+            Some(super::measure_steps_tests::identity_of(&named)),
+            planted,
+            "the other writer's file: {printed}"
+        );
+        assert_eq!(
+            read_file(&pair, RECORD).as_deref(),
+            Some("another writer's file\n")
+        );
+        let mut expected = vec![format!("{RECORD}: {KEPT}")];
+        expected.extend(behind.clone());
+        assert_eq!(notes, expected);
+        let refusal = format!("{RECORD}: Other; {}", expected.join("; "));
+        let printed = printed.trim().strip_prefix("RECORD ").unwrap();
+        let printed: Value = serde_json::from_str(printed).unwrap();
+        assert_eq!(
+            (&printed["exit"], &printed["refusal"]),
+            (&json!(1), &json!(refusal))
+        );
+        assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    }
+}
+
+/// The samples file that a publication read as another writer's stays also behind a later retraction of the record,
+/// which asks for the removal of the samples file: the record written again names it.
+#[test]
+fn a_merge_leaves_another_writer_s_samples_file_behind_a_later_retraction_of_its_record() {
+    let pair = Pair::golden();
+    let (mut records, mut planted) = (0, None);
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name != RECORD {
+            let (published, other) = published_under_another(dir, name, bytes);
+            planted = Some(other);
+            return Some(published);
+        }
+        records += 1;
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        (records == 1).then_some((None, Err(full)))
+    };
+    let (exit, printed, notes) = retiring(&pair, &mut scripted);
+    assert_eq!((exit, records), (1, 3), "{printed}");
+    let named = pair.run.path().join(CELL_SAMPLES);
+    assert_eq!(
+        Some(super::measure_steps_tests::identity_of(&named)),
+        planted,
+        "the other writer's file: {printed}"
+    );
+    let staying = format!("{CELL_SAMPLES}: {KEPT}");
+    assert_eq!(notes, [staying.as_str(), staying.as_str()]);
+    let refusal = format!("{CELL_SAMPLES}: Other; {RECORD}: StorageFull; {staying}; {staying}");
+    assert_eq!(printed["refusal"], refusal.as_str());
+    assert_eq!(stored(&pair), Some(printed));
+    let (exit, again) = pair.merged(None);
+    let read = (exit, &again["refusal"]);
+    assert_eq!(read, (0, &Value::Null), "the next merge takes that record");
+}
+
+/// The merge removes its own samples file also where the publication read another writer's file at the name and
+/// the merge's file stands there again behind that look: no samples file stays beside a record without its digest.
+#[test]
+fn a_merge_removes_its_own_samples_file_that_returned_behind_a_reported_replacement() {
+    let pair = Pair::golden();
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        (name == CELL_SAMPLES).then(|| {
+            let (wrote, _) = state::published(dir, name, bytes);
+            let other = std::fs::File::open(dir).unwrap();
+            (wrote, state::installed(&dir.join(name), &other))
+        })
+    };
+    let (exit, printed, notes) = retiring(&pair, &mut scripted);
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None, "{printed}");
+    let refusal = format!("{CELL_SAMPLES}: Other");
+    let read = (exit, &printed["samples_sha256"], &printed["refusal"]);
+    assert_eq!(read, (1, &Value::Null, &json!(refusal)));
+    assert_eq!(notes, [""; 0]);
+    assert_eq!(stored(&pair), Some(printed));
+}
+
+/// The merge writes no record over a file of another writer that its look ahead of the write finds at the name. A
+/// failed print asks for the record of exit 1. In the first row the other writer's file takes the record's name
+/// ahead of that print, behind the merge's record of exit 0. In the second row it takes the name behind the
+/// record of exit 1, which another writer's entry at the samples' name has the merge write once more.
+#[test]
+fn a_merge_writes_no_record_over_another_writer_s_file_that_took_the_name_behind_its_write() {
+    for (writes, samples_taken) in [(1, false), (2, true)] {
+        let pair = Pair::golden();
+        let run = pair.run.path();
+        let planted = std::cell::Cell::new(None);
+        let mut out = Refusing(|| {
+            let name = if samples_taken { CELL_SAMPLES } else { RECORD };
+            planted.set(Some(another_takes(&run.join(name))));
+        });
+        let mut records = 0;
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name != RECORD {
+                return None;
+            }
+            records += 1;
+            let published = state::published(dir, name, bytes);
+            if records == 2 {
+                planted.set(Some(another_takes(&dir.join(name))));
+            }
+            Some(published)
+        };
+        let retire = &mut super::merge::retired;
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, retire);
+        assert_eq!((exit, records), (1, writes), "{notes:?}");
+        let stands = super::measure_steps_tests::identity_of(&run.join(RECORD));
+        assert_eq!(Some(stands), planted.get(), "the other writer's file");
+        assert_eq!(read_file(&pair, CELL_SAMPLES).is_some(), samples_taken);
+        let named = [(CELL_SAMPLES, samples_taken), (RECORD, true)];
+        let kept = (named.iter()).filter(|(_, taken)| *taken);
+        let mut expected = vec![UNPRINTED.to_owned()];
+        expected.extend(kept.map(|(name, _)| format!("{name}: {KEPT}")));
+        assert_eq!(notes, expected);
+    }
+}
+
+/// A removal that finds another writer's file at the record's name ends the merge's writes of the record: at a
+/// later failed print it writes none, also where that file has left the name.
+#[test]
+fn a_merge_whose_removal_found_another_writer_s_record_writes_none_at_a_later_failed_print() {
+    use super::binding::{RecordStep, eio_on};
+    let pair = Pair::golden();
+    let named = pair.run.path().join(RECORD);
+    let mut out = Refusing(|| std::fs::remove_file(&named).unwrap());
+    let mut records = 0;
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name != RECORD {
+            return None;
+        }
+        records += 1;
+        if records == 2 {
+            another_takes(&dir.join(name));
+            return Some((None, Err(std::io::ErrorKind::StorageFull.into())));
+        }
+        let unsynced = vec![(RecordStep::DirectorySync, eio_on(dir))];
+        let publish = || state::published(dir, name, bytes);
+        Some(super::owner_tests::scripted(unsynced, Box::new(|_| {}), publish).0)
+    };
+    let retire = &mut super::merge::retired;
+    let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, retire);
+    assert_eq!((exit, records), (1, 2), "{notes:?}");
+    assert_eq!(notes, [UNPRINTED, &format!("{RECORD}: {KEPT}")]);
+    assert_eq!(read_file(&pair, RECORD), None);
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+}
+
+/// The look ahead of a further write takes each file that the merge wrote for its own. Where the merge's record of
+/// exit 0 is back at the name behind its record of exit 1, the next write goes over it.
+#[test]
+fn a_merge_writes_again_over_an_older_record_of_its_own_that_returned_to_the_name() {
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    let mut out = Refusing(|| {
+        another_takes(&run.join(CELL_SAMPLES));
+    });
+    let mut records = 0;
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name != RECORD {
+            return None;
+        }
+        records += 1;
+        let (first, named) = (dir.join("first"), dir.join(name));
+        if records == 2 {
+            std::fs::hard_link(&named, &first).unwrap();
+        }
+        let published = state::published(dir, name, bytes);
+        if records == 2 {
+            std::fs::rename(&first, &named).unwrap();
+        }
+        Some(published)
+    };
+    let retire = &mut super::merge::retired;
+    let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, retire);
+    assert_eq!((exit, records), (1, 3), "{notes:?}");
+    assert_eq!(notes, [UNPRINTED, &format!("{CELL_SAMPLES}: {KEPT}")]);
+    let record = stored(&pair).unwrap();
+    let read = (&record["exit"], &record["samples_sha256"]);
+    assert_eq!(read, (&json!(1), &Value::Null), "{record}");
+}
+
+/// The merge removes the files it published: a record whose directory sync fails and whose second write fails
+/// ahead of its rename is gone, and its samples file with it.
+#[test]
+fn a_merge_removes_its_own_record_and_samples_file_behind_two_failed_writes_of_the_record() {
+    use super::binding::{RecordStep, eio_on};
+    let pair = Pair::golden();
+    let mut records = 0;
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name != RECORD {
+            return None;
+        }
+        records += 1;
+        if records == 2 {
+            return Some((None, Err(std::io::ErrorKind::StorageFull.into())));
+        }
+        let unsynced = vec![(RecordStep::DirectorySync, eio_on(dir))];
+        let publish = || state::published(dir, name, bytes);
+        Some(super::owner_tests::scripted(unsynced, Box::new(|_| {}), publish).0)
+    };
+    let (exit, printed, notes) = retiring(&pair, &mut scripted);
+    assert_eq!((exit, records), (1, 2), "{printed}");
+    assert_eq!(notes, [""; 0]);
+    assert_eq!(read_file(&pair, RECORD), None);
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+}
+
+/// The volume gets the blocks of the unlinked samples file back at the file's last close, and on a full one the record of
+/// exit 1 behind that unlink needs them. So the merge holds that file open over no later write of its record. The case holds
+/// a descriptor of its own, so no other file takes the inode number, and that one alone is left at each such write. In the
+/// second row another writer's file takes the samples' name behind the unlink. It stays at the retraction that a failed write
+/// of the record brings, and the merge, which has no file to compare it with, names it as a removal that failed. In the third
+/// row the directory's sync behind the unlink fails, which the merge names, and the file is let go all the same.
+#[test]
+fn a_merge_holds_its_unlinked_samples_file_open_over_no_later_write_of_its_record() {
+    use super::binding::{RecordStep, eio_on};
+    use std::os::unix::fs::MetadataExt;
+    let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+    let open_here = |file: &std::fs::File| {
+        let file = identity(file.metadata().unwrap());
+        let entries = std::fs::read_dir("/proc/self/fd").unwrap();
+        let files = entries.filter_map(|entry| std::fs::metadata(entry.ok()?.path()).ok());
+        files.filter(|meta| identity(meta.clone()) == file).count()
+    };
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    for row in ["removed", "taken", "unsynced"] {
+        let pair = Pair::golden();
+        let (mut records, mut wrote, mut planted) = (0, None, None);
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name == CELL_SAMPLES {
+                let outcomes = vec![(RecordStep::DirectorySync, eio_on(dir))];
+                let publish = || state::published(dir, name, bytes);
+                let (published, _) =
+                    super::owner_tests::scripted(outcomes, Box::new(|_| {}), publish);
+                let file = published.0.as_ref().expect("the file handed back");
+                let own = wrote.insert(file.try_clone().unwrap());
+                assert_eq!(open_here(own), 2, "the look finds an open file");
+                return Some(published);
+            }
+            records += 1;
+            let own = wrote.as_ref().expect("the samples go ahead of the record");
+            assert_eq!(open_here(own), 1, "{row}: at write {records} of the record");
+            (row == "taken" && records == 1).then(|| {
+                planted = Some(another_takes(&dir.join(CELL_SAMPLES)));
+                (None, Err(std::io::ErrorKind::StorageFull.into()))
+            })
+        };
+        let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+            let fails = row == "unsynced" && name == CELL_SAMPLES;
+            let outcomes = (fails.then(|| (RecordStep::DirectorySync, eio_on(dir)))).into_iter();
+            let retire = || super::merge::retired(dir, name, held);
+            super::owner_tests::scripted(outcomes.collect(), Box::new(|_| {}), retire).0
+        };
+        let mut out = Vec::new();
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, &mut retire);
+        let printed = String::from_utf8(out).unwrap();
+        let printed = printed.trim().strip_prefix("RECORD ").unwrap();
+        let printed: Value = serde_json::from_str(printed).unwrap();
+        let first = format!("{CELL_SAMPLES}: {eio:?}");
+        let staying = format!("{CELL_SAMPLES}: its removal failed: AlreadyExists");
+        let unsynced = format!("{CELL_SAMPLES}: its removal failed: {eio:?}");
+        let (writes, named, refusal) = match row {
+            "removed" => (1, vec![], first),
+            "taken" => {
+                let refusal = format!("{first}; {RECORD}: StorageFull; {staying}");
+                (3, vec![staying], refusal)
+            }
+            _ => {
+                let refusal = format!("{first}; {unsynced}");
+                (1, vec![unsynced], refusal)
+            }
+        };
+        assert_eq!((exit, records), (1, writes), "{row}: {printed}");
+        assert_eq!(notes, named, "{row}");
+        assert_eq!(printed["refusal"], refusal.as_str());
+        assert_eq!(stored(&pair), Some(printed));
+        let stands = pair.run.path().join(CELL_SAMPLES);
+        let stands = std::fs::symlink_metadata(stands).ok().map(identity);
+        assert_eq!(stands, planted);
+    }
+}
+
+/// The look ahead of the rewrite that a failed print asks for can fail by itself, and another writer's entry at the record's
+/// staging name can refuse that rewrite. The merge then writes no record again and removes its record and its samples file,
+/// and it names that failure beside the print's: with the print alone on standard error a reader finds no reason for the
+/// absent record.
+#[test]
+fn a_merge_names_a_look_that_failed_ahead_of_its_rewrite_beside_the_failed_print() {
+    use std::os::unix::fs::PermissionsExt;
+    for (staged, writes, failed) in [(false, 1, "PermissionDenied"), (true, 2, "AlreadyExists")] {
+        if !staged && !super::binding_tests::closed_directories_refuse_lookups() {
+            eprintln!(
+                "not run: this process searches a directory of mode 0o000, so no look fails there"
+            );
+            continue;
+        }
+        let pair = Pair::golden();
+        let run = pair.run.path();
+        let staging = run.join(format!("{RECORD}.tmp"));
+        let _reopened = super::binding_tests::Reopened(run.to_path_buf());
+        let mode = |mode| std::fs::set_permissions(run, PermissionsExt::from_mode(mode)).unwrap();
+        let mut planted = None;
+        let mut out = Refusing(|| match staged {
+            true => {
+                planted.get_or_insert_with(|| {
+                    std::fs::write(&staging, "another writer's file\n").unwrap();
+                    std::fs::File::open(&staging).unwrap()
+                });
+            }
+            false => mode(0o000),
+        });
+        let mut records = 0;
+        let mut counted = |_: &Path, name: &str, _: &[u8]| {
+            records += usize::from(name == RECORD);
+            None
+        };
+        let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+            mode(0o700);
+            super::merge::retired(dir, name, held)
+        };
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut counted, &mut retire);
+        mode(0o700);
+        assert_eq!((exit, records), (1, writes), "{notes:?}");
+        let unwritten = format!("{RECORD}: its rewrite failed: {failed}");
+        assert_eq!(notes, [UNPRINTED, unwritten.as_str()]);
+        assert_eq!(read_file(&pair, RECORD), None);
+        assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+        let read = read_file(&pair, &format!("{RECORD}.tmp"));
+        assert_eq!(read.as_deref(), staged.then_some("another writer's file\n"));
+        if let Some(file) = planted {
+            let identity = super::measure_steps_tests::held_identity(&file);
+            assert_eq!(super::measure_steps_tests::identity_of(&staging), identity);
+        }
+    }
+}
+
+/// A merge clears the names aside of its own process ahead of its first publication. A file that an earlier merge
+/// of this process number left there would refuse the removal of the samples file behind a failed print.
+#[test]
+fn a_merge_clears_the_names_aside_that_would_refuse_its_own_removals() {
+    let pair = Pair::golden();
+    let asides = [RECORD, CELL_SAMPLES].map(|name| pair.run.path().join(state::aside_name(name)));
+    for aside in &asides {
+        std::fs::write(aside, "an earlier merge's\n").unwrap();
+    }
+    let retire = &mut super::merge::retired;
+    let (exit, notes) = retiring_to(&pair, &mut Broken, &mut |_, _, _| None, retire);
+    assert_eq!((exit, notes), (1, vec![UNPRINTED.to_owned()]));
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    let record = stored(&pair).unwrap();
+    assert_eq!(record["exit"], json!(1), "{record}");
+    let left = asides.iter().filter(|aside| aside.exists()).count();
+    assert_eq!(left, 0, "the names aside");
+}
+
+/// A record or a samples file that stands at its name behind a write that handed no file back, as behind a failed
+/// unlock that follows the rename, is an entry whose writer the merge cannot tell. The merge leaves it and names it
+/// as a failed removal. Beside such a record, which can read exit 0, the samples file stays as well.
+#[test]
+fn a_merge_leaves_and_names_an_entry_that_stands_behind_a_write_that_handed_no_file_back() {
+    for unreturned in [RECORD, CELL_SAMPLES] {
+        let pair = Pair::golden();
+        let mut records = 0;
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            records += usize::from(name == RECORD);
+            if name == unreturned && (name != RECORD || records == 1) {
+                let (_, published) = state::published(dir, name, bytes);
+                published.unwrap();
+                return Some((None, Err(std::io::ErrorKind::Other.into())));
+            }
+            let lost = unreturned == RECORD && name == RECORD;
+            lost.then(|| (None, Err(std::io::ErrorKind::StorageFull.into())))
+        };
+        let (exit, printed, notes) = retiring(&pair, &mut scripted);
+        assert_eq!(exit, 1, "{unreturned}: {printed}");
+        let named = format!("{unreturned}: its removal failed: AlreadyExists");
+        assert_eq!(notes, [named.as_str()]);
+        let refusal = format!("{unreturned}: Other; {named}");
+        assert_eq!(printed["refusal"], refusal.as_str());
+        assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
+        let stands = i32::from(unreturned == CELL_SAMPLES);
+        let record = stored(&pair).unwrap();
+        assert_eq!(record["exit"], json!(stands), "{unreturned}: {record}");
+    }
+}
+
+/// A retirement removes the file it holds and no other entry. Where the name is vacant or holds another writer's
+/// file it unlinks nothing and makes one further sync of the directory, with that sync's error handed on, and it
+/// reads the other file as a replacement, ahead of that sync's error. So it does where the other file takes the name
+/// between its look and its rename aside, and the sync behind that file's return fails. Where it holds no file it
+/// takes no step, and it returns an error for an entry that stands at the name.
+#[test]
+fn a_retirement_of_the_merge_removes_the_file_it_holds_alone_and_syncs_where_it_removes_none() {
+    use super::binding::{RecordStep, eio_on};
+    let once = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+    let eio = (false, std::io::Error::from_raw_os_error(libc::EIO).kind());
+    let other = (true, std::io::ErrorKind::Other);
+    let rows = [
+        ("held", vec![]),
+        ("vacant", vec![]),
+        ("vacant unsynced", vec![eio]),
+        ("another", vec![other]),
+        ("another unsynced", vec![other, eio]),
+        ("taken unsynced", vec![other, eio]),
+        ("none", vec![(false, std::io::ErrorKind::AlreadyExists)]),
+        ("none vacant", vec![]),
+    ];
+    for (row, expected) in rows {
+        let scratch = Scratch::new();
+        let (dir, named) = (scratch.path(), scratch.path().join(RECORD));
+        let (wrote, _) = state::published(dir, RECORD, b"wrote\n");
+        let mut held = Vec::from([wrote.expect("the file handed back")]);
+        let side = dir.join("side");
+        std::fs::write(&side, b"wrote\n").unwrap();
+        match row {
+            "held" => {}
+            "vacant" | "vacant unsynced" | "none vacant" => std::fs::remove_file(&named).unwrap(),
+            "taken unsynced" => {
+                let to = named.clone();
+                let take = Box::new(move || std::fs::rename(side, to).unwrap());
+                state::TAKING.set(Some(take));
+            }
+            _ => std::fs::rename(side, &named).unwrap(),
+        }
+        if row.starts_with("none") {
+            held.clear();
+        }
+        let outcomes = match row.ends_with("unsynced") {
+            true => vec![(RecordStep::DirectorySync, eio_on(dir))],
+            false => Vec::new(),
+        };
+        let retire = || super::merge::retired(dir, RECORD, &held);
+        let (retired, reached) = super::owner_tests::scripted(outcomes, Box::new(|_| {}), retire);
+        let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(errors_of(retired), expected, "{row}");
+        match row {
+            "held" => assert!(reached.contains(&RecordStep::Unlink), "{row}: {reached:?}"),
+            "none" | "none vacant" => assert_eq!(reached, [], "{row}"),
+            _ => assert_eq!(reached, once, "{row}"),
+        }
+        let stands = named.symlink_metadata().is_ok();
+        let stays = ["another", "another unsynced", "taken unsynced", "none"].contains(&row);
+        assert_eq!(stands, stays, "{row}");
+    }
+}
+
+/// Each error of a retirement as whether it reads as another writer's entry, and its kind.
+fn errors_of(retired: Vec<std::io::Error>) -> Vec<(bool, std::io::ErrorKind)> {
+    let kind = |error: std::io::Error| (state::replaced(&error), error.kind());
+    retired.into_iter().map(kind).collect()
+}
+
+/// A retirement that holds two files goes on to the older one behind the newer: an older file that stands at the
+/// name, or returns to it while the newer one is removed, is removed as well, and another writer's file that
+/// takes the name then stays and is reported. An older file that takes the name between the newer one's look and its
+/// rename aside is removed as well where the sync behind its return fails.
+#[test]
+fn a_retirement_of_the_merge_goes_on_to_the_older_file_it_holds_behind_the_newer_one() {
+    use super::binding::{RecordStep, eio_on};
+    for row in ["stands", "returns", "another", "taken unsynced"] {
+        let scratch = Scratch::new();
+        let (dir, named) = (scratch.path(), scratch.path().join(RECORD));
+        let side = dir.join("side");
+        let publish = |line: &[u8]| state::published(dir, RECORD, line).0.unwrap();
+        let older = publish(b"older\n");
+        match row {
+            "another" => std::fs::write(&side, b"older\n").unwrap(),
+            _ => std::fs::hard_link(&named, &side).unwrap(),
+        }
+        let held = [older, publish(b"newer\n")];
+        let mut renamed = Some((side, named.clone()));
+        let mut rename: Box<dyn FnMut()> = Box::new(move || {
+            if let Some((from, to)) = renamed.take() {
+                std::fs::rename(from, to).unwrap();
+            }
+        });
+        let mut outcomes = Vec::new();
+        match row {
+            "stands" => rename(),
+            "taken unsynced" => {
+                let take = std::mem::replace(&mut rename, Box::new(|| {}));
+                state::TAKING.set(Some(Box::new(take)));
+                outcomes.push((RecordStep::DirectorySync, eio_on(dir)));
+            }
+            _ => {}
+        }
+        let observe = Box::new(move |at: RecordStep| {
+            if at == RecordStep::Unlink {
+                rename();
+            }
+        });
+        let retire = || super::merge::retired(dir, RECORD, &held);
+        let (retired, _) = super::owner_tests::scripted(outcomes, observe, retire);
+        let expected = match row {
+            "another" => vec![(true, std::io::ErrorKind::Other)],
+            _ => Vec::new(),
+        };
+        assert_eq!(errors_of(retired), expected, "{row}");
+        let stands = named.symlink_metadata().is_ok();
+        assert_eq!(stands, row == "another", "{row}");
+    }
 }
 
 fn read_file(pair: &Pair, name: &str) -> Option<String> {
@@ -6659,7 +7333,7 @@ fn a_refusal_that_states_the_limit_is_printed_as_it_is_stored_where_its_first_pu
     ]);
     let var = |name: &str| variables.get(name).cloned().map(Into::into);
     let mut out = Vec::new();
-    let exit = command(&var, &mut out, effects);
+    let exit = commanded(&var, &mut out, effects);
     assert_eq!((exit, records), (1, 2));
     let stored = std::fs::read(run.join(RECORD)).unwrap();
     assert!(stored.len() <= limit, "{}", stored.len());

@@ -270,10 +270,10 @@ pub enum Ahead {
 
 /// `marked_ahead` reads the mark in the state directory at `state` against the boot in `shown`. The caller runs it before it takes the start's memory and passes the result to [`quiet_boot`].
 pub fn marked_ahead(state: &Path, shown: Option<(&str, &str)>) -> Ahead {
-    let read = shown.map_or(Ok(false), |(_, boot)| {
-        OwnerLock::boot_mark_ahead(state, boot)
-    });
-    Ahead::Read(read.map_err(|error| error.to_string()))
+    let unread = || Err("the host's instance and boot did not read".to_owned());
+    Ahead::Read(shown.map_or_else(unread, |(_, boot)| {
+        OwnerLock::boot_mark_ahead(state, boot).map_err(|error| error.to_string())
+    }))
 }
 
 /// When the mark matches the boot in `shown`, `quiet_boot` proves the volume's controller quiet before removing the mark. `shown` contains the host instance and boot read at startup. The caller holds `lock` and calls `quiet_boot` before starting the environment.
@@ -408,10 +408,17 @@ pub(crate) fn under_mark(
     let proven = Proven::for_record(&mappings, &cards.functions, proof, ports)
         .ok_or_else(|| refused(&UNCOVERED))?;
     let several = matches!(ahead, Ahead::Untaken);
-    let (gone, cleared) = lock.clear_earlier(pool, &proven, several);
-    let mut said: String = (lock.given_back(pool, gone, &cleared, several))
-        .map(|words| format!("; {words}"))
-        .collect();
+    let (gone, cleared) = lock.clear_earlier(pool, &proven);
+    let mut said = String::new();
+    if !gone.is_empty() {
+        said = format!("; {gone} of this owner's earlier starts went back to the pool");
+    }
+    if let Err(error) = &cleared {
+        let pool = pool.display();
+        said.push_str(&format!(
+            "; files of this owner's earlier starts under {pool} stay: {error}"
+        ));
+    }
     if said.is_empty() {
         said = format!(
             "; no file of an earlier start stood under {}, and what one left under another mount stays \

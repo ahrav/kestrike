@@ -1,7 +1,7 @@
 {
   "id": "contract-change-coverage-write-covers-before-its-request-and-commits-each-merge-no-count",
   "kind": "contract-change",
-  "changed": "The invariant of the record coverage-write-covers-before-its-request-and-commits-each-merge reads otherwise in one clause: \"and of quint/coverage.qnt the fifteen committed traces alone are replayed against Fencing and its page requests\" reads \"and of quint/coverage.qnt the committed traces alone are replayed against Fencing and its page requests\".",
+  "changed": "The invariant of the record coverage-write-covers-before-its-request-and-commits-each-merge reads otherwise in one clause: \"and of quint/coverage.qnt the fifteen committed traces alone are replayed against Fencing and its page requests, by the record coverage-trace-correspondence within the bounds that its reference states, with conformance claimed at the compared observations alone\" reads \"and of quint/coverage.qnt the committed traces alone are credited for conformance with Fencing and its page requests, by the record coverage-trace-correspondence within the bounds that its reference states, at the compared observations alone (the Quint lane checks that a regenerated trace equals the committed one byte for byte ahead of its replay, and an edited trace is a control, which can agree through a cut or fail at a named comparison)\".",
   "property_action": {
     "action": "none",
     "reason": "The struck count was of an earlier commit: seventeen traces are committed now and all of them are still replayed, so the claim is not weaker. No test, control, judgment or test outcome changes."

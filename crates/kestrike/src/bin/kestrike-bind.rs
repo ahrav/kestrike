@@ -1184,12 +1184,14 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
             &format!(
                 "a word behind the priority of an IPv4 rule that the capture read is the name of \
                  the interface of --eni {eni}, a word of one of its altnames or one of its \
-                 addresses, as a table's or a protocol's name can be, or the iif or oif of an \
-                 IPv6 rule is, whole, that name or one of its altnames, or its src or dst the \
-                 interface's link-local address, or the iif or oif of an IPv6 rule stands \
-                 without the kernel's mark of a detached name and no link of the capture's \
-                 link listing holds that name, or a rule of the IPv6 listing stands outside \
-                 the form the tool takes"
+                 addresses, as a table's or a protocol's name can be, or the iif or oif of a \
+                 rule of either family is, whole, that name or one of its altnames, or the src \
+                 or dst of an IPv6 rule is the interface's link-local address, or the iif or oif \
+                 of a rule of either family stands without the kernel's mark of a detached name \
+                 and no link of the link listing of that rule's own ip process holds that name, \
+                 as a rule made by an alternative name that was then taken off its device does \
+                 until the rule is removed or a device holds the name again, or a rule of a \
+                 JSON rule listing stands outside the form the tool takes"
             ),
             classes,
         ),
@@ -6731,11 +6733,14 @@ mod tests {
                 "a word behind the priority of an IPv4 rule that the capture read is the name of \
                  the interface of --eni eni-0123456789abcdef0, a word of one of its altnames or \
                  one of its addresses, as a table's or a protocol's name can be, or the iif or \
-                 oif of an IPv6 rule is, whole, that name or one of its altnames, or its src or \
-                 dst the interface's link-local address, or the iif or oif of an IPv6 rule \
-                 stands without the kernel's mark of a detached name and no link of the \
-                 capture's link listing holds that name, or a rule of the IPv6 listing stands \
-                 outside the form the tool takes; of that interface",
+                 oif of a rule of either family is, whole, that name or one of its altnames, or \
+                 the src or dst of an IPv6 rule is the interface's link-local address, or the \
+                 iif or oif of a rule of either family stands without the kernel's mark of a \
+                 detached name and no link of the link listing of that rule's own ip process \
+                 holds that name, as a rule made by an alternative name that was then taken off \
+                 its device does until the rule is removed or a device holds the name again, or \
+                 a rule of a JSON rule listing stands outside the form the tool takes; of that \
+                 interface",
             ),
         ];
         let empty = EniClasses {
@@ -9906,7 +9911,15 @@ mod tests {
         }
         let id = "tests::a_move_that_can_start_no_helper_thread_writes_its_last_line_alone";
         let dir = state_scratch("unhelped-move");
-        drop(kestrike::bind::OwnerLock::acquire(&dir).expect("premise: the directory's lock file"));
+        // The case makes the lock's file and takes no lock. A child that a sibling case starts holds
+        // every open file of this process until it executes, so a lock taken and dropped here could
+        // stand on behind the drop, and the child's move takes this lock.
+        std::os::unix::fs::OpenOptionsExt::mode(
+            std::fs::OpenOptions::new().write(true).create_new(true),
+            0o600,
+        )
+        .open(dir.join(LOCK_NAME))
+        .expect("premise: the directory's lock file");
         std::fs::write(dir.join("mappings.tmp"), b"cut").unwrap();
         let (status, stdout) = child(
             id,

@@ -20,7 +20,15 @@
 //! process executes at the read, between the two replies. It prints that digest, the invocation and the process
 //! ID only where the two replies are equal byte for byte and read an active unit, a process ID above 0 and an
 //! invocation of 32 lowercase hexadecimal digits. For a unit whose main process is the program itself, as the
-//! shipped unit's is, that file is the one the service was started from. Where the main process executed
+//! shipped unit's is, that file is the one the service was started from: the shipped unit is of `Type=exec`,
+//! which the manager reads as active only behind the main process's `execve` of the program, and the word
+//! binds an active unit alone. The sentence rests on that reading and on no start that counted: a start that
+//! the manager did not count as made, of a file that could not be executed or of a program that ended before
+//! the manager read its `execve`, leaves the unit in another state, which the word refuses. A unit of
+//! `Type=simple` reads active from the manager's fork on, so in the instant ahead of the `execve` its main
+//! process can still execute the manager's own file, and the line then states that file at status 0. Both
+//! types are stated as `systemd.service(5)` and the manager's source at its tag `v252` give them: no case
+//! starts a unit under a service manager. Where the main process executed
 //! another file under the same invocation the line states that file, and where it is a wrapper that runs the
 //! program as its child the line states the wrapper's file, or its interpreter's. Two equal replies bind the
 //! running file alone: the file at a path can be replaced between a reply and its read.

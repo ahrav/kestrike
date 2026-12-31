@@ -5,7 +5,8 @@
 //! it answers a phase's bound with each of the port's six counts missing and no counter of its
 //! own. It has no thread of its own and takes a turn in each call of its `poll` alone, so it
 //! states the driver's thread as the one that turns its poll, and a phase line of its file states
-//! the driver's count of those calls. It keeps every published object in memory.
+//! the driver's count of those calls and no reading of a thread's clock or of a turn's length. It
+//! keeps every published object in memory.
 
 use std::collections::{BTreeMap, HashMap};
 

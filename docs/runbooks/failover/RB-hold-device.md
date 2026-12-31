@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 125 |
+| Revision | 137 |
 | Status | DRAFT |
-| Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
-| Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
+| Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
+| Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
 | Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`; for step D2's read of a mappings record and its devices on the holding host, root on that host as the Required access of [RB-bind-volume](RB-bind-volume.md) states it for steps 1 to 4, with `{bind_state_dir}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
 | Verification | A hold that ends: the owner passes [the serving check](README.md#the-serving-check), or the shard record names its standby after a takeover; the shard's row in `status.json` no longer reads the blocker `DeviceFailureHold` and shows no `Replacing` state. The owner entry alone does not show it: while a slot host or every remaining candidate holds, the row keeps the blocker beside an owner that serves. A hold on a host other than the owner (step D1's Deviation) that ends: the row no longer reads the blocker `DeviceFailureHold` on a later tick, and no report of the holding host keeps an entry of phase held for the shard and its active volume. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner passes the serving check. An impaired volume that a flip left behind (step V1's Deviation): the shard record names another active volume at a later generation, and the new owner passes the serving check. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V1, step V2 or the hold's step read it (its hold; `serving` for an impaired volume whose owner still serves; for a hold on another host or on none, step D1's Deviation, what step D1 read: no entry, an entry short of `serving`, or `serving`), and the escalation or the provider case is recorded. For step D1's Deviation the holding host's entry, where one holds, reads as step D1 recorded it, and that entry decides that the hold stands: record whatever blocker the shard's row then reads, since `DeviceFailureHold`, or `StandbySilent` on a row that RB-zone-return referred, gives way to `MoveBound` or `OwnerNotReady` while the host still holds, both of which the plan reads ahead of the device guard (`Zone::assess` in `failover/zone_loop/plan.rs`). |
 | Escalation | `{escalation_provider}` for the volume; `{escalation_owner}` for the hold. |
-| Entry points | `hold-device` (page), `hold-recorded-holder` (page), `connect-slow` (ticket: [a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. The row `owner-unstarted` of [RB-route-device](RB-route-device.md#decision-table) opens [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the host. |
+| Entry points | `hold-device` (page), `hold-recorded-holder` (page), `connect-slow` (ticket: [a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)), `command-unanswered` (ticket), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. The row `owner-unstarted` of [RB-route-device](RB-route-device.md#decision-table) opens [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the host. |
 | Evidence | Report entries, `status.json` rows, the EC2 volume status reply and the provider case id, in `{evidence_store}`. |
 
 The lineage-arm section rests on the restart's lineage arm (`failover/restart.rs`, `Check::Lineage`). The index
@@ -86,8 +86,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   matches the final entry of a bring-up held on such a load (`entries.phase` held, owner role, activated tenure,
   `entries.ended` held, zero served, retention present, no load cause, a recovery whose `entries.recovery.outcome` is
   `completed` or `null` and whose `entries.recovery.check`, `entries.recovery.next` and `entries.recovery.store` are
-  all `null`, all remaining fields as in an unobserved entry for this shard and volume but for an
-  `entries.ended_exit` that an earlier incarnation left), which raises no
+  all `null`, all remaining fields as in an unobserved entry for this shard and volume but `entries.ended_exit`,
+  which can name the exit of an earlier process), which raises no
   `DeviceFailureHold`. For every other host the planner reads any entry of the host's last accepted report for the
   shard and active volume that is a device hold, at whatever tenure, but a sealed refusal of a restart whose check is
   `bump`, `coverage` or `confirm`, a step of the store: the `host` of a row in state `Enrolling` (`enroll`), and on a row in
@@ -289,7 +289,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   beside a shard record of single reach: an entry of another reach that the composition hands in is no hold, since
   `begin` parks it with check `records` ([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused)). The mappings
   can have changed behind that read: first compare the record's reach with the device the holding host's
-  mappings name (its recorded kind and PCI identity, which `identity_reach` classifies). The read of the host's
+  mappings name (its recorded kind and PCI identity, which `identity_reach` classifies). On that
+  host `kestrike-inspect plan --config <file>`, with the owner's configuration file, prints the recorded kind
+  behind `kind=` and not the PCI identity. The read of the host's
   mappings file: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` for it. Where they differ, a
   refusal recurs until the mapping or the record changes, and a provider case repairs neither: escalate to
   `{escalation_owner}` with the entry and the record's reach. Where they agree, or the mappings cannot be read,
@@ -852,7 +854,12 @@ the driver, and no host report carries it. A serving owner's entry shows the req
   by the number step F1 listed; no live attach loses its registration. One removal gives room for the restarting
   host's pair only at the counts step F0 names: `N_reg - 1` where its pair is not listed, and `N_reg` where its
   pair holds. Above them the restart holds again, and step F1 runs for another key.
-- **Timeout:** `{recovery_wait}`.
+- **Timeout:** `{recovery_wait}`, from the removal's return. The supervisor waits 8 s at the most behind the end
+  of the refused run, then starts the rerun at its next tick. Where by the Timeout `E` stands and no report shows another entry of that owner, the restart ran
+  and was refused ahead of its bump again, or its start has not ended, or no process of it runs. None of the three
+  says that the removal failed: the Report behind the removal says that. Make no second removal and leave the process
+  as it stands. One tick period later read that Report, the record and the entry once more, and escalate to
+  `{escalation_owner}` with both readings.
 - **Deviation:** the record-named owner's pair does not hold alone (the two `Lineage::Full` paths of this
   section), or it holds while its entry reads held with check `unobserved` and not `serving`: the protocol names
   no issuer for the removal; stop and escalate to `{escalation_owner}`. The hold then stands until the standby
@@ -970,8 +977,10 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Effect:** READ-ONLY
 - **Precondition:** step V1.
 - **Target proof:** the owner entry of the active volume.
-- **Action:** take [the serving check](README.md#the-serving-check) of the owner, and read `entries.read_defects`,
-  `entries.flip`, `entries.recovery`, `entries.ended` and `entries.metadata` of the same entries.
+- **Action:** in a report of the owner's host read the shard's entry of the active volume, whatever tenure it names
+  and also where it names none, as a parked fresh acquisition's does: `entries.read_defects`, `entries.flip`,
+  `entries.recovery`, `entries.ended` and `entries.metadata`. For the decision whether the owner serves take
+  [the serving check](README.md#the-serving-check), which alone asks for the record's tenure.
 - **Expected invariant:** the owner passes the check, or its entry reads a hold; it does not retire the volume on impairment evidence alone.
 - **Timeout:** none.
 - **Deviation:** the entry reads a retirement request, in one of three forms: open
@@ -1009,8 +1018,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 ### Step V3: Open the provider case
 
 - **Effect:** READ-ONLY
-- **Precondition:** step V1 shows the impairment, or step D2's read of the volume's EC2 status, made with
-  step V1's two reads, shows it.
+- **Precondition:** step V1 shows the impairment, or step D2's or step C2's read of the volume's EC2 status, made
+  with step V1's two reads, shows it.
 - **Target proof:** the volume id and `{region}`.
 - **Action:** open a case with `{escalation_provider}` naming the volume id and the EC2 status events.
 - **Expected invariant:** no state of the volume changes.
@@ -1033,6 +1042,190 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the decision record.
+
+## A device command that the device held with no answer
+
+Alarm `command-unanswered` (ticket): an entry shows a rise of `entries.unanswered`, or that count at its largest
+value, 4,294,967,294, which fires on each report. A tenure's serving duties keep the count
+(`host/duties_unanswered.rs`). The row has no filter, so it reads an entry of any role and phase, a tenure's
+last status among them, which the host agent keeps and seals for a rise with a phase other than `serving` and
+with any role. It fires on the first rise of a run of reports, and at the largest value on each report. Each
+status the duties build takes a
+sighting of the tenure's command table: the first status, each periodic one, one at a change of phase, the one
+that ends the tenure, and the one built again behind a status the held cell refused. A sighting notes, by its
+token, each command that the driver accepted and that has no answer. The sighting that first sees a command dates
+nothing, since its turn's sample stands ahead of the poll that may have submitted the command, and it does not
+know the command sent: the driver can hold an accepted command for its next pick. A sighting of a later sample
+that still finds the command, on a turn whose tick proved the device's completion queue empty, knows it sent,
+since that turn's pick ran behind the acceptance. The next sighting of a sample later still dates the command by
+that sample, which stands behind the send. A later
+sighting counts such a command, once for its life in the table, where two things hold: its own turn's tick proved
+the device's completion queue empty, and that turn's sample, taken ahead of its poll, stands 30 s or more above
+the date. So a counted command went 30 s or longer with no answer at its device. The 30 s are the bound that a
+bootstrap gives each of its metadata commands (`BOOTSTRAP_COMMAND_BOUND_US`). The count reads 0 from the duties'
+first status, starts at 0 again with each tenure, and never falls inside one. Reading the table sends no device
+command and takes no reading of a clock.
+
+The row has the catalog's standing form of a rise over one report, as `read-failed` and `write-failed` have it:
+
+- it fires on the first rise of a run of reports, and a rise on the next report raises nothing more while that
+  firing stands;
+- a report whose count reads 4,294,967,294, the largest value, fires each time, also next to a firing, since a
+  count that stands there cannot show a rise;
+- a tenure's first known count above zero is a rise from zero where the report one sequence below held no entry
+  of that tenure. Like every rise it fires where the report before it showed none. A run of rises belongs to
+  the series of the host, the shard and the volume, whatever the tenure: behind a report on which the tenure
+  before rose, a successor's first count below the largest value raises nothing more. A first count of zero
+  fires nothing.
+
+The count misses:
+
+- an admin command, which the driver sends outside the table;
+- a command whose driver call never returned, which the device may never have had;
+- a held command for as long as no status turn proves the queue empty. No bound holds on that time: a turn
+  whose pick delivers a completion or has no room proves nothing, and so does a turn whose poll ran no tick.
+  The duties' knowledge that a command sent and the count each wait for such a proof; the send itself waits for
+  none, and the date needs none. A command short of its count at the
+  tenure's end stays uncounted, and the tenure's last status still counts one that qualifies on it. The count
+  never comes ahead of a command's thirtieth second.
+
+A counted command may still be answered later, and the count keeps it. The SPDK driver's own count of timed-out
+commands is another count, which no entry carries: the driver counts only where its configuration names a
+timeout for I/O commands, and a host's plan names no timeout for I/O commands for the owner it starts
+(`timeout_io_us` in `host/plan.rs`).
+
+The three steps below read and route. They change nothing of the cache, the device or the control plane. Step C2
+can open a provider case, and step C3 sends that case its evidence, as
+[step V3](#step-v3-open-the-provider-case) does. A stop of the owner process is
+[RB-blocker step T2](RB-blocker.md#step-t2-stop-the-stalled-owner-process), under the persons that step names,
+and this section adds no road to it. An operator's abort or reset of a device command, and a resend of one, have
+no command on this tree: `TBD - BLOCKS EXECUTION`.
+
+### Step C1: Read the firing
+
+- **Effect:** READ-ONLY
+- **Precondition:** `command-unanswered` fired.
+- **Target proof:** the report of the firing comes from the alarm's writer host, and its entry of the alarm's
+  volume names the alarm's shard and an `entries.tenure`. The row has no filter, so `entries.role` is this
+  step's own reading of its target, beside `entries.serving` and `entries.phase` of the same entry. The role
+  is the owner's reading of the last shard record it accepted: `owner` where that record names the host owner
+  and the volume active, and `replacement` where it names the volume and the host its spare, each with no read
+  of the own volume needed. Otherwise the owner's read of its own volume decides: `standby` where that volume's
+  record lists a pair of the local host and the shard record names the volume active, and `unrecorded` where
+  either does not hold. It reads no
+  role where the owner has accepted no shard record, or where the record names it neither owner nor
+  replacement and it holds no read of its own volume, which happens with no successor anywhere; a read that
+  fails later takes nothing from an earlier one. Whether the tenure serves is the word of two other
+  members, `entries.serving` and `entries.phase`. So a role other than `owner` shows neither that the tenure
+  ended nor that another host serves, on a status of a serving tenure and on a tenure's last status, which the
+  host agent keeps and seals for a rise of the count. This step concludes nothing from the role alone.
+- **Action:** read that report and the earlier reports of the same writer host that the monitor accepted
+  ([reading a host report](README.md#reading-a-host-report)): `entries.unanswered` on each, and beside it
+  `entries.role`, `entries.tenure`, `entries.phase`, `entries.serving`, `entries.served`, `entries.read_failed`,
+  `entries.write_failed` and `entries.report_age_us`. A firing at the largest value, 4,294,967,294, is shown by
+  the firing's report alone and needs no report ahead of it. For any other firing, read back as far as two
+  highest counts need: the highest
+  count of the firing entry's tenure on the reports accepted ahead of the firing's, and, for the report accepted
+  just ahead of the firing's, the highest count of its own entry's tenure on the reports accepted ahead of it.
+  That report shows a rise in one of two ways. Its count stands above that highest count. Or, as its tenure's
+  first count, it reads above zero, the report one sequence below it, of the same writer boot, holds no entry
+  of that tenure, and no earlier accepted report holds a count of that tenure. Whether that report fired
+  itself does not matter: a rise that fired nothing still latches the series. A count of 0 is never a rise, a
+  count at the largest value fires with no report ahead of it, and an entry of another tenure of the shard and
+  the volume shows nothing of a tenure's highest count. The entry of that report may name another tenure than
+  the firing's: it then gives no count to compare with the firing's, and it can still latch the series. A
+  report just ahead that holds no entry of the shard and the volume, or an entry with no count, shows no rise
+  and ends a run: the counts 0, then such a report, then 1 fire at 1. For one tenure's reports of one writer
+  boot, accepted in their order, the
+  counts 1, 1, 2 fire at 2, and the counts 0, 1, 2 do not, since their run fired at 1. Out of that order the
+  example fails: accepted counts 1 of a new boot, then a delayed 0 and 1 of the old boot, then 2, all of one
+  tenure, fire at 2, where the last three read 0, 1, 2. Where the reports at hand do not reach that far for
+  such a firing, the deviation below holds: the firing is not yet traced.
+- **Expected invariant:** the reports show what the evaluator compares, in one of three readings. A rise: the
+  count stands above the highest count of the same tenure on the reports of that writer host accepted ahead of
+  it, and the report accepted just ahead of it shows no rise for the shard and the volume, whatever tenure its
+  entry names. A lower count on an earlier report is not the cause by itself: a rise on the report next to a
+  rise belongs to the run that fired already. The report with the lower count need not be the one one sequence
+  below, since a report between can hold no count and a sequence can be missing. Or a tenure's first count: the
+  report one sequence below, of the same writer boot, holds no entry of that tenure, no earlier accepted report
+  holds a count of it, the count reads above zero, and the report accepted just ahead shows no rise for the
+  shard and the volume. Or the count reads 4,294,967,294, which fires on each report.
+- **Timeout:** none.
+- **Deviation:** the entry reads another role than `owner`, or no role: the role alone shows neither that the
+  tenure ended nor that another host serves. Record it with `entries.serving` and `entries.phase`, and go on at
+  step C2 with the entry's volume, whose reading of the shard record says whether the record names another
+  owner or another active volume. Step C3 follows another host's reports only where step C2 read a record that
+  names that host owner of the same volume. None of the
+  three readings can be read from the reports at hand: an earlier report is not at
+  hand, or none at hand holds a lower count of the tenure. The firing is then not yet traced, which does not
+  show it false: the monitor compares a count with the highest count of the tenure that it accepted, on
+  whatever earlier report that stood. Read next the monitor's record of the reports it accepted from that
+  writer host ahead of the firing; where the operator cannot read it, ask `{escalation_owner}` for it with each
+  report read. Go on at step C2 meanwhile where the firing's entry holds a count above zero. The reports reach
+  that far and show none of the three readings: record that with the reports, and bring `{escalation_owner}`
+  the evaluator's build and the SHA-256 of the catalog it loaded; do not ask for the same reports again.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none.
+- **Evidence:** each report read, with its host, boot and sequence and its entry's role, and which of the three
+  readings held, or that the firing is not yet traced, or that the reports reach far enough and show none of
+  the three.
+
+### Step C2: Read the device by its kind
+
+- **Effect:** READ-ONLY
+- **Precondition:** step C1 read the firing.
+- **Target proof:** the volume id is `entries.volume` of the entry that step C1 read, and the shard record names
+  it the shard's active volume and states the shard's reach.
+- **Action:** for a shard of shared or of attached reach, whose volume is an EBS volume, read the volume's
+  status with the two reads of [step V1](#step-v1-confirm-the-impairment-and-the-hold). For a shard of instance
+  reach (`Reach::Instance`) make no such read: steps V1 to V3 read an EBS volume and do not apply to instance
+  storage.
+- **Expected invariant:** for an EBS volume, the two replies name the volume of the entry.
+- **Timeout:** none.
+- **Deviation:** an EBS volume reads impaired: open the provider case as
+  [step V3](#step-v3-open-the-provider-case) states it, and go on at step V1 once the shard's row in
+  `status.json` reads `VolumeImpaired`. Instance storage: escalate the suspected device to
+  `{escalation_provider}` with the entry. The shard record names another active volume: a flip moved the shard,
+  and the volume of this step is no longer its active volume; record the successor and stop.
+- **Retry or reconcile:** read again.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the two replies, or the escalation for instance storage.
+
+### Step C3: Follow the tenure and route
+
+- **Effect:** READ-ONLY
+- **Precondition:** step C2 read the device by its kind.
+- **Target proof:** the reports that follow the firing, of the same writer host, with the entry of the same shard.
+  Where step C2 read a shard record that names another host owner of the same volume, this step follows that
+  host's reports too, and only there: a role other than `owner` in step C1 names no such host. Each writer
+  host's reports are a history of their own: a rise on one host's reports latches nothing on the other's.
+- **Action:** over those reports read `entries.unanswered`, `entries.served`, `entries.report_age_us`,
+  `entries.read_failed`, `entries.write_failed` and `entries.tenure`. Where step C2 opened a provider case,
+  send the entry and the volume's status into it. For instance storage, send the entry to the escalation of
+  step C2, at `{escalation_provider}`. For an EBS volume whose two replies show no impairment, send nothing:
+  the entry and the two replies stand with this step's evidence, and step C2's read is made again at the end
+  of this step's timeout. Where it then shows the impairment, step C2's deviation opens the case and the
+  entry goes into it.
+- **Expected invariant:** the reports that follow show the same tenure. A count that stands shows no increment
+  that a report can show. It is no proof that the device answered the counted command, and none that nothing
+  more was counted: a count at 4,294,967,294 is a lower bound, and two reports can carry one status. A rise on
+  the report next to a rise raises nothing more, and a report at the largest value fires each time, also next
+  to a firing, so read the count itself on each report.
+- **Timeout:** `{recovery_wait}`.
+- **Deviation:** `entries.report_age_us` reads above 60 s on an entry whose `entries.serving` reads `serving`:
+  `owner-report-stale` pages, once for the tenure, and [RB-route-device](RB-route-device.md) reads it.
+  `owner-stalled` fired for the tenure: go to [RB-blocker step T1](RB-blocker.md#step-t1-confirm-the-stall),
+  which tells a stalled owner from an idle one; a flat `entries.served` alone shows neither.
+  The row `read-failed` or `write-failed` fired for the tenure: each opens its own reading in RB-route-device.
+  A rise of `entries.read_failed` or `entries.write_failed` on the report next to a rise fires nothing, unless
+  the count reads 4,294,967,294, the largest value, which fires on each report; so read
+  both counts on each report here. Each row has its own latch: a rise of `entries.read_failed` latches nothing
+  for `write-failed`. The entry names a later tenure: the tenure of the firing ended, and the new one
+  counts from zero; a restart that holds at a device check is [step D1](#step-d1-read-the-hold).
+- **Retry or reconcile:** none for the operator.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the reports read, the provider case id where one is open, or that nothing was sent, with the
+  entry and the replies of step C2's read and of that read made again, and the route taken.
 
 ## A start that the mark of the boot refuses
 
@@ -1172,8 +1365,8 @@ What the end left decides how long the other owners serve:
   process stops with it (`Drive::turn` in `storage/device/spdk/drive.rs`). The process ends by row 6 of
   [its table](#how-the-process-of-several-owners-ends).
 - Where the network function showed no stop, each other owner serves until its own next end and starts no more in the
-  process (`Ending::lost`). An owner that waits for its next start at that moment starts no more either. One line for
-  each such owner reads `owner <n> ended and starts no more: the port of owner <k> is not proven stopped`, with owner
+  process (`Ending::lost`). An owner that waits for its first or its next start at that moment starts no more either.
+  One line for each such owner reads `owner <n> starts no more: the port of owner <k> is not proven stopped`, with owner
   k the one whose function showed no stop. Once the last of them has ended, a line that opens
   `every owner of this process has ended` names what each held owner still holds, and the process ends as
   [the table below](#an-owner-that-prints-no-stop-is-shown-of) states for its host.
@@ -1182,6 +1375,17 @@ On a host with no IOMMU an owner starts once in a process. The file of its arena
 behind each later end of that owner, a planned roll and a lost tenure among them, its next start is refused with
 `owner <k> mapped its range's arena in this process`. Its range is then out until the process starts again, and the
 other owners serve on. Restart the process at the next planned restart; that ends the other owners with it.
+
+The host report holds one entry for each owner, under its range's name and shard k + 1. An owner that starts no more
+in the process keeps its entry for as long as the process lives: from about two seconds behind its last status the
+entry reads `entries.phase` `parked` and `entries.ended` `fault`, with no serving state unless the tenure had
+withdrawn or closed, and the counts and the recovery part of its last status. `owner-ended-fault` fires on it for that
+range alone, and a refusal that the recovery part names keeps its own alarm. An owner whose starts are refused ahead
+of its first status, one behind another, has the same entry until one of its starts publishes a status. An owner that
+never started, since owner 0 ended for good ahead of the format, has it as well. Behind an asked stop, and where the
+process ends for want of room, `entries.ended` is the label of the owner's own end, or `fault` where that end was a
+served tenure's `rerun` with no plan. The word `status` of the supervisor states no phase and no withdrawal label for a
+child of several owners: each `status` line of the record ends in `shard=`.
 
 - Each start of an owner says `owner <k>: serves range <name> as shard <k + 1> through the network function <address>`.
   The address is the one that the record in `owner.<k>` holds.
@@ -1226,7 +1430,7 @@ behind `kestrike-owner: run:`, with status 1, 2 or 10. The status says which end
 | 1 | The start was refused ahead of the first owner. It took no device, or each device is shown stopped. | The supervisor's next start. |
 | 2 | The command line, the configuration or the key file is refused, or the build does not serve the drive. No device was taken. | Correct what the line names and start the unit by hand: it starts nothing behind status 2. |
 | 3 | No owner starts again in this process, or the host's table has no room for what an owner's end kept mapped. A line of that owner names the sum. | The supervisor's next start, which starts every owner. |
-| 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range did not end within 30 s of its stop, where a write of the owner failed, and where the owner gave no status for 60 s and did not end within 30 s of its stop. One line ahead of the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). | The supervisor's next start. |
+| 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range did not end within 30 s of its stop, where a write of the owner failed, and where the owner gave no status for 60 s and did not end within 30 s of its stop. A line above the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). Behind an owner that gave no status the last line names it too: `the owners of the drive ended: owner <k> said no status for 60 s and did not end within 30 s of its stop, so the drive closed`. | The supervisor's next start. |
 | 8 | A line of the run was not written whole. The line ahead of the last one names the end. | The act of that end, and a report to `{escalation_owner}` that the unit's stream took no whole line. |
 | 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | The operator's `reset`. It empties the store of every owner of the drive and the local records in the drive's root and in each `owner.<k>`. Ahead of the next start, do for every range of the drive the two acts that [RB-activation](RB-activation.md) states ahead of a new cycle: stop each client of the earlier cycle, and wipe the range's metadata prefix. Then start the unit by hand, since it starts nothing behind status 9. That start makes each range's first records. Over a range that was not wiped it opens `refused MetadataOutcome::OtherDevice`, and that owner parks and serves nothing. |
 | 10 | The mark of the boot ended the start ahead of its bring-up: the start's proofs lifted the mark, or the mark stands. | The act that the line states: the next start where it holds `the next start goes on`, else the reboot, as [the section on the mark](#a-start-that-the-mark-of-the-boot-refuses) says. |
@@ -1292,17 +1496,14 @@ Three things follow for a person.
   of the owner's removes another start's files: the start that lifts the mark of the boot removes those of the
   earlier starts of its own state directory, behind the certificates of each recorded function and ahead of the
   mark's removal, and its line counts them. It keeps the files of a start whose own lock on its directory is
-  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. A process of
-  [several owners](#one-owner-of-several-that-share-a-drive) has a second road: its later start that finds no mark
-  tries those again ahead of its own memory, and its line says what went back and what stays. It
-  goes by a bit that its lift sets on the start's directory (mode `5700`), so the files behind a mark that a person
-  removed stay, with `no lift and no clean end proved its devices stopped` in the line. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
+  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. A start that
+  finds no mark of the boot removes no file of an earlier start, for one owner and for
+  [several](#one-owner-of-several-that-share-a-drive): what a lift left stays until the host boots
+  or a later start lifts another mark. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
 - **Files that stay behind a lift can leave the host too short for the next start.** The line of the lift then holds
   `files of this owner's earlier starts under <directory> stay: <error>`. Each lift of several owners ends
-  `the next start goes on where the pool has room for it`, and a start that has no room names the same
-  directory: start once more where the error is a held lock, since the process that holds it can have ended. No later
-  start of one owner tries such files again. Where
-  the files stay and the next start is short of pages, reboot the host as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does: that
+  `the next start goes on where the pool has room for it`. A later start tries such files again only where
+  it lifts another mark, and one of several owners that has no room names the directory in which they stand. Where the next start is short of pages, reboot the host as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does: that
   ends every such file. Remove none by hand. Keep the configuration's `hugepages` until a start has lifted the mark:
   a lift reads its own pool alone, and what stands under another mount stays until that reboot.
 - **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a

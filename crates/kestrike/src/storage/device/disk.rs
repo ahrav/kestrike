@@ -207,7 +207,7 @@ impl LossWord {
 /// - **I10.** A submit that unwinds leaves its command possibly accepted: the device may still access its memory and a later pick may report its token, and a `quiesce` that returns `Stopped` ends that access as I6 ends an accepted command's. The driver stays usable for later picks and quiesce calls.
 /// - **I11.** [`single_reach`](Self::single_reach) returns `Some` only from the value that owns the command queue its submits use (I9), at a call when one host alone reaches the device those submits address, and only for the pair its medium admission opens for.
 /// - **I12.** Each successful sink push counts as the token's sole report (I2), even if the pick later unwinds. On unwind, the driver retains device completions awaiting delivery for a later pick (I5). The driver stays usable for later picks and quiesce calls.
-/// - **I13.** [`pick_arrived`](Self::pick_arrived) reports as `pick_completions` does, under I2, I4, I5 and I12, which speak of terminals, the one completion each accepted token ends with, across either pick and under I2's rule of a proven stop: the two picks share the driver's outstanding tokens, a terminal that either pushes is its token's sole report, and a terminal that either takes from the device and does not push stays with the driver for a later pick of either kind. An entry of the device's queue that ends no command, such as one the driver's layer answers by writing its command again, is no terminal: the pick that takes it keeps nothing of it, and its command stays outstanding. `pick_arrived` hands the device no command: one the driver accepted and has not yet released to the device stays unreleased through the call.
+/// - **I13.** [`pick_arrived`](Self::pick_arrived) reports as `pick_completions` does, under I2, I4, I5 and I12, which speak of terminals, the one completion each accepted token ends with, across either pick and under I2's rule of a proven stop: the two picks share the driver's outstanding tokens, a terminal that either pushes is its token's sole report, and a terminal that either takes from the device and does not push stays with the driver for a later pick of either kind. An entry of the device's queue that ends no command, such as one the driver's layer answers by writing its command again or the end of one part, short of the last, of a command the driver split, is no terminal: the pick that takes it has no terminal to push or to keep for a later pick, and its command stays outstanding. What a driver keeps of such an entry is the progress of its command and no terminal: for a split command it counts the part's end and keeps the status of the first part that failed, which can decide the status the command's one terminal carries behind its last part. `pick_arrived` hands the device no command: one the driver accepted and has not yet released to the device stays unreleased through the call.
 ///
 /// A `quiesce` that returns `Stopped` proves that device access has ended (I6). A driver whose `Drop` frees device resources resets the controller first, or documents that outstanding commands may write the arena until the process exits.
 ///
@@ -390,6 +390,7 @@ pub unsafe trait Disk {
 
     /// `drained` reports whether the latest [`pick_completions`](Self::pick_completions) call proved that the device held no further completion ready at that call.
     /// A `false` result leaves open whether the device held another ready completion at the time of the pick.
+    /// For a driver that implements [`pick_arrived`](Self::pick_arrived), `true` behind that pick proves that no further completion was ready at that call, and not that every submission was released: [`ring`](Self::ring) releases the entries such a pick left unreleased.
     fn drained(&self) -> bool {
         false
     }
@@ -432,6 +433,8 @@ pub unsafe trait Disk {
         None
     }
 
+    /// Asks the driver to release to the device each submission it accepted and holds unreleased, such as a queue entry that waits for its doorbell.
+    /// Returns how many such entries stood unreleased where the call rang for them, and 0 where it rang for none. The number counts no completion and proves nothing of a command's end or of the device's taking the entries: each released command ends through a later pick, as any command does, unless a [`quiesce`](Self::quiesce) returns `Stopped` first (I2).
     fn ring(&mut self) -> u32;
 
     /// `lost()` returns `true` while the driver runs with a latched device loss.
@@ -455,7 +458,8 @@ pub unsafe trait Disk {
         None
     }
 
-    /// The staging-backed implementation stores `lane` and passes it to `accept_write` during write submission.
+    /// Names the commands submitted until the next call; `None` ends the name. The staging-backed implementation passes the `lane` of a write to `accept_write`.
+    /// A named read is a warm start's read of its checkpoint or its journal: an `hdd` driver with a whole queue sends it in the parts of a write, where a hit leaves in shorter ones.
     fn write_lane(&mut self, _lane: Option<(u32, u64)>) {}
 }
 

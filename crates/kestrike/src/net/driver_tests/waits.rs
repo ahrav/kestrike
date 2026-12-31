@@ -391,17 +391,30 @@ fn with_a_put_of_twenty_fragments(
     window: u32,
     body: impl FnOnce(&mut Scene<'_, '_>, OperationId, &[u8]),
 ) {
+    with_twenty_fragments_under(taking_one(window), body);
+}
+
+/// An owner's PUTs, one at once under `window`.
+fn taking_one(window: u32) -> PutConfig {
+    PutConfig {
+        puts: 1,
+        run_waiters: 1,
+        window,
+        ..FOUR_SLOTS.put
+    }
+}
+
+/// The owner takes its PUTs as `put` states.
+fn with_twenty_fragments_under(
+    put: PutConfig,
+    body: impl FnOnce(&mut Scene<'_, '_>, OperationId, &[u8]),
+) {
     let owner = OwnerConfig {
         caps: Caps {
-            window,
+            window: put.window,
             ..FOUR_SLOTS.caps
         },
-        put: PutConfig {
-            puts: 1,
-            run_waiters: 1,
-            window,
-            ..FOUR_SLOTS.put
-        },
+        put,
         ..FOUR_SLOTS
     };
     let sizes = Sizes {
@@ -528,4 +541,33 @@ fn a_byte_changed_in_the_first_piece_ahead_of_the_second_ends_the_put_and_publis
         assert_eq!(scene.end(get, 4_000).outcome, Outcome::Missing);
         scene.drain();
     });
+}
+
+/// The owner is gone and the put copies ahead of a READY, so it has heard nothing since its admission. A turn that copies a piece of it asks WHO HOLDS where that turn comes three retry intervals behind the admission, and one that comes a round sooner does not.
+#[test]
+fn a_put_that_copies_ahead_of_its_ready_asks_for_the_holder_of_a_silent_owner() {
+    let put = PutConfig {
+        ahead: 1,
+        ahead_large: 32,
+        ..taking_one(32)
+    };
+    for (sooner_us, asks) in [(ROUND_US, 0), (0, 1)] {
+        with_twenty_fragments_under(put, |scene, id, _| {
+            scene.silent = true;
+            while copied(scene) == 0 {
+                scene.round();
+            }
+            let admitted_us = scene.driver.admitted_us(id).expect("the put is admitted");
+            assert_eq!(copied(scene), 8, "premise: a second piece is owed");
+            scene.turn_at(admitted_us + 3 * INTERVAL_US - sooner_us);
+            scene.round();
+            let mut asked = 0;
+            scene.net.borrow_mut().retain(1, |bytes| {
+                let header = Message::decode(0, 1, 0, bytes).header;
+                asked += usize::from(header.is_some_and(|header| header.kind == Kind::WhoHolds));
+                true
+            });
+            assert_eq!((copied(scene), asked), (16, asks));
+        });
+    }
 }

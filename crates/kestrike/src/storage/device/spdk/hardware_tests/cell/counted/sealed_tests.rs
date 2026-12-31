@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::super::loads::{Answer, Ask, End, Load, Planned, Rows, Sealed, Tenure};
+use super::super::loads::{Answer, Ask, End, Flags, Load, Planned, Rows, Sealed, Tenure, clock, turns};
 use super::super::loads_tape::{Road, Round, Section, taken as converted, written};
 use super::super::loads_tests::{STORAGE_PRESSURE, answered};
 use super::super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, key_bytes};
@@ -12,12 +12,13 @@ use super::super::owner_tests::Scratch;
 use super::super::peer::TTL_MS;
 use super::super::phases::{PHASES, Plan as Phases};
 use super::super::samples::{FILE_LIMIT, Samples};
-use super::super::shipped::{Report, uncheckpointed};
+use super::super::shipped::{Control, Report, uncheckpointed};
 use super::super::tape::Tape;
 use super::super::{measure_tests as measure, shipped_ebs_tests as volume, shipped_tests as drive};
 use super::sealed::{Cell, Lived, Order, Played, READING, UNREAD, VOID, counted, played, targeted};
 use super::{Judge, Turned, asked, logged, said, unattended};
 use crate::bind::DeviceKind;
+use crate::storage::CpuSet;
 
 const KEYS: u64 = 64;
 const RATE: u64 = 200;
@@ -25,6 +26,8 @@ const MOST: u32 = 4;
 const SPAN_S: u64 = 3;
 const GETS: u64 = 200_000;
 const SECOND_NS: u64 = 1_000_000_000;
+const STEP_NS: u64 = 50_000;
+const SLOWS_NS: u64 = 40_000_000;
 
 fn tape(kind: &str) -> Tape {
     Tape::parse(&tape_text(kind)).expect("the tape")
@@ -448,6 +451,7 @@ struct Simulated {
     load: Load,
     turned: Turned,
     text: String,
+    late: bool,
 }
 
 impl Simulated {
@@ -455,6 +459,10 @@ impl Simulated {
         let largest = classes.iter().map(Class::staged).max().unwrap();
         let pool = Pool::drawn(7, largest, 4 * BLOCKS * BLOCK).expect("a pool");
         let (laid, gets) = (tape.load(), tape.saturation());
+        let permitted = CpuSet::current().expect("the permitted processors");
+        let permitted: Vec<usize> = permitted.cpus().collect();
+        let own = permitted[std::process::id() as usize % permitted.len()];
+        let recovery = CpuSet::from_cpus(&[own]).expect("one processor");
         let load = Load::new(
             laid,
             gets,
@@ -465,12 +473,13 @@ impl Simulated {
         );
         Self {
             ground: match kind {
-                DeviceKind::Ebs => Ground::Volume(volume::ground()),
-                _ => Ground::Drive(drive::ground(kind, 0)),
+                DeviceKind::Ebs => Ground::Volume(volume::ground_on(recovery)),
+                _ => Ground::Drive(drive::ground_on(recovery, kind, 0)),
             },
             load: load.expect("a load"),
             turned: turned(),
             text: String::new(),
+            late: false,
         }
     }
 }
@@ -479,6 +488,7 @@ impl Cell for Simulated {
     fn live(&mut self, life: u64, asks: &[Ask<'_>]) -> Result<Lived, String> {
         let mut lived = match &mut self.ground {
             Ground::Drive(ground) => {
+                ground.slows_ns = if self.late && life == 2 { SLOWS_NS } else { 0 };
                 drive::lived_keeping(ground, life, &mut self.load, (asks, false), true)
             }
             Ground::Volume(ground) => {
@@ -550,7 +560,14 @@ fn at_once(rows: &[Taken]) -> usize {
     rows.iter().take(2_000).map(held).max().unwrap_or(0)
 }
 
-fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize)) -> usize {
+/// `replays` returns how many gets of the tape `rows` holds, and how many of their misses have no fill. It does not show that
+/// the peer had no place for such a fill: the rows do not say when the peer took a place back. The peer's own cases hold
+/// that a fill starts in a free place ahead of its phase's end.
+fn replays(
+    tape: &Tape,
+    rows: &[Taken],
+    (from, count, slack): (u64, usize, usize),
+) -> (usize, usize) {
     let mut gets: Vec<&Taken> = rows.iter().filter(|row| row.op == "get").collect();
     gets.sort_by_key(|get| get.intended);
     let read: Vec<(u64, u64)> = gets
@@ -571,6 +588,7 @@ fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize
         gets.is_sorted_by_key(|get| get.start),
         "the gets begin in the tape's order"
     );
+    let mut unfilled = 0;
     for get in gets {
         let fills = rows
             .iter()
@@ -579,16 +597,19 @@ fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize
             .map(|fill| (fill.intended, fill.start >= get.end))
             .collect();
         let asked = match get.outcome.as_str() {
+            "miss" if fills.is_empty() => {
+                unfilled += 1;
+                continue;
+            }
             "miss" => vec![(get.intended, true)],
             _ => Vec::new(),
         };
         assert_eq!(fills, asked, "key {}", get.key);
     }
-    read.len()
+    (read.len(), unfilled)
 }
 
-fn plays_whole(kind: DeviceKind) {
-    let _supplied = crate::storage::device::assume_supplies(kind);
+fn ordered(kind: DeviceKind, late: bool) -> (Tape, Simulated, Played) {
     let (tape, classes) = (
         tape(kind.name()),
         match kind {
@@ -599,14 +620,21 @@ fn plays_whole(kind: DeviceKind) {
     let phases = phases(&classes);
     let order = Order::of(&phases, &tape, GETS, TTL_MS).expect("the order");
     let mut cell = Simulated::over(kind, &tape, &classes);
+    cell.late = late;
     let to = ("one", FILE_LIMIT, &classes[..]);
     let read = played(&order, to, (json!({}), &targets(kind.name())), &mut cell);
+    (tape, cell, read)
+}
+
+fn plays_whole(kind: DeviceKind) {
+    let _turns = turns::begin(STEP_NS);
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let (tape, mut cell, read) = ordered(kind, false);
     let lives = &read.records;
     assert_eq!(
         lives.last().unwrap()["failed"],
         Value::Null,
-        "{:?}",
-        lives.last()
+        "{lives:?}"
     );
     let kept = KEYS + RATE / 10;
     let starts = [("fresh", 0), ("warm", kept), ("cold", 0)];
@@ -653,7 +681,8 @@ fn plays_whole(kind: DeviceKind) {
         assert_eq!(at_once(&rows), MOST as usize, "{name}");
     }
     let (opening, rows) = phase("steady");
-    replays(&tape, &rows, (us(&opening, "begin_us"), RATE as usize, 0));
+    let (_, unfilled) = replays(&tape, &rows, (us(&opening, "begin_us"), RATE as usize, 0));
+    assert_eq!(unfilled, 0, "a phase with no span fills each miss");
     let (opening, rows) = phase("saturation");
     let mut cycle = (0..).map(|row| row % KEYS * 11 % KEYS);
     for together in rows.chunk_by(|row, next| row.start == next.start) {
@@ -674,7 +703,13 @@ fn plays_whole(kind: DeviceKind) {
     let command = us(&opening, "command_us");
     assert!(us(&opening, "begin_us") <= command);
     let second = RATE as usize;
-    let sent = replays(&tape, &rows, (command, second * SPAN_S as usize, second));
+    let planned = second * SPAN_S as usize;
+    let (sent, unfilled) = replays(&tape, &rows, (command, planned, second));
+    // The span's end cuts a fill that waits behind its miss as it cuts a get, and the record counts both.
+    assert_eq!(
+        lives[1]["phases"][0]["span"]["left_out"],
+        planned - sent + unfilled
+    );
     let missed = rows.iter().filter(|row| row.outcome == "miss");
     assert!(missed.map(|row| row.key).eq(kept..KEYS + sent as u64 / 10));
     assert!(us(&taken(&cell.text, "refill").0, "command_us") > command);
@@ -693,25 +728,83 @@ fn plays_whole(kind: DeviceKind) {
     let lived = cell.live(4, &[Ask::Sealed(steady)]).expect("a cold life");
     let round = &lived.rounds[0];
     let sent: Vec<_> = round.sends.iter().zip(&round.answers).collect();
-    let mut held = std::collections::BTreeSet::new();
-    for pair in sent.chunks(2) {
-        let [(get, answer), (fill, stored)] = pair else {
-            panic!("a get stands ahead of its fill");
-        };
-        assert_eq!((get.op, fill.op, fill.key), (Op::Get, Op::Fill, get.key));
-        if held.insert(get.key) {
-            assert!(answer.end_kind.missed(), "a lost key: {answer:?}");
-            assert_eq!(stored.end_kind, End::Stored, "one fill follows the miss");
-            assert!(stored.sent >= answer.end);
-        } else {
-            let ends = (answer.end_kind, stored.end_kind);
-            assert_eq!(ends, (End::Hit, End::Unsent));
-        }
+    let pairs = || {
+        sent.chunks(2).map(|pair| {
+            let [(get, answer), (fill, stored)] = pair else {
+                panic!("a get stands ahead of its fill");
+            };
+            assert_eq!((get.op, fill.op, fill.key), (Op::Get, Op::Fill, get.key));
+            (get.key, *answer, *stored)
+        })
+    };
+    let mut filled = std::collections::BTreeMap::new();
+    for (key, answer, stored) in pairs().filter(|(.., stored)| stored.end_kind != End::Unsent) {
+        assert!(answer.end_kind.missed(), "a lost key: {answer:?}");
+        assert_eq!(stored.end_kind, End::Stored, "one fill follows the miss");
+        assert!(stored.sent >= answer.end);
+        assert_eq!(
+            filled.insert(key, (stored.sent, stored.end)),
+            None,
+            "one fill a key"
+        );
     }
+    // Two gets of one key can be out together where the host stands still between them. Then the later one can miss as well,
+    // the peer sends one fill for both, and the load cuts the life by the fill that the peer left out. A get that went behind
+    // that fill's end hits, and none hits ahead of the fill.
+    let mut behind = 0;
+    let mut covered = None;
+    for (at, (key, answer, stored)) in pairs().enumerate() {
+        if stored.end_kind != End::Unsent {
+            continue;
+        }
+        let (sent, end) = filled.get(&key).expect("the key's one fill");
+        let beside = answer.sent <= *end;
+        let missed = answer.end_kind.missed();
+        assert!(
+            answer.end_kind == End::Hit && answer.end >= *sent || beside && missed,
+            "beside the key's fill, sent at {sent} and ended at {end}: {answer:?}"
+        );
+        if missed && covered.is_none() {
+            covered = Some(format!("steady: the peer left send {} out", 2 * at + 1));
+        }
+        behind += usize::from(!beside);
+    }
+    assert_eq!(lived.tenure.cut, covered);
+    assert!(behind > 0, "no get went behind its key's fill");
     assert!(
-        held.len() > KEYS as usize,
+        filled.len() > KEYS as usize,
         "laid keys and new ones were lost"
     );
+}
+
+#[test]
+fn a_restart_whose_owner_takes_40_ms_a_turn_fails_by_the_rows_that_had_not_begun() {
+    let _turns = turns::begin(STEP_NS);
+    let _supplied = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (_, _, read) = ordered(DeviceKind::Nvme, true);
+    let failed = read.records.last().unwrap()["failed"].as_str();
+    let failed = failed.expect("a late load fails the order");
+    assert!(
+        failed.starts_with("restart: ") && failed.ends_with(" had not begun"),
+        "{failed}"
+    );
+    assert_eq!(read.records.len(), 3, "two lives and the reading");
+}
+
+#[test]
+fn a_thread_outside_a_scene_reads_the_host_s_monotonic_clock() {
+    let host = || crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).expect("a reading");
+    let stamped = || {
+        let control = Control::default();
+        control.commanded();
+        control.command().expect("the command's instant")
+    };
+    let read = || [host(), clock().expect("a reading"), stamped(), host()];
+    assert!(read().is_sorted());
+    let _turns = turns::begin(STEP_NS);
+    let beside = std::thread::scope(|threads| threads.spawn(read).join().expect("the thread"));
+    assert!(beside.is_sorted(), "{beside:?}");
+    assert!(stamped() < beside[0], "the thread of the scene reads the scene's clock");
 }
 
 #[test]

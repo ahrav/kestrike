@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 64 |
+| Revision | 65 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -152,7 +152,7 @@
   So take the entry from a report observed to advance when the step decides: read the host's report twice then, spaced
   and from the host's current writer as step 2 of that check asks, and take the entry from the
   later read where it shows the same `writer.boot` as the earlier one and a `sequence` higher than any already
-  read for that host and boot in this pass. The earlier read's entry passes the four fields at the same tenure as
+  read for that host and boot in this pass, and higher than the earlier one by as many seals as that step asks. The earlier read's entry passes the four fields at the same tenure as
   well, since one fresh report can carry the last status of a tenure that ended. This orders the seals; it does not date them to the read interval.
   For the first round and the pending round, qualify the spaced pair once per owner host and use the later read
   for that host's shards in that round. Keep the high-water per host and boot; do not reuse an earlier round's pair.
