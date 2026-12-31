@@ -694,9 +694,10 @@ fn a_bound_states_the_polling_thread_s_cpu_time_from_one_read_of_its_clock() {
 }
 
 /// THE COUNT AND THE LONGEST TURN SPEAK OF ONE RANGE: a closing bound's answer states the
-/// longest of the polling thread's turns that were counted in its own phase, from the bound's
-/// first snapshot whose last counted turn has returned, and an opening bound's answer states
-/// none. The double states the longest
+/// longest of the polling thread's turns that were counted in its own phase, and an opening
+/// bound's answer states none. A closing answer takes the count and the longest turn from the
+/// bound's first snapshot, or, where that one counts a turn of the phase that has not returned,
+/// from the first behind it whose last counted turn has. The double states the longest
 /// turn as the hosted handle does. A turn of 20 microseconds is counted ahead of the first
 /// phase; turns of 3, 9 and 4 in it; a turn of 7 between the two phases; and turns of 5 and 2
 /// in the second. The two closing answers state 9 and then 5. An adapter whose opening bound
