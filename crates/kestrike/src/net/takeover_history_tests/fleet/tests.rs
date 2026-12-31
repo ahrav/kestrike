@@ -348,6 +348,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v125-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
         b"fleet-v126-a-watch-counts-the-record-view-of-a-deposed-tenure-apart-from-the-serving-tenure-s-views",
         b"fleet-v126-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
+        b"fleet-v127-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),

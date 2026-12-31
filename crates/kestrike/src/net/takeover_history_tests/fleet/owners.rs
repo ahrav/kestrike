@@ -1657,6 +1657,12 @@ impl Cell {
             self.unmodeled_waits.push(format!("{wait:?} {exit:?}"));
         }
     }
+
+    /// Whether `member`'s process waits on the cell, as its standby or as the target of a planned handoff beside it.
+    fn waits_for(&self, member: usize) -> bool {
+        let waits = [self.waiting, self.target_waits].into_iter().flatten();
+        waits.into_iter().any(|(of, ..)| of == member)
+    }
 }
 
 thread_local! {
@@ -1794,8 +1800,8 @@ impl Fleet<'_> {
     /// member holds the cell, the target of a planned handoff, keeps its period too: that period reads the restart
     /// role and ends `Rerun(RoleChanged)`, the host log lists the role change, and the process's next incarnation is
     /// queued ([`Fleet::queue_rerun`]), as it is after a period that ended `Rerun(Records)` under such a record. When
-    /// the record also names a running standby, the tick steps that standby alone and the waiting process's wait
-    /// ends with no role read; the host log lists the tick (`HostLog::dropped_targets`). A parked process runs no
+    /// the record also names a running standby, the tick runs that standby's period and then the target's, each a
+    /// process of its own host. A parked process runs no
     /// period here: it is one process, its park's view periods read its role ([`Fleet::park_periods`]), and the role
     /// read of its next incarnation, which the park's end queues, starts its wait.
     pub(super) fn standby_waits(&mut self) {
@@ -1811,130 +1817,129 @@ impl Fleet<'_> {
                 .filter(|&member| runs(member));
             // A waiting process whose host the record names owner at a tenure the cell's holder does not hold, the
             // planned handoff's target, keeps its period, which reads the restart role.
-            let candidate = (self.cells[at].waiting)
+            let (waiting, beside) = (self.cells[at].waiting, self.cells[at].target_waits);
+            let candidate = (beside.or(waiting))
                 .map(|(of, ..)| of)
                 .filter(|&of| self.topology.members[of].host == record.owner && runs(of));
-            // The plant withholds that period, and marks the run, only where the period would run: a named standby
-            // that runs takes the cell's period ahead of the target.
+            // The plant withholds that period, and marks the run where the period would run.
             let unwaited = self.config.planted_at(super::Plant::TargetUnwaited, at);
-            self.planted |= unwaited && standby.is_none() && candidate.is_some();
+            self.planted |= unwaited && candidate.is_some();
             let target = candidate.filter(|_| !unwaited);
-            // The cell holds one waiting entry and a tick runs one period on it, the standby's first: with both
-            // processes waiting, the one whose host the record names owner loses its entry below and reads no role.
-            if let (Some(standby), Some(target)) = (standby, target) {
-                let host = |member: usize| self.topology.members[member].host.get();
-                let round = self.round - self.host_start;
-                let shard = self.cells[at].placement.shard.get();
-                let dropped = (round, shard, host(target), host(standby));
-                self.log.dropped_targets.push(dropped);
-            }
-            let waiter = standby.or(target);
             // A process that the record stopped naming standby, that holds the shard, or whose host stopped publishes
             // no `Standby` for the shard: its wait reads another role, or no wait runs.
-            if let Some((of, ..)) = self.cells[at].waiting
-                && Some(of) != waiter
-            {
-                self.end_wait(at, of);
-            }
-            let Some(member) = waiter else {
-                continue;
-            };
-            // A process that ended at a rerun exit runs no period ahead of its queued incarnation, whose role
-            // read starts its wait again.
-            if self.awaits_rerun(member, at) {
-                continue;
-            }
-            let cell = &self.cells[at];
-            // A process whose inbox holds a nomination for the shard's active volume runs its period with the
-            // witness, in `Fleet::take_over`, and one whose period holds the witness it read runs no other period.
-            let inbox = (member, record.active);
-            let held = (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == inbox);
-            if held || (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox) {
-                continue;
-            }
-            let Some((pair, local)) = cell.local_of(member) else {
-                continue;
-            };
-            let of = self.topology.members[member];
-            if let Some(witness) = self.retry_at_mark(at, member) {
-                self.retries.insert((member, at));
-                let received = self.detector_now();
-                (self.nominated).push_back((member, record.active, witness, received));
-                continue;
-            }
-            let counts = WaitCounts::default();
-            let mut client = self.standby_client(member, &counts);
-            // A read cell outside the layout names no record, and the control plants nothing.
-            let extra = self.config.standby_extra_read(at);
-            if let Some(read) = extra.and_then(|read| self.cells.get(read)) {
-                self.planted = true;
-                let key = crate::storage::store::Key::Shard(read.placement.shard);
-                let _ = client.read::<crate::failover::records::ShardRecord>(key);
-                counts.returned.borrow_mut().clear();
-            }
-            let refused = |_| Err(AdmissionError::AttemptConsumed);
-            let early = self.config.planted_at(super::Plant::WaitDevice, at);
-            self.planted |= early;
-            let owes = {
-                use crate::failover::report::Barrier;
-                let enrolled = self.volume_read(at).1.enrolled(of.host);
-                let stage = enrolled.map(|pair| cell.marked(of.host).barrier(pair));
-                cell.started(of.host) && matches!(stage, Some(Barrier::Unread | Barrier::Owed(_)))
-            };
-            let mut plane = self.takeover_plane(at, member);
-            let exit = WAITS.with(|grounds| {
-                let (round, run, mut settling) = self.period(member, at);
-                let stood = stand_by(
-                    (cell, of, pair),
-                    ((round, run, &mut settling), &self.store),
-                    grounds,
-                    (&mut client, &mut plane, &local),
-                    (None, early, None),
-                    refused,
-                );
-                self.keep_settling(member, at, run, settling);
-                let Stood::Ended(exit, _) = stood else {
-                    panic!("a view period with no witness acquired a tenure");
-                };
-                exit
-            });
-            drop(client);
-            let (reads, writes) = counts.tally();
-            let after = self.record_now(at);
-            let cell = &mut self.cells[at];
-            cell.excuse(&counts);
-            cell.waits.push((reads, writes));
-            if owes {
-                cell.starts.push(cell.waits.len() - 1);
-            }
-            cell.note_wait_exit(Wait::Idle, &exit);
-            if exit != Exit::Stopped {
-                let round = self.round - self.host_start;
-                cell.wait_exits.push(WaitExit {
-                    round,
-                    host: of.host.get(),
-                    exit: exit.clone(),
-                });
-                let shard = cell.placement.shard.get();
-                self.end_wait(at, member);
-                // The period's exit is its process's, and the process ended there: the supervisor reads the
-                // child's end under that label where the host next runs the process, the wait's next
-                // period or its rerun, which takes a start of its own from the core.
-                self.note_waited(member, at, &exit);
-                use crate::host::Rerun;
-                let changed =
-                    matches!(exit, Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled));
-                let rerun = changed || exit == Exit::Rerun(Rerun::Records);
-                if rerun && after.owner == of.host && !self.refused.contains_key(&(at, member)) {
-                    if changed {
-                        self.log.role_changes.push((round, shard, of.host.get()));
-                    }
-                    self.queue_rerun(at, member, &exit, false);
-                    self.rerun_starts.insert((at, member), self.round);
+            for (of, ..) in [waiting, beside].into_iter().flatten() {
+                if ![standby, target].contains(&Some(of)) {
+                    self.end_wait(at, of);
                 }
-            } else {
-                self.publish_read(at, member, &counts.returned);
             }
+            for member in [standby, target].into_iter().flatten() {
+                self.wait_period(at, member, record.active);
+            }
+        }
+    }
+
+    /// One view period of the wait of `member`'s process for cell `at`, on the shard's `active` volume
+    /// ([`Fleet::standby_waits`]).
+    fn wait_period(
+        &mut self,
+        at: usize,
+        member: usize,
+        active: crate::failover::records::VolumeId,
+    ) {
+        // A process that ended at a rerun exit runs no period ahead of its queued incarnation, whose role
+        // read starts its wait again.
+        if self.awaits_rerun(member, at) {
+            return;
+        }
+        let cell = &self.cells[at];
+        // A process whose inbox holds a nomination for the shard's active volume runs its period with the
+        // witness, in `Fleet::take_over`, and one whose period holds the witness it read runs no other period.
+        let inbox = (member, active);
+        let held = (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == inbox);
+        if held || (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox) {
+            return;
+        }
+        let Some((pair, local)) = cell.local_of(member) else {
+            return;
+        };
+        let of = self.topology.members[member];
+        if let Some(witness) = self.retry_at_mark(at, member) {
+            self.retries.insert((member, at));
+            let received = self.detector_now();
+            (self.nominated).push_back((member, active, witness, received));
+            return;
+        }
+        let counts = WaitCounts::default();
+        let mut client = self.standby_client(member, &counts);
+        // A read cell outside the layout names no record, and the control plants nothing.
+        let extra = self.config.standby_extra_read(at);
+        if let Some(read) = extra.and_then(|read| self.cells.get(read)) {
+            self.planted = true;
+            let key = crate::storage::store::Key::Shard(read.placement.shard);
+            let _ = client.read::<crate::failover::records::ShardRecord>(key);
+            counts.returned.borrow_mut().clear();
+        }
+        let refused = |_| Err(AdmissionError::AttemptConsumed);
+        let early = self.config.planted_at(super::Plant::WaitDevice, at);
+        self.planted |= early;
+        let owes = {
+            use crate::failover::report::Barrier;
+            let enrolled = self.volume_read(at).1.enrolled(of.host);
+            let stage = enrolled.map(|pair| cell.marked(of.host).barrier(pair));
+            cell.started(of.host) && matches!(stage, Some(Barrier::Unread | Barrier::Owed(_)))
+        };
+        let mut plane = self.takeover_plane(at, member);
+        let exit = WAITS.with(|grounds| {
+            let (round, run, mut settling) = self.period(member, at);
+            let stood = stand_by(
+                (cell, of, pair),
+                ((round, run, &mut settling), &self.store),
+                grounds,
+                (&mut client, &mut plane, &local),
+                (None, early, None),
+                refused,
+            );
+            self.keep_settling(member, at, run, settling);
+            let Stood::Ended(exit, _) = stood else {
+                panic!("a view period with no witness acquired a tenure");
+            };
+            exit
+        });
+        drop(client);
+        let (reads, writes) = counts.tally();
+        let after = self.record_now(at);
+        let cell = &mut self.cells[at];
+        cell.excuse(&counts);
+        cell.waits.push((reads, writes));
+        if owes {
+            cell.starts.push(cell.waits.len() - 1);
+        }
+        cell.note_wait_exit(Wait::Idle, &exit);
+        if exit != Exit::Stopped {
+            let round = self.round - self.host_start;
+            cell.wait_exits.push(WaitExit {
+                round,
+                host: of.host.get(),
+                exit: exit.clone(),
+            });
+            let shard = cell.placement.shard.get();
+            self.end_wait(at, member);
+            // The period's exit is its process's, and the process ended there: the supervisor reads the
+            // child's end under that label where the host next runs the process, the wait's next
+            // period or its rerun, which takes a start of its own from the core.
+            self.note_waited(member, at, &exit);
+            use crate::host::Rerun;
+            let changed = matches!(exit, Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled));
+            let rerun = changed || exit == Exit::Rerun(Rerun::Records);
+            if rerun && after.owner == of.host && !self.refused.contains_key(&(at, member)) {
+                if changed {
+                    self.log.role_changes.push((round, shard, of.host.get()));
+                }
+                self.queue_rerun(at, member, &exit, false);
+                self.rerun_starts.insert((at, member), self.round);
+            }
+        } else {
+            self.publish_read(at, member, &counts.returned);
         }
     }
 
@@ -2175,7 +2180,7 @@ impl Fleet<'_> {
             }
         }
         for (at, member) in waited {
-            let named = (self.cells[at].waiting).is_some_and(|(of, ..)| of == member);
+            let named = self.cells[at].waits_for(member);
             if !named && !self.roleless.contains(&(at, member)) {
                 self.forget_published(at, member);
             }
@@ -2216,7 +2221,7 @@ impl Fleet<'_> {
                 && (self.cells[at].published.borrow().iter())
                     .any(|(of, status)| *of == host && status.target == Some(target));
             self.log.unpublished_waits += u32::from(!published);
-            self.cells[at].waiting = Some((member, target, shard.active));
+            self.stand_waiting(at, (member, target, shard.active));
         } else {
             self.end_wait(at, member);
         }

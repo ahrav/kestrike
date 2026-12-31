@@ -1622,7 +1622,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v127-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later";
+    b"fleet-v128-a-view-period-steps-the-target-of-a-handoff-that-waits-beside-the-standby-the-record-names";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2991,6 +2991,14 @@ struct Seen {
     route: Option<HighWater>,
 }
 
+/// A process that waits on a shard: its member, and the target and active volume of the shard record version its last
+/// role read returned while that read named it standby.
+type Waiting = (
+    usize,
+    crate::failover::retire::Target,
+    crate::failover::records::VolumeId,
+);
+
 /// `Charge` records the storage share and byte counts for one tenure's attach on its host. `load` is the larger of
 /// peak window bytes and load-read bytes; `pass` counts capture-pass read-back bytes ([`device_reads`]).
 #[derive(Debug, Clone, Copy)]
@@ -3070,11 +3078,12 @@ struct Cell {
     /// other than `Exit::Stopped`. Between a record write and the process's next role read the status stands, as a
     /// process publishes it between two role reads; with no witness-bearing period and no incarnation between, that
     /// read is the next view period's.
-    waiting: Option<(
-        usize,
-        crate::failover::retire::Target,
-        crate::failover::records::VolumeId,
-    )>,
+    waiting: Option<Waiting>,
+    /// The wait of the process whose host the shard record names owner while another member holds the shard, the
+    /// target of a planned handoff, from the moment the standby that the record names waits beside it: that standby
+    /// takes the entry of `waiting`, and this one stands until the target's own period reads its role, or its wait
+    /// ends (`Fleet::end_wait`).
+    target_waits: Option<Waiting>,
     /// While a rerun's restart runs, the round its tenure ended, which the recovery's rounds count from.
     rerun_from: Option<u64>,
     /// The tenure whose `Fenced` step a takeover emitted where its compare-and-swap committed, until its bring-up
@@ -3362,6 +3371,7 @@ impl Cell {
             wait_exits: Vec::new(),
             unmodeled_waits: Vec::new(),
             waiting: None,
+            target_waits: None,
             fresh_from: 0,
             rerun_from: None,
             fenced: None,

@@ -1598,7 +1598,7 @@ impl Fleet<'_> {
                 // standby that waited there waits on it no more: its wait ends with them, so no status of the
                 // displaced volume is built behind the replacement, and no start is taken for one.
                 cell.published.get_mut().clear();
-                cell.waiting = None;
+                (cell.waiting, cell.target_waits) = (None, None);
                 (cell.cold, cell.cold_start_due) = (true, true);
                 cell.hold = Default::default();
                 // The cell's queue ends with its holds.

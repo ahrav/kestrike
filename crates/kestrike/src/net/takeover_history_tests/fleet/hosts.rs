@@ -946,10 +946,19 @@ impl Scenario {
             // The operator's act follows loop 0's survey and no trigger of the script: `Fleet::flip_across`.
             Self::StandbyAcrossFlip => Vec::new(),
             Self::HandoffFault(super::handoff_faults::HandoffFault::TargetDies) if !planted => {
-                vec![crash(
-                    vec![5],
-                    Trigger::When(super::handoff_faults::target_due),
-                )]
+                let due = Trigger::When(super::handoff_faults::target_due);
+                match super::handoff_faults::STORELESS.get() {
+                    Some((owner, heal)) => {
+                        let owner = owner.then_some(super::restarting::owner_actor(5) as usize);
+                        vec![Episode {
+                            trigger: due,
+                            scope: std::iter::once(5).chain(owner).collect(),
+                            action: Action::Outage,
+                            heal,
+                        }]
+                    }
+                    None => vec![crash(vec![5], due)],
+                }
             }
             Self::HandoffFault(super::handoff_faults::HandoffFault::UnreadTakeover) if !planted => {
                 vec![
@@ -1528,7 +1537,7 @@ pub(crate) struct LeftOut {
     pub(crate) beside: u32,
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct HostLog {
     /// The nominations the agents' detectors published, read from each detector's publication count.
     pub(crate) nominations: u32,
@@ -1643,6 +1652,8 @@ pub(crate) struct HostLog {
     /// refusing check, next step and the class of the store error that check carries, as the report reader accepted
     /// them.
     pub(crate) held_recovery: Vec<HeldRecovery>,
+    /// `held_volume[i]` identifies the volume of `held[i]`.
+    pub(crate) held_volume: Vec<VolumeId>,
     pub(crate) handoffs: Vec<super::handoff::Handed>,
     pub(crate) parks: Vec<super::handoff::Park>,
     /// Each status a parked restart published while its park stood: the round since the hosts started, the host and
@@ -1652,129 +1663,7 @@ pub(crate) struct HostLog {
     /// incarnation: the round since the hosts started, the shard and the host. A wait of a process whose next
     /// incarnation was already queued is not listed.
     pub(crate) role_changes: Vec<(u64, u32, u64)>,
-    /// Each view period of the waits that found two waiting processes on one shard, the running standby the record
-    /// names and a process whose host the record names owner while another member holds the cell: the tick steps
-    /// the standby's wait alone and ends the other's with no role read. Each entry holds the round since the hosts
-    /// started, the shard, the host the record names owner and the standby's host. The `Debug` form leaves the list
-    /// out, so no report line and no digest reads it. The list is meant to stay out: the host run's digest test holds
-    /// a report that lists a dropped target to the run's digest, and a report's equality, which a replay is compared
-    /// by, covers the list.
-    pub(crate) dropped_targets: Vec<(u64, u32, u64, u64)>,
-    /// `held_volume[i]` identifies the volume of `held[i]`.
-    pub(crate) held_volume: Vec<VolumeId>,
     pub(crate) left_out: LeftOut,
-}
-
-/// The derived form less [`HostLog::dropped_targets`]: no report line and no digest reads that list, and a
-/// report's equality, which a replay is compared by, covers it. A report's hash line reads the report's `Debug`
-/// form, so a field printed here is part of every run's digest, and the host run's digest test edits each printed
-/// field in turn: a field this impl stops printing fails its case there.
-impl core::fmt::Debug for HostLog {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let Self {
-            nominations,
-            published,
-            addressed,
-            addressed_witnesses,
-            vetoes,
-            contested,
-            repair_demands,
-            host_losses,
-            lapsed,
-            lapsed_acted,
-            overlapped,
-            sweeps,
-            unslotted,
-            rerun_dropped,
-            rerun_pending,
-            rerun_displaced,
-            refused_reruns,
-            rerun_shards,
-            gray_readings,
-            gray,
-            takeovers,
-            reports,
-            refused,
-            stale_replies,
-            unmatched_probes,
-            arrivals,
-            boot,
-            fired,
-            exempt,
-            loads_beside_service,
-            served_beside_load,
-            twin_started,
-            withdrawals,
-            unwithdrawn,
-            unpublished_waits,
-            forged,
-            stale_hits,
-            stores,
-            headrooms,
-            held_slots,
-            held,
-            held_recovery,
-            handoffs,
-            parks,
-            parked_published,
-            role_changes,
-            dropped_targets: _,
-            stale_refusals,
-            held_volume,
-            left_out,
-        } = self;
-        f.debug_struct("HostLog")
-            .field("nominations", nominations)
-            .field("published", published)
-            .field("addressed", addressed)
-            .field("addressed_witnesses", addressed_witnesses)
-            .field("vetoes", vetoes)
-            .field("contested", contested)
-            .field("repair_demands", repair_demands)
-            .field("host_losses", host_losses)
-            .field("lapsed", lapsed)
-            .field("lapsed_acted", lapsed_acted)
-            .field("overlapped", overlapped)
-            .field("sweeps", sweeps)
-            .field("unslotted", unslotted)
-            .field("rerun_dropped", rerun_dropped)
-            .field("rerun_pending", rerun_pending)
-            .field("rerun_displaced", rerun_displaced)
-            .field("refused_reruns", refused_reruns)
-            .field("rerun_shards", rerun_shards)
-            .field("gray_readings", gray_readings)
-            .field("gray", gray)
-            .field("takeovers", takeovers)
-            .field("stale_refusals", stale_refusals)
-            .field("reports", reports)
-            .field("refused", refused)
-            .field("stale_replies", stale_replies)
-            .field("unmatched_probes", unmatched_probes)
-            .field("arrivals", arrivals)
-            .field("boot", boot)
-            .field("fired", fired)
-            .field("exempt", exempt)
-            .field("loads_beside_service", loads_beside_service)
-            .field("served_beside_load", served_beside_load)
-            .field("twin_started", twin_started)
-            .field("withdrawals", withdrawals)
-            .field("unwithdrawn", unwithdrawn)
-            .field("unpublished_waits", unpublished_waits)
-            .field("forged", forged)
-            .field("stale_hits", stale_hits)
-            .field("stores", stores)
-            .field("headrooms", headrooms)
-            .field("held_slots", held_slots)
-            .field("held", held)
-            .field("held_recovery", held_recovery)
-            .field("held_volume", held_volume)
-            .field("handoffs", handoffs)
-            .field("parks", parks)
-            .field("parked_published", parked_published)
-            .field("role_changes", role_changes)
-            .field("left_out", left_out)
-            .finish()
-    }
 }
 
 /// The recovery of one entry of [`HostLog::held`]: its kind, outcome, refusing check and next step, and the class of
@@ -5187,8 +5076,11 @@ impl<'c> Fleet<'c> {
         }
         self.planted |= published;
         // Each standby process publishes `Standby` from its own wait, by the rule this function's documentation states.
-        for at in 0..cells {
-            let Some((of, target, volume)) = self.cells[at].waiting else {
+        let waits =
+            |at: usize| [self.cells[at].waiting, self.cells[at].target_waits].map(|of| (at, of));
+        let waits: Vec<_> = (0..cells).flat_map(waits).collect();
+        for (at, waiting) in waits {
+            let Some((of, target, volume)) = waiting else {
                 continue;
             };
             let published =
@@ -6522,8 +6414,9 @@ impl<'c> Fleet<'c> {
     /// waits ran no period for it or ended other than `Exit::Stopped`. Its next incarnation or view period, if any,
     /// publishes what it reads.
     pub(super) fn end_wait(&mut self, at: usize, member: usize) {
-        if (self.cells[at].waiting).is_some_and(|(of, ..)| of == member) {
-            self.cells[at].waiting = None;
+        let cell = &mut self.cells[at];
+        for wait in [&mut cell.waiting, &mut cell.target_waits] {
+            wait.take_if(|(of, ..)| *of == member);
         }
         self.roleless.remove(&(at, member));
         self.forget_published(at, member);
@@ -6551,7 +6444,17 @@ impl<'c> Fleet<'c> {
         let read = (versions.iter().rev())
             .find(|record| crate::failover::retire::Target::of(record) == target)
             .expect("a committed version with the target the role read returned");
-        self.cells[at].waiting = Some((member, target, read.active));
+        self.stand_waiting(at, (member, target, read.active));
+    }
+
+    /// Stands `wait` as the standby's wait of cell `at`. A process that waits there and whose host the stored record
+    /// names owner is the target of a planned handoff and waits on beside it (`Cell::target_waits`).
+    pub(super) fn stand_waiting(&mut self, at: usize, wait: super::Waiting) {
+        let owner = self.member_of(self.record_now(at).owner);
+        let cell = &mut self.cells[at];
+        let beside = |&(of, ..): &super::Waiting| of != wait.0 && Some(of) == owner;
+        cell.target_waits = cell.waiting.filter(beside).or(cell.target_waits);
+        cell.waiting = Some(wait);
     }
 
     /// Records that `member`'s process waits as the named standby of cell `at` after the next incarnation of a
