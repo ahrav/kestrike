@@ -211,8 +211,9 @@
 //! not reached, and each standard-error section it had not written, go with the work directory. The
 //! tool copies each file to its streams 65,536 bytes at a time, so the copy's memory does not grow with
 //! what the suite prints; for the markers it holds one line of a standard-error file at a time, a
-//! line being what stands between two line breaks of the selector's reader, with the text that the reader
-//! makes of it. What it holds so grows with the longest line and not with the count of the markers. It
+//! line being what stands between two line breaks of the selector's reader, in two copies at most: the
+//! line, and the text that one step of that reader makes of it. What it holds so grows with the longest
+//! line and not with the count of the markers. It
 //! holds no marker it has found: it writes each
 //! to a work file of their own as it finds it, and copies that file behind the last stream's text into
 //! the judge's text, in pieces as every other. The judge, in this process, then reads the joined text
@@ -1013,8 +1014,9 @@ mod linux {
     ///
     /// A byte sequence that is no UTF-8 text is read as the replacement character. The tool holds one
     /// line of a standard-error file at a time for this and no marker it has found, and a line holds no
-    /// more bytes than the selector's reader takes of an input. It holds the line, the text that the
-    /// selector's reader makes of it and what that reader needs to make it, so what it holds grows with the
+    /// more bytes than the selector's reader takes of an input. It holds a line in two copies at most: the
+    /// line's bytes and the text decoded from them where they are no UTF-8 text, and then that text and what
+    /// is left of it where the reader takes a control sequence out. So what it holds grows with the
     /// longest line and not with the count of the markers. The selector's rule for one line,
     /// [`Line::read`], reads that text in place. A line of more
     /// bytes is a fault ahead of the piece that would pass the bound, so what the tool holds does not
