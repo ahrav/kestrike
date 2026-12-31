@@ -2398,8 +2398,8 @@ impl Host {
     /// and `meminfo` are absent there, and its record names the option
     /// among its superblock options, the record's last field. Such a mount
     /// on top at `proc` counts for every entry below `proc`, one it shows
-    /// as one it lacks: an entry absent under it is absent for a reason
-    /// other than the kernel's own.
+    /// as one it lacks: the absence of an entry under it shows nothing of
+    /// the kernel.
     ///
     /// One layout below `proc` shows the kernel's own entries and counts as
     /// no cover. The entry's lookup reaches one mount below `proc`, and
@@ -4252,7 +4252,9 @@ pub(super) struct Mount<'a> {
     /// for the file system's root directory, and the subtree's path for a
     /// bind mount of a subtree. A mount with root `/` shows the whole file
     /// system only where the file system keeps none of its entries from
-    /// that mount, which [`whole`](Self::whole) reads from `superblock`.
+    /// that mount. Of the options by which a file system does so,
+    /// [`whole`](Self::whole) reads one from `superblock`, `subset=` of a
+    /// `proc`, and reads no other: `hidepid=` of a `proc` is not read.
     pub(super) root: &'a str,
     /// The superblock options, the record's last field: the access mode of
     /// the file system instance, `rw` or `ro`, and behind it, each behind a
@@ -4286,8 +4288,8 @@ impl<'a> Mount<'a> {
     /// place among them and with any value. A `proc` mounted with
     /// `subset=pid` has the root `/`, and that root holds the task
     /// directories and the links `self` and `thread-self` and no other
-    /// entry: `sys` and `meminfo` are absent there, so an entry absent
-    /// under it is no absence of the kernel's. The kernel takes no other
+    /// entry: `sys` and `meminfo` are absent there, so the absence of an
+    /// entry under it shows nothing of the kernel. The kernel takes no other
     /// value of the option, and a record that names one is refused with
     /// it: the option restricts what the mount shows. It is procfs's own
     /// and the kernel prints it among the superblock options: the

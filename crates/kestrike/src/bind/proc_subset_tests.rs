@@ -12,7 +12,8 @@
 //! The records' last fields are the kernel's: `proc_show_options` prints
 //! `subset=pid` behind `gid=` and `hidepid=` and prints no `hidepid=off`,
 //! read at v5.8 and at v6.12, and one run on a 6.1 kernel printed each of
-//! the fields the cases take from it, but for the two rows that say so.
+//! the fields the cases take from it. A row whose record no kernel read
+//! here prints says so in its own words.
 
 use std::fs;
 use std::io;
@@ -69,7 +70,11 @@ fn sys_bind_ending(superblock: &str) -> String {
 /// `subset=pid` under a standing bind of its `sys` directory, both records
 /// name the option, since the bind shows the same superblock, and the bind
 /// goes on showing the entries below `sys`. The rule refuses them with
-/// every other entry.
+/// every other entry. The pair that ends `rw,subset=pid` is the one the
+/// run printed behind such a remount; the pair that ends
+/// `rw,hidepid=invisible,subset=pid` no run printed, and it follows from
+/// the first by the kernel's source, which prints one superblock's options
+/// for a mount and for a bind of it.
 ///
 /// A `whole` that judges a record by its type and its root alone passes
 /// each entry under the second and the third record.
@@ -132,10 +137,13 @@ fn an_entry_below_a_proc_whose_record_names_subset_is_refused_where_the_plain_re
 /// name `subset=`: directly behind the access mode, behind other options,
 /// and ahead of one, and with whatever value. The kernel, read at v5.8 and
 /// at v6.12, writes `subset=pid` behind its other options of the file
-/// system and takes no other value of the option, so two rows hold records
-/// that no such kernel writes, one with an option behind it and one with
-/// another value: the rule reads each option, wherever it stands, and asks
-/// the option's name alone. The per-mount options, the
+/// system, takes no other value of the option, and prints it among the
+/// superblock options of a `proc` and nowhere else. So the rows with an
+/// option behind it, with another value, with the words among the
+/// per-mount options and with the words on a `sysfs` record hold records
+/// that no such kernel prints, and each says so: the rule reads each option
+/// of the last field, wherever it stands, asks the option's name alone,
+/// and asks it of a `proc` alone. The per-mount options, the
 /// record's sixth field, decide nothing: the words `subset=pid` there leave
 /// a plain `proc` whole, and their absence there leaves a restricted one
 /// refused. A read-only `proc` is whole as a writable one is. The option is
@@ -178,19 +186,19 @@ fn a_proc_record_is_whole_by_its_superblock_options_alone_wherever_they_name_sub
             plain,
             "rw,subset=pid,hidepid=invisible",
             false,
-            "subset=pid ahead of another option",
+            "subset=pid ahead of another option, a record no kernel read here prints",
         ),
         (
             plain,
             "rw,subset=task",
             false,
-            "subset= with another value than pid",
+            "subset= with another value than pid, a record no kernel read here prints",
         ),
         (
             "rw,relatime,subset=pid",
             "rw",
             true,
-            "the words among the per-mount options alone",
+            "the words among the per-mount options alone, a record no kernel read here prints",
         ),
     ] {
         fixture.table(&format!(
@@ -220,7 +228,8 @@ fn a_proc_record_is_whole_by_its_superblock_options_alone_wherever_they_name_sub
     assert_eq!(
         host.whole(&mounts, &host.sys, "sysfs"),
         Some(21),
-        "a sysfs record whose superblock options hold the words stays the whole sysfs"
+        "a sysfs record whose superblock options hold the words, a record no kernel read here \
+         prints, stays the whole sysfs"
     );
     assert_eq!(
         host.kernel_text(&host.sys.join("kernel/uevent_seqnum"))
@@ -271,8 +280,7 @@ fn a_proc_base_judged_from_its_mount_s_place_is_refused_where_that_record_names_
 /// keeps each of its answers: the switch at 1 and at 0, no switch beside
 /// the setting of the memory failures, and neither file. The root of a
 /// `proc` mounted with `subset=pid` holds no `sys`, so both files are
-/// absent there for
-/// another reason than the kernel's build. With `sys` gone from the
+/// absent there whatever the kernel's build holds. With `sys` gone from the
 /// fixture, the plain record still reads as a kernel with neither file,
 /// and the record that names the option ends the read with an error of a
 /// kind other than `NotFound`, where a reader that takes that mount for

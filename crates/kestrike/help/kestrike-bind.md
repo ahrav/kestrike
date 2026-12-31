@@ -861,11 +861,7 @@ a slot of a ring's table that the kernel prints as a root, `/` or
 by, or a wait behind a pass that failed as for the descriptors.
 Either reading: `processes-covered`, a mount covers an entry of `/proc`
 that the readings judge, or the tool cannot tell where `/proc` stands
-among the mounts. A `proc` mounted with `subset=` counts as a cover of
-every entry below `/proc`, of one that a shell there can read as well:
-the last field of its record in `/proc/thread-self/mountinfo` names the
-option, and the cure is a `proc` mounted without it, which under systemd
-is a unit without `ProcSubset=pid`. Under a `moving`, `listing` or `threads`
+among the mounts. Under a `moving`, `listing` or `threads`
 label, run the bind again once the starts have stopped.
 
 Behind the second check the kernel counts the open files of the
@@ -1795,7 +1791,17 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   `choose one action`.
 - `Wc(Kernel)`, `Wc(Interface("<symbol>"))`, `Wc(Module("<name>"))` and
   `Wc(Loaded("<name>"))`: a check of the kernel, its configuration or the
-  approved modules, as stated above.
+  approved modules, as stated above. A `proc` at `/proc` that is mounted
+  with `subset=` counts as a cover of every entry below `/proc`, of an
+  entry that a shell there can read as well. Where it shows no `sys`, a
+  bind and a release end at the state directory's check, with the name
+  `/proc/sys/kernel/overflowuid` and the error of its open; where a
+  mount of its `sys` directory still shows that directory, a bind ends
+  with `Wc(Kernel)`, and a bind with `--earlier-boot` and a release of a
+  record end with `Host`. The last field of the `proc` record in
+  `/proc/thread-self/mountinfo` names the option, and the cure is a
+  `proc` mounted without it, which under systemd is a unit without
+  `ProcSubset=pid`.
 - `identity: <code>`, with what the check read. `not-found`,
   `kind-model`, `kind-pci`, `serial-stated` and `serial-missing` are
   stated above. `duplicate`: more than one controller reports the serial
