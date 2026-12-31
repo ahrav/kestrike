@@ -55,7 +55,7 @@ pub(super) fn seven(counters: &Counters) -> [Option<u64>; 7] {
     ]
 }
 
-/// Runs the runtime's body on this thread over the native transport on a mock port whose reads of its counts answer `counts` and which `port` configures further, and returns the burst's link and the recoveries it began once the body has ended. `step` runs between two turns with the port's script, the handle and the count of the turns finished, and the body ends behind the step that answers false; a body that ends ahead of that step fails the case, so each turn a step names ran. The runtime never sleeps between two turns. A script of the clock that `step` set ends with the body.
+/// Runs the runtime's body on this thread over the native transport on a mock port whose reads of its counts answer `counts` and which `port` configures further, and returns the burst's link and the recoveries it began once the body has ended. `step` runs between two turns with the port's script, the handle and the count of the turns finished, and the body ends behind the step that answers false; a body that ends ahead of that step fails the case, so each turn a step names ran, and a body that turns again behind that step fails the case at that turn, where it would otherwise turn without end. The runtime never sleeps between two turns. A script of the clock that `step` set ends with the body.
 pub(super) fn over_mock_port(
     counts: PortCounts,
     port: impl FnOnce(&mut MockPort),
@@ -176,6 +176,11 @@ pub(super) fn over_endpoints(
     };
     let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);
     let between = |_| {
+        // The turn behind a closed admission ends the body. A body that misses the close would turn on here for good, at no sleep, so its next turn fails the case.
+        assert!(
+            !closed,
+            "the body turned again behind the step that closed admission, at turn {turns}"
+        );
         turns += 1;
         if !step(&script, &handle, turns) {
             closed = true;
