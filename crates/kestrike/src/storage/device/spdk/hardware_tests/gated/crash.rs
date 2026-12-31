@@ -67,7 +67,8 @@
 //!   carries is unread and the cycle is no result. A miss that the
 //!   reuse record of an earlier recovery names is carried to the `check` of each later start and judged at the
 //!   recovery that read it, by the rules of that recovery's own `check`: where a rule withholds a result
-//!   there, the later cycle is no result; where the miss fails there, a standing verdict that holds reads
+//!   there, or the ready record of that recovery's start names another workload than the judged cycle's or
+//!   does not read, the later cycle is no result; where the miss fails there, a standing verdict that holds reads
 //!   `check:missed-fill`. Behind an interruption each rule that withholds a result stands ahead of that
 //!   failure; at a start that stands behind no interrupted start that failure stands ahead of the start's
 //!   refusals, an
@@ -173,8 +174,10 @@ use super::super::cell::rules::{
 };
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
-use super::super::cell::tools::{Clock, Printed, hex};
-use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
+use super::super::cell::tools::{Clock, Printed, hex, sha256_of};
+use super::super::cell::units::{
+    Live, Stopped, Systemd, Units, ended, loaded_another, ready_state,
+};
 use super::commands::{demanded, usage};
 use super::hold::Removed;
 use super::instant::Instant as State;
@@ -2860,6 +2863,7 @@ fn unfinished(
     let held = Held {
         exercise,
         ledger: &ledger,
+        loaded: sha256_of(&workload),
         named: std::cell::OnceCell::new(),
     };
     let recorded = match changed(&held, &pattern, last) {
@@ -3303,7 +3307,8 @@ pub(super) fn read_start(
 /// well where the record is not its start's own (one that [`admitted`] refuses, one at a start behind no
 /// interrupted start that names an earlier start or a range or that [`written`] refuses, and one that lists a
 /// key at or above the exercise's count of keys), where the ledger has left its name and where [`unserved`]
-/// returns another error, a rule that withholds a result at that recovery among them: a miss that may fail
+/// returns another error, a rule that withholds a result at that recovery among them, and a ready record of
+/// that recovery's start that names another workload than the judged cycle's: a miss that may fail
 /// is then not passed over as one that passes. The error of such a record names the record. `changed` reads
 /// the listed records by rising ordinal and returns at the first proven hit, so a record behind that hit is
 /// not read.
@@ -3427,10 +3432,12 @@ enum Carried {
 /// The cycle's ledger as the judgment of one `check` holds it: the ledger that [`checking`] hands to [`judged`]
 /// under the lock it keeps, as the standing check read it. The judgment opens that ledger no second time. It
 /// asks [`ledger_named`] once, at the ledger's first use, by the first reuse record that names a key to judge
-/// or by the rules behind those records, and keeps that answer as it came.
+/// or by the rules behind those records, and keeps that answer as it came. `loaded` is the digest of the
+/// workload that the judgment reads the cycle by.
 struct Held<'e> {
     exercise: &'e Exercise,
     ledger: &'e Ledger,
+    loaded: String,
     named: std::cell::OnceCell<Result<(), String>>,
 }
 
@@ -3465,7 +3472,10 @@ impl Held<'_> {
 /// # Errors
 ///
 /// `unserved` returns the refusal of a ledger that has left its name, of the recovery's open record, which is an error where
-/// it left its name, of a record of an interrupted start, the settle record of the latest among them, and the
+/// it left its name, of the recovery's ready record, which the cell's reader of that record reads, and an error
+/// where that record names another workload's digest than the judged cycle's or where none stands whole: the
+/// recovery then ran under a workload that this judgment does not read its misses by, so they are unread and
+/// none is charged. It returns the refusal of a record of an interrupted start, the settle record of the latest among them, and the
 /// errors of [`unplaced`] and of [`in_flight`].
 /// It returns an error
 /// where an open record that it reads is another open than the accepted one of its ordinal in `opens`: the
@@ -3517,6 +3527,18 @@ fn unserved(
     let own = matches!(opening.open, Opened::Warm | Opened::Cold);
     if listed(recovery) != opening.session.filter(|_| own) {
         return Err(moved(recovery));
+    }
+    // The recovery ran under the workload that its start's ready record names, which its `reuse` held to its
+    // own workload. Under another workload than the judged cycle's, and where no ready record of that start
+    // reads, the misses that the reuse recorded are unread evidence.
+    match ready_state(dir, recovery, &any_launch)? {
+        Some((loaded, _)) if loaded != held.loaded => return Err(loaded_another(recovery)),
+        Some((_, true)) => {}
+        _ => {
+            return Err(format!(
+                "the owner of start {recovery} left no ready record behind its open"
+            ));
+        }
     }
     let mut interrupted = Interrupted::all(dir, base, (recovery, &opening))?;
     let other = |start: &&Interrupted| listed(start.ordinal) != start.session;
@@ -3872,6 +3894,7 @@ pub(super) fn judged(
     let held = Held {
         exercise,
         ledger,
+        loaded: sha256_of(&workload),
         named: std::cell::OnceCell::new(),
     };
     let met = changed(&held, &pattern, last);

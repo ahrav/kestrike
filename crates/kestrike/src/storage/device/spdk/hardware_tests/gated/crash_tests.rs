@@ -6841,7 +6841,9 @@ fn an_owed_miss_that_the_reuse_record_holds_fails_the_check_where_the_key_is_ser
 /// start and judged at the recovery that observed it. Start 1 fills and is killed with every act owed. At start
 /// 2 the reuse reads a miss of one filled key and its record names the key; start 2 stops clean and no `check`
 /// runs in its tenure. The `check` of start 3, which stands behind that clean stop and was given no instant,
-/// reads the pattern's bytes at every key and fails the cycle on the recorded miss. The same recorded miss passes
+/// reads the pattern's bytes at every key and fails the cycle on the recorded miss. Where the ready record of
+/// start 2 names another workload than the one this check reads, that recovery ran under a workload that its
+/// miss is not judged by: the miss is unread and the cycle is no result. The same recorded miss passes
 /// the standing check's lines through where the record of start 1 counts no act as owed.
 #[test]
 fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_start_behind_a_clean_stop()
@@ -6904,6 +6906,12 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
     let (third, (owed, unread, sides, unowed, plain), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
             let owed = check_with(exercise, None, 3);
+            // The ready record of start 2 names another workload than the one this check reads; then the
+            // record as that start left it.
+            readied(base, 2, &sha256_of(b"another workload")).unwrap();
+            let elsewhere = check_with(exercise, None, 3);
+            readied(base, 2, &sha256_of(WORKLOAD)).unwrap();
+            let owed = (owed, elsewhere);
             // The record of start 2 as one that names another interrupted start, which the admission refuses,
             // and as bytes that are no reuse record; then as the reuse wrote it.
             let name = record_name("reuse", 2);
@@ -7065,6 +7073,18 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
         ),
         (1, &Value::Null, true),
         "a recorded miss whose recovery's own check were no result is judged by no later check: {report}"
+    );
+    let (owed, (exit, result, report)) = owed;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result, result_of(&report)),
+        (1, &Value::Null, &Value::Null),
+        "the ready record of start 2 names another workload: the miss that its reuse recorded is unread, \
+         and the cycle is no result: {report}"
+    );
+    assert!(
+        told.contains("cell-reuse.2") && told.contains("start 2 loaded another workload"),
+        "{report}"
     );
     let (exit, result, report) = owed;
     assert_eq!(
