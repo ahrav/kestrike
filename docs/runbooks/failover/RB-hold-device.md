@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 132 |
+| Revision | 133 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -309,20 +309,22 @@ the device acceptance record, so no hold stands on that record's refusal.
   on a host behind its new bind is that item's second refusal, so run no second release and escalate to
   `{escalation_owner}`. Beside a shard record of single reach, which that item does not serve, make
   no release by that item, retain the volume and escalate to `{escalation_owner}` with the entry and the record.
-  `driver` recurs beside a shard record of shared reach on a host that booted since the owner last served: the
-  volume stands on the kernel's driver until its bind. Make that bind first, as
-  [the bind at boot](RB-bind-volume.md#the-bind-at-boot) states, and suspect the device only where `driver`
-  recurs behind it.
-  `ready` beside such a record on such a host takes no bind first: it goes by the read below, to an
-  escalation, to the device's route or, behind such a `function:` line, to that item on `AlreadyBound`, and
-  to no bind ahead of that read. The two labels show different things of the owner's attach. `driver` is a
+  `driver` or `ready` recurs beside a shard record of shared reach on a host that booted since the owner last
+  served: a reboot returns the volume's controller to the kernel's driver, where it stands until a bind of
+  the new boot, and neither label shows whether that bind was made. On neither label does this step make a
+  bind or start the unit `kestrike-bind.service`: on such a host as on every other, both go alike by the
+  read below, to an escalation, to
+  [RB-bind-volume](RB-bind-volume.md#a-hold-that-rb-hold-device-routed-here), to the device's route or,
+  behind such a `function:` line, to that item on `AlreadyBound`, and to no bind ahead of that read. The two
+  labels show different things of the owner's attach. `driver` is a
   refusal ahead of any device command, on one of three of the four conditions of `restart::Driver`; the
   fourth, `GeometryMismatch`, has the label `geometry-mismatch`, and a bind that succeeds ends two states
   that a reboot can leave: it puts a record of the running boot in the place of the earlier boot's, and it
-  moves the controller from the kernel's driver to `vfio-pci`. `ready` (`restart::Check::Ready`) names no
+  moves the controller from the kernel's driver to `vfio-pci`. The label does not say which of the three
+  refused, and a bind ends no held device address or lock, so the label alone cannot tell whether a bind
+  would help. `ready` (`restart::Check::Ready`) names no
   cause: the start reported none of the four, with the controller connected or with an attach error that
-  has neither the label `driver` nor `geometry-mismatch`, so the label alone cannot tell whether a bind
-  would help.
+  has neither the label `driver` nor `geometry-mismatch`, so that label cannot tell it either.
   `driver` or `ready` recurs on every rerun beside a shard record of shared reach: the label alone proves
   neither a fault of the device nor a cause on the host, and two causes on the holding host are no fault of
   the device. Ahead of a provider case make one read on the holding host,
