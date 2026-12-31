@@ -3974,7 +3974,7 @@ case "${1:-}" in
       *) report "$2" ;;
     esac ;;
   *)
-    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
+    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|2|3|4|5|6|7|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
     exit 2 ;;
 esac
 
