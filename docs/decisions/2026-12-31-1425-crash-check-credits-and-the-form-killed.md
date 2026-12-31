@@ -16,11 +16,11 @@ the command that is under judgment. The check takes it as far as the recovery
 ledger bears it out:
 
 - A count of covered ranges needs a ledger row of a refill behind it. Reason:
-  `reuse` appends a refill's row ahead of its question for the coverage, so a
-  coverage with no row is one that no pass obtained.
-- A record that lists a key which a later start filled first gives no evidence
-  for a failure. Reason: no pass behind the earlier start could have read that
-  key.
+  `reuse` appends a refill's row ahead of its question for the coverage. So a
+  coverage with no row cannot be told from one that no pass obtained.
+- Where the ledger's rows show that a later start filled a key first, an
+  earlier record that lists the key gives no evidence for a failure. Reason: no
+  pass behind the earlier start could have read that key.
 - A miss that an earlier recovery's record carries counts only where the
   confirmed ready record of that recovery names the judged cycle's workload.
   Reason: the check reads a miss by that workload, so a miss under another one
@@ -29,24 +29,31 @@ ledger bears it out:
   no longer is where the act that lacks its row is an invalidation. Reason: an
   acknowledged invalidation binds a later recovery. With no row the check has
   no version to hold a hit to, and a recovery that served the covered version
-  could pass.
+  could pass. The rule goes by the count of acknowledged acts that the session's
+  own record states. An acknowledgment behind that count leaves the check no
+  trace.
 
 The check rests on one `reuse` and one `check` behind one start, as the guide
 orders them. It does not detect every cycle in which one of them ran twice.
 
-**The form `killed`.** The first tenure's `reuse` states this form, and no
-`settle` runs. `reuse` returns behind its last reply, and in the form's first
-cycle on a device a later command's ask then found no write outstanding. So
-the pass itself asks the owner at its refills, and it states the form only
-where a later call of the same pass ended with an error of the channel. That
-error does not show that the kill was its cause. No rule of `check` shows that
-the host rebooted or that the kill came behind the line `INSTANT late`, and no
-record shows that the counted write was still outstanding at the signal.
+**The form `killed`.** In the guide's order of commands the first tenure's
+`reuse` states this form, and no `settle` runs. The command `settle` can write
+the same word, so the word alone does not say which command wrote it. `reuse`
+returns behind its last reply, and in the form's first cycle on a device a
+later command's ask then found no write outstanding. So the pass itself asks
+the owner at its refills, and it states the form only where a later call of the
+same pass ended with an error of the channel. That error does not show that the
+kill was its cause. No rule of `check` shows that the host rebooted or that the
+kill came behind the line `INSTANT late`. The owner's record counts payload
+writes and metadata commands, and a metadata command can be a read. So a cycle
+of this form does not by itself show that a write was outstanding at the ask,
+and no record shows one at the signal.
 
 **The late judge.** A key whose refill the last `reuse` saw acknowledged, and
-whose refill has its ledger row, fails a late cycle where the check's first
-read misses it. Before, that miss was excused. Reason: the owner acknowledged
-the refill in the judged tenure, and a read in the same tenure did not find the
+whose refill has its ledger row, fails a late cycle where the check judges a
+miss of the key's first read, also where no interrupted session owed that fill.
+Before, a miss that nobody owed was excused. Reason: the owner acknowledged the
+refill in the judged tenure, and a read in the same tenure did not find the
 key. The rule rests on the size of the tenure: a smaller one could evict the
 key for space. A count of refills that the ledger does not bear out lets no
 late cycle pass, for the reason that the first rule above gives. Behind a
@@ -62,7 +69,8 @@ and this project counts a recorded run only while those files keep their bytes.
 With the calls in place, the change that brings the handoff need not touch that
 file. If that change does not land, the calls and `gated/handoff/` are removed.
 
-What a reader sees: a cycle that would have passed on a coverage or a refill
-count with no row, or over an acknowledged invalidation with no row, no longer
-passes. The ledger's rows name no extent, so the rule on the coverage does not
-show that a refill covered a recorded range.
+What a reader sees: a cycle no longer passes where its result would rest on a
+coverage or a count of refills with no row, or where a session's own record
+counts an acknowledged invalidation that has no row. The ledger's rows name no
+extent, so the rule on the coverage does not show that a refill covered a
+recorded range.
