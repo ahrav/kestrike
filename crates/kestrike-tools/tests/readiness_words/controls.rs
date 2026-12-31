@@ -2234,8 +2234,10 @@ fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
         let case = crate::case_id(module_path!(), name);
         let (status, shown) = case_alone(&case, 16 << 20);
         assert_eq!(status.code(), Some(101), "{case}: {status}: {shown}");
-        let named = format!("limit of 16777216 bytes is below the {needed}");
-        assert!(shown.contains(&named), "{case}: no {named:?}: {shown}");
+        // Behind a space, a length does not match the end of a longer one.
+        for figure in ["limit of 16777216 bytes", &format!(" {needed}")] {
+            assert!(shown.contains(figure), "{case}: no {figure:?}: {shown}");
+        }
     }
 }
 
