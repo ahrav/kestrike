@@ -21,6 +21,7 @@ use crate::environ::Environ;
 use crate::genmc::refusal::{Error, Refusal, tool_failure};
 use crate::git::git_spawned;
 use crate::json::{self, Integer, Object, Value};
+use crate::judge_tlc::DeclaredJar;
 use crate::paths::tests::Scratch;
 use crate::process::{self, Interrupt};
 use crate::python::hexdigest;
@@ -340,8 +341,11 @@ impl RunnerView for Made {
         })
     }
 
-    fn tools_jar(&self) -> Result<Value, Error> {
-        Ok(Value::String("ee".into()))
+    fn tools_jar(&self) -> Result<DeclaredJar, Error> {
+        Ok(DeclaredJar {
+            sha256: "ee".into(),
+            registry: "the registry's digest".into(),
+        })
     }
 
     fn constants(&self, _case: &Case) -> Result<Object, Error> {
@@ -802,7 +806,8 @@ fn a_refused_single_run_gives_its_refusal_to_the_report_the_receipt_and_pins() {
 }
 
 /// `results` names the result files of one run. Each case of the run has a temporal property.
-fn under_jars(mut built: Built, results: &[(String, Option<&str>)]) -> Object {
+fn under_jars(mut built: Built, results: &[(String, Option<&str>)]) -> (Object, Object) {
+    built.write("top/verification/tlc/expected.json", "{}\n");
     let entries = held(None).iter();
     let entries =
         entries.map(|name| format!(r#""{name}": {{"outcome": "ok live", "distinct": 7}}"#));
@@ -841,7 +846,7 @@ fn under_jars(mut built: Built, results: &[(String, Option<&str>)]) -> Object {
         Value::Null,
     );
     let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
-    let (report, _) = derive(
+    let (report, receipt) = derive(
         &Made { fails: false },
         &top,
         &top,
@@ -854,7 +859,7 @@ fn under_jars(mut built: Built, results: &[(String, Option<&str>)]) -> Object {
         root,
     )
     .expect("the evidence is judged");
-    object(&report).clone()
+    (object(&report).clone(), object(&receipt).clone())
 }
 
 #[test]
@@ -868,14 +873,17 @@ fn a_temporal_case_is_credited_under_the_declared_jar_alone_in_a_single_run_and_
         };
         let own = |file: &String| (file.clone(), Some("ee"));
         let own: Vec<_> = files.iter().map(own).collect();
-        let report = under_jars(made(), &own);
+        let (report, receipt) = under_jars(made(), &own);
+        let inputs = object(get(&receipt, "inputs"));
+        let bound = get(inputs, "verification/tlc/expected.json");
+        assert_eq!(string(bound), "the registry's digest");
         assert_eq!(get(&report, "credited"), &Value::Bool(true), "{report:?}");
         for (at, file) in files.iter().enumerate() {
             let first = held((files.len() > 1).then_some(at))[0];
             for (jar, said) in [(None, "None"), (Some("ff"), "'ff'")] {
                 let mut results = own.clone();
                 results[at].1 = jar;
-                let report = under_jars(made(), &results);
+                let (report, _) = under_jars(made(), &results);
                 assert_eq!(
                     get(&report, "credited"),
                     &Value::Bool(false),

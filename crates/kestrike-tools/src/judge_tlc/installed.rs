@@ -1,12 +1,12 @@
 use std::path::Path;
 
 use super::identity::{digested, jar_bytes};
-use super::registry::registry;
+use super::registry::{REGISTRY, registry};
 use super::run::index;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::install_digest::listed_whole;
 use crate::json::Value;
-use crate::python::{equal, hexdigest, str_of};
+use crate::python::{equal, hexdigest, repr, str_of};
 use crate::text::Text;
 
 fn declared<'r>(registry: &'r Value, tool: &str, field: &str) -> Result<&'r Value, Error> {
@@ -25,26 +25,47 @@ fn held(what: &str, path: &Path, found: &str, declared: &Value) -> Result<(), Er
     )))
 }
 
-/// The SHA-256 that `verification/tlc/expected.json` under `top` declares for the TLA+ tools jar.
-pub fn declared_jar(top: &Path) -> Result<Value, Error> {
-    declared(&Value::Object(registry(top)?.0), "jar", "sha256").cloned()
+/// One read of the registry: the SHA-256 that it declares for the TLA+ tools jar, and its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredJar {
+    pub sha256: String,
+    pub registry: String,
 }
 
-/// Returns the SHA-256 of `jar`, which equals [`declared_jar`]'s.
-pub fn held_jar(top: &Path, jar: &Path) -> Result<String, Error> {
-    jar_held(&Value::Object(registry(top)?.0), jar)
+/// # Errors
+///
+/// The errors of [`registry`], [`Error::Key`] and [`Error::Type`] for a registry without the member, and
+/// a tool failure for a digest that is no string.
+pub fn declared_jar(top: &Path) -> Result<DeclaredJar, Error> {
+    let (declaration, registry) = registry(top)?;
+    match declared(&Value::Object(declaration), "jar", "sha256")? {
+        Value::String(sha256) => Ok(DeclaredJar {
+            sha256: sha256.to_string(),
+            registry,
+        }),
+        other => Err(tool_failure(format!(
+            "{REGISTRY} declares the jar's SHA-256 as {}, no string",
+            repr(other)
+        ))),
+    }
 }
 
-fn jar_held(registry: &Value, jar: &Path) -> Result<String, Error> {
-    let archive = declared(registry, "jar", "sha256")?;
-    let found = hexdigest(&jar_bytes(jar)?);
+/// Returns the bytes of `jar` and their SHA-256, which equals [`declared_jar`]'s.
+pub fn held_jar(top: &Path, jar: &Path) -> Result<(Vec<u8>, String), Error> {
+    let archive = Value::String(declared_jar(top)?.sha256.into());
+    jar_held(&archive, jar)
+}
+
+fn jar_held(archive: &Value, jar: &Path) -> Result<(Vec<u8>, String), Error> {
+    let bytes = jar_bytes(jar)?;
+    let found = hexdigest(&bytes);
     held("jar", jar, &found, archive)?;
-    Ok(found)
+    Ok((bytes, found))
 }
 
 pub fn installed(top: &Path, jdk: &Path, jar: &Path) -> Result<(), Error> {
     let registry = Value::Object(registry(top)?.0);
-    jar_held(&registry, jar)?;
+    jar_held(declared(&registry, "jar", "sha256")?, jar)?;
     let install = declared(&registry, "java", "install")?;
     listed_whole(jdk).map_err(|error| tool_failure(error.to_string()))?;
     held("JDK tree", jdk, digested(jdk)?.sha256(), install)

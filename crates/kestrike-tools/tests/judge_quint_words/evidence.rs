@@ -247,7 +247,10 @@ pub(super) fn runner() -> &'static Runner {
         let actions = actions.unwrap_or_else(|refusal| panic!("{refusal}"));
         let pins = object(member(&registry, "cases"), "cases");
         let declared = kestrike_tools::judge_tlc::declared_jar(top).expect("the declared jar");
-        let jar = format!(", \"tools_jar\": {}", json::line(&declared));
+        let jar = format!(
+            ", \"tools_jar\": {}",
+            json::line(&Value::String(declared.sha256.into()))
+        );
         let mut names: Vec<&str> = loaded
             .cases()
             .iter()

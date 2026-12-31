@@ -97,7 +97,7 @@ fn the_aggregate_s_child_words_start_under_the_child_tool_alone() {
 }
 
 /// The verifier reads the list the built `judge-quint model-files` prints: the Quint lane binds
-/// its declaration and then each printed path below the checkout, in the printed order.
+/// its declaration, the TLC registry and then each printed path below the checkout, in the printed order.
 #[test]
 fn the_quint_lane_binds_each_path_the_built_judge_lists() {
     let (code, out, err) = started("judge-quint", &["model-files"]);
@@ -108,7 +108,11 @@ fn the_quint_lane_binds_each_path_the_built_judge_lists() {
     let quint = Checker::of("quint").expect("a checker job");
     let inputs = checker_inputs(&starts, REJUDGE, quint, Path::new("evidence"))
         .expect("the verifier reads the list");
-    let declaration = starts.top().join("verification/quint/expected.json");
-    let expected: Vec<PathBuf> = std::iter::once(declaration).chain(listed).collect();
+    let declared = ["quint", "tlc"].map(|lane| {
+        starts
+            .top()
+            .join(format!("verification/{lane}/expected.json"))
+    });
+    let expected: Vec<PathBuf> = declared.into_iter().chain(listed).collect();
     assert_eq!(inputs, expected);
 }

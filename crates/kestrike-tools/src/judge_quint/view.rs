@@ -1,12 +1,15 @@
 //! `NativeView` adapts case declarations and verdicts to receipt judgment.
 
+use std::cell::OnceCell;
 use std::collections::TryReserveError;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::models::rebuilt;
 use super::result::RunnerView;
 use crate::genmc::refusal::Error;
 use crate::json::{Integer, Object, Value};
+use crate::judge_tlc::{DeclaredJar, declared_jar};
 use crate::quint_check::{
     Case, DISPATCH, LoadedCases, REPLAY_TRACES, Refusal, Refused, SessionModel, judge, read_model,
     session, session_argv,
@@ -15,6 +18,7 @@ use crate::text::{Text, try_format};
 
 pub(super) struct NativeView {
     top: PathBuf,
+    jar: OnceCell<Result<DeclaredJar, Error>>,
     source: PathBuf,
     model: PathBuf,
     loaded: Result<LoadedCases<'static>, Refusal>,
@@ -43,6 +47,7 @@ impl NativeView {
         let constants = Value::Object(object(session::CONSTANTS.iter().copied()));
         Ok(Self {
             top: top.to_path_buf(),
+            jar: OnceCell::new(),
             source,
             model: path,
             loaded,
@@ -135,8 +140,9 @@ impl RunnerView for NativeView {
             .map_err(|refusal| Error::Value(refusal.to_string()))
     }
 
-    fn tools_jar(&self) -> Result<Value, Error> {
-        crate::judge_tlc::declared_jar(&self.top)
+    fn tools_jar(&self) -> Result<DeclaredJar, Error> {
+        let declared = self.jar.get_or_init(|| declared_jar(&self.top));
+        declared.as_ref().map_err(rebuilt).cloned()
     }
 
     fn replays(&self, case: &Case) -> Result<bool, Error> {
