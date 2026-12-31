@@ -1093,6 +1093,7 @@ fn a_zero_write_that_fails_past_its_retries_ends_the_start_metadata_failed_and_w
     assert_eq!(commands(&control).len(), probes + 7 + 3);
     let failed = MetadataOutcome::MetadataFailed;
     ended_ahead_of_its_roots(&mut volume, &control, (&store, failed));
+    assert!(!volume.zeroed());
     assert!(unit_of(&store, 20) == taken[..], "no zero landed");
 }
 
