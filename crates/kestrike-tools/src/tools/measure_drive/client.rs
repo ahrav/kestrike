@@ -148,6 +148,14 @@ pub enum Poll {
 /// What a client read, at a call of [`Client::bound`], of the thread of its runtime that turns
 /// its poll. Each reading is `None` where the runtime gave none: a reading that is missing is
 /// never 0.
+///
+/// The reader of a driver's file, `measure-pair`, holds the two times whole, as its rule THE
+/// THREAD'S TWO TIMES ARE STATED WHOLE OR NOT AT ALL says: it takes a file that states
+/// neither time on any line. A file of which any phase line states a CPU
+/// time or a longest turn it refuses where a line of `load`, `steady` or `saturation` lacks
+/// the CPU time, or a closing line of one lacks the longest turn though its phase counted a
+/// turn. So a client that gives the two times gives the CPU time at every bound, and a run in
+/// which a reading failed at one bound leaves a file that the reader refuses at that line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Readings {
     /// The runtime's cumulative count of the thread's turns.
@@ -189,9 +197,9 @@ pub trait Client {
     /// The names and whole numbers that the samples header holds as the run's members. No name
     /// is `no_install`, `no_digests` or `owner_unstated`: `measure-pair lines` gives those names
     /// to its lines as its own marks and refuses a header whose members name one, at any number.
-    /// No name is [`POLL_TURNS`] either: that count belongs to a phase's bound, and the same
-    /// reader refuses a header that names it. [`POLL_CPU_US`] and [`POLL_LONGEST_US`] belong
-    /// to a phase's bound as well, and no header names either. The header holds at most
+    /// No name is [`POLL_TURNS`], [`POLL_CPU_US`] or [`POLL_LONGEST_US`] either: each belongs
+    /// to a phase's bound, and the same reader refuses a header that names one. The header
+    /// holds at most
     /// [`NAMED_LINE_MAX_BYTES`](super::samples::NAMED_LINE_MAX_BYTES) bytes, as a phase line
     /// does, so members whose names and numbers pass that bound stop the run ahead of the
     /// file's first byte.
@@ -230,7 +238,8 @@ pub trait Client {
     /// of a client that keeps it hold no [`POLL_TURNS`]. A client that takes its turns in
     /// [`Client::poll`] alone, as the stand-in does, answers [`Poll::Driver`] in a body of its
     /// own, and one whose runtime turns its poll on a thread of its own answers
-    /// [`Poll::Runtime`] with that thread's [`Readings`]. The lines of a client that answers
+    /// [`Poll::Runtime`] with that thread's [`Readings`]. The file's reader holds the two
+    /// times of such a client whole, as [`Readings`] states. The lines of a client that answers
     /// [`Poll::Driver`] or keeps the provided body hold neither [`POLL_CPU_US`] nor
     /// [`POLL_LONGEST_US`]: the driver takes no reading of a thread's clock.
     fn bound(&mut self, _phase: Phase, _bound: Bound) -> Counters {

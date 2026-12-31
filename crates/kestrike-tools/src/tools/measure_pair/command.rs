@@ -111,12 +111,15 @@ client's poll, each a whole number read at that bound: poll_turns, the cumulativ
 thread's turns; poll_cpu_us, its cumulative CPU time in microseconds; and, on a closing line
 alone, poll_longest_us, its longest turn of the phase in microseconds. A line with no such
 reading states no such member, the command requires the count of no line and holds it to no
-order, and a header whose members name poll_turns is refused, since the count belongs to a
-phase's bound. In a file of which any phase line states poll_cpu_us or poll_longest_us, each
-opening and closing line of load, steady and saturation states poll_cpu_us and each of their
-closing lines poll_longest_us: the file is refused at the first of those lines that lacks
-one, and at a closing line whose poll_cpu_us stands under its opening line's. The three
-readings enter the record alone.
+order, and a header whose members name poll_turns, poll_cpu_us or poll_longest_us is refused,
+since each belongs to a phase's bound. In a file of which any phase line states poll_cpu_us or
+poll_longest_us, each opening and closing line of load, steady and saturation states
+poll_cpu_us and each of their closing lines poll_longest_us, but for a phase whose two lines
+state equal counts of turns, which states no longest turn. The file is
+refused at the first phase line, in the file's order, that lacks a reading it has to state,
+that states a longest turn of a phase whose lines count no turn, or that closes a phase or
+the read-back with a poll_cpu_us under its opening line's. The three readings enter the record
+alone.
 Between the closing line of steady and the opening line of saturation stand the opening
 and the closing line of read_back, with the same members and no row between them; the two lines
 bound the read-back's checks and open no measured phase, and the command reads them for no

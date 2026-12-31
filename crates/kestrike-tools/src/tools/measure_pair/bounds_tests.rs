@@ -736,25 +736,29 @@ fn the_record_s_uncapped_rate_stands_where_a_throughput_row_gives_a_note_and_no_
     assert_eq!(held(&record, &["throughput"]), throughput);
 }
 
-/// The count of the poll's turns belongs to a phase's bound: a driver's file whose header's
-/// `members` name `poll_turns` is refused by its path at exit 1, with standard output empty
-/// and no record created, whatever number the member holds.
+/// The three readings of the polling thread belong to a phase's bound: a driver's file whose
+/// header's `members` name `poll_turns`, `poll_cpu_us` or `poll_longest_us` is refused by its
+/// path at exit 1, with standard output empty and no record created, whatever number the
+/// member holds. The refusal names the member. A reader that reserved the count's name alone
+/// takes the other two as settings of the run.
 #[test]
 fn a_header_whose_members_name_the_count_of_the_poll_s_turns_is_refused() {
     let desk = Desk::new();
-    for number in [0, 1, 4_000] {
-        let mut named = driver();
-        let member = format!("\"members\":{{\"poll_turns\":{number}}}");
-        named[0] = stating(&named[0], "\"members\":{}", &member);
-        let ended = desk.lines(&named, &[]);
-        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-        let refusal = format!(
-            "measure-pair: {:?}: line 1: is a header whose members name poll_turns, a member of \
-             a phase line",
-            desk.path("samples.jsonl")
-        );
-        assert_eq!(ended.err, [refusal]);
-        desk.unrecorded(&text(&named), &ended);
+    for name in ["poll_turns", "poll_cpu_us", "poll_longest_us"] {
+        for number in [0, 1, 4_000] {
+            let mut named = driver();
+            let member = format!("\"members\":{{\"{name}\":{number}}}");
+            named[0] = stating(&named[0], "\"members\":{}", &member);
+            let ended = desk.lines(&named, &[]);
+            assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+            let refusal = format!(
+                "measure-pair: {:?}: line 1: is a header whose members name {name}, a member of \
+                 a phase line",
+                desk.path("samples.jsonl")
+            );
+            assert_eq!(ended.err, [refusal]);
+            desk.unrecorded(&text(&named), &ended);
+        }
     }
 }
 
@@ -985,4 +989,80 @@ fn a_cpu_time_that_falls_and_a_reading_that_is_no_whole_number_are_refused() {
     let stated = "\"poll_cpu_us\":400,\"poll_longest_us\":5}";
     opening[at] = stating(&opening[at], "\"poll_cpu_us\":400}", stated);
     refused(&opening, at, unformed);
+}
+
+/// A phase whose two lines state equal counts of turns counted no turn, so it has no longest
+/// turn: its closing line states none, the file reads, and the record states 0 turns and
+/// `null` for the longest turn of that phase, beside its CPU time. A longest turn stated over
+/// such a phase is refused at its line: no turn stands behind it. A reader that required the
+/// longest turn of every closing line refuses the lawful file, and one that took every stated
+/// one takes a maximum of no turn.
+#[test]
+fn a_phase_that_counts_no_turn_states_no_longest_turn() {
+    let desk = Desk::new();
+    let (lines, places) = timed(&driver());
+    let at = places[3];
+    let mut stated = lines.clone();
+    stated[at] = stating(&stated[at], "\"poll_turns\":3000,", "\"poll_turns\":2000,");
+    let ended = desk.lines(&stated, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = format!(
+        "measure-pair: {:?}: line {}: states a poll_longest_us of a phase in which its lines \
+         count no turn",
+        desk.path("samples.jsonl"),
+        at + 1
+    );
+    assert_eq!(ended.err, [refusal]);
+    desk.unrecorded(&text(&stated), &ended);
+
+    let mut empty = stated.clone();
+    empty[at] = stating(&empty[at], ",\"poll_longest_us\":5", "");
+    let (_, record) = recorded(&desk, &empty, "empty.json");
+    let steady = r#"{"cpu_us": 500, "turns": 0, "longest_us": null}"#;
+    assert_eq!(held(&record, &["poll", "steady"]), steady);
+    let load = r#"{"cpu_us": 250, "turns": 1000, "longest_us": 9}"#;
+    assert_eq!(held(&record, &["poll", "load"]), load);
+}
+
+/// One time on one line puts the whole file under THE THREAD'S TWO TIMES ARE STATED WHOLE OR
+/// NOT AT ALL. The file of a driver that states the count alone reads; with exactly one time
+/// added to it, a CPU time on the read-back's closing line, a longest turn on the
+/// saturation's closing line, or either as a zero, it is refused at the load's opening line,
+/// the first line of a phase of rows, which lacks its CPU time, with standard output empty
+/// and no record created. A reader that held the rule only once a line of a phase of rows
+/// stated a CPU time, or that took a zero for no reading, takes each of these files.
+#[test]
+fn one_time_on_one_line_puts_the_whole_file_under_the_rule_of_the_two_times() {
+    let desk = Desk::new();
+    let driver = driver();
+    assert_eq!(
+        desk.lines(&driver, &[]).code,
+        0,
+        "the file with no time reads"
+    );
+    let (_, places) = timed(&driver);
+    let [first, .., last] = places;
+    let read_back = places[5];
+    for (at, time) in [
+        (read_back, "\"poll_cpu_us\":900"),
+        (read_back, "\"poll_cpu_us\":0"),
+        (last, "\"poll_longest_us\":12"),
+        (last, "\"poll_longest_us\":0"),
+    ] {
+        let mut one = driver.clone();
+        let open = one[at]
+            .strip_suffix('}')
+            .expect("a phase line is an object");
+        one[at] = format!("{open},{time}}}");
+        let ended = desk.lines(&one, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+        let refusal = format!(
+            "measure-pair: {:?}: line {}: states no poll_cpu_us in a file whose phase lines \
+             state the polling thread's times",
+            desk.path("samples.jsonl"),
+            first + 1
+        );
+        assert_eq!(ended.err, [refusal], "{time}");
+        desk.unrecorded(&text(&one), &ended);
+    }
 }

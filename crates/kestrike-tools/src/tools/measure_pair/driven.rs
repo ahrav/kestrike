@@ -59,16 +59,18 @@
 //! read at the line's bound: `poll_turns`, the cumulative count of the thread's turns;
 //! `poll_cpu_us`, its cumulative CPU time in microseconds; and, on a closing line alone,
 //! `poll_longest_us`, its longest turn of the phase in microseconds. A line that has no such
-//! reading states no such member, and a header whose `members` name `poll_turns` is refused,
-//! since the count belongs to a phase's bound. The reader keeps the three for the record. It
+//! reading states no such member, and a header whose `members` name one of the three is
+//! refused, since each belongs to a phase's bound. The reader keeps the three for the record. It
 //! requires the count of no line and holds it to no order. THE THREAD'S TWO TIMES ARE STATED
 //! WHOLE OR NOT AT ALL: in a file of which any phase line states `poll_cpu_us` or
 //! `poll_longest_us`, each opening and each closing line of `load`, `steady` and `saturation`
-//! states `poll_cpu_us` and each of their closing lines `poll_longest_us`, and a closing line's
+//! states `poll_cpu_us` and each of their closing lines `poll_longest_us`, but for a phase
+//! whose two lines state equal counts of turns: no turn was counted in it, so its closing
+//! line states no longest turn, and one stated there is refused. A closing line's
 //! `poll_cpu_us` stands at or above its opening line's, in a phase and in the read-back's pair
-//! alike. A file that stands in its form is held to this behind its last line, and is refused
-//! at the first phase line, in the file's order, that lacks such a reading or states a CPU
-//! time under its opening line's: the form's own refusals come first and keep their order. A
+//! alike. A file that stands in its form is held to this
+//! behind its last line, and is refused at the first phase line, in the file's order, that
+//! breaks it: the form's own refusals come first and keep their order. A
 //! file that states neither of the two on any line reads with both unknown.
 //! Between the closing line
 //! of `steady` and the opening line of `saturation` stand an opening and a closing line of the
@@ -513,27 +515,39 @@ struct Edge {
 /// THE THREAD'S TWO TIMES ARE STATED WHOLE OR NOT AT ALL: holds `edges`, the phase lines of a
 /// file that stands in its form, in the file's order, to the two times of the polling thread.
 /// Where any of them states [`POLL_CPU_US`] or [`POLL_LONGEST_US`], each line of a phase of
-/// rows states the first and each closing line of one the second. Where a section's two lines
-/// both state [`POLL_CPU_US`], the closing line's stands at or above the opening line's.
+/// rows states the first and each closing line of one the second, but for a phase whose two
+/// lines state equal counts of turns, which counted no turn and states no longest turn. Where
+/// a section's two lines both state [`POLL_CPU_US`], the closing line's stands at or above the
+/// opening line's.
 ///
 /// # Errors
 ///
 /// The first line, in the file's order, that lacks a reading it has to state, which the
-/// refusal names, or that states a CPU time under its opening line's.
+/// refusal names; that states a longest turn of a phase in which no turn was counted; or
+/// that states a CPU time under its opening line's.
 fn timed(edges: &[Edge]) -> Result<(), String> {
     let [_, cpu, longest] = [0, 1, 2].map(|at| edges.iter().any(|edge| edge.polled[at].is_some()));
-    let mut opened_us = None;
+    let (mut opened_turns, mut opened_us) = (None, None);
     for edge in edges {
-        let [_, cpu_us, longest_us] = edge.polled;
+        let [turns, cpu_us, longest_us] = edge.polled;
+        // A phase whose two lines state equal counts counted no turn. A count that is missing
+        // or that fell proves no such phase.
+        let empty = edge.closes && turns.is_some() && turns == opened_turns;
         let lacks = match (cpu_us, longest_us) {
             (None, _) => Some(POLL_CPU_US),
-            (Some(_), None) if edge.closes => Some(POLL_LONGEST_US),
+            (Some(_), None) if edge.closes && !empty => Some(POLL_LONGEST_US),
             _ => None,
         };
         if let (true, true, Some(name)) = (cpu || longest, edge.rows, lacks) {
             return Err(format!(
                 "line {}: states no {name} in a file whose phase lines state the polling \
                  thread's times",
+                edge.line
+            ));
+        }
+        if empty && longest_us.is_some() {
+            return Err(format!(
+                "line {}: states a {POLL_LONGEST_US} of a phase in which its lines count no turn",
                 edge.line
             ));
         }
@@ -546,6 +560,7 @@ fn timed(edges: &[Edge]) -> Result<(), String> {
             ));
         }
         opened_us = cpu_us.filter(|_| !edge.closes);
+        opened_turns = turns.filter(|_| !edge.closes);
     }
     Ok(())
 }
@@ -673,8 +688,8 @@ const NO_PATCHES: &str = "is a header that holds no member patches";
 /// [`NO_BUILD`] for an object that holds no member [`BUILD`], then [`NO_PATCHES`] for one that
 /// holds no member [`PATCHES`]; [`NO_HEADER`] for every other value outside the form; the
 /// refusal of [`patched`]; a sentence that names the first of the header's `members`
-/// whose name is one of [`MARKS`]; and one that names [`POLL_TURNS`] where the header's
-/// `members` hold it.
+/// whose name is one of [`MARKS`]; and one that names the first of [`POLLED`] that the header's
+/// `members` hold.
 fn headed(value: &Value) -> Result<Driven, String> {
     let Value::Object(members) = value else {
         return Err(NO_HEADER.to_owned());
@@ -692,9 +707,12 @@ fn headed(value: &Value) -> Result<Driven, String> {
             "is a header whose members name {name}, a mark of this command"
         ));
     }
-    if driven.members.iter().any(|(name, _)| name == POLL_TURNS) {
+    if let Some(name) = POLLED.into_iter().find(|polled| {
+        let named = |(name, _): &(String, u64)| name == polled;
+        driven.members.iter().any(named)
+    }) {
         return Err(format!(
-            "is a header whose members name {POLL_TURNS}, a member of a phase line"
+            "is a header whose members name {name}, a member of a phase line"
         ));
     }
     Ok(driven)

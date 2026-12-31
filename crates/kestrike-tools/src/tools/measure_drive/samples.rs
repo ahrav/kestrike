@@ -19,7 +19,9 @@
 //! microseconds as its own clock read at that bound, and a closing line `poll_longest_us`, the
 //! longest turn of that thread, in microseconds, among its turns counted between the two
 //! bounds, each where the client's runtime gave the reading and no such member where it gave
-//! none: a missing reading is never written as 0. The read-back opens no phase of rows: its
+//! none: a missing reading is never written as 0. The writer writes what the client gave, and
+//! the file's reader, `measure-pair`, holds the two times whole, as [`Readings`] states. The
+//! read-back opens no phase of rows: its
 //! opening and its closing line stand next to each other and hold the same members, the
 //! closing line's longest turn apart.
 //!
