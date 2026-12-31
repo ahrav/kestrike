@@ -9,7 +9,7 @@ use super::super::cell::ops::{Class, Op, Outcome, Request, key_bytes};
 use super::super::cell::owner::Cut;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
-use super::client::{Objects, TapeClient};
+use super::client::{Flight, Objects, TapeClient};
 use super::client_tests::{
     SEED, WAIT_US, frames, mixed, now_us, planned, request, standing_over, watched_over,
 };
@@ -629,6 +629,50 @@ fn a_clock_that_goes_back_ends_a_front() {
         for at in [at - 1, at] {
             assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
         }
+    });
+}
+
+/// A front that is cut sends no request that had not left, also where its caller turns the client on until it holds no
+/// flight. A load of two rows starts its first fill, and its second row names no class, which cuts the step ahead of the turn
+/// that would send the first one. That fill then ends as an error at the step's reading, and no BEGIN of it stands in the
+/// link behind turns that would each have sent one. A fill whose BEGIN has left goes no further than that BEGIN and a request
+/// to cancel it, and it ends as an error at its deadline, since the owner of the case answers nothing.
+#[test]
+fn a_cut_front_sends_nothing_that_had_not_left() {
+    let plan = planned(&mixed(4));
+    standing_over(&plan, &mut |client, at, objects| {
+        let mut unnamed = fill(1);
+        unnamed.request.class = OTHER.0;
+        let sent = |client: &TapeClient<'_>| {
+            let kinds = frames(&client.net, 1).into_iter().map(|frame| frame.kind);
+            kinds.collect::<Vec<_>>()
+        };
+        let turned = |client: &mut TapeClient<'_>, at: u64| {
+            let mut ends = Vec::new();
+            let end = &mut |flight: Flight, outcome, end_us| {
+                ends.push((flight.request.key, outcome, end_us));
+                Ok(())
+            };
+            client.turn(&mut || Some(at), end).unwrap();
+            ends
+        };
+        let rows = [fill(3), unnamed];
+        let mut load = Front::load(&rows, objects, &plan);
+        let why = Cut::new("client: key 1 names no class");
+        assert_eq!(step(&mut load, client, at), Err(why));
+        let left = (turned(client, at + 1), sent(client));
+        assert_eq!(left, (vec![(3, Outcome::Error, at)], vec![]));
+        assert!(turned(client, at + 2).is_empty());
+        assert_eq!((client.in_flight(), sent(client)), (0, vec![]));
+        let mut load = Front::load(&rows[..1], objects, &plan);
+        let at = at + 10;
+        assert_eq!(step(&mut load, client, at), Ok(false));
+        assert_eq!(step(&mut load, client, at - 1), Err(Cut::new("clock")));
+        assert!(turned(client, at + 1).is_empty());
+        assert_eq!(sent(client), [Kind::PutBegin, Kind::PutCancel]);
+        let deadline = at + WAIT_US;
+        assert_eq!(turned(client, deadline), [(3, Outcome::Error, deadline)]);
+        assert_eq!(client.in_flight(), 0);
     });
 }
 

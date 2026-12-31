@@ -579,6 +579,25 @@ impl<'m> TapeClient<'m> {
         Ok(())
     }
 
+    /// Gives up each flight that stands, for a caller that starts no more of them and turns the client on until it holds
+    /// none. No request that has not left is sent from here on. A flight that the product's client has not taken ends as an
+    /// error at the last reading. In the next turn a get that it took ends as an error, and so does a fill of which no frame
+    /// has left. A fill of which a frame has left sends no more of its data, and the client asks the owner to cancel it. It
+    /// ends by the owner's answer, which can still be that it published, or at its deadline. A later turn hands each such
+    /// end out, and one that a turn has read already stays as it was read.
+    pub(super) fn withdraw(&mut self) {
+        for flight in self
+            .flights
+            .iter_mut()
+            .filter(|flight| flight.end.is_none())
+        {
+            match flight.id {
+                Some(id) => self.client.cancel(id),
+                None => flight.end = Some((Outcome::Error, self.read_us)),
+            }
+        }
+    }
+
     /// One turn of the client. The first turn asks for the session. Each turn offers what stands to be sent, as far as the
     /// client's slots and its batch have room, and takes one batch from the link, in one poll of the product's client. It
     /// then calls `ended` for each flight that this batch or its deadline ended, with one reading of `clock` for all of

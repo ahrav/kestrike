@@ -35,12 +35,13 @@
 //!   last poll behind the reading that ends it and those of an earlier one ahead of it. The same work for each other request
 //!   that stands meanwhile is inside the sample as well, and so is the generation of a fill that is started meanwhile.
 //! - LOAD-UNSAMPLED: a load hands out no sample.
-//! - ONE-FRONT: a front counts and samples each flight that ends in a step of it. It is cut where the client holds
-//!   another number of flights than the front has standing. The comparison shows that the numbers agree and not whose the
-//!   flights are, so a client goes from one front to the next once the first has answered that it is done, and a front
-//!   that its caller left is stepped no more. A caller that leaves a front ahead of its end turns the client itself until
-//!   it holds no flight, past the cuts of a request that the client refuses for good, which end at that request's
-//!   deadline. The first cut ends a front: each later step answers it again and does nothing else.
+//! - ONE-FRONT: a front counts each flight that ends in a step of it, and one of an open tape samples it. It is cut where
+//!   the client holds another number of flights than the front has standing. The comparison shows that the numbers agree and
+//!   not whose the flights are, so a client goes from one front to the next once the first has answered that it is done, and
+//!   a front that its caller left is stepped no more. The first cut ends a front: each later step answers it again and does
+//!   nothing else. In the step that cuts it the front withdraws the flights that stand ([`TapeClient::withdraw`]), so a
+//!   caller that turns the client on until it holds no flight sends no request that had not left. A caller that leaves a
+//!   front ahead of its end with no cut withdraws them itself where it wants the same.
 
 use std::collections::VecDeque;
 
@@ -198,7 +199,8 @@ impl<'r> Front<'r> {
     ///
     /// The cut names a clock that does not read or goes back, a load's fill that failed, a client that holds another number
     /// of flights than the front has standing, or a count of flights that is none or passes the client's places for large
-    /// PUTs at the owner, or it is the client's or `take`'s own. A cut front answers the same cut from then on.
+    /// PUTs at the owner, or it is the client's or `take`'s own. A cut front answers the same cut from then on, and has
+    /// withdrawn the client's flights.
     pub(super) fn step(
         &mut self,
         client: &mut TapeClient<'_>,
@@ -209,7 +211,10 @@ impl<'r> Front<'r> {
             return Err(cut.clone());
         }
         let stepped = self.stepped(client, clock, take);
-        self.cut = stepped.as_ref().err().cloned();
+        if let Err(cut) = &stepped {
+            self.cut = Some(cut.clone());
+            client.withdraw();
+        }
         stepped
     }
 
