@@ -41,8 +41,11 @@
 //! through [`not_run`], which fails the case where the environment
 //! requires its body.
 //!
-//! A case that forks runs its body in a fresh child of the test
-//! executable, where it is the one test with open descriptors and locks.
+//! A case that forks runs its body through [`run_body`], in a fresh child
+//! of the test executable, where it is the one test with open descriptors
+//! and locks. The parent prints that the body ran where the child's body
+//! returned with no call of [`not_run`], and reports the case as not run
+//! itself otherwise.
 
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
@@ -54,13 +57,12 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::super::fixture::{Fixture, not_run};
+use super::super::fixture::{Fixture, not_run, run_body};
 use super::super::host::Host;
 use super::{
     Directory, Facts, Node, Os, Procfs, Queue, Unanswered, Walker, answer, boot_ticks,
     numbers_tasks_as_kcmp, procfs_directory,
 };
-use crate::exact_child;
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -246,8 +248,8 @@ impl Holder {
 /// lookups that agree show that the owner did not change once between
 /// them, where the walker's lookups of `.` fall; two changes between them
 /// would pass unseen. The loop has no bound of its own:
-/// [`CHILD_DEADLINE`] bounds the case. Returns `None` behind the `not run`
-/// diagnostic of [`refuses`].
+/// [`CHILD_DEADLINE`] bounds the case. Returns `None` where [`refuses`]
+/// reported the case as not run.
 ///
 /// Where the two lookups agree that this process may search a directory
 /// [`Exited::LookedUp`], the case asserts the walker's answer on that
@@ -257,7 +259,8 @@ impl Holder {
 /// # Panics
 ///
 /// Through [`not_run`], where the environment requires the case's body
-/// and this process may search a directory [`Exited::LookedUp`].
+/// and either [`refuses`] finds its premise absent or this process may
+/// search a directory [`Exited::LookedUp`].
 fn played<T>(
     target: &Path,
     exited: Exited,
@@ -303,12 +306,18 @@ fn target(fixture: &Fixture) -> (PathBuf, Node) {
 /// Whether `statx` through `table` reports `ENOENT` for descriptor `name`.
 /// Each case requires `statx` to return `ENOENT` for the open `fd`
 /// directory after its process exits. For any result other than `ENOENT`,
-/// `refuses` prints the `not run` diagnostic and returns `false`.
+/// `refuses` reports the case as not run through [`not_run`] and returns
+/// `false`.
+///
+/// # Panics
+///
+/// Through [`not_run`], where the environment requires the case's body
+/// and `statx` returns any result other than `ENOENT`.
 fn refuses(table: &Table, name: &CStr) -> bool {
     let refused = Node::at(table.as_raw_fd(), name)
         .is_err_and(|error| error.raw_os_error() == Some(libc::ENOENT));
     if !refused {
-        eprintln!("not run: this kernel answers `statx` for an exited process's `fd` directory");
+        not_run("this kernel answers `statx` for an exited process's `fd` directory");
     }
     refused
 }
@@ -346,7 +355,7 @@ pub(super) fn walked(os: &Procfs<'_>, pid: u32, target: Node) -> Result<Vec<Node
 #[test]
 fn a_descriptor_whose_file_refuses_its_attributes_reads_as_vanished_once_then_as_a_present_non_device()
  {
-    exact_child::run(
+    run_body(
         "bind::walk::refused_attributes_tests::a_descriptor_whose_file_refuses_its_attributes_reads_as_vanished_once_then_as_a_present_non_device",
         CHILD_DEADLINE,
         || {
@@ -438,7 +447,7 @@ fn a_descriptor_whose_file_refuses_its_attributes_reads_as_vanished_once_then_as
 /// device, and the walk has no answer, as [`Unanswered::Unread`].
 #[test]
 fn a_table_that_holds_a_descriptor_whose_file_refuses_its_attributes_is_walked() {
-    exact_child::run(
+    run_body(
         "bind::walk::refused_attributes_tests::a_table_that_holds_a_descriptor_whose_file_refuses_its_attributes_is_walked",
         CHILD_DEADLINE,
         || {
