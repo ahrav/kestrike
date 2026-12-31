@@ -1647,9 +1647,11 @@ fn a_body_whose_laid_lines_were_pushed_out_to_memory_is_stored_as_the_load_has_i
 /// changed one of a draw reaches the owner. Where the owner stood still, a sound copy of the fragment can come in the same
 /// receive call or in a later call of the same turn. The copy of the same call takes the place of the changed fragment,
 /// whose body the owner declines unread, unless the owner took the fragment ahead of its grant, where it can keep its
-/// place. The copy of a later call can come ahead of the check of the body or behind it. Each draw holds the owner's
-/// counts to that. Beside a copy a refusal is no evidence of its own, so the case draws again until the changed fragment
-/// stood alone in its turn.
+/// place. A body of one fragment is the exception: the owner checks its fragments itself at the end of their group, so it
+/// can refuse the changed one beside a copy of the same call. The copy of a later call can come ahead of the check of the
+/// body or behind it. Each draw holds the owner's counts to that. Beside a copy or a decline a refusal is no evidence of
+/// its own, so the case draws again until the changed fragment stood alone in its turn and the owner declined nothing.
+/// The one refusal is then the changed fragment's: an owner that stored it fails the gets.
 #[test]
 fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_without_it() {
     const AT: u64 = 5_000_000;
@@ -1732,18 +1734,20 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
                         .eq(changed.iter().map(|(at, ..)| sends[*at].key)),
                     "the changed datagram of the fill that states it is lost: {counts}"
                 );
+                let checked_beside_a_copy =
+                    ahead.0 > 0 || arrived.iter().all(|part| part.header.count == 1);
                 drop(parts);
                 let judged = refusals == changed.len() as u64;
                 let unread = refusals == 0 && declines > 0;
                 assert!(
                     match spoilt[..] {
                         [[0, 0]] | [] => judged,
-                        [[beside, _]] => unread || judged && (beside == 0 || ahead.0 > 0),
+                        [[beside, _]] => unread || judged && (beside == 0 || checked_beside_a_copy),
                         _ => false,
                     },
                     "{counts}"
                 );
-                let alone = spoilt == [[0, 0]];
+                let alone = spoilt == [[0, 0]] && declines == 0;
                 let hits = scene.answered(&gets);
                 let hits: Vec<_> = hits.iter().map(|answer| answer.end_kind).collect();
                 assert_eq!(hits, [End::Hit; 4], "{class} {changes}");
@@ -1754,7 +1758,7 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
                 let drawn = (0..20).map(|_| draw()).find(|drawn| drawn.4);
                 let Some((changed, refusals, said, offered, _)) = drawn else {
                     panic!(
-                        "no draw whose changed fragment stood alone in its turn: {drawn_so_far:#?}"
+                        "no draw whose changed fragment stood alone in its turn, with no decline: {drawn_so_far:#?}"
                     );
                 };
                 let middle = [LARGE.min(crate::net::FRAGMENT_LEN), SMALL][usize::from(class)] / 2;
