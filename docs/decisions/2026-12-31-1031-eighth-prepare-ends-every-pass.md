@@ -2,7 +2,11 @@
 
 A turn that takes a fragment of a longer body leaves the maintenance call for at
 most four turns in a row, and for fewer where the eighth PREPARE behind the last
-call comes first (`Owner::passes_maintenance`).
+call comes first (`Owner::passes_maintenance`). This bounds the deferral that the
+fragment holds, and no more. A full volume passes turns by a rule of its own
+(`Owner::full_passes`), also behind the fourth. A turn that reaches the
+maintenance stage makes no call while the rest between two calls lasts
+(`MAINTAIN_REST_US`).
 
 Reason: a full volume passes a call only while it holds free what eight PREPAREs
 can claim. A fragment passed the call whatever their count, so uploads could draw
