@@ -2912,6 +2912,7 @@ impl Fleet<'_> {
         }
         self.recon.cap_below_by(r, status);
         self.recon.held_by(r, status, round);
+        super::topology::log_tick(round, r, status);
         let (ended, gone) = {
             let mut effects = self.reconcilers[r].effects.borrow_mut();
             (

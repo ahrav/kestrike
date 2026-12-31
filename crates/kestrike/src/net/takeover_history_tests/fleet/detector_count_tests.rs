@@ -12,7 +12,7 @@ use super::faults::{Action, Episode, Trigger};
 use super::host_tests::{played_over, taken};
 use super::hosts::{self, Up};
 use super::lost_owner_tests::{DUE_ROUNDS, SILENT_ROUNDS};
-use super::topology::{DetectorLog, DetectorRow, Knobs, KnobsSet, Placing};
+use super::topology::{DetectorLog, DetectorRow, Knobs, KnobsSet, Placing, TickLog};
 use super::*;
 use crate::failover::zone_loop::status::Blocker;
 
@@ -30,6 +30,7 @@ pub(super) const H7: u64 = 1008;
 pub(super) struct Played {
     pub(super) report: Report,
     log: DetectorLog,
+    pub(super) ticks: TickLog,
     lost: BTreeSet<u64>,
     _knobs: KnobsSet,
 }
@@ -114,6 +115,7 @@ pub(super) fn play(
     Played {
         report,
         log: knobs.take_log(),
+        ticks: knobs.take_ticks(),
         lost,
         _knobs: knobs,
     }
@@ -279,7 +281,7 @@ fn count(row: &DetectorRow) -> (usize, usize, bool) {
 }
 
 pub(super) const LOGGED: Knobs = Knobs {
-    detector_log: true,
+    logs: true,
     ..Knobs::OFF
 };
 

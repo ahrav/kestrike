@@ -1,27 +1,31 @@
-//! A fault inside a running repair: while the zone loop replaces a lost standby, a partition is lost.
+//! A fault inside a running repair: while the zone loop replaces a lost standby, a partition is lost or the owner that
+//! waits for the standby falls silent.
 //!
 //! The loop reads a host lost some thirty rounds behind its stop. In that round it reserves a host in each lost
 //! standby's place, eight rounds ahead of the host's designation. A takeover from the lost host waits longer: the loop
 //! ends and detaches the lost owner's attach first. So a fault behind the reservation meets records that still name the
 //! first lost host.
 //!
-//! The cases read the fleet's history and its agents' `DetectorLog`. A case that loses hosts in another number or order
-//! than its scenario does not reach that scenario's required outcome, and reads no credit.
+//! The cases read the fleet's history, its agents' `DetectorLog` and its loop's `TickLog`. A case that loses hosts in
+//! another number or order than its scenario does not reach that scenario's required outcome, and reads no credit.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use super::degraded::Kind;
 use super::detector_count_tests::{
     End, H0, H1, H2, H3, H4, H5, H6, H7, LOGGED, Played, SERVED, lose, losses, play, runs,
     short_of_a_pair,
 };
-use super::faults::Trigger;
+use super::faults::{Action, Episode, Trigger};
 use super::host_tests::taken;
-use super::reconcile::{Designation, RETIRE_TICKS, Repair};
+use super::hosts::Up;
+use super::reconcile::{Designation, RETIRE_TICKS, Repair, TICK_ROUNDS};
+use super::topology::{Knobs, TickRow};
 use super::*;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::plan::Step;
-use crate::failover::zone_loop::status::Blocker;
+use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 
 /// A start of cell `at` is in flight: the zone's census gives the shard's slot to a running host that the shard's
 /// record does not name standby.
@@ -227,4 +231,261 @@ fn control_the_partition_alone_is_taken_over_with_no_wait() {
     assert_eq!(nominated_behind(&played), NOMINATED_ALONE);
     played.counts_two_at_most((5, 0, false));
     assert_eq!(played.held_ticks(), 0);
+}
+
+/// The rounds from the owner's pause to its resume.
+const SILENT: u64 = 300;
+
+/// The hosts H3 and H5 of zone 1, which stand by for H0's shards s0 to s3 and for s5 and s7, are lost once the fleet
+/// booted. H0 pauses in the first round at whose start `holds` does. The resume's round is the pause's and [`SILENT`],
+/// the script's own sum. The scenario's drawn rounds are left out, so the credit lacks their witness. An episode that
+/// never fires stalls the run at its horizon, and no case exercises that.
+fn silent_owner(wide: bool, holds: Option<fn(&Fleet<'_>) -> bool>) -> Played {
+    let mut config = Config::large(1);
+    if wide {
+        let shape = &mut config.shape;
+        (shape.zones, shape.hosts, shape.shards) = (1, 8, 8);
+    }
+    let mut script = losses(&config, &[3, 5], &[]);
+    script.extend(holds.map(|holds| Episode {
+        trigger: Trigger::When(holds),
+        scope: vec![0],
+        action: Action::Pause,
+        heal: Some(SILENT),
+    }));
+    let knobs = Knobs { wide, ..LOGGED };
+    let played = play(&config, knobs, script, |fleet| fleet.cycles.kinds.clear());
+    let report = &played.report;
+    let verdicts = &report.verdicts;
+    let verdicts = [&verdicts.one_owner, &verdicts.retained, &verdicts.settles];
+    assert_eq!(verdicts, [&Verdict::Pass; 3]);
+    assert_eq!(report.credit(), Verdict::Unrun(hosts::CYCLE_ROUNDS));
+    played
+}
+
+/// The first round `ROUNDS` or more behind H3's stop.
+fn behind_the_loss<const ROUNDS: u64>(fleet: &Fleet<'_>) -> bool {
+    let lost = &fleet.hosts[3];
+    lost.up == Up::Down && fleet.round >= lost.stopped + ROUNDS
+}
+
+fn four_in_flight(fleet: &Fleet<'_>) -> bool {
+    (0..4).all(|at| in_flight(fleet, at))
+}
+
+/// `starts`, each a shard and its host, in one round.
+fn at(round: u64, starts: &[(u32, u64)]) -> Vec<(u64, u32, u64)> {
+    let starts = starts.iter();
+    starts.map(|&(shard, host)| (round, shard, host)).collect()
+}
+
+fn of_h0(played: &Played, kind: Kind) -> Vec<(u64, u32, u64)> {
+    let mut steps = steps(played, kind);
+    steps.retain(|step| step.2 == H0);
+    steps
+}
+
+/// The ticks of zone 1's loop.
+fn ticks(played: &Played) -> impl Iterator<Item = &TickRow> {
+    played.ticks.iter().filter(|row| row.reconciler == 0)
+}
+
+/// The count of starts in flight, at each round of `span` in which it changed.
+fn units(played: &Played, span: Range<u64>) -> Vec<(u64, usize)> {
+    let units = ticks(played).map(|row| (row.round, row.inflight.expect("a census")));
+    let mut units: Vec<_> = units.collect();
+    units.dedup_by_key(|row| row.1);
+    units.retain(|row| span.contains(&row.0));
+    units
+}
+
+/// The states of `shards`, at each round of `span` in which one of them changed.
+fn states(played: &Played, shards: &[u32], span: Range<u64>) -> Vec<(u64, Vec<ShardState>)> {
+    let of = |row: &TickRow| {
+        let states = row.states.iter().filter(|row| shards.contains(&row.0));
+        (row.round, states.map(|row| row.1).collect())
+    };
+    let mut states: Vec<(u64, Vec<ShardState>)> = ticks(played).map(of).collect();
+    states.dedup_by(|next, kept| next.1 == kept.1);
+    states.retain(|row| span.contains(&row.0));
+    states
+}
+
+fn unreserved(host: u64) -> ShardState {
+    ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Unreserved,
+        host: Host::new(host).expect("a nonzero host"),
+    }
+}
+
+/// Each of `shards` reads `LossUnconfirmed` until the loop reads its standby lost, and then the blockers `named`, each
+/// from its first round to the round it ends in.
+fn blocked(played: &Played, shards: &[u32], named: &[(Blocker, u64, u64)]) {
+    let ahead = [(Blocker::LossUnconfirmed, 20, 32)];
+    let named = ahead.iter().chain(named);
+    let named: Vec<_> = named.map(|&(by, from, to)| (by, from, Some(to))).collect();
+    let runs = &played.report.recon.runs;
+    for shard in shards {
+        let of_shard = runs.iter().filter(|run| run.0 == *shard);
+        let of_shard: Vec<_> = of_shard.map(|&(_, by, from, to)| (by, from, to)).collect();
+        assert_eq!(of_shard, named, "shard {shard}");
+    }
+}
+
+/// H0 paused in round `pause`. Each tick from round `from` to the resume reads the zone's host hold, and no other
+/// does. No standby takes a shard over. Returns the resume's round.
+fn held_from(played: &Played, pause: u64, from: u64) -> u64 {
+    let resumed = pause + SILENT;
+    assert_eq!(played.report.hosts.fired, [Some(1), Some(pause)]);
+    let held: Vec<u64> = (from..resumed).step_by(TICK_ROUNDS as usize).collect();
+    assert_eq!(played.held().collect::<Vec<_>>(), held);
+    assert_eq!(taken(&played.report), []);
+    resumed
+}
+
+/// H0's shards s0 to s3, and the hosts that the loop names for them on the two layouts.
+const OWNED: [u32; 4] = [1, 2, 3, 4];
+const ON_LARGE: [(u32, u64); 4] = [(1, H2), (2, H4), (3, H2), (4, H4)];
+/// H0 stands by for no shard, so the loop gives it the standby roles of s5 and s7 first.
+const ON_H0: [(u32, u64); 2] = [(6, H0), (8, H0)];
+
+/// The loop starts four replacements at a time. A start gives its unit back once its pair is enrolled, and its
+/// designation waits for the new standby's own report. So s5 and s7 start in round 38, two rounds ahead of the
+/// designations of H0's four shards. No tick reads the zone's host hold.
+fn replaced_with_no_hold(wide: bool, starts: &[(u32, u64)]) {
+    let played = silent_owner(wide, None);
+    let report = &played.report;
+    assert_eq!(report.hosts.fired, [Some(1)]);
+    let reserved = [at(32, starts), at(38, &ON_H0)].concat();
+    assert_eq!(steps(&played, Kind::Reserve), reserved);
+    let designated = [at(40, starts), at(50, &ON_H0)].concat();
+    assert_eq!(steps(&played, Kind::Designate), designated);
+    let mut named = report.recon.designations.iter();
+    assert!(named.all(|named| named.repair == Repair::Need(Need::Standby)));
+    let ahead = [(0, 0), (34, 4), (38, 0)];
+    let designating = [(40, 4), (42, 2), (44, 0), (50, 2), (52, 0)];
+    assert_eq!(
+        units(&played, 0..u64::MAX),
+        [&ahead[..], &designating].concat()
+    );
+    assert_eq!(played.held_ticks(), 0);
+    assert_eq!(taken(report), []);
+}
+
+#[test]
+fn control_the_two_lost_standby_hosts_of_a_running_owner_are_replaced_with_no_hold() {
+    replaced_with_no_hold(false, &ON_LARGE);
+}
+
+/// H0 pauses behind its four reservations, and its report ages out behind their designations. Three hosts of six then
+/// read lost or unknown, which raises the hold. H0 stands in the slots of s5 and s7, its attaches requested in round
+/// 42, and holds two units. A slot's clock runs 120 rounds: the loop ends both entries in round 162, and the hold bars
+/// every other host. The entries are released behind two settled listings, in round 212. The slots still name H0, whose
+/// second clock has run since round 166, so they ask for their units again until it passes in round 286. A host that
+/// failed a slot ranks last for it, so H1 and H2 take the two roles behind the resume. H0's own shards keep their new
+/// standbys, which suspect themselves and nominate nobody.
+#[test]
+fn an_owner_silent_with_four_starts_in_flight_loses_its_own_two_starts_to_their_clocks() {
+    let played = silent_owner(false, Some(four_in_flight));
+    let resumed = held_from(&played, 33, 52);
+    let moved = [(6, H1), (8, H2)];
+    let reserved = [at(32, &ON_LARGE), at(38, &ON_H0), at(resumed + 1, &moved)];
+    assert_eq!(steps(&played, Kind::Reserve), reserved.concat());
+    let designated = [at(40, &ON_LARGE), at(resumed + 17, &moved)].concat();
+    assert_eq!(steps(&played, Kind::Designate), designated);
+    assert_eq!(of_h0(&played, Kind::Attach), at(42, &ON_H0));
+    assert_eq!(of_h0(&played, Kind::End), at(162, &ON_H0));
+    assert_eq!(of_h0(&played, Kind::ReleaseAttach), at(212, &ON_H0));
+
+    let span = 52..resumed;
+    let counted = [(164, 0), (214, 2), (286, 0)];
+    assert_eq!(
+        units(&played, 42..resumed),
+        [&[(42, 2)][..], &counted].concat()
+    );
+    let barred = || vec![unreserved(H1); 2];
+    let unconfirmed = || vec![ShardState::NoCandidate; 2];
+    let course = [
+        (52, unconfirmed()),
+        (162, vec![ShardState::Closed; 2]),
+        (164, barred()),
+        (214, unconfirmed()),
+        (286, barred()),
+    ];
+    assert_eq!(states(&played, &[6, 8], span), course);
+    let named = [
+        (Blocker::LossUnconfirmed, 52, 162),
+        (Blocker::AttachClosed, 162, 164),
+        (Blocker::NoEligibleHost, 164, 214),
+        (Blocker::LossUnconfirmed, 214, 286),
+        (Blocker::NoEligibleHost, 286, resumed + 1),
+    ];
+    blocked(&played, &[6, 8], &named);
+    let kept = [(42, vec![ShardState::Protected; 4])];
+    assert_eq!(states(&played, &OWNED, 42..resumed), kept);
+    blocked(&played, &OWNED, &[(Blocker::SelfSuspect, 52, resumed + 1)]);
+}
+
+/// H0 reads unknown in the round that reads its two standby hosts lost, round 32. The loop starts nothing for an owner
+/// it cannot confirm. The hold bars the starts of s5 and s7, and such a start of a standby names `NoEligibleHost`.
+/// Every start waits for the resume, and each designation for the new standby's own report.
+fn silent_ahead_of_the_reading(holds: fn(&Fleet<'_>) -> bool, pause: u64, from: u64) {
+    let played = silent_owner(false, Some(holds));
+    let resumed = held_from(&played, pause, from);
+    let reserved = [at(resumed, &ON_LARGE), at(resumed + 6, &ON_H0)].concat();
+    assert_eq!(steps(&played, Kind::Reserve), reserved);
+    let designated = [at(resumed + 14, &ON_LARGE), at(resumed + 20, &ON_H0)];
+    assert_eq!(steps(&played, Kind::Designate), designated.concat());
+    let unknown = [(32, vec![ShardState::OwnerUnknown; 4])];
+    assert_eq!(states(&played, &OWNED, 32..resumed), unknown);
+    blocked(&played, &OWNED, &[(Blocker::OwnerNotReady, 32, resumed)]);
+    let barred = [(32, vec![unreserved(H4), unreserved(H2)])];
+    assert_eq!(states(&played, &[6, 8], 32..resumed), barred);
+    blocked(&played, &[6, 8], &[(Blocker::NoEligibleHost, 32, resumed)]);
+}
+
+#[test]
+fn an_owner_silent_five_rounds_behind_the_loss_gets_no_start_ahead_of_its_resume() {
+    silent_ahead_of_the_reading(behind_the_loss::<5>, 6, 10);
+}
+
+#[test]
+fn an_owner_silent_fifteen_rounds_behind_the_loss_gets_no_start_ahead_of_its_resume() {
+    silent_ahead_of_the_reading(behind_the_loss::<15>, 16, 32);
+}
+
+/// H0 pauses ahead of the round that reads its two standby hosts lost, and still reads live in it: its report ages out
+/// one tick behind the four designations. By then the starts of s5 and s7 have their attach entries recorded, in round
+/// 40, and no attach requested. Their slots' clock of 120 rounds passes in round 164. Both rows then read closed: a
+/// volume takes three attaches, and the owner, the lost standby and H0 hold them. The hold withholds the end that would
+/// free one, so it comes at the resume. H0 failed both slots, and H1 and H2 take the roles.
+#[test]
+fn an_owner_silent_behind_its_starts_designations_holds_two_recorded_attaches_to_its_resume() {
+    let played = silent_owner(false, Some(behind_the_loss::<25>));
+    let resumed = held_from(&played, 26, 42);
+    let moved = [(6, H1), (8, H2)];
+    let reserved = [at(32, &ON_LARGE), at(38, &ON_H0), at(resumed + 2, &moved)];
+    assert_eq!(steps(&played, Kind::Reserve), reserved.concat());
+    let designated = [at(40, &ON_LARGE), at(resumed + 14, &moved)].concat();
+    assert_eq!(steps(&played, Kind::Designate), designated);
+    assert_eq!(of_h0(&played, Kind::RecordAttach), at(40, &ON_H0));
+    assert_eq!(of_h0(&played, Kind::Attach), []);
+    assert_eq!(of_h0(&played, Kind::End), at(resumed, &ON_H0));
+
+    let span = 42..resumed;
+    assert_eq!(units(&played, span.clone()), [(42, 2), (164, 0)]);
+    let course = [
+        (42, vec![ShardState::NoCandidate; 2]),
+        (164, vec![ShardState::Closed; 2]),
+    ];
+    assert_eq!(states(&played, &[6, 8], span.clone()), course);
+    let named = [
+        (Blocker::LossUnconfirmed, 42, 164),
+        (Blocker::AttachClosed, 164, resumed + 2),
+    ];
+    blocked(&played, &[6, 8], &named);
+    let kept = [(42, vec![ShardState::Protected; 4])];
+    assert_eq!(states(&played, &OWNED, span), kept);
+    blocked(&played, &OWNED, &[(Blocker::SelfSuspect, 42, resumed)]);
 }
