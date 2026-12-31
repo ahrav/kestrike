@@ -242,7 +242,8 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::{
     CacheVersion, CaptureEntry, CaptureError, Crc32c, EngineBudget, FillPublishError, IO_UNIT,
-    LoadRefusal, LookupError, MetadataOutcome, Session, Storage, UnitDone, finish_test_capture,
+    LoadRefusal, LookupError, MetadataOutcome, QuiesceProgress, Quiesced, Session, Storage,
+    UnitDone, finish_test_capture,
 };
 
 use super::super::super::observe::UNCHECKED_RECORD;
@@ -2002,9 +2003,9 @@ fn stop_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 /// `REMOVAL_NAMED` forms ahead of the stop when the waiting block decodes
 /// to the one REMOVE record of key 2's captured identity with the cause of
 /// an invalidation. `BLOCK_UNWRITTEN` forms when that write waited alone,
-/// the stop left no command on the device and the block's unit on the
-/// media reads its bytes from before the stop, which differ from the block
-/// the write carried.
+/// the device proved its stop to the owner's close, the stop left no
+/// command on the device and the block's unit on the media reads its bytes
+/// from before the stop, which differ from the block the write carried.
 fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     world.history.wake = None;
     let Some((block, start)) = waiting_block(world) else {
@@ -2020,9 +2021,11 @@ fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let old = media.borrow().get(span.clone()).map(<[u8]>::to_vec);
     reset_stop(world, now);
     let unwritten = old.is_some_and(|old| media.borrow()[span] == old[..] && old != block);
+    let stopped = Some(QuiesceProgress::Quiesced(Quiesced::DeviceStopped));
+    let proven = world.scene.owner.quiesce() == stopped;
     premised(
         world,
-        unwritten && control.outstanding() == 0,
+        unwritten && proven && control.outstanding() == 0,
         BLOCK_UNWRITTEN,
     )
 }
@@ -2346,13 +2349,24 @@ pub(in super::super) static STRANGER_BEHIND_POWER_CUT: History = sealed(
     Expect::Pass,
 );
 
-const STRANGER_SEALED_STEPS: [Step; 10] =
-    replaced(STRANGER_STEPS, "arm", step("arm", always, arm_sealed));
+/// [`relaunchable`], once the owner's close found every command returned.
+fn close_completed(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    let returned = Some(QuiesceProgress::Quiesced(Quiesced::AllReturned));
+    relaunchable(world, now) && world.scene.owner.quiesce() == returned
+}
+
+const STRANGER_SEALED_STEPS: [Step; 10] = replaced(
+    replaced(STRANGER_STEPS, "arm", step("arm", always, arm_sealed)),
+    "relaunch",
+    step("relaunch", close_completed, relaunch_warm),
+);
 
 const STRANGER_SEALED_WITNESSES: [&str; STRANGER_WITNESSES.len() + 1] =
     marked(STRANGER_WITNESSES, SEALED);
 
-/// The restart run behind an orderly close on the sealed layout.
+/// The restart run behind an orderly close on the sealed layout. Its
+/// relaunch waits until the owner's close found every command returned, so a
+/// close that never completes keeps the run from its end.
 pub(in super::super) static STRANGER_BEHIND_SEALED_CLOSE: History = sealed(
     "collision-behind-sealed-close",
     &STRANGER_SEALED_STEPS,
@@ -3753,18 +3767,46 @@ pub(crate) mod tests {
         assert!(departed.is_empty(), "{}", departed.join("\n"));
     }
 
+    /// Whether a manifest of the profile `warm-covered-entry` under `root`
+    /// is admitted as a run of that name and root whose plan holds the
+    /// profile's script, step for step the one of
+    /// `wl7-covered-live-entry-omitted`, and that history's witnesses. A
+    /// recorded run shows neither the root its chooser took nor its marks.
+    fn admits_the_covered_entry(root: u64) -> bool {
+        let family = listed("wl7-covered-live-entry-omitted");
+        let names = |script: &[Step]| script.iter().map(|step| step.name).collect::<Vec<_>>();
+        let mut manifest = manifest(COVERED_ENTRY.name);
+        manifest.root = root;
+        let admitted = admit(&manifest).expect("admitted");
+        let profile = admitted.parts().1;
+        let scenario = super::super::super::bundle::named(COVERED_ENTRY.name, root);
+        let (_, plan, _) = scenario.expect("a cataloged profile");
+        (profile.name, profile.root) == (COVERED_ENTRY.name, root)
+            && std::ptr::eq(plan.script, COVERED_ENTRY.script)
+            && names(plan.script) == names(family.script)
+            && plan.witnesses == family.witnesses
+    }
+
     /// The profile `warm-covered-entry` passes with every witness marked on
-    /// the family's pinned roots and on roots 3 to 16: each run ends as
-    /// declared, complete with its required checks, under its own profile
-    /// name and root, and its bundle replays equal. The case runs every root
-    /// before it fails and names each that departed.
+    /// the family's pinned roots and on roots 3 to 16: each run is admitted
+    /// with the family's script and witnesses under its own root, ends as
+    /// declared, complete with its required checks, and its bundle replays
+    /// equal. The case runs every root before it fails and names each that
+    /// departed or panicked.
     #[test]
     fn every_root_of_the_covered_entry_profile_omits_the_entry_and_serves_the_other_key() {
-        let faults = ROOTS.into_iter().chain(3..=16).filter_map(|root| {
-            let fault = fault(&COVERED_ENTRY, root)?;
-            Some(format!("root {root} {fault}"))
-        });
-        let departed: Vec<String> = faults.collect();
+        let mut departed = Vec::new();
+        for root in ROOTS.into_iter().chain(3..=16) {
+            let judged = || match admits_the_covered_entry(root) {
+                true => fault(&COVERED_ENTRY, root),
+                false => Some(String::from("is admitted as another run")),
+            };
+            match crate::sim::unwind::caught(judged) {
+                Ok(None) => {}
+                Ok(Some(fault)) => departed.push(format!("root {root} {fault}")),
+                Err(panic) => departed.push(format!("root {root} panicked at {panic}")),
+            }
+        }
         assert!(departed.is_empty(), "{}", departed.join("\n"));
     }
 

@@ -323,6 +323,11 @@ fn lost_over(store: &Media) -> Lost {
     let (mut volume, control) =
         attach_under(&storage, &buffers, store, authority).expect("the cold attach admits");
     control.record_attempts();
+    assert_eq!(
+        run(&mut volume, &control),
+        MetadataOutcome::Unformatted,
+        "premise: the medium waits for the format that the bootstrap then requests"
+    );
     bootstrap(&mut volume, &control);
     let open = (SUFFIX_LIMITS, &layout());
     let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
@@ -331,7 +336,14 @@ fn lost_over(store: &Media) -> Lost {
         publish(&storage, &mut volume, &control, (n, &content(n)));
     }
     rest(&storage, &mut volume, &control);
-    let (pass, _, named) = checkpointed(&storage, &mut volume, &control, shard(), None, None);
+    let (pass, entries, named) = checkpointed(&storage, &mut volume, &control, shard(), None, None);
+    let mut captured: Vec<_> = entries.iter().map(|entry| entry.key).collect();
+    captured.sort_unstable();
+    let published: Vec<_> = (1..=CAPTURED).map(object_key).collect();
+    assert_eq!(
+        captured, published,
+        "premise: the pass captured each published object"
+    );
     let proof = storage.cut_intact((shard(), own.session), pass);
     let cut = proof.expect("premise: the pass may publish").cut();
     for (n, object) in [(INSERTED, content(INSERTED)), (REPLACED, second())] {
@@ -404,8 +416,12 @@ fn loaded_over(store: &Media, records: &Shared) -> Shown {
         device,
         clock,
         |storage, volume, control| {
-            let events = control.capture().events;
-            let reads = events.iter().filter_map(|event| match event {
+            let capture = control.capture();
+            assert!(
+                !capture.overflow,
+                "premise: the capture holds the whole load"
+            );
+            let reads = capture.events.iter().filter_map(|event| match event {
                 Captured::Submitted {
                     operation: Operation::Read,
                     device,
@@ -456,11 +472,12 @@ fn judged(shown: &Shown, head: u64) {
     );
     let read = |lsn: u64| {
         let at = u64::from(block_unit(lsn)) * IO_UNIT as u64;
-        (shown.reads.iter()).any(|&(start, end)| start <= at && at < end)
+        let whole = |&(start, end): &(u64, u64)| start <= at && at + IO_UNIT as u64 <= end;
+        shown.reads.iter().any(whole)
     };
     assert!(
         (head..RESERVED).all(read),
-        "the load reads each reserved block that no write reached"
+        "the load reads the whole unit of each reserved block that no write reached"
     );
     let eligible = (1..OUTSIDE).map(|n| match n {
         REPLACED => Some(second()),
@@ -472,10 +489,14 @@ fn judged(shown: &Shown, head: u64) {
         eligible.eq(within.iter().cloned()),
         "each eligible object serves its exact published bytes and the removed one misses: {within:?}"
     );
+    assert!(
+        outside == [None],
+        "no key outside the eligible set serves: {outside:?}"
+    );
     let of_the_fill = |served: &Option<Vec<u8>>| served.iter().flatten().any(|&byte| byte >= 0x80);
     assert!(
-        outside == [None] && !shown.served.iter().any(of_the_fill),
-        "no key outside the eligible set serves, and no served byte is a byte of the fill"
+        !shown.served.iter().any(of_the_fill),
+        "no served byte is a byte of the fill"
     );
     assert_eq!(
         loss.installed,
@@ -485,8 +506,8 @@ fn judged(shown: &Shown, head: u64) {
 }
 
 /// The cycle on a zeroed medium and on three filled ones: each load passes [`judged`], and a filled medium's load
-/// issues the reads of the zeroed one's, reports what it reports and serves what it serves. The one member apart is
-/// the class of the suffix's first hole, blank over zeros and a failed header over the fill.
+/// issues the reads of the zeroed one's, gives its warm load's report and serves what it serves. The one member apart
+/// is the class of the suffix's first hole, blank over zeros and a failed header over the fill.
 #[test]
 fn a_warm_load_behind_a_host_loss_serves_the_eligible_set_alone_whatever_bytes_its_unwritten_units_hold()
  {
@@ -502,11 +523,13 @@ fn a_warm_load_behind_a_host_loss_serves_the_eligible_set_alone_whatever_bytes_i
         let lost = lost_over(&store);
         let mut unwritten = lost.unwritten.iter().filter(|&&unit| unit >= payload);
         assert!(
-            unwritten.all(|&unit| {
-                let bytes = &store.borrow()[span(unit)];
-                bytes.iter().all(|&byte| (byte >= 0x80) == filled)
-            }),
-            "premise: a payload unit no attempt covers holds bytes no object stores on a filled medium alone"
+            unwritten.clone().next().is_some()
+                && unwritten.all(|&unit| {
+                    let bytes = &store.borrow()[span(unit)];
+                    bytes.iter().all(|&byte| (byte >= 0x80) == filled)
+                }),
+            "premise: some payload unit takes no attempt, and each such unit holds bytes no object stores on a \
+             filled medium alone"
         );
         let shown = loaded_over(&store, &lost.records);
         judged(&shown, lost.head);
@@ -529,11 +552,9 @@ fn a_warm_load_behind_a_host_loss_serves_the_eligible_set_alone_whatever_bytes_i
 /// Two units that no attempt covers take a block of the tenure's own shard, session and position, with the sequence
 /// number the log would give next, and the payload record that block's INSERT names, whose body is what the fill left
 /// there. The block passes every check of its format, so a correct load takes it for a record; the premise shows that
-/// load, and [`judged`] refuses what it serves.
+/// load, and [`judged`] refuses the key that it serves, ahead of its look at the bytes.
 #[test]
-#[should_panic(
-    expected = "no key outside the eligible set serves, and no served byte is a byte of the fill"
-)]
+#[should_panic(expected = "no key outside the eligible set serves")]
 fn control_a_forged_record_on_unwritten_units_serves_a_key_outside_the_eligible_set() {
     let store = filled(FILLS[0]);
     let lost = lost_over(&store);
