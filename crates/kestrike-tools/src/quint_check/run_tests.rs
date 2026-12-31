@@ -796,6 +796,34 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
     assert!(sibling.join("bin/quint").is_file());
 }
 
+/// The search of a case's `PATH` passes over a shim that it cannot execute and starts the next
+/// program of that name, so a shim that lost its execute bits behind its write is refused, for both
+/// kinds of replay and for a temporal case. The kernel grants no process, user 0 included, execution
+/// of a regular file with no execute bit.
+#[test]
+fn a_shim_that_cannot_be_executed_is_refused_with_its_path_and_the_system_s_reason() {
+    let scratch = Scratch::new("quint-shim-mode");
+    let environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    let quint = OsStr::new("/opt/quint");
+    let denied = io::Error::from_raw_os_error(libc::EACCES);
+    for (case, name, script) in [
+        ("replay", "quint", shim(quint, false)),
+        ("session", "quint", shim(quint, true)),
+        ("temporal", "java", "#!/bin/sh\n".into()),
+    ] {
+        let directory = scratch.0.join(case);
+        fs::create_dir(&directory).unwrap();
+        let refused = first_on_path_then(&directory, name, &script, &environ, |shim| {
+            fs::set_permissions(shim, fs::Permissions::from_mode(0o644)).unwrap();
+        });
+        let sentence = format!(
+            "{}: cannot be executed, so the search of the case's PATH would pass it over: {denied}",
+            directory.join("bin").join(name).display()
+        );
+        assert_eq!(refused, Err(sentence), "{case}");
+    }
+}
+
 #[test]
 fn a_temporal_case_s_java_puts_the_jar_ahead_of_the_class_path_of_tlc_alone() {
     let scratch = Scratch::new("quint-temporal");

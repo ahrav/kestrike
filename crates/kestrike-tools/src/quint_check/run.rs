@@ -318,6 +318,16 @@ fn first_on_path(
     script: &OsStr,
     environ: &Environ,
 ) -> Result<Environ, String> {
+    first_on_path_then(directory, name, script, environ, |_| ())
+}
+
+fn first_on_path_then(
+    directory: &Path,
+    name: &str,
+    script: &OsStr,
+    environ: &Environ,
+    after_write: impl FnOnce(&Path),
+) -> Result<Environ, String> {
     if directory.as_os_str().as_encoded_bytes().contains(&b':') {
         return Err(at(
             directory,
@@ -326,7 +336,9 @@ fn first_on_path(
     }
     let bin = directory.join("bin");
     mkdir(&bin)?;
-    write_new(&bin.join(name), script.as_encoded_bytes(), true)?;
+    let shim = bin.join(name);
+    write_new(&shim, script.as_encoded_bytes(), true)?;
+    after_write(&shim);
     let mut path = bin.into_os_string();
     path.push(":");
     path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
