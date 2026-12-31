@@ -71,7 +71,7 @@ fn played(config: &Config, script: Vec<Episode>) -> Result<Report, Stopped> {
 }
 
 /// [`played`] with the fleet's rerun arm set to `rounds`: `Some` queues the next incarnation of each process that
-/// ends `Exit::Held` that many rounds behind its end, and `None` is the switch off, as a seeded fleet holds it.
+/// ends `Exit::Held` that many rounds behind its end, and `None` is the switch off, whatever the scenario states.
 pub(super) fn played_rerunning(
     config: &Config,
     script: Vec<Episode>,

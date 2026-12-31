@@ -1434,11 +1434,11 @@ impl Fleet<'_> {
     }
 
     /// The first cell whose record names a volume other than the one its cell runs, at `E = 0` with its owner
-    /// running: a flip made the replacement active and its owner has not activated. A cell whose fresh activation's
-    /// role read failed, or whose activation ended with an exit that names a rerun, in an earlier round is due again
-    /// over its installed replacement while the record's owner is the member that began the activation. That exit
-    /// can follow the activation's own bump, so the retry is due at any `E`, and its role read finds the record's
-    /// current one.
+    /// running: a flip made the replacement active and its owner has not activated. A cell may retry its fresh
+    /// activation over the installed replacement after the round in its marker (`Cell::fresh_unread`) has passed. The
+    /// marked volume must still be active, and the marked member's host must have remained owner since the marker's
+    /// boundary. That member must hold the cell and its host must be running. The activation may already have bumped
+    /// the record, so the retry can be due at any `E`, and its role read finds the record's current one.
     pub(super) fn fresh_due(&self) -> Option<usize> {
         self.fresh_dues().next()
     }
@@ -1453,8 +1453,9 @@ impl Fleet<'_> {
             }
             let record = self.record_now(at);
             let owner = self.member_of(record.owner);
-            // An activation whose role read failed, or that ended with an exit that names a rerun, stays due over
-            // its installed replacement, from a later round.
+            // For a retry over the installed replacement, `fresh_retries` checks that the marker's round has passed,
+            // its volume is active and its member's host has remained owner since the marker's boundary. That member
+            // must hold the cell and its host must be running.
             let cell = &self.cells[at];
             let retry = self.fresh_retries(at, &record) && owner == Some(cell.holder);
             let pending = record.active != cell.placement.volume
@@ -1464,9 +1465,10 @@ impl Fleet<'_> {
         })
     }
 
-    /// Whether cell `at`'s fresh activation retries over its installed replacement: its role read failed, or its
-    /// incarnation ended with an exit that names a rerun, in an earlier round over the replacement that `record`
-    /// still names active, for the member `record` still names owner and every version committed since names.
+    /// Whether cell `at`'s fresh activation retries over its installed replacement: the round in its marker
+    /// (`Cell::fresh_unread`) is earlier than the current round, `record` names the marked replacement active and the
+    /// marked member's host owner, and every version committed since the marker's ownership boundary
+    /// (`Cell::fresh_from`) names that host owner.
     pub(super) fn fresh_retries(
         &self,
         at: usize,

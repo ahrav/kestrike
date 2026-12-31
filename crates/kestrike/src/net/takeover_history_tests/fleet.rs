@@ -3132,9 +3132,10 @@ struct Cell {
     /// start ([`volumes::VolumeLog::cold`]), whichever sequence acquired that tenure.
     cold_start_due: bool,
     fresh_refused: bool,
-    /// The round, the replacement volume and the owner member of a fresh activation whose role read failed or whose
-    /// incarnation ended with an exit that names a rerun; the activation retries from a later round while the record
-    /// still names that volume active and that member's host owner.
+    /// A marker for a possible retry of a fresh activation: the round that must pass, the replacement volume and the
+    /// owner member. A failed role read or an exit that names a rerun sets the marker. So does queuing the
+    /// activation's hold as a retry ([`Fleet::queue_held`]) or a crash ending that hold. A retry requires the marked
+    /// volume to be active and the marked member's host to have remained owner since the marker's ownership boundary.
     fresh_unread: Option<(u64, crate::failover::records::VolumeId, usize)>,
     /// The count of the shard record's committed versions when the activation `fresh_unread` names last ended: at
     /// its hold, or at the mark of an activation that holds nothing. The retry stands while every later version
@@ -4536,9 +4537,11 @@ struct Fleet<'c> {
     /// order of a held process's rerun and a standby's takeover that both became due in one round.
     rerun_first: bool,
     /// The fleet's rerun arm: the rounds behind the round a process ended `Exit::Held` after which its next
-    /// incarnation is due, with no event of the script. `None`, which every standing history keeps, queues nothing
-    /// for a hold, and a script's event reruns one ([`faults::Action::Rerun`]). With `Some(rounds)`, each place
-    /// that records the hold of an incarnation the production composition ran ([`Fleet::held_as_marked`]) queues
+    /// incarnation is due, with no event of the script. `None` queues nothing for a hold, and a script's event
+    /// reruns one ([`faults::Action::Rerun`]). The scenario (`Scenario::held_rerun`) or the case's row of the
+    /// ended-attach table (`ended::rerun`) states the rounds of a history, and a case can set the field itself; most
+    /// state none. With `Some(rounds)`, each place that records the hold of an incarnation the production composition
+    /// ran ([`Fleet::held_as_marked`]) queues
     /// the process's next incarnation as [`Fleet::rerun_held`] does, with its entry due `rounds` rounds behind the
     /// round the incarnation ended, and leaves the device of the cell's volume as it is; the due round is the
     /// earliest the entry runs: the host loop gives it its turn at its first pass at or behind that round in which
@@ -4563,9 +4566,19 @@ struct Fleet<'c> {
     /// for good ([`Fleet::fresh_dues`]). While its owner holds no free tenure slot it keeps the loop open whether or
     /// not its refusal is marked, and each pass of the loop that comes to the due activations and finds no owner of
     /// one with a free slot counts every due activation unslotted, once each ([`Fleet::run_hosts`]). A pass is no
-    /// round: the loop can take several passes in one. A stated zero reads as one: an entry is due no earlier than
-    /// the round behind the one its incarnation ended in. A count past the last round saturates there, and its
-    /// entry never comes due. The queueing reads no state of the volume, so the arm reruns every process whose
+    /// round: the loop can take several passes in one.
+    ///
+    /// Under the arm alone, five states of a held process are told apart. While its entry is queued the process
+    /// runs no period of a wait, neither an idle one nor one that carries a witness ([`Fleet::awaits_rerun`]). A held
+    /// activation whose shard leaves its host runs again as a restart, in the round its retry was due in
+    /// ([`Fleet::queue_disowned`]). A restart's entry carries whether the held incarnation followed a loss and the
+    /// round its recovery counts from ([`Fleet::queue_held`]). A second fault of the cell's volume ends the holder's
+    /// hold and drops its queued entry, which is counted ([`Fleet::fail_volume`]). And the restart behind a stall's
+    /// heal starts nothing over an activation that stands for a retry ([`Fleet::restart_named`]).
+    ///
+    /// A stated zero reads as one: an entry is due no earlier than the round behind the one its incarnation ended
+    /// in. A count past the last round saturates there, and its entry never comes due. The queueing reads no state
+    /// of the volume, so the arm reruns every process whose
     /// hold those places record, whatever held it. The rounds are the harness's own scale and state no seconds:
     /// one backoff of the production policy (`host::supervise`), 1 s to 8 s, is 10,000 to 80,000 rounds against
     /// a horizon of [`hosts::HORIZON_ROUNDS`].

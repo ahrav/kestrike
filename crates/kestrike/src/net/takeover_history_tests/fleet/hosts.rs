@@ -1579,8 +1579,8 @@ pub(crate) struct HostLog {
     /// ([`RERUN_DISPLACED`]).
     pub(crate) rerun_displaced: u32,
     /// The next incarnations the host loop ran for a restart, takeover, held process, standby wait or park whose
-    /// incarnation ended with an exit naming a rerun (`host::Exit::Rerun`, or a failed role read), each a role read
-    /// and `host::recover`.
+    /// incarnation ended with an exit naming a rerun (`host::Exit::Rerun`, or a failed role read) or held
+    /// (`Exit::Held`) with its restart queued ([`Fleet::queue_held`]), each a role read and `host::recover`.
     pub(crate) refused_reruns: u32,
     pub(crate) rerun_shards: Vec<u32>,
     /// The agent turns after which the observer's detector read a peer `Dead` with a failure that needs a second
