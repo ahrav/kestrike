@@ -7728,8 +7728,9 @@ fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
 /// entry is its own and encodes, and gives the agent that status in a turn whose seal is due. With no control
 /// armed the receipt drops the status, the report carries no entry of it and `takes` answers false. Under the
 /// control that takes a status of an incarnation below its volume's newest, the receipt takes the volume's row
-/// for it, the report carries its entry and `takes` answers true. A `takes` that holds the order rule apart
-/// from the receipt's answers false under the control.
+/// for it, the report carries its entry and `takes` answers true. The case rejects a `takes` that holds the
+/// order rule apart from the receipt's, in lines that do not read the control: it answers false under the
+/// control. A copy of the rule that reads the control as well passes the case.
 #[test]
 fn takes_answers_as_the_receipt_does_under_the_control_that_takes_an_older_incarnation_s_status() {
     let sample = |run: u32, epoch: u32| {

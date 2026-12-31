@@ -1595,8 +1595,10 @@ impl Agent {
     ///
     /// It reads the status's volume, incarnation, phase, tenure and counts, and whether it carries an entry.
     /// It does not hold an entry against its status ([`Agent::own_entry`]), it does not say whether a seal
-    /// carries the entry, and it does not say whether the status takes its volume's row: the receipt latches
-    /// a final held status, and the one of a hold on a collided or metadata-failed load takes no row.
+    /// carries the entry, and it does not say whether the status takes its volume's row or a latch: a final
+    /// held status latches before the first sync and where a record of the last sync supports it, and
+    /// otherwise sets no latch and clears the volume's ([`Agent::latch`], [`Agent::stands`]), and the one of
+    /// a hold on a collided or metadata-failed load takes no row.
     fn ordered(&self, status: &Status) -> Option<Ordered> {
         // INCARNATION-ORDER: a status of an incarnation below the volume's newest is a predecessor's late one.
         let newest = (self.newest.iter()).position(|kept| kept.volume == status.volume);
