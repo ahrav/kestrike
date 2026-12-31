@@ -195,8 +195,9 @@ witness, once the supervisor's record shows a child that serves, as start reads 
 generation, the owner's host number and the attempt counter of the target the last witness named. S1 \
 and S2 are versions of the shard's record at the word's two reads of it: S1 right behind the end of the \
 former owner's attach entry, of the round whose mark stood, which holds the record to that owner, and \
-S2 once this host's child serves, kept where the record names this host owner over this host's volume \
-and `none` otherwise, and \
+S2 once this host's child serves, kept where the record names this host owner and `none` otherwise, \
+while a record that holds another active volume than this host's at that read ends the nomination by \
+the volume's line, and \
 a nomination that found the mark standing wrote no end and prints `ended=none`. Either reads `none` as \
 well where the store did not answer that read, which ends no nomination whose work is done; the \
 client's check of the store's order turns a `none` down. The end writes the volume's record and \

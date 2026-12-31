@@ -393,9 +393,10 @@
 //! them. `check:former-served` fails a check that this owner answered with a hit, a miss, a mismatch or
 //! a part of an object that was handed out in its order; `check:former-unsent` fails one whose GET the
 //! client's own side refused, which asked that owner nothing; and `check:former-session` fails one
-//! whose session opened, whatever the GET gave, since the owner takes a CONFIRM and sends each reply of
-//! a handshake only while it serves. A refusal and silence with no session pass. Ahead of the request
-//! the result stands as `check:former-unjudged`, which a request that unwinds leaves. The line
+//! whose session opened and whose GET had a refusal or no answer, since the owner takes a CONFIRM and
+//! sends each reply of a handshake only while it serves. A refusal and silence with no session pass.
+//! Ahead of the request the result stands as `check:former-unjudged`, which a request that unwinds
+//! leaves. The line
 //! `FORMER {...}`, behind the result's in the same write, keeps each end apart with the session's
 //! state, and says in words where a session opened and no request was served. No listener and the
 //! limit are one observation for this client, silence. A child of the former host that waits as a
@@ -8617,9 +8618,10 @@ fn names_its_host(line: &str) -> bool {
 /// host; it then holds that child's end ([`stood_down`]) and prints its two lines. At the end of the
 /// hold it looks for a child at work and holds behind that look that no later child served
 /// ([`ahead_of_the_stop`]), stops the unit with the proof of an orderly end and holds the same on one
-/// read behind it ([`proven_beside`]). A record that does not read, at any of its reads, and one that
-/// no longer shows the child that served end the case with no stop asked. Where no child runs with
-/// no end inside the look's bound it runs no stop, prints the unit's state and fails with the unit
+/// read behind it ([`proven_beside`]). A record that does not read at a read ahead of the stop, and
+/// one that no longer shows the child that served, end the case with no stop asked; behind the proof
+/// they end it ahead of its release. Where no child runs with no end inside the look's bound, an
+/// unread record showing none, it runs no stop, prints the unit's state and fails with the unit
 /// left as it stands. That
 /// stop ends the child that the supervisor started behind the withdrawal, which parks or waits as a
 /// standby and, on a host with no IOMMU, holds the mark of the boot until then. The proof names that
