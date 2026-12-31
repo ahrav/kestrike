@@ -12,7 +12,8 @@ use crate::storage::warm_read::{
     block_decodes, canonical, member_rows, next_block, side_list_holds, walk_at,
 };
 use crate::storage::warm_sim::{
-    SuffixRecord, block_unit, range_records, region, whole_block_records,
+    SuffixRecord, block_unit, checkpoint_entries, invalidation_of, range_records, region,
+    whole_block_records,
 };
 use crate::storage::{CaptureEntry, ExtentLocator};
 
@@ -20,8 +21,10 @@ use crate::storage::{CaptureEntry, ExtentLocator};
 #[derive(Debug)]
 struct Loaded {
     warm: bool,
-    /// The shard record that the start loaded from.
+    /// The shard record that the start loaded from, and the rows that the checkpoint it names holds with no suffix
+    /// replayed.
     record: ShardRecord,
+    staged: Vec<CaptureEntry>,
     rows: Vec<CaptureEntry>,
     served: BTreeMap<u8, Got>,
 }
@@ -30,6 +33,8 @@ fn loaded_on(mut stage: Stage<'_>) -> Loaded {
     let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
     let read = crate::host::serve::named_read(owner).expect("the start read its record");
     let record = *read.value();
+    let named = record.checkpoint.expect("the record names a checkpoint");
+    let staged = checkpoint_entries(stage.storage, &stage.media, (record.shard, named));
     let rows = member_rows(stage.storage);
     let Opened::Live { warm, served, .. } = read_keys(stage) else {
         panic!("the loaded tenure ended ahead of its last GET");
@@ -37,6 +42,7 @@ fn loaded_on(mut stage: Stage<'_>) -> Loaded {
     Loaded {
         warm,
         record,
+        staged,
         rows,
         served,
     }
@@ -104,7 +110,7 @@ fn behind_a_pass_dropped_in_its_walk() -> Dropped {
         let (mut held, mut expected) = (warm_objects(), Vec::new());
         let mut saved = None::<(u8, CaptureEntry)>;
         let (mut filling, mut filled, mut removed): (Filling<'_>, _, _) = (None, false, None);
-        let (mut ends, mut third) = (Vec::new(), Vec::new());
+        let (mut ends, mut third, mut slots) = (Vec::new(), Vec::new(), 0);
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -134,6 +140,7 @@ fn behind_a_pass_dropped_in_its_walk() -> Dropped {
                             keys.iter().eq(held.keys()),
                             "the opening lists each object of the volume once: {keys:?}"
                         );
+                        slots = (storage.pool_report().expect("a live pool").descriptor).slot_count;
                         capture.publish_due = true;
                     }
                     (Pass::Idle, 1) => capture.publish_due = true,
@@ -173,9 +180,7 @@ fn behind_a_pass_dropped_in_its_walk() -> Dropped {
                         remove(n, &mut expected, &mut held);
                         (removed, capture.publish_due) = (Some(n), true);
                     }
-                    (Pass::Walking { .. }, 2) => {
-                        third.push(walk_at(storage).expect("a pass in its walk"));
-                    }
+                    (Pass::Walking { .. } | Pass::Walked { .. }, 2) => third.extend(walk_at(storage)),
                     (Pass::Idle, 3) if settled_end(storage).is_some() => {
                         expected = canonical(std::mem::take(&mut expected));
                         assert_eq!(
@@ -209,9 +214,10 @@ fn behind_a_pass_dropped_in_its_walk() -> Dropped {
         assert_eq!(named.capture, ends[2].capture, "the record names the third");
         assert!(
             third.first() == Some(&(named.capture, 0))
+                && third.last() == Some(&(named.capture, slots))
                 && third.iter().all(|(counter, _)| *counter == named.capture)
                 && (third.windows(2)).all(|at| at[0].1 <= at[1].1 && at[1].1 <= at[0].1 + 1),
-            "the third walk starts at slot 0 and passes no slot without a visit: {third:?}"
+            "the third walk goes from slot 0 to the end of the {slots} slots and passes none without a visit: {third:?}"
         );
         let saved = saved.expect("a saved row");
         assert!(
@@ -523,10 +529,13 @@ struct Turned {
     suffix: std::ops::Range<u64>,
     /// The rows that a FILL installed between two visits of the third walk and that stand at the cut, and the keys that
     /// an acknowledged INVALIDATE took between two visits of it. A covered key takes no later FILL, so the
-    /// acknowledgment is of that INVALIDATE. The absence of one of the keys at least rests on its REMOVE alone: no row
-    /// that stands holds its key, its slot or a payload unit, and `unpaged` has no page over it.
+    /// acknowledgment is of that INVALIDATE.
     filled: Vec<CaptureEntry>,
     removed: Vec<u8>,
+    /// The row of one key of `removed`, by the tenure's own notes, whose absence rests on its REMOVE alone: no row that
+    /// stands holds its key, its slot or a payload unit, a load would keep it by its deadline, and a page is over it in
+    /// the store at the cut and none in `unpaged`.
+    witness: CaptureEntry,
     /// A copy of the store whose coverage pages stand as they were first written.
     unpaged: Shared,
     /// Two LSNs a region apart whose blocks the tenure wrote to one unit, the later one in `suffix`.
@@ -555,29 +564,17 @@ fn turned_by(seed: u64, left: Left) -> Option<Turned> {
             panic!("seed {seed}: at the cut, {hole}");
         }
     }
-    let loaded = range_records(&left.media.borrow(), session, suffix.clone());
     let unpaged = copied_store(&left.store);
     first_pages(&unpaged);
     let first_paged = paged_in(&unpaged);
-    let excluded = |row: &CaptureEntry| {
-        let excludes = |record: &&SuffixRecord| match record {
-            SuffixRecord::Remove { identity: old, .. } | SuffixRecord::Replace { old, .. } => {
-                (old.key, old.allocation) == (row.key, row.allocation)
-            }
-            _ => false,
-        };
-        loaded.iter().filter(excludes).count()
-    };
-    let rests_on_its_remove = |row: &CaptureEntry| {
+    let rests_on_its_remove = |row: &&CaptureEntry| {
         let n = object_of(row);
         left.paged.contains(&n)
             && !first_paged.contains(&n)
             && stands_free(row, &expected)
-            && excluded(row) == 1
+            && (expected.iter()).any(|stood| stood.deadline_ns <= row.deadline_ns)
     };
-    if !removed.iter().any(rests_on_its_remove) {
-        return None;
-    }
+    let witness = removed.iter().find(rests_on_its_remove)?.clone();
     let whole = |bytes: &[u8], lsn: u64| whole_block_records(bytes, session, lsn);
     let reused = suffix.clone().find_map(|later| {
         let earlier = later.checked_sub(region())?;
@@ -585,6 +582,7 @@ fn turned_by(seed: u64, left: Left) -> Option<Turned> {
         whole(&unit_at(&left.media, later), later)?;
         Some((earlier, later))
     })?;
+    let loaded = range_records(&left.media.borrow(), session, suffix.clone());
     let named_in_the_suffix = |key: [u8; 32]| {
         loaded.iter().any(|record| match record {
             SuffixRecord::Insert(new) => new.key == key,
@@ -617,6 +615,7 @@ fn turned_by(seed: u64, left: Left) -> Option<Turned> {
         suffix,
         filled,
         removed: removed.iter().map(object_of).collect(),
+        witness,
         unpaged,
         reused,
         gone,
@@ -655,12 +654,36 @@ fn taken_over_rows(store: &Shared, media: &Media) -> Loaded {
     })
 }
 
+/// Whether the blocks that a load replays hold the INSERT of the witness's row ahead of its REMOVE; `None` where they
+/// exclude the row by another record than the one REMOVE of its INVALIDATE, more than once or not at all.
+fn removed_once(turned: &Turned) -> Option<bool> {
+    let (row, media) = (&turned.witness, turned.left.media.borrow());
+    let records = range_records(&media, turned.session, turned.suffix.clone());
+    let invalidation = invalidation_of(row);
+    let SuffixRecord::Remove { identity: gone, .. } = &invalidation else {
+        unreachable!("an invalidation is a REMOVE");
+    };
+    let excludes = |record: &SuffixRecord| match record {
+        SuffixRecord::Remove { identity: old, .. } | SuffixRecord::Replace { old, .. } => {
+            old == gone
+        }
+        _ => false,
+    };
+    let inserts = |record: &SuffixRecord| match record {
+        SuffixRecord::Insert(new) | SuffixRecord::Replace { new, .. } => new == row,
+        _ => false,
+    };
+    let at = records.iter().position(excludes)?;
+    let sole = records[at] == invalidation && !records[at + 1..].iter().any(excludes);
+    sole.then(|| records[..at].iter().any(inserts))
+}
+
 /// Holds the history of `turned` to each event it reached, and the load behind its takeover to the tenure's ledger. A
 /// second takeover and load run over a copy of the store whose coverage pages stand as they were first written. The
 /// code leaves no such store, since a page commits ahead of the acknowledgment: that load checks that the replay keeps
 /// the removed key out with no page to hide it.
 fn judged_by_the_ledger(turned: &Turned) {
-    let Turned { left, .. } = turned;
+    let Turned { left, suffix, .. } = turned;
     println!(
         "seed {}, cut {} rounds behind the first",
         turned.seed,
@@ -699,13 +722,26 @@ fn judged_by_the_ledger(turned: &Turned) {
             && (expected.iter()).all(|row| state.contains_key(&object_of(row))),
         "premise: the ledger's rows are of the keys that stand"
     );
+    let lacks = format!(
+        "seed {}, cut {}: the witness {:?} lacks its source row or its one REMOVE",
+        turned.seed,
+        left.rounds - left.first,
+        turned.witness
+    );
+    let inserted = removed_once(turned).unwrap_or_else(|| panic!("{lacks}"));
     for store in [&left.store, &turned.unpaged] {
         let loaded = taken_over_rows(store, &left.media);
         assert_eq!((loaded.warm, loaded.record.checkpoint), (true, Some(third)));
         let replayed = replayed_of(&loaded.record, turned.session);
         assert!(
-            replayed.as_ref().is_some_and(|lsns| lsns.contains(&later)),
-            "the start replays the blocks {replayed:?} of the tenure, without block {later} of the unit written twice"
+            (replayed.as_ref())
+                .is_some_and(|lsns| lsns.start <= suffix.start && suffix.end <= lsns.end),
+            "the start replays the blocks {replayed:?} of the tenure and not all of {suffix:?}, block {later} of the \
+             unit written twice among them"
+        );
+        assert!(
+            inserted || loaded.staged.contains(&turned.witness),
+            "{lacks}"
         );
         assert_eq!(rows_match(&loaded.rows, &expected), Ok(()));
         assert!(

@@ -25,7 +25,7 @@ use super::super::super::recovery::delta::{
 };
 use super::super::super::recovery::delta_replay::Hole;
 use super::super::super::recovery::delta_tests::{
-    packed_as, packed_at, packed_sectored_at, remove,
+    fed, packed_as, packed_at, packed_sectored_at, remove,
 };
 use super::super::super::recovery::suffix_tests::effects;
 use super::super::super::recovery::{CaptureEntry, LoadCause, LoadRefusal};
@@ -9559,22 +9559,19 @@ pub(crate) fn side_list_holds(storage: &Storage<TestPlatform>, rows: &[CaptureEn
     *capture.side_kept() == rows.to_vec().into()
 }
 
-/// `Ok` where `bytes`, one unit, decode as delta block `lsn` of `session`, also where the block opens or ends inside a
-/// record, and otherwise the cause of the hole.
+/// `Ok` where `bytes`, one unit, decode as delta block `lsn` of `session` with each record that stands whole in it. A
+/// pad passes, and so does a block that opens or ends inside a record.
 pub(crate) fn block_decodes(bytes: &[u8], session: u64, lsn: u64) -> Result<(), BlockHole> {
+    use super::super::super::recovery::delta::{Assembler, decode};
     let block = Block {
         shard: shard(),
         session,
         lsn,
     };
-    super::super::super::recovery::delta::decode(
-        Crc32c::detect(),
-        block,
-        session,
-        bytes,
-        Vec::new(),
-    )
-    .map(drop)
+    let parts = decode(Crc32c::detect(), block, session, bytes, Vec::new())?;
+    let mut assembler = Assembler::default();
+    let mut parts = parts.into_iter();
+    parts.try_for_each(|part| fed(&mut assembler, part).map(drop))
 }
 
 /// The delta block `lsn` of `session` that continues the session's log at record number `seq` with `record`.
