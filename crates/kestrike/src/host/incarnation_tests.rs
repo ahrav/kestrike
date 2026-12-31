@@ -10875,3 +10875,114 @@ fn a_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_writ
         assert!(log.borrow().is_empty(), "{own}: {:?}", log.borrow());
     }
 }
+
+/// One turn of `agent` at `now` over `statuses` and a sync of `record`.
+fn agent_turn(
+    (agent, placement): (&mut Agent, &[(Host, Partition)]),
+    now: u64,
+    statuses: &[Status],
+    record: ShardRecord,
+) {
+    let synced = Synced {
+        records: &[record],
+        directory: &directory(1, placement),
+    };
+    let inputs = Turn {
+        statuses,
+        sync: Some(synced),
+        clock: clock(now),
+        ..Turn::NONE
+    };
+    let out = agent.turn(now, inputs);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+}
+
+/// One reading of the turn clock in [`stalled_restart`]: whether the device stood halted at it, the phase of each
+/// status the agent took and whether it names a tenure, and the health bit behind the agent's turn.
+type Stalled = (bool, Vec<(Phase, bool)>, bool);
+
+/// One restart of the warm volume to a tenure that serves and stops, under a record that names `standby`. The
+/// device stands halted through readings 2 to 6 of the turn clock, inside the bring-up; reading 1 dates the
+/// incarnation's start. This host's agent turns in every reading over the status the link's cell holds and the
+/// stored record, and its clock advances `step_us` at a halted reading and one microsecond at every other.
+/// Returns the readings, the incarnation, and the record ahead of it and behind it.
+fn stalled_restart(standby: Option<Host>, step_us: u64) -> (Vec<Stalled>, Ran, [ShardRecord; 2]) {
+    let world = World::warm(false);
+    let link: &'static Link = Box::leak(Box::default());
+    rewrite(&world.store, |record| ShardRecord { standby, ..record });
+    let ahead = shard_now(&world.store);
+    let (mut agent, placement) = agent_of(&world);
+    let (store, read) = (world.store.clone(), Rc::new(RefCell::new(Vec::new())));
+    let (readings, mut now) = (Rc::clone(&read), 0);
+    let turn = move |reading: u32, device: &SimControl, _: &AtomicBool| {
+        let halted = (2..=6).contains(&reading);
+        device.set_halted(halted);
+        now += if halted { step_us } else { 1 };
+        let statuses: Vec<Status> = link.status.take().into_iter().collect();
+        let record = shard_now(&store);
+        agent_turn((&mut agent, &placement), now, &statuses, record);
+        let took = statuses
+            .iter()
+            .map(|status| (status.phase, status.tenure.is_some()));
+        let row = (halted, took.collect(), agent.healthy(now));
+        readings.borrow_mut().push(row);
+    };
+    let drive = Drive {
+        entered: true,
+        reading: Box::new(turn),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let behind = shard_now(&world.store);
+    (read.take(), ran, [ahead, behind])
+}
+
+/// A restart publishes its `Starting` status ahead of its role read and nothing more until its duties' first turn,
+/// so this host's agent holds that one status through the whole bring-up. Where the bring-up outlasts the restart
+/// grace and the record names a standby on another host, the host reads unhealthy from the first reading past the
+/// grace to the one that takes the tenure's first status, while its process lives and brings the volume up; it reads
+/// healthy exactly one grace behind the receipt, and again with that first status. The two controls read healthy
+/// throughout: the same record with a bring-up inside the grace, and the same bring-up under a record that names no
+/// standby. The restart serves in each, bumps its record once and keeps the standby it names.
+#[test]
+fn a_restart_that_loads_past_the_grace_reads_unhealthy_to_its_own_agent_until_its_tenure_s_first_status()
+ {
+    let half = RESTART_GRACE_US / 2;
+    for (standby, step_us, silent_from) in [
+        (Some(c_host()), half, Some(5)),
+        (Some(c_host()), half / 4, None),
+        (None, half, None),
+    ] {
+        let name = format!("standby {standby:?}, {step_us} us a halted reading");
+        let (read, ran, [ahead, behind]) = stalled_restart(standby, step_us);
+        assert_eq!(
+            [
+                (ahead.standby, ahead.attempts),
+                (behind.standby, behind.attempts)
+            ],
+            [(standby, 4), (standby, 5)],
+            "{name}"
+        );
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(ending.exit, Exit::Stopped, "{name}");
+        assert!(ran.events.contains(&"turn"), "{name}: {:?}", ran.events);
+        let tenured = (read.iter())
+            .position(|(_, took, _)| took.iter().any(|(_, tenure)| *tenure))
+            .expect("the agent takes a status of the tenure");
+        assert!(
+            tenured > 6,
+            "{name}: the bring-up outlasts the halt: {tenured}"
+        );
+        for (at, row) in read[..=tenured].iter().enumerate() {
+            let reading = at + 1;
+            let took = match reading {
+                2 => vec![(Phase::Starting, false)],
+                _ if at == tenured => vec![(Phase::Serving, true)],
+                _ => Vec::new(),
+            };
+            let silent = at < tenured && silent_from.is_some_and(|from| reading >= from);
+            let expected = ((2..=6).contains(&reading), took, !silent);
+            assert_eq!(*row, expected, "{name}: reading {reading}");
+        }
+    }
+}
