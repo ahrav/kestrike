@@ -3296,40 +3296,59 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     // The rules on the owner's record: no record, no settle that stated the form, a record of another ask, a
     // record that names a command outstanding under a settle record of the form `settled`, a record with no
     // counts, and two counts of missed fills that differ. Each cuts ahead of a judgment that
-    // reads the record, and behind a hit with other bytes, which the reuse record or the standing verdict
-    // names, and a standing failure of rule 2, which stand first behind every instant.
+    // fails another standing rule, and behind a hit with other bytes, which the reuse record or the standing
+    // verdict names, and a standing failure of rule 2, which stand first behind every instant. An owed fill
+    // that missed stands ahead of each of them where the miss is shown: where the owner left a record, which
+    // states what it owes, and the two counts of missed fills agree.
     let uncounted = Some(asked_record(Some(2), 0, None));
     let unrecorded = [
-        (interrupted(None, settled), 0, "left no record"),
+        (interrupted(None, settled), 0, "left no record", false),
         (
             interrupted(whole(), None),
             0,
             "no settle stated the cycle's form",
+            true,
         ),
         (
             interrupted(whole(), Some((Form::Settled, 3))),
             0,
             "answers ask Some(2)",
+            true,
         ),
         (
             interrupted(busy(), settled),
             0,
             "states the form settled over a record that names 2 commands outstanding",
+            true,
         ),
-        (interrupted(uncounted, settled), 0, "kept no counts"),
+        (interrupted(uncounted, settled), 0, "kept no counts", true),
         (
             interrupted(whole(), settled),
             1,
             "missed fills and its reads show",
+            false,
         ),
     ];
-    for (cycle, extra, why) in &unrecorded {
-        for read in [Read::Clean, Read::Failed, Read::Lost] {
+    for (cycle, extra, why, shown) in &unrecorded {
+        for read in [Read::Clean, Read::Failed] {
             let cut = judged(cycle, Some(&refilled), read, *extra);
             assert!(
                 cut.as_ref().is_err_and(|cut| cut.contains(why)),
                 "{why}: the record's rule cuts, also ahead of a judgment that fails ({read:?}): {cut:?}"
             );
+        }
+        let lost = judged(cycle, Some(&refilled), Read::Lost, *extra);
+        match shown {
+            true => assert_eq!(
+                lost,
+                fails("check:missed-fill"),
+                "{why}: an owed fill that missed stands ahead of the record's rule"
+            ),
+            false => assert!(
+                lost.as_ref().is_err_and(|cut| cut.contains(why)),
+                "{why}: the rule cuts where no miss is shown, with no record of what the start owes or \
+                 with two counts of one read that differ: {lost:?}"
+            ),
         }
         assert_eq!(
             judged(cycle, Some(&refilled), Read::Covered, *extra),
@@ -3551,7 +3570,7 @@ fn a_settle_record_of_the_form_settled_over_a_record_that_names_a_command_outsta
 }
 
 #[test]
-fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late_and_are_no_result_behind_streaming()
+fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late_and_behind_streaming()
  {
     // One ledger, one reuse record and one count of missed fills: four fills that the owner's record counts
     // as acknowledged and owed, of which the standing check's read of key 4 missed; the round read the three
@@ -3565,18 +3584,22 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         refilled: 0,
         written: 4,
     };
-    let judged = |cycle: &Interrupted| {
+    // `lost` is whether the standing check's read of key 4 missed.
+    let judged = |cycle: &Interrupted, lost: bool| {
         let passing = json!({"ok": true, "reason_code": "opened warm"});
-        let report = json!({"missed_fills": 1, "result": passing});
+        let report = json!({"missed_fills": u64::from(lost), "result": passing});
         let opens = [(1, SESSION), (2, SESSION + 1)];
-        let (_, verdict) = ruled(
+        let none = std::collections::BTreeSet::new();
+        let (report, verdict) = ruled(
             (std::slice::from_ref(cycle), &opens),
             Some(&refilled),
             (&ledger, sent, None),
-            &missed,
+            if lost { &missed } else { &none },
             (passing, report),
         );
-        verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()))
+        let refused = report["refused"].as_str().map(str::to_owned);
+        let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
+        (verdict, refused)
     };
     let idle = asked_record(Some(2), 0, Some(counted_late(0, 0, false)));
     let late = interrupted(Some(idle), Some((Form::Settled, 2)));
@@ -3586,8 +3609,8 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         "premise: the late cycle did not reach its event"
     );
     assert_eq!(
-        judged(&late),
-        Ok((json!(false), json!("check:missed-fill"))),
+        judged(&late, true),
+        (Ok((json!(false), json!("check:missed-fill"))), None),
         "behind late an owed fill that missed prints its failing result ahead of the event's rule"
     );
     let armed = json!({
@@ -3599,10 +3622,23 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         settled: None,
         ..interrupted(Some(asked_record(Some(2), 1, None)), None)
     };
-    let cut = judged(&streaming);
+    let (verdict, refused) = judged(&streaming, true);
+    assert_eq!(
+        verdict,
+        Ok((json!(false), json!("check:missed-fill"))),
+        "behind streaming an owed fill that missed stands ahead of an instant that was not reached"
+    );
     assert!(
-        cut.as_ref().is_err_and(|why| why.contains("cut no refill")),
-        "behind streaming an instant that was not reached cuts ahead of the missed fill: {cut:?}"
+        refused
+            .as_ref()
+            .is_some_and(|why| why.contains("cut no refill")),
+        "the report names the instant that was not reached beside the failure: {refused:?}"
+    );
+    let (cut, refused) = judged(&streaming, false);
+    assert!(
+        cut.as_ref().is_err_and(|why| why.contains("cut no refill")) && refused.is_none(),
+        "behind streaming an instant that was not reached is no result where no fill missed, as before: \
+         {cut:?}"
     );
 }
 

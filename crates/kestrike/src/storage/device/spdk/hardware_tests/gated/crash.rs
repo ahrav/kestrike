@@ -71,10 +71,9 @@
 //!   recovery that read it, by the rules of that recovery's own `check`: where a rule withholds a result
 //!   there, or the ready record of that recovery's start names another workload than the judged cycle's or
 //!   does not read, the later cycle is no result; where the miss fails there, a standing verdict that holds reads
-//!   `check:missed-fill`. Behind an interruption each rule that withholds a result stands ahead of that
-//!   failure; at a start that stands behind no interrupted start that failure stands ahead of the start's
-//!   refusals, an
-//!   instant it was given among them, as the two standing failures below do. A cycle is
+//!   `check:missed-fill`, and that failure stands ahead of each refusal of the judged start, behind an
+//!   interruption and behind none, an
+//!   instant it was given among them, as the two standing failures below do (PROVEN-MISS). A cycle is
 //!   no result, whatever the
 //!   standing verdict reads, where the start that the standing check judged is unknown, where the cycle's last
 //!   start is another one, and, wherever `check` judges, where the standing report is not the judged start's
@@ -85,9 +84,9 @@
 //!   owner's record, the reuse record's ownership, the ledger's rows against a record and the two counts of
 //!   missed fills read. With
 //!   neither, `check` prints `RESULT` only for a cycle whose records it can place, and then leaves the standing
-//!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result where
-//!   the judged start was given an instant and has no interrupted start, unless a carried miss that fails a
-//!   verdict that holds stands ahead of that refusal; where an interrupted start of the cycle was armed at an
+//!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result,
+//!   unless a miss that the rules counted stands ahead of the refusal (PROVEN-MISS), where
+//!   the judged start was given an instant and has no interrupted start; where an interrupted start of the cycle was armed at an
 //!   instant of the capture pass; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered, or
@@ -108,6 +107,23 @@
 //!   the two counts of missed fills differ.
 //!   The cycle also yields no result if a start that stopped cleanly before the latest interruption
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
+//! - PROVEN-MISS: where the rules count a miss that fails, from the ledger's rows, the sessions of the
+//!   accepted opens and what each interrupted start's record counts as owed ([`misses`]), no other record's
+//!   fault, absence or disagreement takes that failure away. `check` prints the failing `RESULT`, and the
+//!   report states beside it, under `refused`, what else could not be read: a reuse record that does not read
+//!   or is refused, a coverage that no row backs, an instant that was not reached, an interrupted session
+//!   that left no record, behind `late` the rules on the owner's record and the settle record, and on the
+//!   carried road a later record that was not read. One rule, [`beside`], holds this on each road that
+//!   counts misses: [`ruled`], [`unserved`], [`changed`] and [`judged`]. The count shows a miss only where
+//!   the rules that place the rows it reads name nothing ([`misplaced`]), the two counts of missed fills
+//!   agree, the ledger stands under its name and the pattern's first act with no row is placed
+//!   ([`unplaced`], [`in_flight`]). Under one of those the cycle stays no result, and it is not silent: its
+//!   words count the filled keys that missed at the standing check's first read, and the report lists them
+//!   under `missed_unattributed`, as the report of a cycle that is refused ahead of these rules does. A miss
+//!   that an earlier recovery's record carries was judged by that recovery's records, and it stands ahead of
+//!   each refusal at the judged start. What shows no miss keeps its refusal: a cycle with no such miss and
+//!   a record that was not read is no result, as before. The rules of a point ([`super::point::ruled`])
+//!   still withhold a result ahead of a miss that these rules counted.
 //! - LATE-ORDER: the late order is one branch of [`ruled`], taken where the interrupted start that the judged
 //!   start stands behind was armed with `late`; for every other instant no line of the order above changes. A
 //!   hit with other bytes and a standing failure of rule 2 stand first, as for every cycle. Then the rules on
@@ -115,8 +131,7 @@
 //!   a failing judgment that read a valid record prints its failing `RESULT`. Then the rules of the event cut
 //!   ([`late_completion::unreached`]'s precondition of the form and [`unfilled`]), and such a cycle is no result. Any
 //!   other cycle passes. So `ok` true shows a cycle that reached its event, and a failing `RESULT` shows a
-//!   failure the cycle read, whether it reached its event or not, where behind every other instant an instant
-//!   that was not reached cuts ahead of a missed fill. A standing check that ends ahead of its report, at a
+//!   failure the cycle read, whether it reached its event or not. A standing check that ends ahead of its report, at a
 //!   read with no answer, as at a bare error, at a refill of its own that ends with an error or with no
 //!   acknowledgment, or at any other end, a connection that fails among them,
 //!   exits 1 and judges nothing; where a hit with other bytes, or a hit at a version that the ledger's last
@@ -3365,9 +3380,12 @@ pub(super) fn read_start(
 /// # Errors
 ///
 /// `changed` returns the failure of the listing of the reuse records; where a reuse record is listed up to
-/// `last`, the error of [`accepted_opens`]; and, where no record proves a hit, the
+/// `last`, the error of [`accepted_opens`]; and, where no record proves a hit and none carries a miss that
+/// fails, the
 /// error of the first record whose evidence was not read: a record that may name a hit, or a miss that
-/// fails, is then not passed over as one that names none.
+/// fails, is then not passed over as one that names none. Beside a carried miss that fails, that record is
+/// no error: the count stands, and [`Carried::Misses`] names beside it the first thing that was not read, a
+/// record or a rule of a recovery's own check (PROVEN-MISS).
 fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, String> {
     let (base, keys) = (&held.exercise.base, held.exercise.keys);
     let dir = base.state.as_path();
@@ -3377,7 +3395,7 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
     recoveries.sort_unstable();
     recoveries.dedup();
     if recoveries.is_empty() {
-        return Ok(Carried::Misses(0));
+        return Ok(Carried::Misses(0, None));
     }
     // Only a start whose open was accepted holds a reuse record of the cycle.
     let opens = accepted_opens(dir, base, last)?;
@@ -3397,12 +3415,12 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
             recovery < last && !reused.missed.is_empty(),
         );
         if !hit && !carries {
-            return Ok(Carried::Misses(0));
+            return Ok(Carried::Misses(0, None));
         }
         // A refused record names no hit. The misses that it holds of an earlier recovery are not read.
         let refused = |why: String| match carries {
             true => Err(format!("{name}: {why}")),
-            false => Ok(Carried::Misses(0)),
+            false => Ok(Carried::Misses(0, None)),
         };
         // A record that the whole ledger admits and the rows up to its own start's session refuse lists a key
         // that a later start filled first. No pass behind its start read that key, and the ledger does not
@@ -3445,7 +3463,7 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
             let filled = ledger.map(|ledger| domain_at(ledger, session));
             return match written(&reused, filled.as_ref()) {
                 Ok(()) if hit => Ok(Carried::Hit),
-                Ok(()) => Ok(Carried::Misses(0)),
+                Ok(()) => Ok(Carried::Misses(0, None)),
                 Err(why)
                     if ledger
                         .is_some_and(|whole| written(&reused, Some(&domain(whole))).is_ok()) =>
@@ -3466,7 +3484,10 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
             Ok(_) => {
                 let read = (&reused, filled.as_ref());
                 let unserved = unserved(held, pattern, (recovery, &opens), read);
-                (unserved.map(Carried::Misses)).map_err(|why| format!("{name}: {why}"))
+                let named = |why: String| format!("{name}: {why}");
+                unserved
+                    .map(|(failing, beside)| Carried::Misses(failing, beside.map(named)))
+                    .map_err(named)
             }
             Err(why)
                 if ledger.is_some_and(|whole| {
@@ -3482,23 +3503,33 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
     for start in (opens.iter()).filter(|(ordinal, _)| recoveries.contains(ordinal)) {
         match met(start) {
             Ok(Carried::Hit) => return Ok(Carried::Hit),
-            Ok(Carried::Misses(unserved)) => failing += unserved,
+            Ok(Carried::Misses(unserved, beside)) => {
+                failing += unserved;
+                if let Some(why) = beside {
+                    unread.get_or_insert(why);
+                }
+            }
             Err(why) => {
                 unread.get_or_insert(why);
             }
         }
     }
-    unread.map_or(Ok(Carried::Misses(failing)), Err)
+    // PROVEN-MISS: a miss that fails at its recovery stands beside a record whose evidence was not read.
+    match beside(failing, unread) {
+        (Some(why), _) => Err(why),
+        (None, named) => Ok(Carried::Misses(failing, named)),
+    }
 }
 
 /// What the reuse records of a cycle's starts carry to a `check`, as [`changed`] reads them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Carried {
     /// A reuse record that is its start's own names a hit with other bytes.
     Hit,
     /// No record names such a hit: the count of the misses that the records of earlier recoveries name and
-    /// that fail at the recovery that read them, 0 where none does.
-    Misses(u64),
+    /// that fail at the recovery that read them, 0 where none does, and, beside a count above 0, the first
+    /// thing that the judgment could not read, a record or a rule of a recovery's own check.
+    Misses(u64, Option<String>),
 }
 
 /// The cycle's ledger as the judgment of one `check` holds it: the ledger that [`checking`] hands to [`judged`]
@@ -3560,7 +3591,10 @@ impl Held<'_> {
 /// [`admitted`] where the latest of them admits `reused` no more, and the rule that
 /// [`withheld`] names for those starts, behind the recovery's ordinal, where one withholds a result
 /// there, behind `late` the rule on the records that the late order names: a miss that the recovery's own
-/// `check` could not have judged is judged by no later one. It returns
+/// `check` could not have judged is judged by no later one. A miss that fails there stands ahead of such a
+/// rule where the rules that place the ledger's rows name nothing, as [`misplaced`] asks them: `unserved`
+/// then returns the count with the rule's words beside it, and it returns them so beside the refusal of an
+/// acknowledged invalidation that left no row (PROVEN-MISS). It returns
 /// the error from [`withheld`]'s final rule if a start stopped cleanly before the most recent interruption and
 /// shares a session with another accepted `opens` entry: [`binding`] can attribute the other start's rows to
 /// the clean start, so `unserved` leaves the miss unjudged.
@@ -3569,7 +3603,7 @@ fn unserved(
     pattern: &Pattern,
     (recovery, opens): (u64, &[(u64, u64)]),
     (reused, filled): (&Reused, Option<&BTreeSet<u64>>),
-) -> Result<u64, String> {
+) -> Result<(u64, Option<String>), String> {
     let (base, keys) = (&held.exercise.base, held.exercise.keys);
     let (dir, ledger) = (base.state.as_path(), held.ledger()?);
     let any_launch = Base {
@@ -3649,21 +3683,28 @@ fn unserved(
         true => withheld_by((&interrupted, opens), read, |_| None).or_else(|| unrecorded(latest)),
         false => withheld((&interrupted, opens), Some(reused), read),
     };
-    if let Some(why) = cut {
-        return Err(format!(
+    let unjudged = |why: String| {
+        format!(
             "the reuse of start {recovery} recorded a miss that its own check could not judge: {why}"
-        ));
-    }
-    let flight = in_flight(pattern, ledger, &interrupted)?;
+        )
+    };
+    // The refusal of a rule that withholds a result stands ahead of the error of the act in flight, as before.
+    let flight = match in_flight(pattern, ledger, &interrupted) {
+        Ok(flight) => flight,
+        Err(why) => return Err(cut.map_or(why, unjudged)),
+    };
     let missed = reused.missed.iter().copied().collect();
     let (failing, _) = misses(ledger, &binding(&interrupted, opens), &missed, flight);
-    // An acknowledged invalidation that left no row cuts only where no miss fails: a miss of an owed fill
-    // that fails with the invalidation's key excused is a loss that the recovery read, and it stands.
-    match unrowed.filter(|_| failing == 0) {
-        Some(why) => Err(format!(
-            "the reuse of start {recovery} recorded a miss that its own check could not judge: {why}"
-        )),
-        None => Ok(failing),
+    // PROVEN-MISS: a miss that fails here stands ahead of each refusal but those of the rules that place the
+    // rows it was counted from. An acknowledged invalidation that left no row cuts only where no miss fails:
+    // a miss of an owed fill that fails with the invalidation's key excused is a loss that the recovery read.
+    let shown = match misplaced((&interrupted, opens), read, || None) {
+        Some(_) => 0,
+        None => failing,
+    };
+    match beside(shown, cut.or(unrowed)) {
+        (Some(why), _) => Err(unjudged(why)),
+        (None, named) => Ok((failing, named)),
     }
 }
 
@@ -3898,14 +3939,16 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// A miss that the reuse record of an earlier recovery names is carried to this judgment, as [`changed`] counts
 /// the carried misses that fail at the recovery that read them. Where that count is above 0 and the standing
 /// verdict holds, `judged` takes the verdict as `check:missed-fill`, and the report states the count in a
-/// member `missed_carried` beside that verdict, which no report states otherwise: the report of a cycle whose
-/// result a rule of [`ruled`] withholds states none. Behind an interrupted start that failure goes
-/// through [`ruled`], where each rule that withholds a result stands ahead of it, as ahead of a miss that
-/// [`ruled`] counts. Behind no interrupted start it stands ahead of the refusal that the judged start has no
-/// interrupted start, and of that start's instant, as the two standing failures below do: the miss was judged
-/// against the records of the recovery that read it and needs none of the judged start's. A standing failure
+/// member `missed_carried` beside that verdict, which no report states otherwise. That failure stands ahead
+/// of each refusal of the judged start, behind an interrupted start and behind none, as the two standing
+/// failures below do: the miss was judged
+/// against the records of the recovery that read it and needs none of the judged start's. Where a rule of
+/// [`ruled`] withholds the result, or the judgment is refused ahead of those rules, `judged` keeps the
+/// verdict as it took it and states the refusal in the report's member `refused`, and behind it what
+/// [`changed`] could not read beside the miss (PROVEN-MISS). A standing failure
 /// stays as it reads, so a judged start behind no interrupted start whose standing verdict fails keeps its
-/// `None` beside a carried miss. The judgment looks the ledger's name up once, as [`ledger_named`] reads it,
+/// `None` beside a carried miss, unless [`changed`] names a record that it could not read beside that miss:
+/// the report then names it. The judgment looks the ledger's name up once, as [`ledger_named`] reads it,
 /// by the first reuse record that names a key
 /// with other bytes or, behind an interrupted start, carries a miss, or else where the rules behind an
 /// interruption read the ledger: a start that
@@ -3996,19 +4039,20 @@ pub(super) fn judged(
     let lone = matches!(&interruptions, Ok(all) if all.is_empty());
     // The count of the carried misses that fail this verdict: those `changed` counts, where the standing check
     // printed a verdict that holds. A standing failure stays as it reads, and beside a hit with other bytes
-    // the count is 0.
-    let carried = match &met {
-        Ok(Carried::Misses(unserved)) if *unserved > 0 => {
+    // the count is 0. `proven` is that count whatever the standing verdict reads, and `unread` what `changed`
+    // could not read beside it.
+    let (carried, proven, unread) = match &met {
+        Ok(Carried::Misses(unserved, unread)) if *unserved > 0 => {
             let result = line_of(printed, "RESULT");
             let result =
                 result.and_then(|result| serde_json::from_str::<Value>(result.trim_end()).ok());
             let holds = result.is_some_and(|result| result["ok"].as_bool() == Some(true));
             match holds {
-                true => *unserved,
-                false => 0,
+                true => (*unserved, *unserved, unread.clone()),
+                false => (0, *unserved, unread.clone()),
             }
         }
-        _ => 0,
+        _ => (0, 0, None),
     };
     // A pass that the judged start states needs its armed word, and a start behind an interruption arms none.
     let armed = Armed::read(dir, base, last).and_then(|armed| {
@@ -4022,7 +4066,7 @@ pub(super) fn judged(
         Ok(interrupted) if interrupted.is_empty() => match (armed, &met) {
             // A start of the cycle that holds a mark of `late` does not agree with a judged start that was
             // given no instant and stands behind no interrupted start: such a cycle is no result.
-            (Ok(None), Ok(Carried::Misses(_))) if carried == 0 => {
+            (Ok(None), Ok(Carried::Misses(..))) if carried == 0 && unread.is_none() => {
                 match late_marked(dir, base, last) {
                     Ok(None) => return Ok(None),
                     Ok(Some(marked)) => Err(marked),
@@ -4033,7 +4077,7 @@ pub(super) fn judged(
                 "start {last} stands behind no interrupted start, and the reuse record of a recovery of \
                  the cycle names a hit with other bytes"
             )),
-            (Ok(None), Ok(Carried::Misses(_))) => Err(format!(
+            (Ok(None), Ok(Carried::Misses(..))) => Err(format!(
                 "start {last} stands behind no interrupted start, and the reuse record of an earlier \
                  recovery of the cycle names a miss of a fill that the recovery owed"
             )),
@@ -4088,17 +4132,25 @@ pub(super) fn judged(
     };
     let ruling = history.and_then(|interrupted| {
         let (result, clock, report) = standing()?;
-        met.clone()?;
         // `reuse` publishes its record behind an accepted open alone, one that reads warm or cold under a
         // session, as [`accepted_opens`] lists them: a record at a judged start whose open is no such open is
         // no record of a `reuse` of the cycle, and is passed over ahead of its read.
-        let reused: Option<Reused> = match accepted && opening.session.is_some() {
-            true => Reused::read(exercise, last)?,
-            false => None,
+        let reused: Result<Option<Reused>, String> = match accepted && opening.session.is_some() {
+            true => Reused::read(exercise, last),
+            false => Ok(None),
         };
-        let ledger = held.ledger()?;
-        let unrowed = unplaced(dir, &pattern, ledger, &interrupted)?;
-        let flight = in_flight(&pattern, ledger, &interrupted)?;
+        // A reuse record of the cycle whose evidence `changed` could not read, and the judged start's own
+        // record that does not read, count for no rule. The refusal stands ahead of each one below, as
+        // before, unless these rules prove a miss without the record (PROVEN-MISS).
+        let (reused, illegible) = match (met.clone().err(), reused) {
+            (Some(unread), reused) => (reused.ok().flatten(), Some(unread)),
+            (None, Ok(reused)) => (reused, None),
+            (None, Err(why)) => (None, Some(why)),
+        };
+        let first = |why: String| illegible.clone().unwrap_or(why);
+        let ledger = held.ledger().map_err(first)?;
+        let unrowed = unplaced(dir, &pattern, ledger, &interrupted).map_err(first)?;
+        let flight = in_flight(&pattern, ledger, &interrupted).map_err(first)?;
         let lacking = flight
             .map(|(rows, key)| Lacking::Flight(rows, key))
             .or_else(|| owing(&pattern, ledger, &interrupted).map(Lacking::Owed));
@@ -4116,14 +4168,26 @@ pub(super) fn judged(
             .lines
             .truncate(ledger.lines.len().saturating_sub(own));
         let read = (&passed, stream_of(&pattern, ledger), lacking);
-        let opens = accepted_opens(dir, base, last)?;
-        let (report, verdict) = ruled(
+        let opens = accepted_opens(dir, base, last).map_err(first)?;
+        let taken = result.clone();
+        let (mut report, verdict) = ruled(
             (&interrupted, &opens),
             reused.as_ref(),
             read,
             missed,
             (result, report),
         );
+        // The record that did not read: its refusal stands unless `ruled` counted a miss that fails without
+        // it. A standing failure of rule 1 or of rule 2 is kept beside the refusal below, as before.
+        let shown = match &verdict {
+            Ok(result) if stood(result).is_none() => report["missed_failing"].as_u64().unwrap_or(0),
+            _ => 0,
+        };
+        match beside(shown, illegible) {
+            (Some(why), _) => return Err(why),
+            (None, Some(named)) => refused_too(&mut report, &named),
+            (None, None) => {}
+        }
         // An acknowledged invalidation that left no row cuts a cycle in which nothing fails. A failure that
         // the cycle read stands ahead of it: a miss of an owed fill fails with the invalidation's key excused.
         let (report, verdict) = match (unrowed, verdict) {
@@ -4158,21 +4222,53 @@ pub(super) fn judged(
                 )
             }
         };
+        // PROVEN-MISS: a miss that an earlier recovery's record carries was judged by that recovery's records,
+        // and stands ahead of each rule that withheld the result here, beside the standing verdict as
+        // `standing` took it.
+        let (mut report, verdict) = match verdict {
+            Err(why) if proven > 0 => {
+                let mut report = report;
+                (report["result"], report["no_result"]) = (taken.clone(), Value::Null);
+                refused_too(&mut report, &why);
+                (report, Ok(taken))
+            }
+            verdict => (report, verdict),
+        };
+        if let Some(unread) = &unread {
+            refused_too(&mut report, unread);
+        }
         Ok((report, verdict, clock))
     });
     let (mut report, verdict, clock) = match ruling {
         Ok(ruling) => ruling,
         Err(why) => {
-            // Behind no interrupted start a carried miss that fails stands ahead of the refusal, as the two
-            // standing failures do: it was judged at the recovery that read it.
-            let kept = |result: &Value| stood(result).is_some() || (lone && carried > 0);
+            // A carried miss that fails stands ahead of the refusal, as the two standing failures do: it was
+            // judged at the recovery that read it.
+            let kept = |result: &Value| stood(result).is_some() || proven > 0;
             let failed = standing().ok().filter(|(result, ..)| kept(result));
             let Some((result, clock, mut report)) = failed else {
-                return Err(why);
+                // A cycle that is refused ahead of the rules on a miss is not silent about the filled keys
+                // that missed at the standing check's first read: the refusal counts them and the report,
+                // the standing one with no result, lists them.
+                let filled = filled(ledger).into_iter().map(|(key, _)| key);
+                let adrift: Vec<u64> = filled.filter(|key| missed.contains(key)).collect();
+                let report = reported(exercise, last, handed)
+                    .ok()
+                    .filter(|_| !adrift.is_empty());
+                let Some(mut report) = report else {
+                    return Err(why);
+                };
+                let why = unattributed(why, &adrift);
+                (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
+                report["missed_unattributed"] = json!(adrift);
+                return Ok(Some((report, Err(why))));
             };
             told(format_args!("{why}"));
             (report["result"], report["no_result"]) = (result.clone(), Value::Null);
             report["refused"] = why.into();
+            if let Some(unread) = &unread {
+                refused_too(&mut report, unread);
+            }
             (report, Ok(result), clock)
         }
     };
@@ -4298,6 +4394,24 @@ fn withheld_by(
             )
         })
     };
+    let between = || event(latest).or_else(unrecorded);
+    misplaced((interrupted, opens), (ledger, stream), between)
+}
+
+/// `misplaced` names the rules of [`withheld_by`] that place the ledger's rows, in that function's order: two
+/// starts under one session, a row under a session that no start of `opens` names, an interrupted start at
+/// an instant of the capture pass, behind which the owner served on past its record, an interrupted
+/// session's rows that cannot be placed against its record's acknowledged acts, and a clean start that shares
+/// its session. It asks `between` where [`withheld_by`] asks its event's rule and the rule on an interrupted
+/// session that left no record. [`misses`] counts a miss from the rows that these rules place, so where one
+/// of them names a reason the count shows no miss, and a caller that asks them alone hands a `between` that
+/// names nothing (PROVEN-MISS).
+fn misplaced(
+    (interrupted, opens): (&[Interrupted], &[(u64, u64)]),
+    (ledger, stream): (&Ledger, Stream),
+    between: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let latest = interrupted.last()?;
     let doubled = interrupted.iter().enumerate().find_map(|(at, start)| {
         let session = start.session?;
         let earlier = interrupted[..at].iter();
@@ -4386,10 +4500,43 @@ fn withheld_by(
     doubled
         .or_else(|| unbound(ledger, opens))
         .or_else(on_pass)
-        .or_else(|| event(latest))
-        .or_else(unrecorded)
+        .or_else(between)
         .or_else(short)
         .or_else(shared)
+}
+
+/// What a judgment that counted `failing` misses keeps of `refusal`, what else it could not read: first the
+/// refusal that withholds its result, then the one that it names beside the failure. A miss that the rules
+/// counted from records that read is taken away by no other record's fault, absence or disagreement, and
+/// with no such miss the refusal stands as it reads. Each road that counts misses asks this one rule, with
+/// the count that it has shown: [`ruled`], [`unserved`], [`changed`] and [`judged`] (PROVEN-MISS).
+fn beside(failing: u64, refusal: Option<String>) -> (Option<String>, Option<String>) {
+    match failing {
+        0 => (refusal, None),
+        _ => (None, refusal),
+    }
+}
+
+/// `refused_too` states `why` in the report's member `refused`, behind what that member states already.
+fn refused_too(report: &mut Value, why: &str) {
+    let stated = report["refused"].as_str().map(str::to_owned);
+    let joined = stated.map_or_else(|| why.to_owned(), |first| format!("{first}; {why}"));
+    report["refused"] = joined.into();
+}
+
+/// The words of a cycle with no result whose rules attributed no miss: `why`, and behind it the count of
+/// `keys`, the filled keys that missed at the standing check's first read. A rule that places the ledger's
+/// rows named a fault, or the judgment was refused ahead of its rules on a miss, so neither a failure nor an
+/// excuse of those misses was read, and the report lists the keys under `missed_unattributed`: a reader of
+/// such a cycle sees that a loss is not excluded. With no such key the words are `why` alone.
+fn unattributed(why: String, keys: &[u64]) -> String {
+    match keys.len() {
+        0 => why,
+        count => format!(
+            "{why}; {count} filled keys of the pattern missed at the check's first read, and no rule could \
+             attribute them, so a loss is not excluded"
+        ),
+    }
 }
 
 /// `stood` names the standing failure that stands ahead of every rule and every refusal that withholds a
@@ -4398,8 +4545,8 @@ fn withheld_by(
 /// version against the ledger's last row of an invalidation of its key; an acknowledged invalidation binds a
 /// recovery wherever its journal record lies. Neither read needs an owner's record or a reached instant. Every
 /// other standing failure, `check:3` and those behind it, is none of the two. A `check:missed-fill` that
-/// [`judged`] set for a carried miss is none of the two either: each rule of [`ruled`] that withholds a result
-/// stands ahead of it, and [`judged`] keeps it ahead of a refusal only behind no interrupted start.
+/// [`judged`] set for a carried miss is none of the two either: [`judged`] keeps it ahead of each refusal by
+/// its own rule (PROVEN-MISS).
 pub(super) fn stood(result: &Value) -> Option<&'static str> {
     let failed = result["ok"].as_bool() == Some(false);
     let rules = ["check:1", "check:2"];
@@ -4455,6 +4602,17 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// standing verdict itself reads `check:1` or `check:2`. Every other standing failure stays behind the rules
 /// that withhold a result.
 ///
+/// A third judgment stands ahead of each rule that withholds a result but those that place the rows it was
+/// read from (PROVEN-MISS). Where [`misses`] counts a miss that fails, or the owed fill that the ledger lacks
+/// missed, and [`misplaced`] names nothing and the two counts of missed fills agree, the result is no
+/// longer withheld: it reads `check:missed-fill` where the standing verdict held and the standing failure
+/// where it did not, `no_result` is null, and the report states the refusal that would have stood under
+/// `refused`: a reuse record that [`admitted`] refuses, what [`unreached`] or [`unfilled`] names, an
+/// interrupted session that left no record, and behind `late` what [`unrecorded`] names. Where
+/// [`misplaced`] names a reason or the two counts differ, the count read rows that no rule attributes: the
+/// cycle is no result, its words count the filled keys that missed at the standing check's first read, as
+/// [`unattributed`] writes them, and the report lists those keys under `missed_unattributed`.
+///
 /// A session's rows are placed where they number its record's acknowledged acts, and where they number one
 /// fewer and end inside its fill's rows: a kill can cost the ledger the row of the last acknowledgment and no
 /// other. Rows above the acknowledged acts are placed behind an answer to an ask, whose owner served on and
@@ -4496,8 +4654,8 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// had no refill acknowledged, or that `reuse` counts more refills acknowledged than the ledger holds fills,
 /// under the judged start's session, of the keys that it credits. Any other cycle passes as the
 /// standing verdict reads. So behind `late` a rule
-/// of the event hides no failure that the cycle read behind a record that stands, while behind every other
-/// instant an instant that was not reached cuts ahead of a missed fill.
+/// of the event hides no failure that the cycle read behind a record that stands, and behind every instant
+/// a miss that these rules counted stands as the third judgment above states it.
 ///
 /// Behind `late`, where the owner's record holds its counts and is the one that the settle record names, the
 /// report also
@@ -4575,7 +4733,7 @@ pub(super) fn ruled(
         false if late => foreign
             .or_else(|| withheld_by((interrupted, opens), (ledger, stream), |_| None))
             .or(unsettled)
-            .or(differ)
+            .or(differ.clone())
             .or_else(|| {
                 let fails = result["ok"].as_bool() != Some(true) || failing > 0;
                 let event = || {
@@ -4586,8 +4744,27 @@ pub(super) fn ruled(
             }),
         false => foreign
             .or_else(|| withheld((interrupted, opens), reused, (ledger, stream)))
-            .or(differ),
+            .or(differ.clone()),
     };
+    // PROVEN-MISS: a miss that these rules counted stands ahead of each refusal but those of the rules that
+    // place the rows it was counted from, and of the two counts that differ.
+    let unplaced = misplaced((interrupted, opens), (ledger, stream), || None).or(differ);
+    let shown = match &unplaced {
+        Some(_) => 0,
+        None => failing,
+    };
+    let (cut, named) = beside(shown, cut);
+    // A cycle that one of those rules withholds is not silent about the filled keys that missed at the
+    // standing check's first read: its words count them, and the report lists them.
+    let adrift: Vec<u64> = match (&cut, &unplaced) {
+        (Some(_), Some(_)) => {
+            let filled = self::filled(ledger).into_iter().map(|(key, _)| key);
+            let read = filled.chain(lost).filter(|key| missed.contains(key));
+            read.collect()
+        }
+        _ => Vec::new(),
+    };
+    let cut = cut.map(|why| unattributed(why, &adrift));
     let holds = result["ok"].as_bool() == Some(true);
     let rule = match (other, holds && failing > 0) {
         (true, _) => Some("check:1"),
@@ -4624,6 +4801,12 @@ pub(super) fn ruled(
     }
     if !gone.is_empty() {
         report["missed_refilled"] = json!(gone);
+    }
+    if let Some(named) = &named {
+        refused_too(&mut report, named);
+    }
+    if !adrift.is_empty() {
+        report["missed_unattributed"] = json!(adrift);
     }
     let record = latest.record.as_ref().filter(|_| stands);
     if let Some((record, kept)) = record.and_then(|record| Some((record, record.late?))) {
