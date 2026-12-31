@@ -91,7 +91,7 @@ fn sizes(blocks: u64, calls: u64, log: u64, pages: u64, levels: u64) -> Option<[
     // The blocks of one entry lie under at most two leaves, so it changes at most two paths below the map's root.
     let changed = log.checked_mul(2 * levels + 1)?;
     // A map page has a header of 12 bytes and a seal of 4: a leaf fills the 4,080 between them with 204 entries of 20, and a directory has 128 pointers of 8.
-    // A refill stages a whole map beside the head. Two cuts can each retain the pages changed by one suffix.
+    // A refill stages a whole map beside the head. Two cuts can each retain the pages changed by one suffix. A root pinned by a transfer retains none: its donor gives the versions that the root names out of memory and reads no page of its map for them, so a member can give one root while it stages another.
     let map = 2 * (pages + pages.min(changed));
     // The newest version of each block, and those that one log replaced under the older root and under the cut in progress. A root pinned by a transfer keeps no block: a donor serves only a version that its newest map or its log still names, and a chunk of a refill pays only the version that the receiver still owes.
     let data = blocks + 2 * blocks.min(payload);
