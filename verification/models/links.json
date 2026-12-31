@@ -218,7 +218,7 @@
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn next_data(&mut self, upload: &mut Upload)", "digest": "4f2d7480690fc8b00f34ec3bf5f50982ab15d207d7140d1c59d637f56bc21b7f"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn takes_data(&self) -> bool", "digest": "98dea6e95b88765119ddc463d6388c95b2d85481abfb6fc6bfda5e2a6f511b1f"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_staged<'a, D: Datagrams<'a>>(", "digest": "6eec55d04507b481f9534f31c8858bdbfad51a2a5b58c6484dd1b8cbc662a2c0"},
-        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_batch(&mut self, now_us: u64, report: &mut PollReport) -> Option<u64>", "digest": "cafd1e476624329b3e9b9fb30a641105271b1565b46f5383da8f8322892f503a"},
+        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_batch(&mut self, now_us: u64, report: &mut PollReport) -> Option<u64>", "digest": "0848462d15c2de4c33e24aacb08f1747b7b554182585c01f43e3549426efb434"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn send_one<'a, D: Datagrams<'a>>(", "digest": "c67e726ce5c103088352337f713efbbc05ff5fb696e0eadf341e1bb248dfcd3b"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn unsent(&mut self, requests: &mut ClientRequests<'_>, slot: u16)", "digest": "5bb1d121733d229f1a327a120392c22d2da49ff5b81e7c77eff17409ef674fbd"}
       ],

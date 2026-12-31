@@ -39,7 +39,8 @@ use super::fetch::{
 };
 use super::frame::{
     DATA_DIGEST_LEN, Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
-    OtherVersion, Status, VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
+    OtherVersion, Status, VERSION, encode, encode_with_body_crc, mac_input_for, parse,
+    raw_sequence, seal,
 };
 use super::ownership::{OwnershipBody, Shard, Tenure, Validity};
 use super::packet::{PacketLease, PacketPool};
@@ -1552,6 +1553,16 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             // The frames the transport refused stay due for the next sending poll.
             for frame in &asked[done.min(fetched)..] {
                 fetch.unsend(requests, *frame);
+            }
+            // The transport posted no frame from `done` on, so their send sequences go back to the session, newest first, a packed datagram's all together. Behind a failed call the frames keep the sequences they took.
+            if report.failed.is_none() {
+                for sequence in frames[done..total]
+                    .iter()
+                    .rev()
+                    .filter_map(|frame| raw_sequence(frame))
+                {
+                    sessions.give_back(OWNER, sequence);
+                }
             }
         }
         for (at, (peer, wire, slot)) in staged.iter().enumerate() {

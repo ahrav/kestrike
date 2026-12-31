@@ -424,7 +424,7 @@ fn in_flight(net: &Rc<RefCell<Net<'_>>>) -> Vec<Sent> {
 
 /// Seventeen GETs leave as datagrams of 8, 8 and 1 frames; a transport whose allowance takes one datagram takes the
 /// first, so the poll reports `(sent, blocked)` of (1, true), and the next poll carries exactly the nine requests of
-/// the refused datagrams, each under a fresh sequence, while the eight taken stay sent: the owner admits 17 requests
+/// the refused datagrams, each under the sequence it gave back, while the eight taken stay sent: the owner admits 17 requests
 /// and its serve core counts no duplicate GET, and its session counts no repeated sequence. The counters move for
 /// the taken datagram alone: one datagram of eight and eight first sends after the first poll, and the two other
 /// datagrams with nine first sends of 500 µs after the second poll, 500 µs later.
@@ -458,11 +458,11 @@ fn a_refused_datagram_puts_back_exactly_its_frames() {
     assert_eq!(lengths, [1536, 192]);
     let frames: Vec<_> = rest.into_iter().flat_map(|(_, frames)| frames).collect();
     let expected: Vec<_> = (8..17u64)
-        .map(|n| (Kind::Get, n << 48 | n, 10 + n))
+        .map(|n| (Kind::Get, n << 48 | n, 1 + n))
         .collect();
     assert_eq!(
         frames, expected,
-        "the refused frames, each staged again under a fresh sequence"
+        "the refused frames, each staged again under the sequence it gave back"
     );
     assert_eq!(
         counters(&client),
@@ -482,7 +482,7 @@ fn a_refused_datagram_puts_back_exactly_its_frames() {
 
 /// A transport that takes only the first datagram of a poll leaves exactly the frames of the rest due: for hand-out
 /// GET, ACK, GET, GET the next poll sends only the ACK, and for ACK, GET, ACK, GET it sends the two GETs, packed, and
-/// the second ACK. The ACK held behind the GET block never leaves while a GET of its poll is refused.
+/// the second ACK, each under the sequence it gave back. The ACK held behind the GET block never leaves while a GET of its poll is refused.
 #[test]
 fn a_prefix_taken_leaves_exactly_the_rest_due() {
     for (kept, cancelled, new, expected) in [
@@ -490,7 +490,7 @@ fn a_prefix_taken_leaves_exactly_the_rest_due() {
             &[1][..],
             &[7, 6, 5, 4, 3, 2, 0][..],
             3,
-            vec![(192, vec![(Kind::Ack, 1 << 48 | 1, 20)])],
+            vec![(192, vec![(Kind::Ack, 1 << 48 | 1, 19)])],
         ),
         (
             &[0, 2],
@@ -499,9 +499,9 @@ fn a_prefix_taken_leaves_exactly_the_rest_due() {
             vec![
                 (
                     384,
-                    vec![(Kind::Get, 1 << 48 | 8, 19), (Kind::Get, 3 << 48 | 9, 20)],
+                    vec![(Kind::Get, 1 << 48 | 8, 16), (Kind::Get, 3 << 48 | 9, 17)],
                 ),
-                (192, vec![(Kind::Ack, 2 << 48 | 2, 21)]),
+                (192, vec![(Kind::Ack, 2 << 48 | 2, 18)]),
             ],
         ),
     ] {
