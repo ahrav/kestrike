@@ -253,7 +253,11 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_ENTRIES 122
 /* `engine_bytes` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES 123
-/* `slots` */
+/*
+ * `slots`: an endpoint of a slot is an index among `clients`, so the number
+ * also answers a slot whose endpoint names no client of the record and no
+ * peer of `peers`
+ */
 #define KESTRIKE_START_CONFIG_SLOTS 124
 /*
  * `supervisor`: the controller's endpoint id, `controller_endpoint`, is
@@ -353,9 +357,9 @@ extern "C" {
  * its runtime was contained, including a put still waiting in its entry.
  * A put may be published and an invalidate may have applied. A take or a
  * wait writes the outcome in the request's completion. A stop writes the
- * outcome in its report where that stop contained the runtime. The
- * outcome does not say whether the process may end: the table "When the
- * process may end" reads that from the stop's report.
+ * outcome in its report where that stop contained the runtime, or found
+ * it contained. The outcome does not say whether the process may end: the
+ * table "When the process may end" reads that from the stop's report.
  */
 #define KESTRIKE_OUTCOME_CONTAINED 13
 

@@ -297,6 +297,7 @@ fn the_cut_s_record_holds_every_member_of_the_plan_s_ebs_shape() {
             write_buffers: None,
             read_buffer_bytes: None,
             kept_tails: false,
+            shared_tails: false,
             kept_bytes: crate::storage::KeptBytes::NONE,
             ..plan.values()
         };
@@ -1107,7 +1108,8 @@ fn client_read(fragment: &[u8], fetched: Fetched) -> (Outcome, u64, (u64, String
         class: 0,
     };
     let shape = (&classes[..], limits(&classes));
-    let mut stage = Stage::of(request, shape, 1, 0).expect("a GET's stage");
+    let late = super::super::instants::given_late();
+    let mut stage = Stage::of(request, shape, 1, 0, late).expect("a GET's stage");
     let Stage::Get(getting) = &mut stage else {
         panic!("a GET's stage");
     };

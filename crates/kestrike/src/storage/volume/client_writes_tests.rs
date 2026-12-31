@@ -1,0 +1,178 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use super::super::budget::WorkBudget;
+use super::super::device::sim::{Fault, QuiesceMode, Unwind};
+use super::super::device::{PoolKind, RefusalReason, SubmitRefusal};
+use super::super::layout::IO_UNIT;
+use super::super::seeded::SplitMix64;
+use super::ClientWrites;
+use super::volume_tests::{
+    ATTEMPT, ATTEMPT_SERIAL, TICK, arena_with, attach, last_submitted, storage_changed,
+};
+
+const CLIENTS: u16 = 3;
+const TAGS: u16 = 6;
+
+#[derive(Debug, Default)]
+struct Met {
+    refused: u32,
+    failed: u32,
+    unwound: u32,
+    ended_first: u32,
+    tagged_late: u32,
+    joined: u64,
+    most: u32,
+    left_at_stop: u32,
+}
+
+fn drawn(seed: u64, join: u32, met: &mut Met) {
+    let units = if join == 0 { 4 } else { 2 };
+    let storage = storage_changed(1, |volume| volume.write_join = join).expect("valid");
+    let arena = arena_with(1, 6);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    volume.count_clients(ClientWrites::new(CLIENTS, u32::from(TAGS)));
+    let mut rng = SplitMix64::new(seed);
+    let mut out = Vec::with_capacity(8);
+    let mut sets = Vec::new();
+    let mut free: Vec<u16> = (0..TAGS).collect();
+    let lose_at = 60 + rng.below(60);
+    for step in 0..160 {
+        match rng.below(6) {
+            0 | 1 if !free.is_empty() && !volume.is_lost() => {
+                let _ = storage.service(&mut WorkBudget::new(1 << 10));
+                crate::storage::owner_fixture::attach_again(&storage);
+                let body = units as usize * IO_UNIT - 1_024;
+                if let Ok(reservation) =
+                    storage.reserve(Some(0), Some(body), &mut WorkBudget::new(64))
+                {
+                    let locator = reservation.locator();
+                    assert_eq!(locator.len_units(), units, "premise: the set's units");
+                    let set = volume
+                        .begin_fill(reservation.id(), locator, units, &ATTEMPT, ATTEMPT_SERIAL)
+                        .expect("a set");
+                    let tag = free.swap_remove(rng.below(free.len() as u64) as usize);
+                    let client = rng.below(u64::from(CLIENTS)) as u16;
+                    volume.tag_client(tag, client);
+                    let tagged = rng.below(2) == 0 && volume.tag_write(set, tag);
+                    sets.push((Some(reservation), set, (tag, client, tagged), 0));
+                }
+            }
+            2 | 3 if !sets.is_empty() => {
+                let at = rng.below(sets.len() as u64) as usize;
+                let (reservation, set, (tag, _, tagged), sent) = &mut sets[at];
+                if reservation.is_some()
+                    && *sent < units
+                    && let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite)
+                {
+                    if step >= lose_at && !volume.is_lost() {
+                        control.unwind_next(Some(Unwind::Submit));
+                    } else if rng.below(4) == 0 {
+                        let reason = RefusalReason::QueueFull;
+                        let _ = control.try_refuse_next(SubmitRefusal { reason, code: None });
+                    }
+                    let write = AssertUnwindSafe(|| volume.write_at(*set, buffer, *sent));
+                    let result = catch_unwind(write);
+                    control.unwind_next(None);
+                    met.unwound += u32::from(result.is_err());
+                    met.refused += u32::from(matches!(result, Ok(Err(_))));
+                    *sent = volume.write_progress(*set).expect("live").submitted_units;
+                    if !*tagged {
+                        met.tagged_late += volume.write_outstanding(*set).expect("live");
+                        *tagged = volume.tag_write(*set, *tag);
+                    }
+                }
+            }
+            4 if !sets.is_empty() => {
+                let at = rng.below(sets.len() as u64) as usize;
+                let (reservation, set, ..) = &mut sets[at];
+                if reservation.is_some() && volume.write_outstanding(*set) == Some(0) {
+                    met.ended_first += 1;
+                    volume.end_fill(*set);
+                    *reservation = None;
+                }
+            }
+            _ => {
+                if control.outstanding() > 0 && rng.below(4) == 0 {
+                    let fault = Fault::TornWrite { sectors: 3 };
+                    let token = last_submitted(&control);
+                    met.failed += u32::from(control.try_fault(token, fault).is_ok());
+                }
+                control.tick(1 + rng.below(3) as u32);
+                if step >= lose_at && !volume.is_lost() {
+                    control.unwind_next(Some(Unwind::Submit));
+                } else if rng.below(4) == 0 {
+                    let reason = RefusalReason::QueueFull;
+                    let _ = control.try_refuse_next(SubmitRefusal { reason, code: None });
+                }
+                let poll = AssertUnwindSafe(|| volume.poll_storage(step, &mut out));
+                met.unwound += u32::from(catch_unwind(poll).is_err());
+                control.unwind_next(None);
+                out.clear();
+            }
+        }
+        let mut held = [0; CLIENTS as usize];
+        for (_, set, (_, client, tagged), _) in &sets {
+            if *tagged {
+                held[usize::from(*client)] += volume.write_outstanding(*set).unwrap_or(0);
+            }
+        }
+        for client in 0..CLIENTS {
+            assert_eq!(
+                volume.writes_of(client),
+                held[usize::from(client)],
+                "seed {seed}, join {join}, step {step}: client {client}"
+            );
+        }
+        volume.assert_writes_counted();
+        met.most = met.most.max(held.iter().sum());
+        sets.retain(|(reservation, _, (tag, ..), _)| {
+            if reservation.is_none() {
+                free.push(*tag);
+            }
+            reservation.is_some()
+        });
+    }
+    met.joined += volume.joined_segments();
+    met.left_at_stop += (0..CLIENTS)
+        .map(|client| volume.writes_of(client))
+        .sum::<u32>();
+    control.set_quiesce(QuiesceMode::Reset);
+    let _ = volume.close();
+    for step in 160..176 {
+        volume.poll_storage(step, &mut out);
+        out.clear();
+    }
+    for client in 0..CLIENTS {
+        assert_eq!(
+            volume.writes_of(client),
+            0,
+            "seed {seed}, join {join}: client {client} behind the proven stop"
+        );
+    }
+    drop(out);
+    assert!(volume.release().is_ok(), "a stopped volume releases");
+}
+
+#[test]
+fn a_client_s_count_is_the_sum_of_its_sets_through_refusals_failures_and_a_lost_device() {
+    for join in [0, 16_384] {
+        let mut met = Met::default();
+        for seed in 0..60 {
+            drawn(seed, join, &mut met);
+        }
+        assert!(
+            met.failed > 0
+                && met.unwound > 0
+                && met.ended_first > 0
+                && met.tagged_late > 0
+                && met.left_at_stop > 0
+                && met.most > 2
+                && if join == 0 {
+                    met.refused > 0
+                } else {
+                    met.joined > 0
+                },
+            "premise, join {join}: {met:?}"
+        );
+    }
+}

@@ -766,10 +766,15 @@ impl Journals {
         stored: Option<&Stored>,
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         self.open = None;
+        let layout = plan.shape.admitted();
+        let payload = layout
+            .as_ref()
+            .ok()
+            .map(|layout| layout.units * crate::storage::IO_UNIT as u64);
+        super::seconds::payload_from(payload);
         if !plan.shape.journaled() {
             return Ok(tenure);
         }
-        let layout = plan.shape.admitted();
         let layout = match layout.map_err(|refused| Cut::new(format!("shape {refused}"))) {
             Ok(layout) => layout,
             Err(cut) => return Err(halt(rig, tenure, cut)),
