@@ -124,7 +124,7 @@ fn a_plan_over_a_recorded_ebs_layout_rests_what_a_start_on_its_mapped_device_res
     let start = rest(&start.expect("the start plans by the record").storage);
     // By hand: a mapped `ebs` device with no stated rate keeps one part in 16 of so small a payload, and an object of
     // 253,888 bytes takes 62 units and one of its metadata.
-    let payload = GIB / 4_096 - new.layout.units as u64;
+    let payload = GIB / 4_096 - new.layout.units;
     let rests = (payload - payload / 16) / 63;
     assert_eq!(start, Some(rests));
     assert!(new.rest > rests, "premise: the units bind");
