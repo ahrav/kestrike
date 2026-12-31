@@ -2714,6 +2714,52 @@ fn a_turn_searches_the_bytes_behind_the_turn_before_it_and_notes_a_text_two_turn
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
+/// A stream that holds more than the budget of a transcript gives the readiness search nothing,
+/// as it gives the whole reader nothing: the turn whose read shows that the stream passed the
+/// budget finds no text, also in the bytes within the budget, and the stream is searched no
+/// more. A stream of exactly the budget is searched to its end. Each stream of the case reaches
+/// its length between two turns, with the text in the bytes of the second: the first holds it
+/// right behind the first turn's bytes and is one byte longer than the budget, the second holds
+/// it as its last bytes and is of the budget's length. A search that reads the budget's count of
+/// bytes behind its place notes the first; one that stops a stream at the budget's last byte
+/// misses the second.
+#[test]
+fn a_stream_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_searched_to_its_end()
+{
+    let place = Place::new("run-ready-budget");
+    let ready = Text::from("READY");
+    let budget = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits");
+    let turns = |name: &str, length: u64, at: u64| {
+        let stream = place.scratch.0.join(name);
+        fs::write(&stream, "a line ahead of the text\n").expect("the stream is written");
+        let mut sought = super::Sought::of((stream.clone(), 0));
+        assert!(
+            !sought.holds(&ready),
+            "{name}: the first turn holds no text"
+        );
+        let file = fs::File::options().write(true).open(&stream);
+        let file = file.expect("the stream opens");
+        crate::hit_gate::test_support::sparse(&file, length);
+        file.write_all_at(b"READY\n", at)
+            .expect("the text is written");
+        let found = sought.holds(&ready);
+        crate::hit_gate::test_support::sparse(&file, length + 6);
+        file.write_all_at(b"READY\n", length)
+            .expect("the text is written behind the stream's end");
+        (found, sought.holds(&ready))
+    };
+    assert_eq!(
+        turns("past", budget + 1, 25),
+        (false, false),
+        "a stream past the budget: the text within the budget, then one behind it"
+    );
+    assert_eq!(
+        turns("whole", budget, budget - 6),
+        (true, false),
+        "a stream of the budget: the text at its end, then one behind the budget"
+    );
+}
+
 #[test]
 fn one_file_for_both_streams_relays_its_observation_once() {
     let place = Place::new("run-one-stream");
