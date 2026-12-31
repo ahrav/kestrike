@@ -1482,20 +1482,23 @@ input lists in data files too.
 
 | Files | Reader |
 | --- | --- |
-| `bind/local_fs.rs`, `host/config.rs`, `host/keys.rs`, `native/containment.rs`, `native/hosted.rs`, `native/hosted/words.rs`, `net/driver/mod.rs`, `net/geometry.rs`, `net/session.rs` and `soak/mod.rs` under `crates/kestrike/src/` | `kestrike-c`: values that the C programs state again |
+| `crates/kestrike/src/bind/local_fs.rs` | `kestrike-c`, `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
+| `host/config.rs`, `host/keys.rs`, `native/containment.rs`, `native/hosted.rs`, `native/hosted/words.rs`, `net/driver/mod.rs`, `net/geometry.rs`, `net/session.rs` and `soak/mod.rs` under `crates/kestrike/src/` | `kestrike-c`: values that the C programs state again |
 | `net/observe.rs`, `net/world_tests.rs`, `oracle/obligation.rs`, `sim/trace.rs`, and `bundle.rs`, `catalog.rs`, `cluster.rs`, `fleet.rs` and `narrate/rules.rs` under `net/world_tests/`, all under `crates/kestrike/src/` | `campaign-supervisor`: calibration controls |
 | `crates/kestrike/src/host/plan.rs` | `kestrike-aws`: the owner's service |
 | `crates/kestrike/src/scratch.rs` | `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
-| `crates/kestrike/src/index/sequence.rs` | The GenMC terminal kernel in `verification/genmc/packages/kernels/src/main.rs` |
+| `version.rs`, `format_set_word.rs` and `format_set_refusal.rs` under `crates/kestrike/tests/support/` | The service tests of `kestrike-reconciler` |
+| `crates/kestrike/tests/support/file_size_limit.rs` | The service tests of `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
+| `crates/kestrike/tests/support/store_check.rs` | The store record tests of `kestrike-aws` |
+| `index/sequence.rs`, `storage/credit.rs`, `storage/credit_steps.rs`, `storage/grace.rs`, `storage/word.rs`, `storage/fill.rs` and `storage/row.rs` under `crates/kestrike/src/` | The GenMC kernels in `verification/genmc/packages/kernels/src/` |
 | `tools/hardware_lane.rs` under `crates/kestrike-tools/src/` | `campaign-supervisor`: hardware usage |
 | `tools/native_install/cleared.rs`, `tools/native_install/prefix.rs`, `tools/native_install/reader.rs` and `measure/sha256.rs` under `crates/kestrike-tools/src/` | `spdk-sys` build and selection |
 
 The workspace does not build the GenMC package. When a batch changes
-`crates/kestrike/src/index/sequence.rs`, run `bash scripts/rust-lane.sh genmc pr`
+any file in the GenMC row, run `bash scripts/rust-lane.sh genmc pr` once
 on the reserved commit beside the full gate. Require both passes before
-publication. The profile checks `terminal-none`, `terminal-observed` and
-`terminal-own`. Naming individual cases skips the judge. A successful
-exit from such a run does not establish a pass.
+publication. Naming individual cases skips the judge. A successful exit
+from such a run does not establish a pass.
 
 Keep the worker's other build settings and thread limits. Defer tests
 only under [the selection rules](#choosing-the-gate). Record each
