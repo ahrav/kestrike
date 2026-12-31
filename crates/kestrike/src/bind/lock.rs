@@ -235,6 +235,7 @@ use kept_threads::{Kept, forget_payload};
 
 use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
+use super::host::Host;
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf, sweep,
 };
@@ -424,14 +425,50 @@ pub(super) fn alone_on(held: &File, byte: libc::off_t) -> io::Result<bool> {
     Ok(libc::c_int::from(mark.l_type) == libc::F_UNLCK)
 }
 
+/// `Taker` names the process that asks for an owner lock, by its process ID and the inode of its PID namespace's
+/// file. The holds of the lock unlock in that process alone (LOCK-END). A process ID is one process's within
+/// its PID namespace alone: a copy forked as the first process of a nested namespace reads the ID of a taker
+/// that is the first process of its own. The namespace's file tells those two apart, so while the taker lives
+/// no forked copy of it reads as the taker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Taker {
+    process: u32,
+    space: u64,
+}
+
+impl Taker {
+    /// The calling process, or `None` where the file of its PID namespace cannot be read.
+    fn here() -> Option<Self> {
+        let space = Host::pid_namespace_under(Path::new("/proc")).ok()?;
+        let process = std::process::id();
+        Some(Self { process, space })
+    }
+
+    /// Whether the calling process reads as `taker`. A taker that could not be read is no process, and a
+    /// calling process that cannot be read is no taker.
+    fn is_here(taker: Option<Self>) -> bool {
+        taker.is_some() && Self::here() == taker
+    }
+}
+
 /// `DirectoryHold` owns the descriptor that carries an owner lock's read lock on [`DIRECTORY_BYTE`]. An
 /// [`OwnerLock`] and its [`OwnerLockShare`]s share one `DirectoryHold` through an `Arc`, and its `Drop` runs
 /// when the last of them drops.
 #[derive(Debug)]
-struct DirectoryHold(File);
+struct DirectoryHold {
+    held: File,
+    /// The process that asked for the lock, which alone gives it back by an unlock. `None` where it could not
+    /// be read: the lock then ends at the last close.
+    taker: Option<Taker>,
+}
 
 impl Drop for DirectoryHold {
     fn drop(&mut self) {
+        // A drop in a forked copy of the taker closes the copy's descriptor and leaves the lock to the process
+        // whose guard lives.
+        if !Taker::is_here(self.taker) {
+            return;
+        }
         let mark = libc::flock {
             l_type: libc::F_UNLCK as libc::c_short,
             l_whence: libc::SEEK_SET as libc::c_short,
@@ -443,35 +480,31 @@ impl Drop for DirectoryHold {
         // file description, including copies inherited across `fork`. If the unlock fails, the kernel releases
         // the lock when the last descriptor closes.
         // SAFETY: `F_OFD_SETLK` reads one `flock` record, and `mark` lives through the call.
-        let _ = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_OFD_SETLK, &raw const mark) };
+        let _ = unsafe { libc::fcntl(self.held.as_raw_fd(), libc::F_OFD_SETLK, &raw const mark) };
     }
 }
 
 /// `FileHold` owns the open file that carries an owner lock's lock of `bind.lock`. An [`OwnerLock`] and its
 /// [`OwnerLockShare`]s share one `FileHold` through an `Arc`, and its `Drop` runs when the last of them drops.
+/// An acquisition builds it as soon as it has the lock, so the drop of a refused acquisition's hold gives the
+/// lock back as the returned lock's last drop does.
 #[derive(Debug)]
 struct FileHold {
     file: File,
-    /// The process that took the lock, which alone gives it back by an unlock.
-    taker: u32,
-}
-
-impl FileHold {
-    /// The hold of `file`, whose lock the calling process has taken.
-    fn new(file: File) -> Self {
-        let taker = std::process::id();
-        Self { file, taker }
-    }
+    /// The process that asked for the lock, which alone gives it back by an unlock. `None` where it could not
+    /// be read: the lock then ends at the last close.
+    taker: Option<Taker>,
 }
 
 impl Drop for FileHold {
     fn drop(&mut self) {
         // A successful unlock ends the lock for every descriptor of the open file, so a copy of it in another
         // process, as a child forked while a guard was open holds one until its exec, keeps no lock behind the
-        // last guard or share. The process that took the lock alone unlocks: a drop in a forked copy of that
-        // process closes the copy's descriptor and leaves the lock to the process whose guard lives. An unlock
-        // that fails leaves the lock to the close that follows, which ends it once no copy stands.
-        if std::process::id() == self.taker {
+        // last guard or share. The taker alone unlocks: a drop in a forked copy of that process closes the
+        // copy's descriptor and leaves the lock to the process whose guard lives. An unlock that fails, and a
+        // taker that cannot be read, leave the lock to the close that follows, which ends it once no copy
+        // stands.
+        if Taker::is_here(self.taker) {
             let _ = self.file.unlock();
         }
     }
@@ -535,17 +568,27 @@ fn waited(file: File, bound: Duration) -> io::Result<File> {
 ///
 /// [`directory`](Self::directory) identifies the directory whose `bind.lock` entry this lock opened.
 ///
-/// LOCK-END: the lock of `bind.lock` ends by an unlock when the last of the `OwnerLock` and its shares drops, in
-/// the process that took it, so the lock reads as held exactly while a guard or a share of it lives there.
-/// Behind that drop a copy of the lock's open file in another process keeps no lock: a child that a thread of
-/// the process forks while a guard is open holds such a copy until its exec, and a program that embeds the
-/// library can fork one during a start that is then refused. A drop in a forked copy of the process closes
-/// the copy's descriptor and unlocks nothing, so the lock stays with the process whose guard lives. A guard
-/// or share that is never dropped keeps the lock until its process ends, and a copy in a child then keeps it
-/// until that child's exec or exit: the owner binary's `settled` forgets its guard behind a held release and
-/// behind a device it left, the hosted client's `guarded` keeps a share for the process's life, and the
-/// hosted start's `polling` keeps its guard behind a release that did not run to its end or that ended with
-/// its network function in reach.
+/// LOCK-END: when the last of the `OwnerLock` and its shares drops in the process that asked for the lock, the
+/// drop unlocks `bind.lock` and the directory's byte; until then the lock reads as held. Behind an unlock that
+/// succeeds, a copy of the lock's open files in another process keeps no lock: a child that a thread of the
+/// process forks while a guard is open holds such copies until its exec, and a program that embeds the
+/// library can fork one during a start that is then refused. The drop discards an unlock's error, and it
+/// unlocks nothing where the asking process could not be read at the take or cannot be read at the drop, as
+/// under a root with no `/proc`: the lock then ends when the last descriptor of its open file closes, a
+/// copy's in a child among them.
+///
+/// The asking process is known by its process ID and its PID namespace, both read ahead of the first lock
+/// request. A drop in a forked copy of that process closes the copy's descriptors and unlocks nothing, so the
+/// lock stays with the process whose guard lives. The image of a guard or share in such a copy holds no
+/// lock: the asking process's last drop ends the lock under it, and no method of the guard checks which
+/// process calls it. A forked copy that is to read or write under the lock takes a guard of its own first.
+///
+/// A guard or share that is never dropped keeps the lock until its process ends, and a copy in a child then
+/// keeps it until that child's exec or exit. Among the places that keep one so: the owner binary's `settled`
+/// forgets its guard behind a held release and behind a device it left, the hosted client's `guarded` keeps
+/// a share for the process's life, the hosted start's `polling` keeps its guard behind a release that did
+/// not run to its end or that ended with its network function in reach, and the measurement commands'
+/// `yielded` forgets its guard behind a driver's stop that is unproven.
 ///
 /// ONE-STATE-OWNER: the lock excludes another `acquire` while the directory's `bind.lock` entry names the locked
 /// file. LOCK-NAME: After locking, `acquire` checks whether the entry still names the locked file.
@@ -654,13 +697,14 @@ impl OwnerLock {
     /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
     ///   from the held directory, as after a rename of the state directory during the call.
     ///
-    /// When a check that follows the lock fails, `acquire` calls the lock file's `unlock` and returns the
-    /// check's error. The mode's change precedes the lock, so a call that the lock's holder refuses with
-    /// `WouldBlock` has made it. A successful unlock ends the lock for each process that inherited the open file.
-    /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
-    /// file closes. A `bind.lock` entry the call created stays in the opened directory. The lock that
-    /// `acquire` returns ends the same way, by an unlock, at the last drop of the `OwnerLock` and its shares
-    /// (LOCK-END).
+    /// When a check that follows the lock fails, `acquire` gives the lock file's lock back by an unlock and
+    /// returns the check's error. The mode's change precedes the lock, so a call that the lock's holder refuses
+    /// with `WouldBlock` has made it. A successful unlock ends the lock for each process that inherited the open
+    /// file. `acquire` discards a failed unlock's error and unlocks nothing where it could not read which
+    /// process it runs in, and the lock then ends when the last descriptor of the open file closes. A
+    /// `bind.lock` entry the call created stays in the opened directory. The lock that `acquire` returns ends
+    /// the same way and under the same two limits, by the unlock that the last drop of the `OwnerLock` and its
+    /// shares attempts (LOCK-END).
     ///
     /// Once every check has passed, `acquire` sweeps the held directory's staging names of `OWNER_RECORDS` and
     /// stores the sweep report on the lock. [`take_kept`](Self::take_kept) returns the report. `acquire`
@@ -775,8 +819,11 @@ impl OwnerLock {
             ));
         }
         let name = OsStr::new(LOCK_NAME);
+        // LOCK-END: the taker is read ahead of the first lock request, so a copy of the process that is forked
+        // inside the acquisition and goes on with it builds its holds for this process and unlocks nothing.
+        let taker = Taker::here();
         let mut tries = 0;
-        let (file, canonical) = loop {
+        let (hold, canonical) = loop {
             tries += 1;
             // LOCK-FILE: the pin makes no file. A file is made only where none stands, by a caller that is the directory's owner.
             let file = match directory.entry(name, LOCK_PIN, 0) {
@@ -808,13 +855,16 @@ impl OwnerLock {
                 super::replay_control::act_ahead_of("ownerLockMode");
                 Self::tightened(&file, found.mode())?;
             }
-            let file = locked(file)?;
-            let refused = match Self::checked(given, &directory, &file) {
-                Ok(Some(canonical)) => break (file, canonical),
+            let hold = FileHold {
+                file: locked(file)?,
+                taker,
+            };
+            let refused = match Self::checked(given, &directory, &hold.file) {
+                Ok(Some(canonical)) => break (hold, canonical),
                 Ok(None) => None,
                 Err(error) => Some(error),
             };
-            let _ = file.unlock();
+            drop(hold);
             match refused {
                 Some(error) => return Err(error),
                 None if tries == LOCK_TRIES => {
@@ -825,15 +875,10 @@ impl OwnerLock {
         };
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockDirectory");
-        let held = match Self::held(&directory) {
-            Ok(held) => held,
-            Err(error) => {
-                let _ = file.unlock();
-                return Err(error);
-            }
-        };
+        // A refusal of the directory's lock drops `hold`, which gives the lock file's lock back.
+        let held = Self::held(&directory, taker)?;
         let mut lock = Self {
-            _file: Arc::new(FileHold::new(file)),
+            _file: Arc::new(hold),
             _held: held,
             directory,
             owner,
@@ -1014,10 +1059,10 @@ impl OwnerLock {
         Ok(named.then_some(canonical))
     }
 
-    fn held(directory: &HeldDirectory) -> io::Result<Arc<DirectoryHold>> {
+    fn held(directory: &HeldDirectory, taker: Option<Taker>) -> io::Result<Arc<DirectoryHold>> {
         let held = directory.readable()?;
         match alone_on(&held, DIRECTORY_BYTE)? {
-            true => Ok(Arc::new(DirectoryHold(held))),
+            true => Ok(Arc::new(DirectoryHold { held, taker })),
             false => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 DirectoryLockRefusal,
@@ -1063,7 +1108,7 @@ impl OwnerLock {
     }
 
     /// The share holds the lock's file and the directory's descriptor with the `OwnerLock`, so the lock stays
-    /// behind the `OwnerLock`'s drop and ends when the last of them drops (LOCK-END).
+    /// behind the `OwnerLock`'s drop, and the last of them to drop ends it as LOCK-END states.
     pub(crate) fn share(&self) -> OwnerLockShare {
         OwnerLockShare {
             _file: Arc::clone(&self._file),
@@ -1075,7 +1120,7 @@ impl OwnerLock {
     /// shares that descriptor's open file description, as a copy inherited across `fork` does.
     #[cfg(test)]
     pub(super) fn held_copy(&self) -> io::Result<File> {
-        self._held.0.try_clone()
+        self._held.held.try_clone()
     }
 
     /// `file_copy` duplicates the descriptor that carries the lock of `bind.lock`. The duplicate shares that

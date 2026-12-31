@@ -2074,9 +2074,19 @@ impl Host {
     ///
     /// The error from reading the namespace file's metadata.
     pub fn in_initial_pid_namespace(&self) -> std::io::Result<bool> {
-        use std::os::unix::fs::MetadataExt;
         const PROC_PID_INIT_INO: u64 = 0xEFFF_FFFC;
-        Ok(fs::metadata(self.proc.join("self/ns/pid"))?.ino() == PROC_PID_INIT_INO)
+        Ok(Self::pid_namespace_under(&self.proc)? == PROC_PID_INIT_INO)
+    }
+
+    /// The inode of the calling process's PID namespace file, `self/ns/pid` under the `proc` root `proc`. Two
+    /// processes that live at once read the same number exactly where they are in one PID namespace.
+    ///
+    /// # Errors
+    ///
+    /// The error from reading the namespace file's metadata.
+    pub(crate) fn pid_namespace_under(proc: &Path) -> std::io::Result<u64> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(fs::metadata(proc.join("self/ns/pid"))?.ino())
     }
 
     /// Whether the kernel's IOMMU class lists a guest IOMMU unit:

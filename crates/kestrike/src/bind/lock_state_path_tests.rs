@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::fixture::Live;
+use super::fixture::{Live, not_run, run_body};
 use super::held_directory::HeldDirectory;
-use super::lock::{DIRECTORY_BYTE, OwnerLock, alone_on};
+use super::lock::{DIRECTORY_BYTE, DirectoryLockRefusal, OwnerLock, alone_on};
 use super::replay_control::ahead_of;
 use crate::exact_child;
 
@@ -66,6 +66,14 @@ fn probed(dir: &Path) -> Entry {
         Err(fs::TryLockError::WouldBlock) => Entry::Locked,
         Err(fs::TryLockError::Error(error)) => panic!("lock {}: {error}", entry.display()),
     }
+}
+
+/// Whether an open file of `dir` that the question makes is alone on the directory's byte: `Some(false)` where
+/// another open file holds a lock of it. The file closes ahead of the return, and the read lock that the
+/// question placed ends with it, so it refuses no later acquisition.
+fn alone_on_the_byte(dir: &Path) -> Option<bool> {
+    let reader = fs::File::open(dir).ok()?;
+    alone_on(&reader, DIRECTORY_BYTE).ok()
 }
 
 /// One `acquire` under a scene. The first directory is the one the scene made at `state`; the scene's act
@@ -688,13 +696,15 @@ fn a_forked_copy_keeps_no_lock_of_the_lock_file_or_of_the_directory_behind_its_p
 }
 
 /// LOCK-END: a forked copy of the process that drops its own image of the guard closes its descriptors and
-/// unlocks nothing, so the lock stays with the parent, whose guard lives: a probe and a second acquisition
-/// find it held, and it is free behind the parent's drop. Rejects a hold that unlocks at its drop in whatever
-/// process runs it.
+/// unlocks nothing, so both locks stay with the parent, whose guard lives: a probe finds the lock file's lock
+/// held, an open file of its own is not alone on the directory's byte, a second acquisition is refused at the
+/// lock file, and one behind a lock file moved aside, which makes and locks its own, is refused at the byte.
+/// Both are free behind the parent's drop. Rejects a hold of the lock file, and one of the directory's byte,
+/// that unlocks at its drop in whatever process runs it.
 #[test]
-fn a_forked_copy_that_drops_its_image_of_the_guard_leaves_the_lock_file_s_lock_to_its_parent() {
+fn a_forked_copy_that_drops_its_image_of_the_guard_leaves_both_locks_to_its_parent() {
     exact_child::run(
-        "bind::lock_state_path_tests::a_forked_copy_that_drops_its_image_of_the_guard_leaves_the_lock_file_s_lock_to_its_parent",
+        "bind::lock_state_path_tests::a_forked_copy_that_drops_its_image_of_the_guard_leaves_both_locks_to_its_parent",
         CHILD_DEADLINE,
         || {
             let scene = Scene::new("forked-drop");
@@ -703,9 +713,15 @@ fn a_forked_copy_that_drops_its_image_of_the_guard_leaves_the_lock_file_s_lock_t
             // other way: it drops the value read and ends through `_exit`.
             let copy = Sleeper::forked_behind(|| drop(unsafe { std::ptr::read(&raw const lock) }));
             let file = probed(&scene.state);
+            let byte = alone_on_the_byte(&scene.state);
             let beside = OwnerLock::acquire(&scene.state)
                 .map(drop)
                 .map_err(|error| error.kind());
+            let lock_file = scene.state.join("bind.lock");
+            let aside = fs::rename(&lock_file, scene.state.join("bind.lock.aside")).is_ok();
+            let at_the_byte = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| DirectoryLockRefusal::of(&error).is_some());
             let killed = copy.is_some_and(Sleeper::killed);
             drop(lock);
             let behind = OwnerLock::acquire(&scene.state)
@@ -713,11 +729,264 @@ fn a_forked_copy_that_drops_its_image_of_the_guard_leaves_the_lock_file_s_lock_t
                 .map_err(|error| error.kind());
             fs::remove_dir_all(&scene.dir).unwrap();
             assert_eq!(
-                (file, beside, killed, behind),
-                (Entry::Locked, Err(io::ErrorKind::WouldBlock), true, Ok(())),
-                "(the lock file behind the copy's drop, an acquire beside the parent's guard, the kill ended the \
-                 copy, an acquire behind the parent's drop)"
+                (file, byte, beside, aside, at_the_byte, killed, behind),
+                (
+                    Entry::Locked,
+                    Some(false),
+                    Err(io::ErrorKind::WouldBlock),
+                    true,
+                    Err(true),
+                    true,
+                    Ok(())
+                ),
+                "(the lock file behind the copy's drop, an open file of the probe's is alone on the directory's \
+                 byte, an acquire beside the parent's guard, the lock file moved aside, an acquire behind that is \
+                 refused at the directory's byte, the kill ended the copy, an acquire behind the parent's drop)"
             );
+        },
+    );
+}
+
+/// LOCK-END: a copy of the process that is forked inside an acquisition, behind the lock file's lock, goes on
+/// with the acquisition on the open file it shares with its parent, ends it with a guard and drops that guard.
+/// The guard's holds name the process that asked, which was read ahead of the fork, so the drop unlocks
+/// nothing: the parent ends its own acquisition with a guard under which a probe finds the lock file's lock
+/// held and a second acquisition is refused. Rejects an acquisition that reads its process behind the lock
+/// file's lock.
+#[test]
+fn a_copy_forked_inside_an_acquisition_leaves_the_lock_to_its_parent_behind_the_drop_of_its_own_guard()
+ {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_copy_forked_inside_an_acquisition_leaves_the_lock_to_its_parent_behind_the_drop_of_its_own_guard",
+        CHILD_DEADLINE,
+        || {
+            let scene = Scene::new("forked-inside");
+            let (mut dropped, done) = io::pipe().unwrap();
+            let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).unwrap();
+            let done = Rc::new(RefCell::new(Some(done)));
+            let forked = Rc::new(Cell::new((-1, None)));
+            let (at, ends) = (Rc::clone(&forked), Rc::clone(&done));
+            let ahead = ahead_of("ownerLockDirectory", move || {
+                // SAFETY: the copy has this one thread, on which it goes on with the acquisition, and it ends
+                // through `_exit`, so it never returns into this process's test harness.
+                let copy = unsafe { libc::fork() };
+                if copy == 0 {
+                    // SAFETY: `prctl` reads its signal argument as an `unsigned long`, which the cast supplies.
+                    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
+                    at.set((copy, None));
+                    return;
+                }
+                // The parent keeps no writing end, so its read ends where the copy ends with no byte written.
+                drop(ends.borrow_mut().take());
+                let mut guard = [0];
+                let answered = dropped.read_exact(&mut guard).is_ok().then_some(guard[0]);
+                at.set((copy, answered));
+            });
+            let taken = OwnerLock::acquire(&scene.state);
+            drop(ahead);
+            let (copy, answered) = forked.get();
+            if copy == 0 {
+                let guard = [u8::from(taken.is_ok())];
+                drop(taken);
+                let done = done.borrow_mut().take();
+                // SAFETY: `write` reads one byte of an array that lives through the call, and `_exit` ends the
+                // copy before the harness's exit handlers run.
+                unsafe {
+                    if let Some(done) = done {
+                        libc::write(done.as_raw_fd(), guard.as_ptr().cast(), 1);
+                    }
+                    libc::_exit(0);
+                }
+            }
+            let file = probed(&scene.state);
+            let beside = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            let mut status = 0;
+            // SAFETY: `status` is a valid, writable `c_int`, and `copy` is this process's child where it is
+            // above 0.
+            let reaped = copy > 0 && unsafe { libc::waitpid(copy, &mut status, 0) } == copy;
+            let ended = reaped && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
+            let restored = sigchld(Some(&earlier)).is_ok();
+            let parent = taken.map(drop).map_err(|error| error.kind());
+            let behind = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            fs::remove_dir_all(&scene.dir).unwrap();
+            assert_eq!(
+                (answered, parent, file, beside, ended, restored, behind),
+                (
+                    Some(1),
+                    Ok(()),
+                    Entry::Locked,
+                    Err(io::ErrorKind::WouldBlock),
+                    true,
+                    true,
+                    Ok(())
+                ),
+                "(the copy ended its acquisition with a guard and dropped it, the parent's acquire, the lock file \
+                 under the parent's guard, an acquire beside that guard, the copy ended by its exit, SIGCHLD \
+                 restored, an acquire behind the parent's drop)"
+            );
+        },
+    );
+}
+
+/// The exit code of a forked copy that the host refuses a user namespace or a PID namespace.
+const NO_NAMESPACE: i32 = 3;
+/// The exit code of a taker that is not the first process of its PID namespace.
+const NOT_FIRST: i32 = 4;
+/// The exit code of a taker whose acquisition is refused.
+const NO_LOCK: i32 = 5;
+/// The exit code of a taker whose copy reported no drop.
+const NO_COPY: i32 = 6;
+/// The exit code of a taker whose copy read another process ID than the taker's.
+const OTHER_ID: i32 = 7;
+/// The exit code of a taker that found one of its two locks free under its guard.
+const UNLOCKED: i32 = 8;
+/// The exit code of a taker that found one of its two locks held behind its drop.
+const KEPT: i32 = 9;
+
+/// The exit code of the forked copy: enters a user namespace and a PID namespace of its own and runs `body` in
+/// a child, the PID namespace's first process, whose exit code it returns.
+fn as_first_of_a_pid_namespace(body: impl FnOnce() -> i32) -> i32 {
+    crate::exact_child::child_only();
+    // SAFETY: both calls read this process's credentials.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    // SAFETY: `unshare` takes no memory arguments, and this forked copy has one thread.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWPID) } != 0 {
+        return NO_NAMESPACE;
+    }
+    // The copy's user and group keep their numbers in the namespace, so the scene's directory keeps the owner
+    // that an acquisition reads.
+    let mapped = fs::write("/proc/self/setgroups", "deny").is_ok()
+        && fs::write("/proc/self/uid_map", format!("{user} {user} 1")).is_ok()
+        && fs::write("/proc/self/gid_map", format!("{group} {group} 1")).is_ok();
+    if !mapped {
+        return NO_NAMESPACE;
+    }
+    // SAFETY: the child runs only `body` and leaves through `_exit`.
+    let first = unsafe { libc::fork() };
+    if first == 0 {
+        let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+        // SAFETY: `_exit` ends the child without running exit handlers.
+        unsafe { libc::_exit(code.unwrap_or(101)) };
+    }
+    let mut status = 0;
+    // SAFETY: `status` is a valid, writable `c_int`.
+    if first < 0 || unsafe { libc::waitpid(first, &mut status, 0) } != first {
+        return NO_NAMESPACE;
+    }
+    if libc::WIFEXITED(status) {
+        libc::WEXITSTATUS(status)
+    } else {
+        102
+    }
+}
+
+/// The exit code of a taker of `state`'s lock that is the first process of its PID namespace. It forks a copy
+/// as the first process of a nested PID namespace, which drops its image of the guard and writes the process
+/// ID it reads. The taker then reads its two locks under its guard and behind its drop.
+fn taken_beside_a_copy_in_a_nested_pid_namespace(state: &Path) -> i32 {
+    if std::process::id() != 1 {
+        return NOT_FIRST;
+    }
+    let Ok(lock) = OwnerLock::acquire(state) else {
+        return NO_LOCK;
+    };
+    let Ok((mut dropped, done)) = io::pipe() else {
+        return NO_COPY;
+    };
+    // SAFETY: `unshare` takes no memory arguments, and this process has one thread. The process's next child
+    // is the first process of the nested namespace.
+    if unsafe { libc::unshare(libc::CLONE_NEWPID) } != 0 {
+        return NO_NAMESPACE;
+    }
+    // SAFETY: the copy stays on the syscall path through `_exit`, but for the drop below.
+    let copy = unsafe { libc::fork() };
+    if copy == 0 {
+        // SAFETY: the copy reads its image of `lock`, which it uses in no other way, and drops the value read.
+        // `write` reads the four bytes of an array that lives through the call, and `_exit` ends the copy
+        // without running exit handlers.
+        unsafe {
+            drop(std::ptr::read(&raw const lock));
+            let id = std::process::id().to_ne_bytes();
+            libc::write(done.as_raw_fd(), id.as_ptr().cast(), id.len());
+            libc::_exit(0);
+        }
+    }
+    drop(done);
+    let mut id = [0; 4];
+    if copy < 0 || dropped.read_exact(&mut id).is_err() {
+        return NO_COPY;
+    }
+    if u32::from_ne_bytes(id) != std::process::id() {
+        return OTHER_ID;
+    }
+    let held = probed(state) == Entry::Locked && alone_on_the_byte(state) == Some(false);
+    let mut status = 0;
+    // SAFETY: `status` is a valid, writable `c_int`, and `copy` is this process's child.
+    let _ = unsafe { libc::waitpid(copy, &mut status, 0) };
+    drop(lock);
+    let freed = probed(state) == Entry::Free && alone_on_the_byte(state) == Some(true);
+    match (held, freed) {
+        (false, _) => UNLOCKED,
+        (true, false) => KEPT,
+        (true, true) => 0,
+    }
+}
+
+/// LOCK-END: a process ID tells two processes apart within one PID namespace alone. The taker is the first
+/// process of a PID namespace and its forked copy the first process of one nested in it, so both read process
+/// ID 1. The copy drops its image of the guard, and the taker then finds the lock file's lock and the
+/// directory's byte held under its guard and free behind its own drop. Rejects a hold that knows its taker by
+/// the process ID alone. Not run on a host that refuses the namespaces.
+#[test]
+fn a_forked_copy_that_reads_its_parent_s_process_id_in_a_nested_namespace_leaves_both_locks_to_its_parent()
+ {
+    run_body(
+        "bind::lock_state_path_tests::a_forked_copy_that_reads_its_parent_s_process_id_in_a_nested_namespace_leaves_both_locks_to_its_parent",
+        CHILD_DEADLINE,
+        || {
+            crate::exact_child::child_only();
+            let scene = Scene::new("forked-nested");
+            let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).unwrap();
+            // SAFETY: the copy runs only `as_first_of_a_pid_namespace` and leaves through `_exit`, so it never
+            // returns into this process's test harness.
+            let outer = unsafe { libc::fork() };
+            assert!(outer >= 0, "fork failed");
+            if outer == 0 {
+                let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    as_first_of_a_pid_namespace(|| {
+                        taken_beside_a_copy_in_a_nested_pid_namespace(&scene.state)
+                    })
+                }));
+                // SAFETY: `_exit` ends the copy without running the harness's exit handlers.
+                unsafe { libc::_exit(code.unwrap_or(101)) };
+            }
+            let mut status = 0;
+            // SAFETY: `status` is a valid, writable `c_int`, and `outer` is this process's child.
+            let reaped = unsafe { libc::waitpid(outer, &mut status, 0) } == outer;
+            let restored = sigchld(Some(&earlier)).is_ok();
+            fs::remove_dir_all(&scene.dir).unwrap();
+            assert!(
+                reaped && restored,
+                "the copy was reaped and SIGCHLD restored"
+            );
+            assert!(libc::WIFEXITED(status), "the copy ended by a signal");
+            match libc::WEXITSTATUS(status) {
+                0 => {}
+                NO_NAMESPACE => not_run("this host refuses the namespaces"),
+                NOT_FIRST => {
+                    panic!("premise: the taker is not the first process of its PID namespace")
+                }
+                NO_LOCK => panic!("premise: the taker's acquisition was refused"),
+                NO_COPY => panic!("premise: the copy reported no drop"),
+                OTHER_ID => panic!("premise: the copy read another process ID than the taker's"),
+                UNLOCKED => panic!("the copy's drop freed a lock under the taker's guard"),
+                KEPT => panic!("a lock stayed held behind the taker's drop"),
+                code => panic!("the copy ended with code {code}"),
+            }
         },
     );
 }
