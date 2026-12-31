@@ -2100,6 +2100,17 @@ fn a_window_keeps_the_pages_that_an_earlier_tenure_stored_saturated() {
     assert_eq!(account.omitted.len(), 2);
 }
 
+/// Each window of a tenure holds one group of objects and the whole count of the tenure's load. The members that the
+/// groups together hold as left out are held to that count, as the whole-history judgment holds them.
+#[test]
+fn windows_that_together_pass_a_loads_count_fail_retention() {
+    use crate::net::takeover_history_tests::{hold_order, report_match};
+    let world = hold_order::lost_beside_left_out();
+    let judgment = judged(&world);
+    assert_eq!(judgment.retained, Some(report_match::OMITTED));
+    assert_eq!(judgment.accounts.len(), 2, "each window passed alone");
+}
+
 #[test]
 #[should_panic(expected = "no load refused on a journal block")]
 fn a_window_that_holds_a_refusal_row_is_refused() {

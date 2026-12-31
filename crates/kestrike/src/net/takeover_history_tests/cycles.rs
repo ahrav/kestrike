@@ -2991,6 +2991,20 @@ fn judged(world: &World) -> Judgment {
                 }
             }
         }
+        // Each group's window reads the whole count of the tenure's load, so the groups together are held to it here.
+        let left_out = world.events[window[0]..window[1]]
+            .iter()
+            .find_map(|event| match event {
+                Event::Loaded { left_out, .. } => Some(*left_out),
+                _ => None,
+            });
+        if let (Some(sum), Some(left_out)) = (&sum, left_out)
+            && super::report_match::past(sum, left_out)
+        {
+            judgment
+                .retained
+                .get_or_insert(super::report_match::OMITTED);
+        }
         judgment.accounts.extend(sum);
     }
     judgment
