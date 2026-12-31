@@ -4125,14 +4125,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
          at the most. The runs' starts took 0.5 s over them.",
     );
     assert!(4_892 <= cut(20));
+    let [_, middle, largest] = AttachShape::REGIONS;
+    let from = |region: u64| grouped(region / slots / ceiling + 1);
     page.states(&format!(
         "passes run back to back where each lets in more than a quarter of the region's blocks. A pass of just \
-         {ceiling} seconds does so above {} blocks a second over the {} of a volume that an earlier build laid out, {} \
-         over a region of 65,536 and {} over one of 262,144, and a longer pass at fewer",
-        delta / slots / ceiling,
+         {ceiling} seconds does so from {} blocks a second on over the {} of a volume that an earlier build laid \
+         out, from {} on over a region of {} and from {} on over one of {}, and a longer pass at fewer",
+        from(delta),
         grouped(delta),
-        65_536 / slots / ceiling,
-        grouped(262_144 / slots / ceiling)
+        from(middle),
+        grouped(middle),
+        from(largest),
+        grouped(largest)
     ));
     page.states(&format!(
         "Where the record names none it starts {} seconds or more behind the tenure's open",
