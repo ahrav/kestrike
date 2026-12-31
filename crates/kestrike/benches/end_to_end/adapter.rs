@@ -92,8 +92,9 @@ pub(crate) enum Taken<D> {
 }
 
 /// The calls the adapter and the program make of a hosted client, each as the handle answers
-/// it: the clock, a get, a loan with its write and its put, a take, and the counters, each one
-/// call of the handle; the peer rows, which are a reading of those counters; and the host's
+/// it: the clock, a get, a loan with its write and its put, a take, the counters with a span
+/// of turns opened or without, and the polling thread's CPU time, each one call of the handle;
+/// the peer rows, which are a reading of those counters; and the host's
 /// wall clock for the header. The handle and the cases' double implement it. The seam holds no
 /// wait, no cancel and no invalidate.
 pub(crate) trait Hosted {

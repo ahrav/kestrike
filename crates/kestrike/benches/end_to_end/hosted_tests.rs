@@ -23,7 +23,8 @@ use super::hosted::{mapped, shown};
 /// read. The port's six counts and the instant of their read
 /// stand as the handle gives them, a zero that a read gave among them, and under no name. The
 /// last failure's error number, the link's state and the key epoch have no name, and the count
-/// of the polling thread's turns stands as the snapshot's turns and under no name. Each count
+/// of the polling thread's turns and its longest turn stand as the snapshot's own two and under
+/// no name. Each count
 /// below is another number, so two members named in each other's place show.
 #[test]
 fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_no_name() {
