@@ -5873,7 +5873,9 @@ impl Retained<'_> {
     /// The line of a check that shows the kill, and a next start that is refused behind it, to alter no
     /// state that is retained: each place the check reads holds this cycle's state alone. The
     /// supervisor's record holds one child, the readiness line's: the cycle's reset emptied the record,
-    /// and this child is the cycle's first start. That child's process holds the owner lock of the
+    /// and this child is the cycle's first start. It serves now, as the takeover's read ahead of its
+    /// mask holds a child ([`killed_child`]): its last status reads `Serving`, it has no end and its
+    /// process runs. That child's process holds the owner lock of the
     /// state directory, under which alone the watermark log and the local record are written. The open
     /// file names that child and reads `opened fresh`
     /// at tenure 1.2, the first tenure of the seed's generation: the child loaded nothing that an
@@ -5917,6 +5919,11 @@ impl Retained<'_> {
                      line, or more than one ({children})"
                 )));
             }
+        }
+        // That child serves now: one that left its service, ended or runs no more is no owner that a
+        // kill of an owner is sent to.
+        if let Err(other) = killed_child(runs, self.serving, false, self.running) {
+            return Err(altered(other));
         }
         match self.lock {
             Some(true) => {}
@@ -8249,6 +8256,12 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         served(2)
     );
     let (earlier, other, none) = (children(&earlier), children(&served(3)), children(""));
+    // The record's one child behind a status that is not `Serving`, with no end.
+    let withdrawn = format!(
+        "{}status volume=vol-0a incarnation=2 at_us=130 phase=Withdrawn\n",
+        served(2)
+    );
+    let withdrawn = children(&withdrawn);
     let open = |words: &str| format!("open volume=vol-0a incarnation=2 {words}\n").into_bytes();
     let fresh = open("opened fresh tenure=1.2");
     let digest = |digit: &str| digit.repeat(64);
@@ -8353,6 +8366,19 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         (with_runs(Some(&earlier)), format!("{altered}{record} (2)")),
         (with_runs(Some(&other)), format!("{altered}{record} (1)")),
         (with_runs(Some(&none)), format!("{altered}{record} (0)")),
+        (
+            with_runs(Some(&withdrawn)),
+            format!(
+                "{altered}the child left its service with no end, its phase reads Withdrawn: {serving}"
+            ),
+        ),
+        (
+            Retained {
+                running: &|_| false,
+                ..shown
+            },
+            format!("{altered}the child is not shown to run: {serving}"),
+        ),
         (
             Retained {
                 lock: Some(false),
@@ -9319,29 +9345,28 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         (1, "LOOK\towners\tstatus\tunread".to_owned()),
     ];
     assert_eq!(several, two);
+    // A child that does not serve now is one that the check of retained state refuses: the status
+    // reads 0, the state directory `other`, and the volume's two rows `unread`.
+    let unserving =
+        |kept: &Retained<'_>| differs(look(Some(1), Some(&shown), Place::ThisCycle, Some(kept)));
+    let refused = [
+        (1, "LOOK\towners\tstatus\t0".to_owned()),
+        (5, "LOOK\tvolume\tid\tunread".to_owned()),
+        (6, "LOOK\tplace\tstate-directory\tother".to_owned()),
+        (7, "LOOK\tplace\tvolume\tunread".to_owned()),
+    ];
     let waiting = Retained {
         runs: Some(&unserved),
         ..kept
     };
-    assert_eq!(
-        differs(look(
-            Some(1),
-            Some(&shown),
-            Place::ThisCycle,
-            Some(&waiting)
-        )),
-        row(1, "LOOK\towners\tstatus\t0")
-    );
+    assert_eq!(unserving(&waiting), refused);
     // The child serves only while its process runs: the record's bytes held, the row reads 0 where
     // the probe says that it runs no more.
     let dead = Retained {
         running: &|_| false,
         ..kept
     };
-    assert_eq!(
-        differs(look(Some(1), Some(&shown), Place::ThisCycle, Some(&dead))),
-        row(1, "LOOK\towners\tstatus\t0")
-    );
+    assert_eq!(unserving(&dead), refused);
     // A warm open: state that is retained, and roots that are not this cycle's. The volume's two
     // rows read `unread` with it: the two files name one volume, and the check that holds them to
     // the child of the readiness line refused.
