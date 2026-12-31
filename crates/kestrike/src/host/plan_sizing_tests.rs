@@ -1535,9 +1535,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "leaves in one command in place of four: where at most one in {of} of the owner's write slots is free, {} of its \
          {}, and the volume's score of full time stands at {} or more. Each turn of the owner that begins with that few \
          slots free adds to the score {} times the microseconds since the turn before it, each other turn takes them away \
-         once, and one turn counts {} of them at the most. The score stays between 0 and {}. So it rises while more than \
-         one part in {} of the counted time begins full, falls under that part, keeps its place at it, and moves over a \
-         pause of the owner as over {} microseconds.",
+         once, and one turn counts {} of them at the most. The score stays between 0 and {}. So where neither end cuts a \
+         turn short, it rises while more than one part in {} of the counted time begins full, falls under that part and \
+         keeps its place at it. It moves over a pause of the owner as over {} microseconds.",
         fast.open_writes / of,
         fast.open_writes,
         grouped(FULL_FROM_US),

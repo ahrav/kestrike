@@ -1457,15 +1457,16 @@ write slots is free, 4 of its 62, and the volume's score of full time stands at
 16,000 or more. Each turn of the owner that begins with that few slots free adds
 to the score 4 times the microseconds since the turn before it, each other turn
 takes them away once, and one turn counts 1,000 of them at the most. The score
-stays between 0 and 64,000. So it rises while more than one part in 5 of the
-counted time begins full, falls under that part, keeps its place at it, and moves
-over a pause of the owner as over 1,000 microseconds. Every part of the put would
-wait there for a slot of its own. A burst that finds a low score leaves each put
-its parts, since the volume ends one long command later than it ends short ones.
-The owner reads the free slots and the score at the same place in a put, where it
-counts the commands that puts in eight have still to send as taken, and the put
-keeps the form. A client's part of the write slots counts commands, so one that
-sends large bodies to a full volume holds 241,664 bytes in a slot for 65,536.
+stays between 0 and 64,000. So where neither end cuts a turn short, it rises while
+more than one part in 5 of the counted time begins full, falls under that part and
+keeps its place at it. It moves over a pause of the owner as over 1,000
+microseconds. Every part of the put would wait there for a slot of its own. A
+burst that finds a low score leaves each put its parts, since the volume ends one
+long command later than it ends short ones. The owner reads the free slots and the
+score at the same place in a put, where it counts the commands that puts in eight
+have still to send as taken, and the put keeps the form. A client's part of the
+write slots counts commands, so one that sends large bodies to a full volume holds
+241,664 bytes in a slot for 65,536.
 
 An owner whose file states more than 2,980,000,000 bytes and at least 64,000
 operations a second checks the bodies of its uploads and of its hits on one

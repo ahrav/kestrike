@@ -657,9 +657,9 @@ fn a_body_goes_in_one_command_beside_at_most_one_free_place_in_thirteen() {
 }
 
 /// A burst takes the places for a moment, and the volume ends one long command later than four short ones. So a body goes
-/// in one only from a score of 16,000. A full turn adds its time four times, up to 64,000, and any other takes it once, so
-/// at one part in five the score keeps its place. A spell is a time and whether its turns begin full;
-/// one of no time is a pause of the owner behind which one turn begins.
+/// in one only from a score of 16,000. A full turn adds its time four times, up to 64,000, and any other takes it once, down
+/// to 0, so at one part in five the score keeps its place where neither end cuts a turn short. A spell is a time and whether
+/// its turns begin full; one of no time is a pause of the owner behind which one turn begins.
 #[test]
 fn a_body_goes_in_one_command_only_where_the_places_have_stood_full_for_a_time() {
     const EDGE: (Option<u64>, bool) = (Some(4_000), true);

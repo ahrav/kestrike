@@ -3293,7 +3293,7 @@ fn an_hdd_attach_states_the_parts_that_its_driver_sends_at_each_transfer_the_con
         (524_288, 262_144, (32_768, 65_536), &[64; 8], &[128; 4]),
     ];
     let hdd = RECORDED[3];
-    let mut bytes = vec![0u8; 262_144];
+    let mut bytes = vec![0u8; 2 * 262_144 + 4096];
     for (nth, (granted, transfer, stated, read, write)) in rows.into_iter().enumerate() {
         let bdf = format!("scripted:hdd-parts-{nth}");
         SCRIPT.take();
@@ -3308,18 +3308,20 @@ fn an_hdd_attach_states_the_parts_that_its_driver_sends_at_each_transfer_the_con
         let facts = disk.attach_facts().unwrap();
         assert_eq!(facts.identify.transfer().command, transfer, "{granted}");
         assert_eq!(facts.part_grant(), Some((stated, 192)), "{granted}");
-        let mut memory = |len| DmaRange::new(NonNull::from(&mut bytes[..]).cast(), 0, len);
-        disk.mark_verified(memory(4096));
+        let (into, rest) = bytes.split_at_mut(262_144);
+        let (page, body) = rest.split_at_mut(4096);
+        let into = DmaRange::new(NonNull::from(into).cast(), 0, transfer);
+        let page = DmaRange::new(NonNull::from(page).cast(), 262_144, 4096);
+        let body = DmaRange::new(NonNull::from(body).cast(), 262_144 + 4096, transfer);
+        disk.mark_verified(into);
         let place = |len| DeviceRange::new(0, len).unwrap();
         let token = CommandToken::from_raw;
-        // SAFETY: `bytes` backs all three DMA ranges and stays allocated through `stop(disk, registration)`.
+        // SAFETY: The three ranges share no byte, and nothing refers to `bytes`, which backs them, until
+        // `stop(disk, registration)` has returned.
         unsafe {
-            disk.submit_read(token(1), place(transfer), memory(transfer))
-                .unwrap();
-            disk.submit_write(token(2), place(4096), memory(4096))
-                .unwrap();
-            disk.submit_write(token(3), place(transfer), memory(transfer))
-                .unwrap();
+            disk.submit_read(token(1), place(transfer), into).unwrap();
+            disk.submit_write(token(2), place(4096), page).unwrap();
+            disk.submit_write(token(3), place(transfer), body).unwrap();
         }
         let sent: Vec<u32> =
             SCRIPT.with_borrow(|script| script.submits.iter().map(|sent| sent.count).collect());
