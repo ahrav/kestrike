@@ -3843,7 +3843,8 @@ block left unread and no slot entry withheld for its session. The cache opens wa
 
 **The refused start's account.** Behind a drop that the store committed, the refused start's status holds the phase
 `Starting` and no entry of the volume. The refusal, its cause and the drop stand in that start's open record, and
-the next start's entry states no refusal. Beside such a status, ended, of the phase `Starting` and with no entry,
+the next start's entry states no refusal. Beside such a status, ended, of the phase `Starting`, with no entry and with
+no tenure, shard record or ending stated,
 the check therefore holds the open record to `refused`, the reason code above and `dropped`, and the second start's
 entry to no refusal and no warm load. Where all of that stands the report's `account` reads `open record, counts
 unread`: that the damage was one block is the step's word alone. `account` is null for every other cycle, one that
@@ -3871,8 +3872,11 @@ starts it judges:
   nothing as the cache's owner;
 - a judged start's status is absent, does not decode or holds no entry of the volume, but for a refused start's
   status that is bare as above. A status or an entry of another shard or volume than the step's record names is none,
-  and so is an entry of another tenure than the start's. An accepted open names its session. The refused start's
-  tenure stands behind that of the accepted open ahead of the step and ahead of the last start's;
+  and so is an entry of another tenure than the start's, and one that is not its status's own by the host agent's rule
+  (`own_entry` in `crates/kestrike/src/host/agent.rs`). An accepted open names its session. The refused start's
+  tenure is the one behind the accepted open ahead of the step;
+- the last start's session leaves a tenure between it and the accepted open ahead of the step that no judged start
+  took: which one was the refused start's is then not told;
 - the ledger's rows ahead of the step, which the record counts, are gone or lack an act of the pattern;
 - a judged warm start states a clock reading by which the cache holds no entry of an earlier process.
 
@@ -3956,7 +3960,7 @@ reading, the check's other branches add the last item of the list.
   `tools.rs` and `units.rs`.
 - The cache's decoder of a status and of its entry: `crates/kestrike/src/host/link.rs`, with the hook of
   `crates/kestrike/src/host/link_tests.rs`, and `failover/report.rs`, `failover/records.rs` and
-  `failover/identity.rs` of `crates/kestrike/src/`.
+  `failover/identity.rs` of `crates/kestrike/src/`, with the rule on an entry of a status in `host/agent.rs`.
 - The other files of `crates/kestrike/src/` that the check's inputs, its hold of the state directory and the
   sizing of the pattern enter: `instrument.rs`, `index/geometry.rs` and `net/ownership.rs`; of `bind/`,
   `behind_open.rs`, `binder.rs`, `held_directory.rs`, `host.rs`, `identity.rs`, `kind.rs`, `mappings.rs`,

@@ -1059,6 +1059,7 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             ("another volume", |status, _| {
                 status.volume = VolumeId::new("vol-0fedcba9876543210").unwrap();
             }),
+            ("a tenure", |status, _| status.tenure = tenure(4)),
         ] {
             let start = status(2, edit);
             assert_eq!(start, (2, None), "{word:?}: no entry beside {what}");
@@ -1113,31 +1114,43 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             ((0, Some("opened cold".to_owned())), failed("damage-refill")),
             "{word:?}: a key that the check fills again behind a kill, held and forgotten"
         );
-        let former = (1 << 32) | 2;
-        let opened = |text: &str| edited(text, |open| open["session"] = former.into());
-        let entered = |_: &str| {
-            behind.status(3, |status, _| {
-                status.tenure = tenure(2);
-                status.entry.as_mut().unwrap().tenure = tenure(2);
-            })
-        };
-        let again = |served: &Served| {
+        let under = |epoch: u32, served: &Served| {
+            let session = (1 << 32) | u64::from(epoch);
             let served = Served {
-                session: former,
+                session,
                 ..served.clone()
+            };
+            let opened = |text: &str| edited(text, |open| open["session"] = session.into());
+            let entered = |_: &str| {
+                behind.status(3, |status, _| {
+                    let entry = status.entry.unwrap();
+                    let tenure = tenure(epoch);
+                    owned(status, VolumeEntry { tenure, ..entry });
+                })
             };
             let changes: [Change<'_>; 2] = [("open", 3, &opened), ("status", 3, &entered)];
             behind.changed(&changes, &served)
         };
         assert_eq!(
-            again(&revived),
+            under(2, &revived),
             failed("damage-revived"),
             "{word:?}: a fill ahead of the step under the session that the cold start took again"
         );
         assert_eq!(
-            again(&behind.served),
+            under(2, &behind.served),
             failed("damage-session"),
             "{word:?}: a cold start under the session of the start ahead of the step"
+        );
+        assert_eq!(
+            under(8, &behind.served),
+            (2, None),
+            "{word:?}: a cold start that leaves two tenures behind the step for the one refused start"
+        );
+        let former = status(3, |status, _| status.tenure = tenure(2));
+        assert_eq!(
+            former,
+            (2, None),
+            "{word:?}: a cold start's status under the tenure ahead of the step, with its own entry"
         );
     }
     let control = Behind::of(Left::Suffix, Word::None);
@@ -1152,6 +1165,13 @@ fn naming(named: bool) -> impl Fn(&str) -> Option<String> {
 /// The tenure of `epoch` in the shard's one generation: the starts of a cycle take the epochs 2, 4 and 6 in their order.
 fn tenure(epoch: u32) -> Option<(ShardGeneration, ActivatedEpoch)> {
     ShardGeneration::new(1).zip(ActivatedEpoch::new(epoch))
+}
+
+/// Makes `status` one of the owner that `entry` names, with that entry. An entry of no tenure leaves the status's.
+fn owned(status: &mut Status, entry: VolumeEntry) {
+    (status.shard, status.volume) = (entry.shard, entry.volume);
+    status.tenure = entry.tenure.or(status.tenure);
+    status.entry = Some(entry);
 }
 
 /// A change of one member of an entry.
@@ -1195,10 +1215,12 @@ const CLEAN: Retention = Retention {
 };
 
 /// Where the refused start's status holds an entry, that entry is its account: it states the refusal, its cause and
-/// the one damaged suffix, and the cold start's entry states the fallback. Each entry is of its own start's tenure.
+/// the one damaged suffix, and the cold start's entry states the fallback. Each entry is of its own start's tenure, in a
+/// status of that tenure.
 ///
-/// Rejects a check that reads the open record alone beside an entry that says otherwise, and one that takes the entry
-/// of another start, shard or volume for the judged owner's.
+/// Rejects a check that reads the open record alone beside an entry that says otherwise, one that takes the entry
+/// of another start, shard or volume for the judged owner's, and one that takes an entry out of a status that is of
+/// another tenure.
 #[test]
 fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suffix() {
     let behind = Behind::of(Left::Suffix, Word::JournalCertified);
@@ -1224,8 +1246,8 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
     };
     assert!(fell.fell_back().is_some(), "{fell:?}");
     let judged = |first: VolumeEntry, second: VolumeEntry| {
-        let first = |_: &str| behind.status(2, |status, _| status.entry = Some(first));
-        let second = |_: &str| behind.status(3, |status, _| status.entry = Some(second));
+        let first = |_: &str| behind.status(2, |status, _| owned(status, first));
+        let second = |_: &str| behind.status(3, |status, _| owned(status, second));
         behind.changed(
             &[("status", 2, &first), ("status", 3, &second)],
             &behind.served,
@@ -1252,6 +1274,17 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
         second,
         (2, None),
         "the entry of the second start as the first's"
+    );
+    let unowned = |_: &str| behind.status(2, |status, _| status.entry = Some(refused));
+    let second = |_: &str| behind.status(3, |status, _| owned(status, fell));
+    let first = behind.changed(
+        &[("status", 2, &unowned), ("status", 3, &second)],
+        &behind.served,
+    );
+    assert_eq!(
+        first,
+        (2, None),
+        "the refused start's entry in a status that names no tenure"
     );
 
     let kept = |edit: fn(&mut Retention)| {
@@ -1517,7 +1550,13 @@ fn a_cycle_whose_damage_no_record_shows_gets_no_verdict() {
         assert_eq!(judged, (2, None), "a judged start with no entry");
     }
     for (what, edit) in OTHERS {
-        let other = |_: &str| behind.status(2, |status, _| edit(status.entry.as_mut().unwrap()));
+        let other = |_: &str| {
+            behind.status(2, |status, _| {
+                let mut entry = status.entry.unwrap();
+                edit(&mut entry);
+                owned(status, entry);
+            })
+        };
         let judged = behind.changed(&[("status", 2, &other)], &behind.served);
         assert_eq!(judged, (2, None), "an entry of {what}");
     }

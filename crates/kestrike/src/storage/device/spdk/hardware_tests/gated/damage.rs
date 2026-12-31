@@ -76,6 +76,7 @@ use crate::failover::records::{
     VolumeRecord, delta_blocks,
 };
 use crate::failover::report::{Damage, Metadata, Phase, VolumeEntry};
+use crate::host::agent::Agent;
 use crate::host::fallback::identity;
 use crate::host::recover::labeled;
 use crate::index::KeyHasher;
@@ -1600,7 +1601,8 @@ impl<C: Call> Call for Noting<'_, C> {
 }
 
 /// What the owner of a judged start said of its load: its open record, and the last status that it published with
-/// the entry of its volume. A status or an entry of another shard, volume or tenure is none of that owner's.
+/// the entry of its volume. A status or an entry of another shard, volume or tenure is none of that owner's, and an
+/// entry that is not its status's own by the host agent's rule ([`Agent::own_entry`]) is none.
 struct Account {
     ordinal: u64,
     open: Opening,
@@ -1609,7 +1611,7 @@ struct Account {
     /// The reason names the status record that holds no entry.
     entry: Result<VolumeEntry, String>,
     /// The status is the one that an owner leaves behind a committed drop of its checkpoint: ended, of the phase
-    /// `Starting` and with no entry.
+    /// `Starting`, with no entry and with no tenure, record or ending stated.
     bare: bool,
     /// The session of the accepted open ahead of the step.
     ahead: Option<u64>,
@@ -1641,14 +1643,19 @@ impl Account {
             (shard.get(), volume.as_str()) == (record.shard, record.volume.as_str())
         };
         let read = status::last(dir, base, ordinal).and_then(|(read, ended)| {
-            let entry = read.entry.as_ref();
-            let one = own(read.shard, &read.volume)
-                && entry.is_none_or(|entry| own(entry.shard, &entry.volume));
-            let other = || format!("{status} is of another shard or volume than the step's");
-            one.then_some((read, ended)).ok_or_else(other)
+            let judged = own(read.shard, &read.volume);
+            let whole = read.entry.is_none() || Agent::own_entry(&read).is_some();
+            let why = match (judged, whole) {
+                (true, true) => return Ok((read, ended)),
+                (true, false) => "holds an entry that is not its own",
+                (false, _) => "is of another shard or volume than the step's",
+            };
+            Err(format!("{status} {why}"))
         });
         let bare = read.as_ref().is_ok_and(|(status, ended)| {
-            *ended && status.phase == Phase::Starting && status.entry.is_none()
+            let unstated =
+                status.tenure.is_none() && status.target.is_none() && status.ended.is_none();
+            *ended && status.phase == Phase::Starting && status.entry.is_none() && unstated
         });
         let entry = read.and_then(|(read, _)| {
             let lacks = || format!("{status}, of phase {:?}, holds no entry", read.phase);
@@ -1665,9 +1672,8 @@ impl Account {
     }
 
     /// Takes the entry away where its tenure is not this start's. An accepted open names its session. A refused one
-    /// names none of its own: its tenure stands behind that of the accepted open `ahead` of the step and ahead of the
-    /// `next` start's.
-    fn tenured(&mut self, ahead: Option<u64>, next: Option<u64>) {
+    /// names that of the tenure ahead of its own: its tenure is the one behind the accepted open `ahead` of the step.
+    fn tenured(&mut self, ahead: Option<u64>) {
         self.ahead = ahead;
         let Ok(entry) = &self.entry else {
             return;
@@ -1675,11 +1681,11 @@ impl Account {
         let tenure = entry.tenure;
         let session =
             tenure.map(|(generation, epoch)| session_of(generation.get() as u32, epoch.get()));
-        let own = match self.open.open {
-            Opened::Refused => session > ahead && next.is_none_or(|next| session < Some(next)),
-            Opened::Warm | Opened::Cold => session.is_some() && session == self.open.session,
+        let judged = match self.open.open {
+            Opened::Refused => ahead.map(|ahead| ahead + TENURE),
+            Opened::Warm | Opened::Cold => self.open.session,
         };
-        if !own {
+        if session.is_none() || session != judged {
             let name = record_name(status::STATUS, self.ordinal);
             self.entry = Err(format!(
                 "{name} holds the entry of another tenure: {tenure:?}"
@@ -1835,6 +1841,10 @@ impl Load {
         value
     }
 }
+
+/// The sessions between one tenure of a shard's generation and the next: a tenure takes one attempt, whose activated
+/// epoch stands two above that of the attempt ahead of it.
+const TENURE: u64 = 2;
 
 /// The refusal and the cause of a warm load over a damaged journal history, a cause that the cold fallback drops.
 const STALE: (LoadRefusal, LoadCause) = (LoadRefusal::StaleWrite, LoadCause::Saved);
@@ -2033,7 +2043,8 @@ impl Judging<'_> {
 /// The reason why the cycle gets no verdict: a cycle that is not [`plain`], too few starts for the word, a start ahead
 /// of the step with no [`accepted`] open, a record of the step that is absent, that [`Damaged::read`] refuses or that
 /// does not stand ahead of the starts its word asks for, another record of the step in the cycle, an attempt of the
-/// step other than the one that its record states, a start whose open record does not read, and
+/// step other than the one that its record states, a start whose open record does not read, a last start that leaves a
+/// tenure between it and the start ahead of the step that no judged start took, and
 /// a warm start over a reading of the clock by which the cache holds no entry of an earlier process.
 fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -2070,10 +2081,20 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
     }
     let starts = (first..=last).map(|ordinal| Account::read(exercise, ordinal, &record));
     let mut starts: Vec<Account> = starts.collect::<Result<_, _>>()?;
-    let mut next = None;
-    for start in starts.iter_mut().rev() {
-        start.tenured(ahead.session, next);
-        next = start.open.session;
+    // Each start takes one tenure, so a last start further on leaves one between them that no judged start's record
+    // shows, and which of the two was the refused start's nothing tells. One no further on than the start ahead of the
+    // step took a session again, which the check fails.
+    let furthest = ahead.session.map(|ahead| ahead + TENURE * word.starts());
+    let session = starts.last().and_then(|last| last.open.session);
+    if session > furthest {
+        return Err(format!(
+            "start {last} opened under session {session:?}, and the {} starts behind {:?} reach {furthest:?}",
+            word.starts(),
+            ahead.session
+        ));
+    }
+    for start in &mut starts {
+        start.tenured(ahead.session);
     }
     match starts.iter().find(|start| start.open.emptied()) {
         Some(start) => Err(format!(
