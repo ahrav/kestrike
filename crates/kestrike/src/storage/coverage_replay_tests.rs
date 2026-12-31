@@ -778,6 +778,15 @@ impl Replay {
         (store, requests): (&Shared, Recorder),
         mut tenures: [Option<Tenure>; 2],
     ) -> Self {
+        // Each key lies on the page that the model gives it, and no step names the further key of a page.
+        let on = |key: &[u8; 32]| i64::from(super::page_coverage::page_of(key, world().pages));
+        let mut named = KEYS.map(|k| (k, (names.object)(k)));
+        assert!(named.all(|(k, key)| on(&key) == page_of(k)), "a named key");
+        for p in 0..PAGES {
+            let further = names.further(p);
+            let named = KEYS.into_iter().any(|k| (names.object)(k) == further);
+            assert!(on(&further) == i64::from(p) && !named, "page {p}");
+        }
         let unfenced = Fencing::new(&world(), &session(1), INTERVALS).unwrap();
         let live = Withdraw::NoPage { page: PAGES };
         let seen = tenures.each_mut().map(|tenure| match tenure {

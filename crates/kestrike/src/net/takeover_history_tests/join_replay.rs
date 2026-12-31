@@ -84,8 +84,9 @@ use crate::failover::records::{CoveragePage, Namespace, Record, ShardRecord};
 use crate::net::ownership::session_of;
 use crate::replay_trace::{self, Trace, digest};
 use crate::storage::owner_fixture::{CoverageNames, CoverageReplay, CoverageStep, reserve_at};
+use crate::storage::page_coverage::page_of;
 use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
-use crate::storage::store_tests::stored;
+use crate::storage::store_tests::{record, stored};
 use crate::storage::volume_fixture::arena_with;
 use crate::storage::warm_sim::{object_key, storage as tenure_storage};
 use crate::storage::{CacheVersion, ReceiveError, WorkBudget, session_at};
@@ -133,8 +134,16 @@ const MODELS: [(&str, &[u8]); 3] = [
 ];
 /// The variables of the coverage model in a joint state.
 const COVERAGE: &str = "joinsCase::C::";
-/// The object of the preservation model's key `k`, whose key falls on coverage page `k`.
-const OBJECT: fn(i64) -> u8 = |k| k as u8 + 2;
+/// The object of the preservation model's key `k`. Its key falls on coverage page `k % 2`, as the coverage's own
+/// [`page_of`] places it on the two pages of the shard: of the objects from 2 up that lie there, it is number `k / 2`,
+/// from 0.
+const OBJECT: fn(i64) -> u8 = |k| {
+    let pages = record().pages;
+    let (k, count) = (k as usize, usize::from(pages.get()));
+    let on_page = |n: &u8| usize::from(page_of(&object_key(*n), pages)) == k % count;
+    let object = (2..=u8::MAX).filter(on_page).nth(k / count);
+    object.expect("an object of each page")
+};
 const PRESERVE: Names = Names {
     st: "joinsCase::P::st",
     ev: "joinsCase::P::ev",
