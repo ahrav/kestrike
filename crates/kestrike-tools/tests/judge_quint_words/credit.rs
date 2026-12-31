@@ -7,7 +7,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::Command as Form;
 
-use super::evidence::{GITHUB, HOST, Made, Run, declared, object, runner, shard_name};
+use super::evidence::{GITHUB, HOST, JOINED, Made, Run, declared, object, runner, shard_name};
 use super::observed::{Observed, Passed, Stated, indented, laid, observed, parsed};
 use super::scenarios::{Lay, Scenario, Variables, refused, shards_directory};
 use super::{derive, judge, pins};
@@ -155,7 +155,7 @@ fn states_each_trace_s_bounds(report: &str, of: &str) {
         other => panic!("{of}: {key} is no object: {other:?}"),
     };
     let cases = member(&parsed(report, of), "cases");
-    let joined = "join-replay-capture-suffix";
+    let joined = JOINED;
     for (case, trace, own) in [
         (
             "suffix-replay",

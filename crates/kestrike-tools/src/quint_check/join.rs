@@ -401,6 +401,9 @@ pub(crate) struct Replay {
     test: &'static str,
     /// The projection's sources. Each trace pins them, with `joins.qnt`, by their whole files.
     pub(crate) sources: &'static [Source],
+    /// The projection's own `step` with its choice domains, as the recipes were read against it: a recipe calls the
+    /// actions themselves, so Quint does not ask whether the scheduler offers each one.
+    scheduler: &'static str,
     /// Each witness with its recipe: the steps that make the members, and the steps behind them, whose last one brings the
     /// first state at which the witness holds.
     witnesses: &'static [(
@@ -433,6 +436,13 @@ pub(crate) const CAPTURE_SUFFIX: Replay = Replay {
             member: "suffix_sha256",
         },
     ],
+    scheduler: "  action step = any {
+    nondet s = Set(0, 1).oneOf()
+    nondet u = Set(1, 2).oneOf()
+    any { bind(s, u), publish(s), remove(s), release(s) },
+    start, scan, complete, seal, land, blockDone, certify, extend, lose, recover,
+  }
+",
     witnesses: &[
         (
             "witnessSavedExcluded",
@@ -517,6 +527,17 @@ pub(crate) const COVERAGE_PRESERVE: Replay = Replay {
             member: "preserve_sha256",
         },
     ],
+    scheduler: "  action step = any {
+    nondet k = P::KEYS.oneOf()
+    fill(k),
+    invalidate(0),
+    nondet i = 1.to(C::REQUESTS).oneOf()
+    any { apply(i), timeout(i), reply(i) },
+    nondet p = C::PAGES.oneOf()
+    any { pageFence(p), reread(p) },
+    capture, publish, settle, lose, takeover, fence, recover, fallback,
+  }
+",
     witnesses: &[
         (
             "witnessAckedExcludedRetained",
@@ -628,6 +649,13 @@ impl Replay {
                 row.module
             ));
         }
+        let scheduler = classes::compiled(r"\baction\s+step\b");
+        if scheduler.find_iter(&module).count() != 1 || !module.contains(self.scheduler) {
+            return Err(format!(
+                "{}: replay recipes have not been checked against this scheduler",
+                row.module
+            ));
+        }
         let trace = |(witness, recipe): (&str, Vec<&str>)| {
             let bound = recipe.len().to_string();
             let case = instance(&module, row, REPLAY_MODULE, &bound, &turned(Some(&recipe)));
@@ -645,10 +673,12 @@ impl Replay {
     }
 
     /// What Quint checks in every state of the run of `trace`, one of [`writer_traces`](Self::writer_traces): the model's
-    /// safety, and that the witness the trace is named for holds at the last state and at no earlier one.
+    /// safety, that the run's bound is the trace's length, and that the witness the trace is named for holds at the last
+    /// state and at no earlier one.
     pub(crate) fn reached(trace: &fixtures::Trace) -> String {
         let steps = trace.recipe().map_or(0, <[String]>::len);
-        format!("safety and ({} iff turn == {steps})", trace.name())
+        let witness = trace.name();
+        format!("safety and (BOUND == {steps}) and ({witness} iff turn == {steps})")
     }
 
     fn declaration(&self) -> Result<Declaration, Refusal> {
@@ -784,18 +814,16 @@ pub(super) fn stepped(case: &Case) -> Option<Stepped> {
     })
 }
 
-/// The text of `module` in `joins`. A second line that opens it is refused, in a comment as well, since no reader here
-/// tells the live one of the two.
+/// The text of `module` in `joins`. A second header of it is refused, whatever white space stands between its parts and
+/// in a comment as well, since no reader here tells the live one of the two.
 pub(crate) fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {
-    let opening = format!("module {module} {{");
-    if joins.lines().filter(|line| *line == opening).count() > 1 {
+    let name = regex::escape(module);
+    let headers = classes::compiled(&format!(r"\bmodule\s+{name}\s*\{{"));
+    if headers.find_iter(joins).count() > 1 {
         let refusal = format!("joins.qnt opens the module {module} more than once");
         return Err(Refusal(refusal));
     }
-    let pattern = classes::compiled(&format!(
-        r"(?ms)^module {} \{{\n.*?^\}}\n",
-        regex::escape(module)
-    ));
+    let pattern = classes::compiled(&format!(r"(?ms)^module {name} \{{\n.*?^\}}\n"));
     pattern
         .find(joins)
         .map(|found| found.as_str().to_owned())

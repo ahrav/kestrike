@@ -562,11 +562,15 @@ fn a_module_name_is_literal_text_and_a_module_whose_braces_a_mutation_removes_re
             .to_string(),
         "joins.qnt declares no module a.b"
     );
-    let commented = "/*\nmodule a {\n}\n*/\nmodule a {\n  x\n}\n";
-    assert_eq!(
-        module_text(commented, "a").unwrap_err().to_string(),
-        "joins.qnt opens the module a more than once"
-    );
+    for commented in [
+        "/*\nmodule a {\n}\n*/\nmodule a {\n  x\n}\n",
+        "/*\nmodule a {\n}\n*/\nmodule  a { \n  x\n}\n",
+    ] {
+        assert_eq!(
+            module_text(commented, "a").unwrap_err().to_string(),
+            "joins.qnt opens the module a more than once"
+        );
+    }
     let case = Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         mutations: vec![("}".into(), String::new())],
@@ -1019,13 +1023,14 @@ fn each_replay_declares_a_trace_for_each_witness_with_its_steps() {
 #[test]
 fn each_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
     for (replay, row) in replays() {
-        bound(&replay, (row.witnessed[0].0, "joins", "joins.qnt"));
+        let first = (row.witnessed[0].0, "joins", "joins.qnt");
+        bound(&replay, first, &row.files);
     }
 }
 
 /// A trace pins the whole of `joins.qnt` and of both sources: a line behind the last module of any of them, which no
-/// case text of the projection holds, refuses the replay. The replay hands over the bytes that it pins, a carriage
-/// return among them.
+/// case text of the projection holds, refuses the replay. With the checkout unchanged between verification and copying,
+/// the replay hands over the pinned bytes, including a carriage return. The two reads are separate.
 #[test]
 fn a_change_of_any_of_the_three_pinned_files_refuses_the_replay() {
     use crate::quint_check::sweep_tests::staged;
