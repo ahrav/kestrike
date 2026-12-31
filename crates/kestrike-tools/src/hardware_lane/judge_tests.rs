@@ -5516,6 +5516,38 @@ fn a_receipt_is_read_from_a_regular_file_alone_and_its_open_waits_for_no_writer(
     assert_eq!(document, written);
 }
 
+/// The judge's sentence for a receipt it cannot open. An entry that is no regular file is refused
+/// by the words of such an entry also where its open would fail: a socket at the receipt's name,
+/// whose open fails with `ENXIO`. A path that holds no entry keeps the kernel's own sentence for
+/// it, which the opener's one answer for an absent path does not carry: a missing file, a path
+/// through a regular file and a link to itself each read their own. A judge that gives the
+/// open's error for a socket fails the first row, and one that gives every absent path one
+/// sentence fails the last two.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_receipt_that_does_not_open_is_refused_by_what_stands_at_its_name() {
+    let scratch = Scratch::new("hardware-lane-receipt-absent");
+    let socket = scratch.0.join("socket.json");
+    let _bound = std::os::unix::net::UnixListener::bind(&socket).expect("the socket is bound");
+    let file = scratch.0.join("file");
+    fs::write(&file, "").expect("the file is written");
+    let looped = scratch.0.join("loop.json");
+    std::os::unix::fs::symlink(&looped, &looped).expect("the link is made");
+    for (path, cause) in [
+        (socket, "the entry is no regular file"),
+        (scratch.0.join("missing.json"), GONE),
+        (file.join("receipt.json"), "Not a directory (os error 20)"),
+        (looped, "Too many levels of symbolic links (os error 40)"),
+    ] {
+        let read = super::read_receipt(&path.clone().into_os_string(), 64);
+        let refused = format!("the receipt {} cannot be read: {cause}", shown(&path));
+        assert_eq!(
+            read.map(drop).map_err(|sentence| sentence.to_string()),
+            Err(refused)
+        );
+    }
+}
+
 /// The judge reads no file of a run past its budget of bytes, and a longer file is a defect in
 /// words of its own, with no part of it judged. A receipt of 16 bytes reads at a budget of 16 and
 /// is a rejected input at 15, by a sentence with the budget. The owner's standard output
@@ -5552,8 +5584,8 @@ fn a_file_of_a_run_past_the_judge_s_budget_is_a_defect_and_no_part_of_it_is_judg
     assert_eq!(read(15), Err(long));
     let mut written = Written::new();
     let hole = written.at("hole.json");
-    let sized = fs::File::create(&hole).and_then(|file| file.set_len(16_777_217));
-    sized.expect("the hole is made");
+    let made = fs::File::create(&hole).expect("the hole is made");
+    crate::hit_gate::test_support::sparse(&made, 16_777_217);
     let mut args: Vec<OsString> = ["--profile", "host-pair", "--manifest", "@manifest:plain"]
         .into_iter()
         .chain(["--revision", "f"])
@@ -5572,8 +5604,7 @@ fn a_file_of_a_run_past_the_judge_s_budget_is_a_defect_and_no_part_of_it_is_judg
     let lengthened = |path: &Path, budget: usize| {
         let past = u64::try_from(budget).expect("the budget fits") + 1;
         let file = fs::OpenOptions::new().write(true).open(path);
-        let sized = file.and_then(|file| file.set_len(past));
-        sized.expect("the file is lengthened");
+        crate::hit_gate::test_support::sparse(&file.expect("the file opens"), past);
     };
     refuses(
         "the standard output transcript is longer than the budget of a transcript",
