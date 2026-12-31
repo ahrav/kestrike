@@ -23,19 +23,27 @@ pub(super) fn name(run: &str, cycle: u64) -> String {
     format!("{PREFIX}{run}.{cycle}")
 }
 
-/// `retired` removes the record an earlier run left at `name` in `dir`, so that a run that is cut leaves none. An entry at the name that is no regular file stays and is refused. Where no entry stands at the name, `retired` unlinks nothing by it: it syncs the directory, which carries an unlink that an earlier call made and no sync followed, and hands on the sync's error.
+/// `retired` removes the record an earlier run left at `name` in `dir`, so that a run that is cut leaves none. Ahead of it, it removes the entry at the record's name aside of this process ([`state::aside_name`]), where an earlier batch of this process number that stopped inside a rollback left one: that entry would refuse this run's own rollback. An entry at either name that is no regular file stays and is refused, with nothing removed. Where no entry stands at the record's name, `retired` unlinks nothing by it: it syncs the directory, which carries an unlink that an earlier call made and no sync followed, and hands on the sync's error.
 ///
-/// A retirement that is refused ahead of its unlink, at an entry that is no regular file or at an unlink that fails, leaves the record standing. One that fails behind its unlink, at the directory's sync, leaves no record at the name and hands on the sync's error.
+/// A retirement that is refused ahead of its unlink of the record, at an entry that is no regular file, at the name aside or at an unlink that fails, leaves the record standing. One that fails behind that unlink, at the directory's sync, leaves no record at the name and hands on the sync's error.
 pub(super) fn retired(dir: &Path, name: &str) -> Result<(), String> {
-    let failed = |error: io::Error| format!("{name}: {:?}", error.kind());
-    match std::fs::symlink_metadata(dir.join(name)) {
-        Ok(entry) if entry.is_file() => state::remove(dir, name).map_err(failed),
+    let failed = |name: &str, error: io::Error| format!("{name}: {:?}", error.kind());
+    let stands = |name: &str| match std::fs::symlink_metadata(dir.join(name)) {
+        Ok(entry) if entry.is_file() => Ok(true),
         Ok(_) => Err(format!("{name}: no regular file")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            state::sync_directory(dir).map_err(failed)
-        }
-        Err(error) => Err(failed(error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(failed(name, error)),
+    };
+    let aside = state::aside_name(name);
+    let (left_aside, recorded) = (stands(&aside)?, stands(name)?);
+    if left_aside {
+        state::remove(dir, &aside).map_err(|error| failed(&aside, error))?;
     }
+    let retired = match recorded {
+        true => state::remove(dir, name),
+        false => state::sync_directory(dir),
+    };
+    retired.map_err(|error| failed(name, error))
 }
 
 /// `rolled_back` removes `wrote`, the file that a failed publication handed back, from `name` in `dir`, and no other entry. It removes through the cell's [`state::unlinked`], which takes the entry aside only while the name holds `wrote` by device and inode, compares it there again and unlinks the name aside, under the limit that its doc states. So an entry of another file stays, one of the same bytes included. An entry that takes the name between the comparison and the removal is not seen: where that is a further link of `wrote`, the record stands and `rolled_back` returns no error. Where the name is vacant or holds another file, `rolled_back` unlinks nothing, makes one further sync of the directory and hands on that sync's error; a sync that passes there does not prove the changes of an earlier failed sync durable.
@@ -48,7 +56,7 @@ fn rolled_back(dir: &Path, name: &str, wrote: &File) -> Result<(), String> {
     }
 }
 
-/// `published` publishes `line` at `name` in `dir` through the cell's [`state::published`]. Where the publication fails and hands back the file it wrote, [`rolled_back`] removes that file from the name. Where it hands no file back, nothing is removed. So the record that this run wrote stands for the checker behind a refusal where that removal fails or does not see it, and where the publication's unlock of the written file failed behind its rename, which hands no file back. Another writer's entry stays: the entry at the name where the publication failed ahead of its rename, an entry at the publication's staging name, and a file that the publication or the rollback found at the name behind the rename. Such a file can be a record that the checker reads.
+/// `published` publishes `line` at `name` in `dir` through the cell's [`state::published`]. Where the publication fails and hands back the file it wrote, [`rolled_back`] removes that file from the name. Where it hands no file back, nothing is removed. So the record that this run wrote stands for the checker behind a refusal where that removal fails ahead of its rename aside or does not see it, and where the publication's unlock of the written file failed behind its rename, which hands no file back. Another writer's entry stays: the entry at the name where the publication failed ahead of its rename, an entry at the publication's staging name, and a file that the publication or the rollback found at the name behind the rename. Such a file can be a record that the checker reads.
 ///
 /// # Errors
 ///

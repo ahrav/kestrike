@@ -2798,11 +2798,15 @@ fn noted(text: &str) -> bool {
 }
 
 fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
-    // An entry at a name aside of this process would refuse the merge's own removals.
-    let stands = |name: &String| std::fs::symlink_metadata(state.join(name)).is_ok();
+    // An entry at a name aside of this process would refuse the merge's own removals. An absent name alone is left
+    // out: any other error of this look comes back at the check below, ahead of every removal.
+    let absent = |name: &String| match std::fs::symlink_metadata(state.join(name)) {
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+        Ok(_) => false,
+    };
     let asides = [RECORD, SAMPLES].map(state::aside_name);
     let staged = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
-    let names = asides.into_iter().filter(stands);
+    let names = asides.into_iter().filter(|name| !absent(name));
     let names: Vec<String> = names.chain(staged.into_iter().flatten()).collect();
     for name in &names {
         match std::fs::symlink_metadata(state.join(name)) {

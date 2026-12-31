@@ -342,6 +342,30 @@ fn a_retirement_that_fails_behind_its_unlink_leaves_no_record() {
     assert_eq!(judged(dir), Err(cut.clone()), "the checker reads no record");
 }
 
+/// A retirement clears the record's name aside of its own process, at which the rollback of this run's publication takes the record: a file that an earlier batch of this process number left there would refuse that rollback, and the record would stand behind the refused publication. An entry there that is no regular file refuses the retirement, with the earlier record as it stood.
+#[test]
+fn a_retirement_clears_the_name_aside_that_would_refuse_the_rollback() {
+    let scratch = Scratch::new();
+    let (dir, name) = (scratch.path(), record::name(RUN, 4));
+    let line = line_of(dir);
+    let aside = state::aside_name(&name);
+    assert_eq!(published(dir, &name, &line), Ok(()));
+    std::fs::create_dir(dir.join(&aside)).unwrap();
+    let refused = Err(format!("{aside}: no regular file"));
+    assert_eq!(retired(dir, &name), refused);
+    assert_eq!(judged(dir), Ok(true), "the earlier record stands");
+    std::fs::remove_dir(dir.join(&aside)).unwrap();
+    std::fs::write(dir.join(&aside), "an earlier batch's\n").unwrap();
+    assert_eq!(retired(dir, &name), Ok(()));
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let observe = Box::new(|_: RecordStep| {});
+    let (refused, _) = scripted(unsynced, observe, || published(dir, &name, &line));
+    let failed = format!("{:?}", std::io::Error::from_raw_os_error(libc::EIO).kind());
+    assert_eq!(refused, Err(failed), "the rollback is not refused");
+    assert_eq!(judged(dir), Err(cut_of(&name)), "no record stands");
+    assert!(!dir.join(&aside).exists(), "the name aside");
+}
+
 /// An observer that runs `act` the first time the script reaches `at`, and nothing at any other step.
 fn once_at(at: RecordStep, act: impl FnOnce() + 'static) -> Box<dyn FnMut(RecordStep)> {
     let mut act = Some(act);
