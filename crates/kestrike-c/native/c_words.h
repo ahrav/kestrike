@@ -6,11 +6,15 @@
  *
  * The words are those of `kestrike-client serve`, in one closed table. A word
  * outside the table, with no value, given twice or left out refuses the whole
- * line, ahead of any reading of a value; two words alone are given more than
- * once, each under a bound of its own: a pool, and a peer, of which a line
- * names PEERS at the most, the owner first and its standby behind it.
+ * line, ahead of any reading of a value; three words alone are given more than
+ * once, each under a bound of its own: a pool; a peer, of which a line names
+ * PEERS at the most, the owner first and its standby behind it; and an
+ * endpoint identifier, PEERS at the most as well, the first the first peer's
+ * owner's and a second the second's, whatever words stand between them.
  * A program whose line is refused ends at status 2 with its usage line, ahead
- * of any effect.
+ * of any effect. A line that names another count of identifiers than of
+ * peers is refused so as well: the hosted program's reader takes such a
+ * line, and its configuration refuses it, at status 1 with a record.
  *
  * The record is the one the hosted client's program builds for the same
  * words: the members the words give and, for every other member, the value
@@ -64,7 +68,8 @@
 #define START_USAGE                                                            \
 	"--state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> "   \
 	"[--peer <IPv4>:<port>] "                                              \
-	"--shard <number> --principal <n> --endpoint <n> --key-file <file> "   \
+	"--shard <number> --principal <n> --endpoint <n> [--endpoint <n>] "    \
+	"--key-file <file> "                                                  \
 	"--slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... "    \
 	"--page 2M|1G --node <n> --reserve <buffers> --descriptors <count> "   \
 	"--batch <datagrams> --port <UDP port> --hugepage-dir <dir> "          \
@@ -240,9 +245,9 @@ static int start_read(int count, char **given, struct start *start)
 	kestrike_config *config = &start->config;
 	kestrike_client *client = start->clients;
 	const char *value[WORDS] = { 0 };
-	uint64_t read[WORDS] = { 0 };
+	uint64_t read[WORDS] = { 0 }, identifier[PEERS] = { 0 };
 	size_t length;
-	uint32_t peer;
+	uint32_t peer, identifiers = 0;
 	int at, word;
 
 	for (at = 0; at < count; at += 2) {
@@ -250,7 +255,7 @@ static int start_read(int count, char **given, struct start *start)
 			if (strcmp(given[at], WORD[word].name) == 0)
 				break;
 		if (word == WORDS || at + 1 == count ||
-		    (value[word] != NULL && word != POOL && word != PEER))
+		    (value[word] != NULL && word != POOL && word != PEER && word != ENDPOINT))
 			return 0;
 		value[word] = given[at + 1];
 	}
@@ -267,7 +272,13 @@ static int start_read(int count, char **given, struct start *start)
 		if (strcmp(given[at], WORD[PEER].name) == 0 &&
 		    !peer_read(given[at + 1], start->peers, &config->peers_count))
 			return 0;
+		if (strcmp(given[at], WORD[ENDPOINT].name) == 0 &&
+		    (identifiers == PEERS ||
+		     !worded(given[at + 1], WORD[ENDPOINT].most, &identifier[identifiers++])))
+			return 0;
 	}
+	if (identifiers != config->peers_count)
+		return 0;
 	for (word = 0; word < WORDS; word++)
 		if (WORD[word].most != 0 &&
 		    (!worded(value[word], WORD[word].most, &read[word]) ||
@@ -296,7 +307,6 @@ static int start_read(int count, char **given, struct start *start)
 	start->slot.shard = (uint32_t)read[SHARD];
 
 	memset(client, 0, sizeof *client);
-	client->endpoint = (uint32_t)read[ENDPOINT];
 	client->principal = (uint32_t)read[PRINCIPAL];
 	client->slots = (uint32_t)read[SLOTS];
 	client->window = WINDOW;
@@ -318,11 +328,14 @@ static int start_read(int count, char **given, struct start *start)
 	if (client->batch > INVALIDATED_INBOX)
 		client->batch = INVALIDATED_INBOX;
 	/*
-	 * A client for each peer, each as the first, and the slot's endpoints,
-	 * the clients' indexes: both in the peers' order.
+	 * A client for each peer, each as the first but for its identifier,
+	 * and the slot's endpoints, the clients' indexes: both in the words'
+	 * order, so the client of place `peer` speaks to the peer of that
+	 * place under the identifier of that place.
 	 */
 	for (peer = 0; peer < config->peers_count; peer++) {
 		start->clients[peer] = start->clients[0];
+		start->clients[peer].endpoint = (uint32_t)identifier[peer];
 		start->endpoints[peer] = peer;
 	}
 

@@ -6,7 +6,8 @@
 //! step of its part and keeps one list a part, and the fold strings the lists together from the oldest part, at the
 //! tail, to the newest ([`Tables::fold_lanes`](super::Tables::fold_lanes)).
 //!
-//! The members of one part share a step and follow each other in the order of their installs.
+//! The members of one part share a step and follow each other in the order of their installs, or, behind
+//! [`Tables::order_parts`](super::Tables::order_parts), in the order of their places.
 //!
 //! Invariants owned by this module:
 //!
@@ -16,6 +17,7 @@
 //!   samples the same readings.
 
 use super::super::policy::POLICY_NONE;
+use super::Part;
 
 /// The most readings in the sample.
 const SAMPLED: usize = 1023;
@@ -27,12 +29,14 @@ pub(crate) const PARTS: usize = SAMPLED + 1;
 pub(crate) struct ByReading {
     /// The sampled readings, ascending: part `k` holds the readings above the `k - 1`th up to the `k`th.
     bounds: [u64; SAMPLED],
-    sampled: usize,
+    sampled: u32,
     /// The insertion clock ahead of the load's first install, and the members that the load installs.
     before: u64,
     members: u64,
-    /// The newest member that a fold linked in each part, or [`POLICY_NONE`].
+    /// The newest member linked in each part, or [`POLICY_NONE`].
     newest: [u32; PARTS],
+    /// The parts, from the oldest on, that [`Tables::order_parts`](super::Tables::order_parts) ordered.
+    placed: u32,
 }
 
 impl ByReading {
@@ -43,6 +47,7 @@ impl ByReading {
             before: 0,
             members: 0,
             newest: [POLICY_NONE; PARTS],
+            placed: 0,
         }
     }
 
@@ -61,17 +66,17 @@ impl ByReading {
             *bound = reading;
             self.sampled += 1;
         }
-        self.bounds[..self.sampled].sort_unstable();
+        self.bounds[..self.sampled as usize].sort_unstable();
     }
 
     pub(super) fn parts(&self) -> usize {
-        self.sampled + 1
+        self.sampled as usize + 1
     }
 
     /// The part of `reading`, the oldest at zero.
     #[inline(always)]
     pub(super) fn part(&self, reading: u64) -> usize {
-        self.bounds[..self.sampled].partition_point(|&bound| bound < reading)
+        self.bounds[..self.sampled as usize].partition_point(|&bound| bound < reading)
     }
 
     /// The insertion step of the members of `part`, in `before + 1..=before + members`.
@@ -84,11 +89,50 @@ impl ByReading {
     /// The member that a list of `part` goes ahead of, where `newest` becomes the newest of the part: the newest of the
     /// part so far, or else of the nearest older part that holds a member. [`POLICY_NONE`] where none does.
     pub(super) fn behind(&mut self, part: usize, newest: u32) -> u32 {
-        let older = self.newest[..=part].iter().rev();
-        let older = older.copied().find(|&member| member != POLICY_NONE);
+        let older = newest_of(&self.newest[..=part]);
         self.newest[part] = newest;
-        older.unwrap_or(POLICY_NONE)
+        older
     }
+
+    /// The parts that a step of the order by place takes: those that hold a member among the next `run / mean` parts,
+    /// where `mean` is the members a part, rounded up to a multiple of `beside`. None once every part is taken.
+    pub(super) fn next_parts(&mut self, run: usize, beside: usize) -> Vec<Part> {
+        let parts = self.parts();
+        let span = (run as u64 * parts as u64 / self.members.max(1)) as usize;
+        let span = span.max(1).next_multiple_of(beside);
+        let mut taken = Vec::new();
+        while taken.is_empty() && (self.placed as usize) < parts {
+            let from = self.placed as usize;
+            let end = parts.min(from + span);
+            for number in from..end {
+                if self.newest[number] != POLICY_NONE {
+                    taken.push(Part {
+                        number,
+                        newest: self.newest[number],
+                        older: newest_of(&self.newest[..number]),
+                    });
+                }
+            }
+            self.placed = end as u32;
+        }
+        taken
+    }
+
+    /// Whether every part that holds a member was taken.
+    pub(super) fn placed(&self) -> bool {
+        newest_of(&self.newest[self.placed as usize..]) == POLICY_NONE
+    }
+
+    /// `newest` leads `part` from here on.
+    pub(super) fn leads(&mut self, part: usize, newest: u32) {
+        self.newest[part] = newest;
+    }
+}
+
+/// The newest member of `parts`, whose last part is the newest.
+fn newest_of(parts: &[u32]) -> u32 {
+    let newest = parts.iter().rev().find(|&&member| member != POLICY_NONE);
+    newest.copied().unwrap_or(POLICY_NONE)
 }
 
 #[cfg(test)]

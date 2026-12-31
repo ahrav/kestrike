@@ -35,8 +35,8 @@ use crate::failover::single_reach::tests::{
 };
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::host::cause::Cause;
-use crate::host::duties::Periods;
 use crate::host::duties::tests::fill_bytes_until;
+use crate::host::duties::{PassEnd, Periods, Unpublished};
 use crate::host::fencer::{Admitted, Connect, Connected, Release};
 use crate::host::lane::Lane;
 use crate::host::link::tests::run;
@@ -100,6 +100,7 @@ pub(crate) struct Ran {
     pub(crate) exit: Exit,
     left: Option<Exit>,
     counted: Option<(crate::storage::VolumeReport, crate::net::PutReport)>,
+    passes: Vec<PassEnd>,
     pub(crate) open: Opening,
     connects: u32,
     admits: u32,
@@ -149,6 +150,8 @@ pub(crate) enum Step {
     Covers(u8),
     Names,
     Captures,
+    /// A capture pass runs.
+    Passes,
     Drops,
     Cuts,
 }
@@ -181,7 +184,7 @@ impl Drive {
 
     fn capture(self) -> Option<(CaptureConfig, EngineBudget, super::PassShape)> {
         let mut steps = self.steps().into_iter();
-        let names = steps.any(|step| matches!(step, Step::Names | Step::Captures));
+        let names = steps.any(|step| matches!(step, Step::Names | Step::Captures | Step::Passes));
         names.then(|| {
             let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
             let config = CaptureConfig {
@@ -601,6 +604,7 @@ where
                 true
             }
             Some(Step::Names) => shard_now(store).checkpoint.is_some(),
+            Some(Step::Passes) => duties.passing(),
             Some(Step::Captures) => {
                 let record = shard_now(store);
                 let session = owner.tenure().get();
@@ -690,6 +694,7 @@ where
         exit: ending.exit,
         left: ending.left,
         counted: ending.counted,
+        passes: ending.passes,
         open: ending.open,
         connects: 0,
         admits: 0,
@@ -1438,65 +1443,65 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         (
             restart_over(suffixed),
             Meets::Nothing,
-            (C::SuffixOnly, 3),
+            (C::SuffixOnly, 3, "transport"),
             (Restart, RecoveryCheck::SuffixOnly, None),
         ),
         (
             checkpointed(another),
             Meets::Nothing,
-            (C::Named, 3),
+            (C::Named, 3, "transport"),
             (Restart, RecoveryCheck::Named, None),
         ),
         (
             under_the_hold(),
             Meets::Nothing,
-            (C::Unconfirmed, 3),
+            (C::Unconfirmed, 3, "transport"),
             (Restart, RecoveryCheck::Named, None),
         ),
         (
             past_the_last_lsn(),
             Meets::Nothing,
-            (C::PastLimit(past), 3),
+            (C::PastLimit(past), 3, "transport"),
             (Restart, RecoveryCheck::Records, None),
         ),
         (
             (restart_at(instance()).0, Locals::default()),
             Meets::Nothing,
-            (C::Local(Local::Absent), 3),
+            (C::Local(Local::Absent), 3, "transport"),
             (Restart, RecoveryCheck::Local, None),
         ),
         (
             restart_over(capped),
             Meets::Nothing,
-            (C::Coverage(page_cap), 3),
+            (C::Coverage(page_cap), 3, "transport"),
             (Restart, RecoveryCheck::Coverage, None),
         ),
         (
             restart_at(instance()),
             Meets::Config,
-            (C::Attach(SpdkAttachError::Config), 3),
+            (C::Attach(SpdkAttachError::Config), 3, "refused"),
             (Restart, RecoveryCheck::Driver, None),
         ),
         (
             at_e_zero(),
             Meets::Nothing,
-            (C::Named, 0),
+            (C::Named, 0, "transport"),
             (Fresh, RecoveryCheck::Named, None),
         ),
         (
             fresh_at(instance()),
             Meets::Behind(raced),
-            (C::Named, 1),
+            (C::Named, 1, "driver"),
             (Fresh, RecoveryCheck::Named, None),
         ),
         (
             fresh_at(instance()),
             Meets::Behind(raced_page_cap),
-            (C::Reread(successor), 1),
+            (C::Reread(successor), 1, "driver"),
             (Fresh, RecoveryCheck::Confirm, Some(StoreClass::Successor)),
         ),
     ];
-    for ((store, mut local), meets, (check, attempts), entry) in rows {
+    for ((store, mut local), meets, (check, attempts, custody), entry) in rows {
         let arm = format!("{check:?} at E = {attempts}");
         let (device, behind) = (media(MEDIA), store.clone());
         let connector = |disk: SimDisk, own: Pair, connects: Rc<Cell<u32>>| {
@@ -1517,13 +1522,26 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         assert_eq!(ran.exit, exit, "{arm}: {:?}", ran.open);
         assert_eq!(shard_now(&store).attempts, attempts, "{arm}");
         reads_its_entry(&ran, entry, &arm);
-        if let Meets::Config = meets {
-            assert_eq!(
-                ran.custody,
-                Some("refused"),
-                "{arm}: the stop is handed the custody of a connect that ran and refused"
-            );
-        }
+        // Each row's stop is handed what its fencer released: the transport alone where the sequence refused
+        // ahead of its connect, the custody of a refused connect where the connect returned an attach error,
+        // and the driver where the sequence refused behind a connect that attached.
+        assert_eq!(
+            ran.custody,
+            Some(custody),
+            "{arm}: the custody the stop was handed"
+        );
+        // The connector counts each call ahead of its result. The count is the row's own, by what its connect
+        // meets, and not read from the custody: none where the sequence refused ahead of its connect, one
+        // where the connect refused or attached.
+        let connects = match meets {
+            Meets::Nothing => 0,
+            Meets::Config | Meets::Behind(_) => 1,
+        };
+        assert_eq!(ran.connects, connects, "{arm}: the connector's calls");
+        assert!(
+            !ran.told_ahead,
+            "{arm}: no parked status stood in the cell as the stop ran"
+        );
     }
 }
 
@@ -2178,4 +2196,28 @@ fn an_incarnation_s_end_carries_the_counters_that_its_owner_s_shutdown_read() {
     assert_eq!(counted.metadata_submitted, ended, "{counted:?}");
     let refused = incarnation((&store, &device), &mut local, handed, Drive::Unvetted);
     assert_eq!(refused.counted, None, "{:?}", refused.open);
+}
+
+/// A stop on the turn behind a pass's start cuts the pass off, and the incarnation's end says so. The next tenure stops
+/// behind its first Publish, and its end names that pass published at the record's cut. An end that carried the
+/// published passes alone gives the first tenure none.
+#[test]
+fn an_incarnation_s_end_carries_the_pass_that_its_stop_cut_off_and_the_one_that_published() {
+    let (store, device, before) = warm_single(instance());
+    let mut local = holding();
+    let handed = (Handed::Single(instance()), false);
+    let drive = Drive::Serves(&[Step::Passes]);
+    let stopped = incarnation((&store, &device), &mut local, handed, drive);
+    let ends = |ran: &Ran| {
+        let ends = ran.passes.iter();
+        ends.map(|end| (end.capture, end.published, end.began_us_ago > 0))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ends(&stopped), [(1, Err(Unpublished::Stopped), true)]);
+    assert!(stopped.passes[0].log.is_some(), "{:?}", stopped.passes);
+    assert_eq!(shard_now(&store).checkpoint, before.checkpoint);
+    let drive = Drive::Serves(&[Step::Captures]);
+    let named = incarnation((&store, &device), &mut local, handed, drive);
+    assert_eq!(ends(&named), [(1, Ok(()), true)]);
+    assert_eq!(named.passes[0].cut, shard_now(&store).cut);
 }

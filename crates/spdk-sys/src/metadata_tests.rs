@@ -20,10 +20,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
 use crate::metadata::{
-    Answers, ENA_PROBE_MARK, ENA_START_MARK, ENA_STATISTICS_MARK, LinkPlan, SPDK_VERSION, answers,
-    check_archive_members, check_doorbell_request, check_ena_metrics_result,
-    check_ena_queue_release, check_env_init_log, check_kept_controllers, check_sigbus_chain,
-    check_spdk_version, ena_marked, link_plan, modules_link_from,
+    Answers, ENA_PROBE_MARK, ENA_START_MARK, ENA_STATISTICS_MARK, LinkPlan, SPDK_VERSION,
+    absent_patches, answers, check_archive_members, check_doorbell_request,
+    check_ena_metrics_result, check_ena_queue_release, check_env_init_log, check_kept_controllers,
+    check_reap_completions, check_sigbus_chain, check_spdk_version, ena_marked, lacking, link_plan,
+    modules_link_from,
 };
 
 /// libdpdk's static libs in the installed shape: the whole-archive scope,
@@ -637,7 +638,7 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
 fn an_ena_archive_is_marked_only_where_a_record_defines_the_mark_asked_for() {
     const STATISTICS: &str = "ena_xstats_return_failed_command";
     const PROBE: &str = "ena_probe_reset_before_free";
-    const START: &str = "ena_start_keeps_held_queues";
+    const START: &str = "ena_start_and_stop_keep_held_queues";
     let member = |name: &str, records: &str| {
         std::format!("/opt/spdk/lib/librte_net_ena.a[{name}]:\n{records}")
     };
@@ -679,6 +680,107 @@ fn an_ena_archive_is_marked_only_where_a_record_defines_the_mark_asked_for() {
             assert!(!ena_marked(&unmarked, mark), "{name}: {unmarked}");
         }
     }
+}
+
+/// `lacking` returns `Ok(None)` under every profile when the driver listing defines the three
+/// marks and the EAL listing defines the setter, regardless of extra symbols. With one of the
+/// four symbols undefined, `lacking` names that patch file alone: in `Ok(Some(line))` under
+/// `debug` and in `Err(line)` under every other profile value.
+#[test]
+fn an_install_without_a_marked_patch_stops_every_profile_but_debug_by_the_patch_s_file() {
+    const PREFIX: &str = "/opt/kestrike/spdk";
+    const ROWS: [(&str, &str, &str); 4] = [
+        (
+            "0008-ena-return-failed-statistics-command.patch",
+            "rte_net_ena",
+            "ena_xstats_return_failed_command",
+        ),
+        (
+            "0009-ena-reset-before-freeing-admin-queues.patch",
+            "rte_net_ena",
+            "ena_probe_reset_before_free",
+        ),
+        (
+            "0010-ena-keep-queues-of-a-failed-start.patch",
+            "rte_net_ena",
+            "ena_start_and_stop_keep_held_queues",
+        ),
+        (
+            "0011-eal-hold-each-page-ahead-of-its-frame-read.patch",
+            "rte_eal",
+            "eal_memalloc_set_page_hold",
+        ),
+    ];
+    const ACT: &str = "crates/spdk-sys/native/install.sh build PREFIX, and name it by \
+                       SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+    let listing = |archive: &str, without: &str, more: &str| {
+        let mut records = std::format!("/opt/kestrike/spdk/lib/lib{archive}.a[member.o]:\n");
+        for (_, of, symbol) in ROWS {
+            if of == archive && symbol != without {
+                records.push_str(&std::format!("{symbol} R 8e8 2\n"));
+            }
+        }
+        records.push_str(more);
+        records
+    };
+    let absent = |without: &str, more: &str| {
+        let (ena, eal) = (
+            listing("rte_net_ena", without, more),
+            listing("rte_eal", without, more),
+        );
+        absent_patches(&[("rte_net_ena", &ena), ("rte_eal", &eal)])
+    };
+    let later = "ena_mark_of_a_later_patch R 900 2\neal_setter_of_a_later_patch T 0 14\n";
+    for (more, install) in [("", "every patch"), (later, "one patch more")] {
+        for profile in ["release", "debug", ""] {
+            let judged = lacking(&absent("", more), profile, PREFIX);
+            assert_eq!(judged, Ok(None), "{install} under {profile:?}");
+        }
+    }
+    for (patch, _, symbol) in ROWS {
+        let lacked = absent(symbol, later);
+        assert_eq!(lacked, [patch], "without {symbol}");
+        let Err(line) = lacking(&lacked, "release", PREFIX) else {
+            std::panic!("a release build passes without {patch}")
+        };
+        assert_eq!(
+            lacking(&lacked, "debug", PREFIX),
+            Ok(Some(line.clone())),
+            "the release decision taken under debug stops without {patch}"
+        );
+        for profile in ["", "Debug", "debug ", "bench"] {
+            assert_eq!(
+                lacking(&lacked, profile, PREFIX),
+                Err(line.clone()),
+                "the debug decision taken under {profile:?} passes without {patch}"
+            );
+        }
+        let named = std::format!("the install under {PREFIX} lacks {patch} of ");
+        assert!(line.starts_with(&named), "{line}");
+        assert!(line.ends_with(ACT) && !line.contains('\n'), "{line}");
+        assert_eq!(line.matches(".patch").count(), 1, "{line}");
+    }
+    let referring = "eal_memalloc_set_page_hold w         \n";
+    assert_eq!(
+        absent("eal_memalloc_set_page_hold", referring),
+        [ROWS[3].0],
+        "a weak reference read as a definition"
+    );
+    let (driver, eal) = (listing("rte_net_ena", "", ""), listing("rte_eal", "", ""));
+    let crossed = absent_patches(&[("rte_net_ena", &eal), ("rte_eal", &driver)]);
+    let every = ROWS.map(|(patch, _, _)| patch);
+    assert_eq!(crossed, every, "a symbol read in another archive's listing");
+    assert_eq!(
+        absent_patches(&[("rte_net_ena", &driver)]),
+        [ROWS[3].0],
+        "an archive with no listing read as whole"
+    );
+    assert_eq!(absent_patches(&[]), every, "no listing");
+    let Err(line) = lacking(&every, "release", PREFIX) else {
+        std::panic!("a release build passes without the four")
+    };
+    let named = std::format!(" lacks {} of ", every.join(", "));
+    assert!(line.contains(&named), "{line}");
 }
 
 /// The fixtures use `nm --format=posix` output for `libspdk_env_dpdk.a`.
@@ -902,6 +1004,54 @@ fn an_nvme_archive_that_defines_no_kept_controller_count_is_refused_by_its_patch
             && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
         "{lossy}"
     );
+}
+
+/// The reaping poll's check reads the symbol the twelfth patch defines, names that patch and says what an install
+/// without it lacks. The listings are written by hand in the `nm --format=posix` form.
+#[test]
+fn an_nvme_archive_that_defines_no_reaping_poll_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_nvme.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let qpair = |records: &str| member("nvme_qpair.o", records);
+    let patched = qpair(
+        "spdk_nvme_qpair_process_completions T 1ae0 1b8\n\
+         spdk_nvme_qpair_reap_completions T 2000 44\n",
+    );
+    let other = member("nvme.o", "spdk_nvme_connect T 1f00 14c\n");
+    for admitted in [
+        std::format!("{other}{patched}"),
+        std::format!("{patched}{other}"),
+        patched.clone(),
+    ] {
+        assert_eq!(
+            check_reap_completions(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_nvme.a defines no spdk_nvme_qpair_reap_completions, so the \
+                 install under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0012-nvme-reap-completions-with-no-submission-doorbell.patch \
+                 and the completion poll that leaves delayed submissions unrung; rebuild it with \
+                 crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or empty \
+                 prefix";
+    let unpatched = qpair("spdk_nvme_qpair_process_completions T 1ae0 1b8\n");
+    for refused in [
+        String::new(),
+        unpatched.clone(),
+        std::format!("{other}{unpatched}"),
+        qpair("spdk_nvme_qpair_reap_completions t 2000 44\n"),
+        qpair("spdk_nvme_qpair_reap_completions U         \n"),
+        qpair("spdk_nvme_qpair_reap_completions_all T 2000 44\n"),
+        qpair("a_spdk_nvme_qpair_reap_completions T 2000 44\n"),
+    ] {
+        assert_eq!(
+            check_reap_completions(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
 }
 
 fn disassembled(function: &str, test: &[&str]) -> String {

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-one-silent-host-leaves-stale-serving-at-two",
+  "kind": "contract-change",
+  "changed": "One clause of alarm-catalog-controls-and-reference-evaluator read: volume-lost and replacement-exhausted where a whole listing omits one volume and stale-serving where one host's reports stop for six ticks, each at one, where the row fires no further time under again 1. It reads: volume-lost and replacement-exhausted where a whole listing omits one volume, each at one, where the row fires no further time under again 1, while one host's reports that stop for six ticks leave stale-serving at two. A counted stale pair stays counted through its host's silence, so the count does not dip and the row fires no second time at the report's return. The two other rows, their dips and what a failed directory read leaves are as before. Case, of failover::zone_loop: rising_counts::a_dip_that_outlasts_its_flag_pages_again_for_the_alarms_that_stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "That record states which counts dip and page again, and stale-serving no longer dips there."
+  }
+}

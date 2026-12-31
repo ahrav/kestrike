@@ -66,8 +66,8 @@ use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Cause, Decision, Health, Phase, RECEIPT_CAUSE_LEN, Receipt, unserved};
 use crate::failover::reconcile::{PageZero, Reconciler, replaced, unused};
 use crate::failover::records::{
-    CoveragePage, Host, Reach, SINGLE_REACH_LEN, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord,
-    VolumeState,
+    CodecError, CoveragePage, Host, Reach, SINGLE_REACH_LEN, ShardRecord, VOLUME_MAX, VolumeId,
+    VolumeRecord, VolumeState,
 };
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
@@ -370,6 +370,8 @@ pub struct Observation {
     pub refused: Vec<(Host, ReportError)>,
     /// Each zone host whose report read returned no report while this loop holds an accepted report of the host.
     pub absent: Vec<Host>,
+    /// `undecoded` preserves the read order of replacement receipts and volume records that fail to decode.
+    pub undecoded: Vec<(Key, CodecError)>,
 }
 
 impl Observation {
@@ -399,7 +401,10 @@ impl std::fmt::Display for RefusedChange {
             Self::Refused(host, error) => {
                 let verified = matches!(
                     error,
-                    ReportError::Flag | ReportError::Field | ReportError::Duplicate
+                    ReportError::Flag
+                        | ReportError::Field
+                        | ReportError::SecondOwner(_)
+                        | ReportError::Duplicate
                 );
                 let host = host.get();
                 let key = match verified {
@@ -449,6 +454,32 @@ impl RefusedReports {
         }
         self.0 = held;
         changes
+    }
+}
+
+/// `UndecodedLookups` retains the `CodecError` from the most recent call to [`UndecodedLookups::changes`] that
+/// returned the key among its first `named` entries, until a complete lookup tick omits the key from
+/// [`Observation::undecoded`].
+#[derive(Debug, Clone, Default)]
+pub struct UndecodedLookups(BTreeMap<Key, CodecError>);
+
+impl UndecodedLookups {
+    /// `changes` returns, in key order, each entry of `observation.undecoded` whose key is not retained or whose
+    /// `CodecError` differs from the retained one, and retains the first `named` of them. With the same
+    /// `observation`, the next call returns the remaining entries. When `complete.store` and `complete.volumes`
+    /// are both set, `changes` first drops retained keys that `observation.undecoded` omits.
+    pub fn changes(&mut self, observation: &Observation, named: usize) -> Vec<(Key, CodecError)> {
+        let read = &observation.undecoded;
+        if observation.complete.store && observation.complete.volumes {
+            self.0
+                .retain(|key, _| read.iter().any(|(listed, _)| listed == key));
+        }
+        let retained = |(key, error): &(Key, CodecError)| self.0.get(key) == Some(error);
+        let unnamed: BTreeMap<Key, CodecError> = (read.iter().copied())
+            .filter(|entry| !retained(entry))
+            .collect();
+        self.0.extend(unnamed.iter().take(named));
+        unnamed.into_iter().collect()
     }
 }
 
@@ -799,6 +830,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.latest = Some(id.clone());
         self.unread_now.clear();
         self.named.clear();
+        self.undecoded.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
@@ -846,6 +878,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     dropped: 0,
                     refused: Vec::new(),
                     absent: Vec::new(),
+                    undecoded: Vec::new(),
                 };
             }
         };
@@ -1009,6 +1042,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             dropped: refused.len(),
             refused,
             absent,
+            undecoded: std::mem::take(&mut self.undecoded),
         }
     }
 
@@ -1514,7 +1548,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Some(_)) => {
                     self.uncounted.insert(volume);
                 }
-                Ok(None) | Err(Source::Store(StoreError::Codec(_))) => {}
+                Ok(None) => {}
+                Err(Source::Store(StoreError::Codec(error))) => {
+                    self.undecoded.push((Key::Volume(volume), error));
+                }
                 Err(_) => count = None,
             }
         }
@@ -1594,7 +1631,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(_) => {
                     self.issuers.remove(&shard);
                 }
-                Err(Source::Store(StoreError::Codec(_))) => undecoded = true,
+                Err(Source::Store(StoreError::Codec(error))) => {
+                    undecoded = true;
+                    self.undecoded.push((Key::Replacement(shard), error));
+                }
                 Err(_) => answered = false,
             }
         }
@@ -1617,7 +1657,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.uncounted.insert(volume);
                 }
                 Ok(None) => recordless = true,
-                Err(Source::Store(StoreError::Codec(_))) => undecoded = true,
+                Err(Source::Store(StoreError::Codec(error))) => {
+                    undecoded = true;
+                    self.undecoded.push((Key::Volume(volume), error));
+                }
                 Err(_) => answered = false,
             }
         }
@@ -1738,8 +1781,10 @@ pub(super) struct Pass {
     pub(super) retired: BTreeSet<VolumeId>,
 }
 
-/// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. A debt
-/// of the volume charges that host (ATTACH-DEBT in `zone_loop::plan`).
+/// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. The
+/// volume's debt is set on this host where a shard's records start a debt (`recorded` in `zone_loop::plan`) and
+/// where the restart pass names the volume (`Pass::named`); until then a debt of the loop's own attach record
+/// write can stand on another host (ATTACH-DEBT in `zone_loop::plan`).
 pub(super) fn debtor(held: &VolumeRecord) -> Option<Host> {
     let host = held.events.first()?.host;
     unused(held, host).then_some(host)

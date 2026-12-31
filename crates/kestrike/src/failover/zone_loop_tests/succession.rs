@@ -2881,3 +2881,45 @@ fn a_hold_at_created_whose_write_back_loses_to_the_shard_write_in_flight_is_lost
         assert_eq!(held_errors(&cell), counted + 1, "{case}");
     }
 }
+
+#[test]
+fn a_build_that_writes_no_judged_tenure_alarms_at_each_claim_of_an_ended_owner_and_writes_nothing()
+{
+    use crate::failover::loss::WriterHeld;
+    use crate::failover::records::SuccessorRule;
+    use crate::storage::store::StoreError;
+
+    let refused = ReconcileError::Store(StoreError::Successor(SuccessorRule::State));
+    let alarm = (Verdict::Alarm(Reason::Step(refused)), None);
+    for reach in SINGLE {
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        let (own, free) = (own_disk(1, reach), disk(4, "vol-0b1", NEEDED, reach));
+        offer(&mut cell, &[own, free]);
+        ticks(&mut cell, 4);
+        end_owner(&mut cell, 1);
+        let before = single_commits(&cell, 1);
+        let held = WriterHeld::judged();
+        let run = ticks(&mut cell, 8);
+        drop(held);
+        let claims: Vec<_> = (run.iter())
+            .flat_map(|(_, outcomes)| steps_of(outcomes, 1))
+            .collect();
+        assert!(!claims.is_empty(), "{reach:?}: premise, a tick claims");
+        assert!(
+            claims.iter().all(|step| *step == alarm),
+            "{reach:?}: {claims:?}"
+        );
+        assert_eq!(
+            single_commits(&cell, 1),
+            before,
+            "{reach:?}: the shard, its receipt and its volume take no write"
+        );
+        assert_eq!(receipt(&cell, 1), None, "{reach:?}");
+        let last = &run.last().unwrap().0;
+        assert_eq!(row(last, 1), replacing(Phase::Open), "{reach:?}");
+
+        ticks(&mut cell, 8);
+        moved_to(&cell, 1, &free, FIRST + 1);
+        cell.clean();
+    }
+}

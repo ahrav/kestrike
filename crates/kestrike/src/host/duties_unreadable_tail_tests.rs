@@ -238,7 +238,8 @@ fn opens_warm_without_reading(
 #[test]
 fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_opens_warm_at_a_closed_end()
 {
-    for seed in SEEDS {
+    on_case_threads(SEEDS.len(), |at| {
+        let seed = SEEDS[at];
         let base = base(seed);
         let ledger = (&base.world.held, &base.ever);
         for unit in [base.unwritten, base.last] {
@@ -276,7 +277,7 @@ fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_opens_war
                 "{what}: the start counts the suffix the later tenure closed"
             );
         }
-    }
+    });
 }
 
 #[test]
