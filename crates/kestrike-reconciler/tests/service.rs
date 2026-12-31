@@ -2153,15 +2153,13 @@ mod check {
         assert_eq!((unraised.status.code(), stderr(&unraised)), (Some(2), line));
     }
 
+    /// A refused command line of `check` prints the line of the first word it refuses and, behind it, the usage:
+    /// a candidate that is missing, another word in its place, and an optional word with no value.
     #[test]
     fn check_without_a_candidate_exits_2_with_the_usage() {
         let scratch = Scratch::new("check-usage");
         let config = scratch.config(|_| {});
-        let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and then optional \
-                     `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, `--lost <host>` beside it for each such host that the compared directory does \
-                     not list `draining`, and `--uncompared`, which excludes `--prior` after check\n\
-                     usage: kestrike-reconciler init --config <file>\n       \
+        let usage = "usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
                      kestrike-reconciler marks <file>\n       \
@@ -2176,16 +2174,29 @@ mod check {
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
-        let tails: [&[&std::ffi::OsStr]; 3] = [
-            &[],
-            &["--directory".as_ref(), candidate],
-            &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+        let tails: [(&[&std::ffi::OsStr], &str); 3] = [
+            (
+                &[],
+                "expected `--candidate` behind the value of `--config`, where the command line ends",
+            ),
+            (
+                &["--directory".as_ref(), candidate],
+                "expected `--candidate` behind the value of `--config`, where another word stands",
+            ),
+            (
+                &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+                "expected a value behind `--prior`, the last word",
+            ),
         ];
-        for tail in tails {
+        for (tail, line) in tails {
             let output = binary(&[&head[..], tail].concat());
             assert_eq!(output.status.code(), Some(2), "{tail:?}");
             assert!(output.stdout.is_empty(), "{tail:?}");
-            assert_eq!(stderr(&output), usage, "{tail:?}");
+            assert_eq!(
+                stderr(&output),
+                format!("kestrike-reconciler: {line}\n{usage}"),
+                "{tail:?}"
+            );
         }
     }
 }
