@@ -33,7 +33,7 @@
 //! page is stored saturated below its cap, the history hands no cause and fails as a loss.
 
 use super::*;
-use crate::failover::records::CoveragePage;
+use crate::failover::records::{CoveragePage, PageFormat};
 use crate::oracle::{Rule, without};
 use crate::storage::page_coverage::{Interval, encode_entries, page_of};
 use crate::storage::store::{Outcome as Wrote, Write};
@@ -438,6 +438,7 @@ fn control_a_page_stored_saturated_below_its_cap_fails_as_lost_on_host_loss() {
         assert!(seen.saturated, "{seen:?}");
         assert_eq!(seen.writer, (0, vec![1, 2, 3, 4]), "{seen:?}");
         assert_eq!(seen.successor, (2, vec![3, 4]), "{seen:?}");
+        assert_eq!(handed(&world), []);
         assert_eq!(violated(world.judged()), (Obligation::Restart, lost));
     }
 }
@@ -452,73 +453,109 @@ fn control_a_saturated_page_with_its_rule_taken_out_fails_as_lost_on_host_loss()
     assert_eq!(violated(judged), (Obligation::Restart, lost));
 }
 
-/// The world hands a page as the cause only where the last version under the tenure's own fence reads saturated with no
-/// entry beside the flag, and only past the 84 entries that the page holds. A later tenure's fence hides no earlier
-/// version.
+/// A form of a stored version of object 1's page.
+#[derive(Debug, Clone, Copy)]
+enum Stored {
+    Flag,
+    NoFlag,
+    /// The flag with an entry beside it.
+    Beside,
+    /// The flag under the earlier format, whose placement of the keys is another.
+    Prefix,
+    /// The flag in bytes of another length than the page declares, which decode as no page.
+    Torn,
+}
+
+/// The world of A's four objects with `count` distinct entries counted on object 1's page, the first of them twice, and
+/// then `versions` of that page stored, each under its tenure's fence. Returns the page as well. The store takes a
+/// version that a coverage write would refuse, as one that lost its flag.
+fn stored(count: u64, versions: &[(Tenure, Stored)]) -> (World, u16) {
+    let mut world = World::new(4, false);
+    let page = world.page_key(1);
+    let pages = world.stored_record().pages;
+    let own = page_of(&object_key(1), pages);
+    for i in (0..count).chain([0]) {
+        world.count_entry((other_key(i, pages, own), interval()));
+    }
+    for &(tenure, form) in versions {
+        let entry = (other_key(0, pages, own), interval());
+        let value = CoveragePage {
+            fence: fleet::degraded::fence_of(tenure),
+            saturated: !matches!(form, Stored::NoFlag),
+            entries: match form {
+                Stored::Beside => encode_entries(&[entry]),
+                _ => Vec::new(),
+            },
+            format: match form {
+                Stored::Prefix => PageFormat::Prefix,
+                _ => PageFormat::Hashed,
+            },
+        };
+        let mut value = value.encode();
+        if matches!(form, Stored::Torn) {
+            value.push(0);
+        }
+        let expect = {
+            let store = world.records.0.borrow();
+            store.current(&page).expect("a seeded page").version
+        };
+        let wrote = (world.records.clone()).write(&page, &Write::Exact { expect, value });
+        assert!(matches!(wrote, Wrote::Committed(_)), "{form:?}: {wrote:?}");
+    }
+    (world, own)
+}
+
+/// The objects that `world`'s history names on a saturated page, each with the tenure that stored it.
+fn handed(world: &World) -> Vec<(u8, Tenure)> {
+    let rows = world.events.iter().filter_map(|event| match event {
+        Event::PageSaturated { n, tenure } => Some((*n, *tenure)),
+        _ => None,
+    });
+    rows.collect()
+}
+
+const C: Tenure = Tenure { g: 3, a: 10 };
+const D: Tenure = Tenure { g: 3, a: 12 };
+
+/// The world hands a page as the cause only where the last version under the tenure's own fence reads saturated in a
+/// form that the next fence accepts, and only past the 84 distinct entries that the page holds. A later tenure's fence
+/// hides no earlier version, and a version that decodes as no page hides each one ahead of it.
 #[test]
 fn a_page_is_handed_as_a_cause_by_its_fence_its_last_version_and_the_history_s_count() {
-    const C: Tenure = Tenure { g: 3, a: 10 };
-    const D: Tenure = Tenure { g: 3, a: 12 };
-    const FLAG: (bool, bool) = (true, false);
-    const NONE: (bool, bool) = (false, false);
-    const BESIDE: (bool, bool) = (true, true);
-    type Versions = &'static [(Tenure, (bool, bool))];
-    let rows: [(&str, u64, Versions, &[u8]); 8] = [
-        ("past the cap", 85, &[(C, FLAG)], &[1, 2]),
-        ("at the cap", 84, &[(C, FLAG)], &[]),
-        ("no flag", 85, &[(C, NONE)], &[]),
-        ("another fence", 85, &[(D, FLAG)], &[]),
-        ("entries beside the flag", 85, &[(C, BESIDE)], &[]),
+    use Stored::{Beside, Flag, NoFlag, Prefix, Torn};
+    let both = [(1, C), (2, C)];
+    let rows: [(&str, u64, &[(Tenure, Stored)], &[(u8, Tenure)]); 11] = [
+        ("past the cap", 85, &[(C, Flag)], &both),
+        ("at the cap", 84, &[(C, Flag)], &[]),
+        ("the first entry", 1, &[(C, Flag)], &[]),
+        ("no flag", 85, &[(C, NoFlag)], &[]),
+        ("another fence", 85, &[(D, Flag)], &[]),
+        ("entries beside the flag", 85, &[(C, Beside)], &[]),
+        ("the earlier format", 85, &[(C, Prefix)], &[]),
+        ("no flag behind it", 85, &[(C, Flag), (C, NoFlag)], &[]),
+        ("no page behind it", 85, &[(C, Flag), (C, Torn)], &[]),
+        ("a later fence", 85, &[(C, Flag), (D, Flag)], &both),
         (
-            "a later version with no flag",
+            "a later fence, no flag",
             85,
-            &[(C, FLAG), (C, NONE)],
-            &[],
-        ),
-        ("a later fence", 85, &[(C, FLAG), (D, FLAG)], &[1, 2]),
-        (
-            "a later fence with no flag",
-            85,
-            &[(C, FLAG), (D, NONE)],
-            &[1, 2],
+            &[(C, Flag), (D, NoFlag)],
+            &both,
         ),
     ];
     for (what, count, versions, expected) in rows {
-        let mut world = World::new(4, false);
-        let page = world.page_key(1);
-        let pages = world.stored_record().pages;
-        let own = page_of(&object_key(1), pages);
-        for i in 0..count {
-            world.count_entry((other_key(i, pages, own), interval()));
-        }
-        for &(tenure, (saturated, beside)) in versions {
-            let entries = match beside {
-                true => encode_entries(&[(other_key(0, pages, own), interval())]),
-                false => Vec::new(),
-            };
-            let value = CoveragePage {
-                fence: fleet::degraded::fence_of(tenure),
-                saturated,
-                entries,
-                ..CoveragePage::default()
-            };
-            // The store takes a version that a coverage write would refuse, as one that lost its flag.
-            let expect = {
-                let store = world.records.0.borrow();
-                store.current(&page).expect("a seeded page").version
-            };
-            let write = Write::Exact {
-                expect,
-                value: value.encode(),
-            };
-            let wrote = world.records.clone().write(&page, &write);
-            assert!(matches!(wrote, Wrote::Committed(_)), "{what}: {wrote:?}");
-        }
-        world.note_saturated(C, own);
-        let handed = world.events.iter().filter_map(|event| match event {
-            Event::PageSaturated { n, tenure: C } => Some(*n),
-            _ => None,
-        });
-        assert_eq!(handed.collect::<Vec<u8>>(), expected, "{what}");
+        let (mut world, page) = stored(count, versions);
+        world.note_saturated(C, page);
+        assert_eq!(handed(&world), expected, "{what}");
     }
+}
+
+/// Each tenure that stores the page saturated gets rows of its own, which tell that it served, and one an object
+/// however often the world looks.
+#[test]
+fn each_tenure_that_stores_a_page_saturated_is_named_once_an_object() {
+    let (mut world, page) = stored(85, &[(C, Stored::Flag), (D, Stored::Flag)]);
+    for tenure in [C, C, D, D] {
+        world.note_saturated(tenure, page);
+    }
+    assert_eq!(handed(&world), [(1, C), (2, C), (1, D), (2, D)]);
 }

@@ -1524,15 +1524,17 @@ impl World {
         }
     }
 
-    /// Records [`Event::PageSaturated`] for each object that the world lists on coverage page `page`, once an object,
-    /// where the last version of the page under `tenure`'s fence reads saturated, with no entry beside the flag, and
-    /// the history put more than [`PAGE_ENTRIES`] distinct entries on it. The next fence refuses a page that reads
-    /// saturated beside entries, so no load omits an object for one. The history's own count keeps the row independent
-    /// of the product: where the product stores a page saturated and the count still stands at the cap or below when
-    /// the next load omits a retained member on it, the history gets no row to excuse the loss. Intervals of one key
-    /// that join leave that count above what the page holds. The page is read without a store request.
+    /// Records [`Event::PageSaturated`] for each object that the world lists on coverage page `page`, once an object
+    /// and tenure, where the last version of the page under `tenure`'s fence reads saturated, with no entry beside the
+    /// flag and in the format whose placement the world reads, and the history put more than [`PAGE_ENTRIES`] distinct
+    /// entries on it. The next fence refuses a page that reads saturated beside entries, one of the earlier format
+    /// where the shard has several pages, and a version that does not decode, so no load omits an object for one. The
+    /// history's own count keeps the row independent of the product: where the product stores a page saturated and the
+    /// count still stands at the cap or below when the next load omits a retained member on it, the history gets no row
+    /// to excuse the loss. Intervals of one key that join leave that count above what the page holds. A version stored
+    /// behind this call takes no row back. The page is read without a store request.
     fn note_saturated(&mut self, tenure: Tenure, page: u16) {
-        use crate::failover::records::CoveragePage;
+        use crate::failover::records::{CoveragePage, PageFormat};
         use crate::storage::store::Key;
         let entries = self.page_entries.get(&page).map_or(0, BTreeSet::len);
         if entries <= PAGE_ENTRIES {
@@ -1547,17 +1549,25 @@ impl World {
         let saturated = {
             let store = self.records.0.borrow();
             let versions = store.versions(&Key::Page(self.shard, page)).iter().rev();
-            let mut pages = versions.filter_map(|item| CoveragePage::decode(&item.value).ok());
-            let last = pages.find(|value| value.fence == fleet::degraded::fence_of(tenure));
-            last.is_some_and(|value| value.saturated && value.entries.is_empty())
+            let mut pages = versions.map(|item| CoveragePage::decode(&item.value).ok());
+            let fence = fleet::degraded::fence_of(tenure);
+            let own = |value: &Option<CoveragePage>| {
+                value.as_ref().is_none_or(|value| value.fence == fence)
+            };
+            let last = pages.find(own).flatten();
+            last.is_some_and(|value| {
+                value.saturated && value.entries.is_empty() && value.format == PageFormat::Hashed
+            })
         };
         if !saturated {
             return;
         }
         for object in &self.objects {
             let n = object.n;
-            let noted =
-                |event: &Event| matches!(event, Event::PageSaturated { n: of, .. } if *of == n);
+            let noted = |event: &Event| match event {
+                Event::PageSaturated { n: of, tenure: by } => (*of, *by) == (n, tenure),
+                _ => false,
+            };
             if page_of(&object_key(n), record.pages) == page && !self.events.iter().any(noted) {
                 self.events.push(Event::PageSaturated { n, tenure });
             }
