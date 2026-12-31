@@ -3343,8 +3343,9 @@ fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
     assert!(err.contains("is unreadable: "), "{err}");
 }
 
-/// `admits` panics where a case under `limit` could not reach its writer: the fixture reads the
-/// committed catalog in place, a read of the catalog's length and one byte, and a write of the
+/// `admits` panics where a case under `limit` could not reach its writer. The command under test
+/// reads its twin's copy of the committed catalog, in one request of the copy's length and one byte;
+/// `admits` takes that length from the checkout's own catalog and reads neither file. A write of the
 /// fixture's copy of the catalog or of a file of `longest` bytes past the soft file size limit
 /// would end the test process by SIGXFSZ.
 fn admits(limit: usize, longest: usize) {
@@ -3354,7 +3355,7 @@ fn admits(limit: usize, longest: usize) {
     assert!(
         usize::try_from(catalog).is_ok_and(|catalog| catalog < limit),
         "the committed catalog holds {catalog} bytes, which no longer fit under the limit of \
-         {limit} bytes: raise the limit and the texts of the case together"
+         {limit} bytes: raise UNFIT_LIMIT, which the texts of the case follow"
     );
     let longest = longest.max(usize::try_from(catalog).expect("the catalog's length fits"));
     if let Err(error) = crate::fixtures::fits(longest) {
@@ -3366,7 +3367,11 @@ fn admits(limit: usize, longest: usize) {
 /// escape `\u007f`, so a count of them whose five copies alone pass the limit gives a report longer
 /// than it from a record under [`RECORD_LIMIT`], where as many `e` in the same place give a report
 /// that fits. The case runs under `UNFIT_LIMIT`, and its twin holds a copy of the committed catalog,
-/// so [`admits`] panics where that catalog is not under the limit.
+/// so [`admits`] panics where that catalog is not under the limit. A third record holds nine tenths
+/// as many U+007F in the same place: its report is shorter than the limit and is written under it,
+/// which no limit below the report's length allows, so the case fails under a limit of its own below
+/// the shared one. [`RECORD_LIMIT`] bounds the padding: a record one byte under it gives a report of
+/// 28,973,111 bytes, and a raise of `UNFIT_LIMIT` past that needs another fixture.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     const WAIVED: &str = "rollback-refusal-retention";
@@ -3381,6 +3386,7 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     assert_eq!(record.matches(WAIVED).count(), 1, "one waived item's id");
     let count = UNFIT_LIMIT / (5 * r"\u007f".len()) + 1;
     let [plain, wide] = ["e", "\u{7f}"].map(|pad| format!("{WAIVED}{}", pad.repeat(count)));
+    let near = format!("{WAIVED}{}", "\u{7f}".repeat(count / 10 * 9));
     let at = |name: &str, id: &str| {
         let text = record.replace(WAIVED, id);
         assert!(u64::try_from(text.len()).expect("a length") < RECORD_LIMIT);
@@ -3391,20 +3397,25 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let paths = [
         at("small.json", WAIVED),
         at("plain.json", &plain),
+        at("near.json", &near),
         at("wide.json", &wide),
     ];
-    let [small, plain_path, wide_path] = paths.each_ref().map(|path| ["check", "--record", path]);
+    let [small, plain_path, near_path, wide_path] =
+        paths.each_ref().map(|path| ["check", "--record", path]);
     let fitting = ran_within(limit, &small, &mut twin.sources);
     let narrow = ran_within(limit, &plain_path, &mut twin.sources);
+    let close = ran_within(limit, &near_path, &mut twin.sources);
     let refused = ran_within(limit, &wide_path, &mut twin.sources);
     let whole = ran(&wide_path, &mut twin.sources);
     assert_eq!(fitting, (0, library(&mut twin), String::new()));
     assert_eq!((narrow.0, narrow.2.as_str()), (0, ""));
     assert!(narrow.1.contains(&plain), "the report holds the id");
     assert!(narrow.1.len() < limit, "{} bytes", narrow.1.len());
-    assert_eq!(refused, (2, String::new(), refusal("")));
-    assert_eq!((whole.0, whole.2.as_str()), (0, ""));
+    assert_eq!((close.0, close.2.as_str()), (0, ""));
+    assert!(close.1.len() < limit, "{} bytes", close.1.len());
     assert!(whole.1.len() > limit, "{} bytes", whole.1.len());
+    assert_eq!((whole.0, whole.2.as_str()), (0, ""));
+    assert_eq!(refused, (2, String::new(), refusal("")));
     assert_eq!(verdict_of(&whole.1), "NOT READY");
 }
 
