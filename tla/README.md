@@ -357,8 +357,7 @@ The unreached span report has these limits:
 
 [Lifecycle.tla](Lifecycle.tla) composes one remote PUT from client to
 publication with one GET of the published record. The client asks for
-authority, prepares, supplies payload only after READY and within the owner's
-grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
+authority, prepares, supplies payload within the owner's grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
 credits each fragment once, fails the upload when a copy with different bytes
 arrives after the credited one, submits each write range once with the header
 range last, and publishes the client's bytes only when every range completed
@@ -372,8 +371,21 @@ its handoff; the base configuration reads one command ahead
 over two commands, and the `seven-ahead` cases read seven ahead over nine,
 the most a volume attaches with.
 
+Payload waits for READY where the session takes no fragment ahead. `Early` is the
+count that the session's READY states. Above zero, the client sends its PREPARE with
+the BEGIN, supplies the first `Early` fragments with no READY, and takes READY, or
+RESULT alone, as the first answer. The owner reads the PREPARE and can wait for the
+upload's place: a free run, room, or the room of its class (`claiming`). In that wait it
+holds the fragments that came within the count and counts none of them. The admission
+(`OClaim`) gives the upload its place among the fills of its key, and fragments count
+from there on. A hold can end ahead of the upload, and the end of the upload gives back
+what is held. An INVALIDATE revokes the fill in the wait as well. A client whose upload
+ended without an answer asks the owner to give it up (`CLeave`).
+
 ```text
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
+ahead   BEGIN, PREPARE, DATA within the count -> READY or RESULT
+owner   PREPARE read -> hold DATA, count none -> admission -> READY
 owner                       credit once -> submit payload ranges -> header last
 device                                     terminals keyed by (serial, range)
 owner   all ranges written, current authority, no conflict, no loss -> publish -> RESULT
@@ -392,7 +404,9 @@ custody keeps a fragment's bytes fixed while retained, so a differing copy
 that arrives first is indistinguishable at the owner from the client's own.
 Source custody is the per-fragment slot, held while retained and while the
 NIC reads it. Byte geometry is the fragment and range sets with `Cover`.
-Session identity and replay are outside the model. No refinement mapping to the implementation is claimed.
+Session identity and replay are outside the model, and so is the end of a session,
+which gives back what the owner holds. An INVALIDATE ahead of the PREPARE is outside it
+as well. No refinement mapping to the implementation is claimed.
 
 Each action of `Next` maps to the code that performs it, or to a declared
 abstraction, in one row of
@@ -414,7 +428,9 @@ whether the model matches the code stay outside the check.
 | `PublishedNeedsResult` | A client `Published` needs that publication; full receipt is not enough. |
 | `PublishedClientBytes` | The PUT's serial publishes the bytes the client sent. |
 | `FailedMeansUnpublished` | A known failure or `NotStarted` means the serial never published. |
-| `SupplyAfterReady` | Payload supply waits for READY. |
+| `SupplyWithinCount` | Payload supply follows the PREPARE, and ahead of READY it stays within the count that the session states. |
+| `CreditBehindAdmission` | No fragment counts ahead of the PREPARE's admission. |
+| `HeldGoesBack` | An upload that ended holds no fragment, and one that counted is held no more. |
 | `SourceCustody`, `NoDataAfterEnd` | A source slot frees only once retention and NIC access both ended; an ended upload holds no slot it could send again. |
 | `WriteCustody` | An ended fill holds no outstanding write. |
 | `SuccessorIsolated` | A successor publishes only after its own write's terminal. |
@@ -426,13 +442,19 @@ whether the model matches the code stay outside the check.
 Each lifecycle case enables only the faults its obligation
 needs, over two fragments, two write ranges (three in `put-three-ranges`),
 a grant window of one fragment and two read commands. `put-zero-bytes` is a
-header-only upload. `get-seven-ahead` is a header-only upload and a read of
+header-only upload. The `put-early` cases take fragments ahead: one of two, the only one
+of an upload of one, two of two past a grant window of one, and one beside an
+INVALIDATE. The code grants a count of 1 today, to uploads of one fragment.
+`get-seven-ahead` is a header-only upload and a read of
 nine commands that holds seven beyond its current one. The inverted invariants in
 [LifecycleMC.tla](LifecycleMC.tla) witness publication, failure, an
 `Unknown` client beside a publication, a cancelled upload that published,
 full receipt with a write held, an unproven stop holding its commands, a conflicting duplicate, a late write of the
 revoked serial beside its successor, a cancel with two reads out, a loss
-after an accepted submit, a header-only publication, and, seven ahead, a
+after an accepted submit, a header-only publication, a publication that the client
+learns with no READY, a held fragment behind the admission, a held one of a revoked
+upload and of one past its deadline, a CANCEL behind an unanswered end that finds the
+upload published, and, seven ahead, a
 read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
 replace the credited bytes, publish under revoked
@@ -440,7 +462,8 @@ authority or on a lost volume, hand off an unverified chunk or a chunk after `Do
 ninth read command beside eight issued and not handed off, treat full
 receipt as publication or `Unknown` as failure, free a source slot the NIC
 still reads, keep a slot sendable after the upload ended, end a fill with a
-write out, let a late terminal end the
+write out, count a fragment ahead of the admission, keep a held one behind the end, supply past
+the session's count, let a late terminal end the
 successor's write, decide a closed upload from a retained RESULT, and admit a
 read at an untyped version; each must violate its named invariant or property.
 
@@ -478,12 +501,22 @@ configuration match that declaration and the run meets the
 [registry and kill rules](#registry-counts-and-kill-rules), among them each
 completing case's count pin and each kill case's mutated step.
 
-The pinned jar is an exact copy of the tlaplus `v1.8.0` build of 2026-10-06
-(tlaplus commit `94d0c50`), held as the `tla2tools.jar` asset of this
-repository's `tlc-tools-2026-10-06` release. Upstream replaces its `v1.8.0`
-asset on every master build, so the lane fetches this copy through the
-GitHub API, authenticated with `GH_TOKEN`. The workflow passes the job's
-read-only token to the TLC step. Locally, export `STABLE` with the value pinned in
+The pinned jar was built from tlaplus commit `52a6ba2d8259` on 2026-12-27 and
+is the `tla2tools.jar` inside the editor extension's archive
+`tlaplus.vscode-ide-2026.12.270157.vsix` at open-vsx.org. It holds the tlaplus
+commit `bfe0877b3a40`: ahead of that commit TLC can pass a temporal property
+that a cycle of states violates, since the scan of the liveness check's graph
+could meet a table that was resized under it. The declaration names an asset
+of this repository's release `tlc-660e7b331afb`, since upstream replaces its
+own `v1.8.0` asset on every master build. The pin is the jar's `sha256`: a
+host takes the jar from its cache by that digest, in the entry of
+`~/.cache/kestrike-tlc/` that `lane-read tlc-prefix` prints, and the lane
+refuses any other bytes. Where the entry is absent, the lane asks the address
+through the GitHub API with `GH_TOKEN`. The `quint` lane takes the same jar
+from the same entry for its temporal cases. The workflow passes the job's
+read-only token to the TLC step and none to the Quint step, so before the
+workflow is switched on its Quint step takes the same `GH_TOKEN` line.
+Locally, export `STABLE` with the value pinned in
 `.github/workflows/agent-checks.yml`, then run
 `GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the
 pin, publish a new release asset and update the declaration's URL, digest
@@ -558,7 +591,7 @@ stutter.
 | Invariant | Guarantee |
 |---|---|
 | `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out or a later request superseded it and the slot was freed, marked unbound, never both, and a marked record has ended. |
-| `OneAdmission` | Each wire identity admits at most once per session. |
+| `OneAdmission` | Each PUT's wire identity admits at most once per session, and a GET's once more for each give-up of its own ended record. |
 | `Capacity` | GET and PUT share the table and each peer's share. |
 | `PutCaps` | PUT records, ended ones included, stay within the global cap `PutCap` and the per-peer cap `PeerPutCap` until `Release` frees them. |
 | `ResultHasAdmission`, `NoExpiredReplay`, `NoCrossedReplay` | A RESULT names an admitted identity of its epoch; a replay answers only from a current row of the frame's epoch and operation. |
@@ -569,19 +602,26 @@ stutter.
 Cases run owner identity without client leases and the board without a PUT.
 The base case runs one peer, one slot, two generations and two sessions; the
 widened cases run one session, no linger and one wider bound: `identity-two-peers` (a table of one shared by two peers),
-`identity-two-slots`, `identity-share-of-one` (two slots under a share of one), `identity-three-generations`, `identity-mismatch` (a
+`identity-given-up` (one give-up of each GET's ended record), `identity-two-slots`, `identity-share-of-one` (two slots under a share of one), `identity-three-generations`, `identity-mismatch` (a
 retry with another shape), `identity-stale-data` (DATA of a released upload)
-and `identity-board` (two cores, four generations). Witnesses reach a
+and `identity-board` (two cores, four generations). The constant `GiveUps`
+bounds how often the owner may give up the ended GET record of one wire
+identity: once in `identity-given-up` and in the cases at its bounds, and never
+in the others, whose searches the action therefore leaves as they were. The
+owner has no such bound. The model holds no place, no fragment count and no
+age, so which record the owner gives up is outside it. Witnesses reach a
 refusal, `WrongOperation`, a conflict, an `UnknownOutcome`, a replay, a retry
 after expiry, an `Unknown` resolved by a RESULT, a retained `Unknown`, shared
 pressure between a GET and a PUT, a draining binding after replacement,
 dropped stale DATA, a release naming a stale table generation, an unbound
 GET record, an unbound PUT record, a successor bound beside an unbound
 record, a superseded GET whose freed slot holds its generation and no row
-(`IdNoSuperseded`), an orphan and a lease returned under an earlier core. Each control removes one identity
+(`IdNoSuperseded`), a GET's identity admitted again behind its give-up
+(`IdNoSecondAdmission`), an orphan and a lease returned under an earlier core. Each control removes one identity
 check and must violate its invariant: admission without the wire generation
 or onto a busy slot, over the share or over the global or the per-peer PUT
-cap, a supersession that keeps the binding of the GET it ends, a release
+cap, a supersession that keeps the binding of the GET it ends, the give-up
+of a PUT's record and of a record that has not ended, a release
 without the table generation or without the handle, a replay after expiry,
 across operations, of a generation other than the watermark's or of an
 earlier session's retry, a RESULT for a request whose session was replaced,
@@ -615,8 +655,9 @@ never routed. The clock runs to `Linger + 1` and on while a retained row is
 current, so every row reaches its expiry before `Done`.
 
 PUT admission also requires room under the PUT caps, which correspond to the
-owner's `put.puts` and `put.peer_puts`; `Table` and `Share` correspond to
-`request_slots` and `peer_requests`. The base configuration sets each cap to
+owner's `put.puts` and `put.peer_puts`; `Table` corresponds to
+`request_slots`, and `Share` to `peer_requests` with the owner's
+`common_gets`. The base configuration sets each cap to
 the table or the share, where admission depends on `Table` and `Share` alone.
 The model admits any `PutCap` and `PeerPutCap` combination, a superset of the
 owner's `peers * peer_puts <= puts`, so it also explores the global cap
@@ -871,9 +912,9 @@ its exact bytes at `Live`.
 
 No lane makes the behaviors again. Each fixture under
 `crates/kestrike/src/storage/recovery_replay_fixtures/` holds what a TLC built
-from the pinned jar's source commit, tlaplus `94d0c50`, printed in one run made
-by hand of this module beside `Recovery.tla`, under the constants of
-`Recovery.cfg`:
+from tlaplus commit `94d0c50`, which is older than the pinned jar's, printed in
+one run made by hand of this module beside `Recovery.tla`, under the constants
+of `Recovery.cfg`:
 
 ```tla
 ---------------------------- MODULE RecoveryRuns ----------------------------
@@ -1015,6 +1056,12 @@ with no IOMMU, which its configuration lists as such, a killed run leaves the
 mark of the boot, which refuses each start until a start's proofs lift it or
 the host reboots. The model covers neither, so `Reopens` says nothing of that
 program until such a start or reboot.
+
+A device can hold two whole roots of two format IDs. Under a committed label that
+names the ID of the higher root, the code takes the other root as stale and goes on
+(`under` of `crates/kestrike/src/storage/recovery/root.rs`). `Inspect` forbids that:
+it parks each start that sees an ID other than the record's. No step of the reopen
+mode makes such a pair, so no result of the mode speaks for that start.
 
 `Advance` models the usable child taking its next recovery step: acquisition
 returns, polling and completions advance bootstrap, and the feed completes
@@ -1486,7 +1533,11 @@ behind a stamped return; `Listed` lists the volume fresh and, where an instance
 the witness binds shows, leaves the barrier to `Detach`, which writes it (the
 shard record and then the receipt written back unchanged at the witness's
 reads) and, behind its acknowledged write-backs over bound instances alone,
-leaves the detach requests to `Send`, one bound instance a request, with the
+ends the entries its batch names by one exact-version write of the displaced
+record at the witness's read (`Reconciler::end_named`), which turns every
+other read of that record stale and which a bound entry behind the witness
+refuses, and leaves the detach requests to `Send`, one bound instance a
+request, with the
 reread of the receipt and the shard record (`Reread`,
 `Reconciler::barred_stands`) ahead of each later request of the batch, where
 the code rereads ahead of the first as well; `Foreign` alarms a listing of
@@ -1536,6 +1587,14 @@ and reads the clock at its own survey's time.
 | `FlipOfAttempt` | The receipt's attempt fences the abandoned spare: the committed flip is one of the attempt the receipt stands at. |
 | `FlipOnLive` | The flip names only a spare whose host its loop's survey read live. |
 
+`BatchEndsEntries` is an action property: the step that lets a batch's first
+request out leaves no read of the displaced record current, so a standby's
+entry at a read ahead of the batch's end is refused (`BWrite`). The code
+makes that write so that a takeover's mark and a batch's end cannot both
+commit on one read of the displaced record; the model holds no takeover, and
+its one other reader of that record is the binder. `loss-fence-stalled`
+checks the property beside `Safety`, and `batch-without-its-end` breaks it.
+
 `own` is each loop's memory of a detach it sent for the fence: behind it the
 loop reads the loss evidence that detach keeps (`ZoneLoop::loss_kept`) and
 takes no unconfirmed wait, and a restart ends it.
@@ -1557,7 +1616,8 @@ loss stays confirmed, no bound passes, no peer ends an entry and every step
 ends within its tick, but for its detach requests, which can start in the
 tick behind their barrier's (`Tick`). `loss-fence-stalled` lets a fence step
 of either loop outlast its tick, with no restart, no abandon and no wait
-ahead of the fence (`LOSS_FENCE_STALLED`). `loss-fence-late` lets a step
+ahead of the fence (`LOSS_FENCE_STALLED`), and checks `BatchEndsEntries`
+beside `Safety`. `loss-fence-late` lets a step
 outlast it ahead of its witness's read as well (`Lates`), holds each new origin
 pending (`Pends`) and runs the clock to tick 4, with no binder, no abandon and
 no wait ahead of the fence (`LOSS_FENCE_LATE`); it also checks
@@ -1591,11 +1651,22 @@ liveness, a cycle that the merged states no longer show, so `loss-fence-live`
 and the two temporal controls run without it. So do `LfNoRestartedAlarm`,
 which has one loop, and `loss-fence-late` with its control, whose graph is
 small. A count of a case with the symmetry is a count of classes of states:
-76,377,285 for `loss-fence`, 154,523,491 for `loss-fence-turning` and
-7,107,985 for `loss-fence-stalled`.
+76,823,846 for `loss-fence`, 155,405,811 for `loss-fence-turning` and
+7,299,947 for `loss-fence-stalled`.
 
 The model abstracts these things, and each bounds what a pass shows:
 
+- The batch's end. `Detach` ends the entries its batch names where the
+  witness's bound entries are the record's, and refuses the end where a
+  binder's entry landed behind the witness. The model holds no version of
+  the displaced record for a loop: a peer's end, a flip's mark and the other
+  loop's batch write that record and leave this loop's end to commit, where
+  the code refuses it and sends nothing, and `Reread` asks the receipt and
+  the shard record alone, where `Reconciler::barred_stands` asks the
+  displaced record as well. In each of these the model sends where the code
+  does not, and its run in which the request takes no effect stands for the
+  code's. The four cases that check `Safety` run with the batch's end and
+  with no peer's end (`Ends = 0`).
 - A listing shows exactly the attached instances: a failed or unreadable
   listing, which drops the first listing (`ZoneLoop::none_listed`,
   `ZoneLoop::forget_sighted` and the fence step's `Unlisted` path), has no
@@ -2141,6 +2212,7 @@ asks more of the invariant than the code gives; a mutation case checks
 | `fresh-fence-not-pending` | where a step can outlast its tick ahead of its witness's read, a fence made fresh takes its first listing with nothing pending | `FlipBehindDetaches` | `Land` |
 | `barrier-skips-receipt` | the barrier authorizes the request over a held or moved receipt | `DetachUnheld` | `Detach` |
 | `later-request-without-reread` | a later request of a batch goes out with no reread of the receipt and the shard record ahead of it | `DetachUnheld` | `Reread` |
+| `batch-without-its-end` | where a fence step can outlast its tick, a batch's first request goes out with no write of the displaced record ahead of it, as the loop sent it before each batch ended its entries | `BatchEndsEntries` (action property) | `Detach` |
 | `return-without-post-pass` | the tick's post-pass writes no barrier behind a return of the step that wrote none | `FlipUnreachable` | `Land` |
 | `refusal-without-second-write` | where a fence step can outlast its tick, a barrier refused at a moved version ends its step with no second write | `FlipUnreachable` | `Land` |
 | `hold-refusal-without-write` | a wait or the post-pass whose witness a hold refuses ends its step with no write of the shard record | `FlipUnreachable` | `Land` |
@@ -2199,9 +2271,13 @@ the abandon writes neither record, a commit the earlier attempt parked lands
 on the next attempt; and a flip that goes out while its loop reads the spare's
 host lost lands on that spare.
 
-The thirty-eight cases run in the `pr` tier. One run of the tier with the
-lane's 8 workers on a 32-vCPU aarch64 host, coverage on, took about 7,760
-seconds over all of them but `first-listing-a-tick-later`, on graphs one
-percent smaller than these: `loss-fence` about 1,910 (75,671,503 classes of
-states), `loss-fence-turning` about 4,040 (153,041,813), and each other case
-under 230.
+The thirty-nine cases run in the `pr` tier. One run of them at the lane's 8
+workers a case on a 32-vCPU aarch64 host, coverage on, took 8,946
+case-seconds, with two or three other searches of that host beside each
+case: `loss-fence` 2,086 (76,823,846 classes of states), `loss-fence-turning`
+4,496 (155,405,811), `LfNoBoundFlip` 321 and each other case under 200. A
+run of the tier with nothing beside it on such a host took about 7,760
+seconds over all of them but `first-listing-a-tick-later` and
+`batch-without-its-end`, on graphs one and a half percent smaller than these:
+`loss-fence` about 1,910 (75,671,503 classes of states), `loss-fence-turning`
+about 4,040 (153,041,813), and each other case under 230.

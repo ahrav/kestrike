@@ -107,11 +107,23 @@ fn spare_id() -> VolumeId {
     shard_of().spare.unwrap().0
 }
 
+/// The shard's record that `store` holds, by one request of its own. A record whose bytes are those of the last call on this
+/// thread is that call's: the scripts of a tenure ask each round, and decode a value once.
 pub(crate) fn shard_now(store: &Shared) -> ShardRecord {
-    *client(store)
-        .read::<ShardRecord>(Key::Shard(shard()))
-        .unwrap()
-        .value()
+    use crate::failover::records::Record;
+    use crate::storage::store::Store;
+    thread_local! {
+        static LAST: RefCell<Option<(Vec<u8>, ShardRecord)>> = const { RefCell::new(None) };
+    }
+    let item = store.clone().read(&Key::Shard(shard())).unwrap();
+    let value = item.expect("the store holds the record").value;
+    LAST.with_borrow_mut(|last| match last {
+        Some((held, record)) if *held == value => *record,
+        _ => {
+            let record = ShardRecord::decode(&value).unwrap();
+            last.insert((value, record)).1
+        }
+    })
 }
 
 pub(crate) fn plane() -> Plane {
@@ -911,15 +923,23 @@ fn a_restart_behind_a_first_bump_that_landed_at_once_finds_no_retention_and_nobo
 #[test]
 fn fresh_activation_preserves_inherited_coverage_and_saturation() {
     use crate::storage::CacheVersion;
-    use crate::storage::page_coverage::{Interval, encode_entries};
+    use crate::storage::page_coverage::{Interval, encode_entries, keys_on, page_of};
+    // A key with its last bit flipped: a second key that agrees with the first in every other bit.
+    let twin = |key: &[u8; 32]| {
+        let mut other = *key;
+        other[31] ^= 1;
+        other
+    };
     // An inherited page holds an activated predecessor's session: the first attempt of the generation before.
     let inherited = crate::storage::session_at(2, 0).get();
     for saturated in [false, true] {
         let store = store(shard_record(0), volume_record());
         let mut originals = Vec::new();
-        for page in 0..shard_record(0).pages.get() {
-            let mut key = [0; 32];
-            key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
+        let pages = shard_record(0).pages;
+        for page in 0..pages.get() {
+            let key = keys_on(page, pages)
+                .find(|key| page_of(&twin(key), pages) == page)
+                .unwrap();
             let original = CoveragePage {
                 fence: inherited,
                 saturated: saturated && page == 1,
@@ -931,6 +951,7 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
                         Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
                     )])
                 },
+                ..CoveragePage::default()
             };
             let mut client = client(&store);
             let read = client
@@ -964,8 +985,8 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
             }
             assert_eq!(coverage.covers(&key, CacheVersion(4)), original.saturated);
             assert_eq!(coverage.covers(&key, CacheVersion(10)), original.saturated);
-            let mut other = key;
-            other[31] = 1;
+            // The key's twin lies on its page and no entry names it, so only the page's saturation covers it.
+            let other = twin(&key);
             assert_eq!(coverage.covers(&other, CacheVersion(7)), original.saturated);
         }
     }

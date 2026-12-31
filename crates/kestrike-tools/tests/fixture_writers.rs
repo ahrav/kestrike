@@ -323,12 +323,13 @@ const WRITERS: [Writer; 32] = [
     Writer {
         tool: "settle_fixtures",
         style: Style::FormatRecord,
-        count: 8,
+        count: 9,
         recipes: &[
             "refused_order",
             "free_slot",
             "pressure",
             "replaced",
+            "superseded",
             "step_5e771e",
             "step_a11ce",
             "step_ddba11",
@@ -408,7 +409,7 @@ const WRITERS: [Writer; 32] = [
     Writer {
         tool: "put_fixtures",
         style: Style::Record,
-        count: 17,
+        count: 19,
         recipes: &[
             "published",
             "out_of_order",
@@ -424,6 +425,8 @@ const WRITERS: [Writer; 32] = [
             "revoked_at_completion",
             "revoked_behind_base",
             "revoked_behind_base_failed",
+            "revoked_ahead",
+            "revoked_ahead_successor",
         ],
         model: "put",
         fixtures: "crates/kestrike/src/net/put_replay_fixtures",
@@ -781,7 +784,7 @@ const WRITERS: [Writer; 32] = [
     Writer {
         tool: "prefix_fixtures",
         style: Style::Record,
-        count: 8,
+        count: 11,
         recipes: &[
             "slotsExhausted",
             "entriesAboveCap",
@@ -791,6 +794,9 @@ const WRITERS: [Writer; 32] = [
             "ceWarm",
             "ceE4",
             "unknownLands",
+            "reusedBehindSuccess",
+            "strayedKeepsTheQuarantine",
+            "successUnderAStage",
         ],
         model: "prefix",
         fixtures: "crates/kestrike/src/storage/prefix_replay_fixtures",
@@ -897,7 +903,7 @@ const WRITERS: [Writer; 32] = [
     Writer {
         tool: "coverage_fixtures",
         style: Style::Record,
-        count: 15,
+        count: 17,
         recipes: &[
             "successorRefusesAckedFill",
             "successorRefusesAckedFillsOnBothPages",
@@ -914,6 +920,8 @@ const WRITERS: [Writer; 32] = [
             "successorRefusesFillOfAckedResident",
             "successorAdmitsUncoveredKey",
             "fencedBeforeFirstFill",
+            "heldEntriesShareOneWrite",
+            "heldBesideAWriteLeavesWithTheNext",
         ],
         model: "coverage",
         fixtures: "crates/kestrike/src/storage/coverage_replay_fixtures",

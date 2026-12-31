@@ -12,7 +12,7 @@
 //!   no request of its own pending, where the start ends with no stop of its
 //!   port proven, and writes its register only where a port of the start's
 //!   environment holds the function.
-//! - [`attach_port`] refuses an inventory from another instance or boot or
+//! - [`attach_port_in`] refuses an inventory from another instance or boot or
 //!   without an ENI, then attaches the PMD's port at the recorded address,
 //!   which must report the recorded MAC, and leases it from the
 //!   registration. The caller maps and verifies the registration once every
@@ -52,7 +52,7 @@ use super::burst::Unproven;
 use super::dma::DmaReport;
 use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport, identified};
 use super::ena_reset::{DeviceRegisters, reset_behind};
-use super::env::{Environment, PciAddress, Registrations};
+use super::env::{PciAddress, Registrations};
 use super::mempool::PacketMempool;
 use super::pci::{BUS_MASTER, Command};
 use super::registration::{ArenaRegistration, DeviceStopped};
@@ -77,6 +77,19 @@ pub struct StartupReport {
     /// [`envelope::check`](crate::net::envelope::check), printed on its own line after the measured values.
     /// [`start_port`] leaves it `None` for the caller to set.
     pub configuration: Option<crate::net::envelope::Arithmetic>,
+}
+
+impl StartupReport {
+    pub fn short_ring(&self) -> Option<String> {
+        let (granted, wanted) = (self.port.rx_ring, self.port.rx_wanted);
+        (granted < wanted).then(|| {
+            format!(
+                "the network function {} grants a receive ring of {granted} frames where the plan asks for \
+                 {wanted}: frames that arrive behind a full ring are lost, and their senders send them again",
+                self.bdf
+            )
+        })
+    }
 }
 
 impl fmt::Display for StartupReport {
@@ -419,36 +432,11 @@ pub(crate) fn controls(reading: &PortReading) -> bool {
 
 /// Checks the inventory against the running host, then attaches and leases the recorded ENA port. `read` takes what the attach's own reading of that port shows, where the attach made it; a refusal ahead of that reading leaves `read` as it stood.
 ///
-/// # Errors
-///
-/// `Inventory`, `NoEni`, or the port's refusal.
-pub fn attach_port<'e>(
-    env: &'e Environment,
-    registration: &mut ArenaRegistration<'_>,
-    host: &Host,
-    mappings: &Mappings,
-    rx_buffers: u32,
-    supervisor: Arc<dyn Supervisor>,
-    read: &mut PortReading,
-) -> Result<EnaPort<'e>, DataplaneError> {
-    let (shared, probe) = (env.registrations(), env.probe_log());
-    attach_port_in(
-        shared,
-        probe,
-        registration,
-        host,
-        mappings,
-        rx_buffers,
-        supervisor,
-        read,
-    )
-}
-
 /// Callers can use the environment's [`Registrations`] and probe log to attach the port from another thread.
 ///
 /// # Errors
 ///
-/// As for [`attach_port`].
+/// `Inventory`, `NoEni`, or the port's refusal.
 #[expect(
     clippy::too_many_arguments,
     reason = "the attach's arguments and the two parts of the environment that a second thread borrows"

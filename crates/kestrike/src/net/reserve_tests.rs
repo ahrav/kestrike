@@ -105,7 +105,7 @@ pub(super) fn audited(scene: &mut Scene<'_, '_>, config: OwnerConfig) -> Rc<Cell
     reached
 }
 
-fn started(config: OwnerConfig) -> Result<(), (OwnerError, bool)> {
+pub(super) fn started(config: OwnerConfig) -> Result<(), (OwnerError, bool)> {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
@@ -488,6 +488,10 @@ fn a_peer_s_gets_stop_at_their_places_and_its_begin_takes_the_reserved_slot() {
             scene.control.hold(read);
             reads.push(read);
         }
+        let third = scene.get(1, request(2, 1), 1);
+        scene.inject(1, &third);
+        scene.polls(2);
+        assert_eq!(scene.owner.serve_report().waited, 1, "both GETs still read");
         let third = scene.get(1, request(2, 1), 1);
         scene.inject(1, &third);
         scene.polls(2);

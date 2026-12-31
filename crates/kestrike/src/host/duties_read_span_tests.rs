@@ -1,5 +1,6 @@
 use super::*;
 use crate::failover::records::{NamedCheckpoint, UNIT_ENTRIES};
+use crate::failover::sim::on_threads;
 use crate::storage::volume_fixture::{MAINTENANCE_COUNT, MAINTENANCE_LEN, RECOVERY_ROOM};
 
 const WIDE: u8 = 48;
@@ -108,7 +109,8 @@ fn covered(hit: (u64, u64), units: &[u64]) -> Vec<u64> {
 #[test]
 fn one_misread_of_a_data_unit_of_a_two_unit_slot_holds_the_start_and_costs_no_object_with_a_row_on_it()
  {
-    for seed in SEEDS {
+    on_case_threads(SEEDS.len(), |at| {
+        let seed = SEEDS[at];
         let base = roomy(seed);
         let held = base.world.held.clone();
         for (at, bad) in [1, 2]
@@ -134,7 +136,7 @@ fn one_misread_of_a_data_unit_of_a_two_unit_slot_holds_the_start_and_costs_no_ob
             assert_eq!(tally(ran, &held, &base.ever), whole(&held), "{what}");
             assert_eq!(firing(&ran.entries), NONE, "{what}");
         }
-    }
+    });
 }
 
 #[test]
@@ -185,12 +187,13 @@ fn one_misread_of_a_slot_read_of_one_two_or_four_units_leaves_each_changed_unit_
 
 #[test]
 fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_holds_the_start_and_costs_no_record() {
-    let base = base(1);
-    let blocks: Vec<u64> = (base.certified.iter().copied())
-        .chain(base.later.iter().copied())
-        .chain([base.last, base.unwritten])
-        .collect();
-    for units in READS {
+    on_case_threads(READS.len(), |at| {
+        let base = base(1);
+        let blocks: Vec<u64> = (base.certified.iter().copied())
+            .chain(base.later.iter().copied())
+            .chain([base.last, base.unwritten])
+            .collect();
+        let units = READS[at];
         let mut longest = 0;
         for (unit, bad) in (blocks.iter())
             .flat_map(|unit| [(*unit, Bad::Lying), (*unit, Bad::Other(base.slot[0]))])
@@ -217,7 +220,7 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_holds_the_start_and_c
             units > 1,
             "reads of {units} blocks: a read carries several blocks of the suffix"
         );
-    }
+    });
 }
 
 #[test]
@@ -1682,21 +1685,27 @@ fn a_start_that_ends_held_ahead_of_the_seal_leaves_the_refused_tenure_s_last_sta
 #[test]
 fn a_loop_of_refused_starts_in_step_with_the_reports_pages_once_a_tenure_at_each_phase_of_the_seal()
 {
+    let _memory = crate::host::plan::tests::holding_mib(940);
     const S: u64 = 1_000_000;
-    let _capturing = Capturing::set();
-    let end = RefusedEnd::of_the_ground_s_tenure();
+    let end = {
+        let _capturing = Capturing::set();
+        RefusedEnd::of_the_ground_s_tenure()
+    };
     for (cycle, starts) in [(180, 200_u32), (65, 20), (70, 20), (185, 20)] {
-        for phase in 0..10 {
-            let (carrying, pages, longest) =
-                end.looped(((cycle - 2) * S, 2 * S), phase * S, starts);
-            let each = starts as usize;
-            assert_eq!(
-                (carrying, pages, longest <= 10 * S),
-                (each, each, true),
-                "a cycle of {cycle} s, the first start {phase} s behind the agent's first seal: {starts} starts \
+        on_threads(5, |at| {
+            let _capturing = Capturing::set();
+            for phase in [at as u64, at as u64 + 5] {
+                let (carrying, pages, longest) =
+                    end.looped(((cycle - 2) * S, 2 * S), phase * S, starts);
+                let each = starts as usize;
+                assert_eq!(
+                    (carrying, pages, longest <= 10 * S),
+                    (each, each, true),
+                    "a cycle of {cycle} s, the first start {phase} s behind the agent's first seal: {starts} starts \
                  in a row end on a refused capture start"
-            );
-        }
+                );
+            }
+        });
     }
 }
 

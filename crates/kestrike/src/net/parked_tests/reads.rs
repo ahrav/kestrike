@@ -18,12 +18,11 @@ use crate::sim::round::Actor;
 use crate::storage::owner_fixture::{Fault, SimControl};
 use crate::storage::{CacheVersion, DeviceStatus, Operation};
 
-use super::{NAME, drive, fragment, scene, scene_with};
+use super::{NAME, capped_us, drive, fragment, ladder_us, scene, scene_with};
 
 const TURN_US: u64 = 100;
 const WAIT_US: u64 = 30_000_000;
 const SPAN_US: u64 = 100_000;
-const CAPPED_US: u64 = 24_000;
 const LIMIT: u64 = 400_000;
 
 struct Disk {
@@ -279,10 +278,12 @@ fn drained(scene: &mut Scene<'_, '_>) {
     panic!("the owner's requests drained");
 }
 
-fn answers_fit(read: &Read, stall_us: u64) -> bool {
+/// Whether the answers a stalled read drew fit the rule of a waiting read over a stall of `stall_us`: of the answers the owner queued, those the reader counted and those the ring dropped, the owner queued one at most for each 100 ms of the stall and at least one for each 100 ms and one capped wait, less one, the reader counted as many within the same bounds and none that was not queued, and the ring dropped none.
+fn answers_fit((answers, counted, dropped): (u64, u64, u64), stall_us: u64) -> bool {
+    let capped = capped_us(&client_config(1).fetch);
     let fits =
-        |count: u64| count <= stall_us / SPAN_US && count + 1 >= stall_us / (SPAN_US + CAPPED_US);
-    fits(read.answers) && fits(read.counted) && read.counted <= read.answers && read.dropped == 0
+        |count: u64| count <= stall_us / SPAN_US && count + 1 >= stall_us / (SPAN_US + capped);
+    fits(answers) && fits(counted) && counted <= answers && dropped == 0
 }
 
 const ROWS: [(&str, u8, usize, u64); 3] = [
@@ -308,8 +309,9 @@ fn the_stalled_reads(rows: &[(&str, u8, usize, u64)]) {
                 read.bytes[0].len(),
                 object.len()
             );
+            let drawn = (read.answers, read.counted, read.dropped);
             assert!(
-                read.after_stall_us() >= stall_us && answers_fit(&read, stall_us),
+                read.after_stall_us() >= stall_us && answers_fit(drawn, stall_us),
                 "a read stalled {row} draws at most one answer for each 100 ms of its stall and at least one for each 124 ms less one, with none dropped and none counted that was not queued: ended {} us after the stall with {} answers queued, {} dropped and {} counted",
                 read.after_stall_us(),
                 read.answers,
@@ -347,6 +349,91 @@ fn negative_control_a_reader_that_keeps_a_started_requests_count_fails_the_stall
 fn a_reader_that_keeps_a_started_requests_count_still_waits_before_start() {
     PLANT.with(|plant| plant.set(Plant::StartedUncounted));
     the_stalled_reads(&ROWS[..2]);
+}
+
+/// A GET that parked and woke waits on the read its wake bound. The GET parks behind an open upload; the upload publishes, the wake binds the GET to a read of the published version, and the device then holds a command of that read for a ladder and a tenth of one, far short of the GET's deadline: in one row the read's first command, ahead of any chunk, and in the other the command behind its first chunk, with a strict prefix of the object handed out. Through the stall the GET stands undecided and draws answers by the rule of a waiting read, one at most for each 100 ms of the stall, which its reader counts; when the device returns the read the GET completes with the published bytes. The standing rows of a stalled read hold the same for a GET that found its object at its lookup.
+#[test]
+fn a_woken_get_completes_after_its_bound_read_stalled_past_a_ladder() {
+    let ladder = ladder_us(&client_config(1).fetch);
+    let stall_us = ladder + ladder / 10;
+    for (row, after) in [
+        ("ahead of its first chunk", 0),
+        ("behind its first chunk", 1),
+    ] {
+        scene(&PRINCIPALS, |mut scene| {
+            let (put, object) = super::open_upload(&mut scene);
+            drive(&mut scene, 40);
+            let id = super::get(&mut scene, 1, WAIT_US);
+            drive(&mut scene, 10);
+            assert_eq!(
+                super::parked(&scene),
+                1,
+                "premise: the GET parked behind the open upload"
+            );
+            let mut disk = Disk::stopping(&scene, after);
+            super::finish_upload(&mut scene, put, &object);
+            let mut bytes = Vec::new();
+            let turn_taking = |scene: &mut Scene<'_, '_>, disk: &mut Disk, bytes: &mut Vec<u8>| {
+                turn(scene, disk);
+                while let Some(fragment) = scene.clients[1].take(id) {
+                    bytes.extend_from_slice(fragment.bytes());
+                }
+            };
+            let mut held = None;
+            for _ in 0..400 {
+                turn_taking(&mut scene, &mut disk, &mut bytes);
+                let woke = scene.owner.report().parked.woke;
+                // The script stops the device once the row's count of read commands was delivered, and in that step holds each read that is pending; behind the first chunk the reader has also handed out a byte of it.
+                let stopped = disk.stopped_us.is_some() && (after == 0 || !bytes.is_empty());
+                if woke == 1 && stopped && !pending_reads(&scene.control).is_empty() {
+                    held = Some(scene.turn * TURN_US);
+                    break;
+                }
+            }
+            let held = held.expect(
+                "premise: the fill published, the wake bound the GET to a read, and the device holds a command of that read, behind the row's count of delivered commands",
+            );
+            let before = (
+                scene.owner.report().parked,
+                scene.clients[1].fetch_report().parked_answers,
+            );
+            while scene.turn * TURN_US < held + stall_us {
+                turn_taking(&mut scene, &mut disk, &mut bytes);
+            }
+            let report = scene.owner.report().parked;
+            let drawn = (
+                report.answers - before.0.answers,
+                scene.clients[1].fetch_report().parked_answers - before.1,
+                report.answers_dropped - before.0.answers_dropped,
+            );
+            let waiting = (scene.clients[1].outcome(id), bytes.len());
+            let handed = match after {
+                0 => waiting.1 == 0,
+                _ => waiting.1 > 0 && waiting.1 < object.len() && object.starts_with(&bytes),
+            };
+            disk.resume(&scene);
+            for _ in 0..2_000 {
+                if scene.clients[1].outcome(id).is_some() {
+                    break;
+                }
+                turn_taking(&mut scene, &mut disk, &mut bytes);
+            }
+            assert!(
+                waiting.0.is_none() && handed && answers_fit(drawn, stall_us),
+                "a woken GET whose read the device holds {row} for a ladder and a tenth of one waits on, with no byte handed out ahead of the first chunk and a strict prefix behind it, and draws at most one answer for each 100 ms of the stall and at least one for each 124 ms less one, with none dropped and none counted that was not queued: {waiting:?} with {} answers queued, {} counted and {} dropped",
+                drawn.0,
+                drawn.1,
+                drawn.2
+            );
+            assert!(
+                scene.clients[1].outcome(id) == Some(Outcome::Complete) && bytes == object,
+                "a woken GET whose read stalled {row} completes with the published bytes once the device returns the read: {:?} with {} of {} bytes",
+                scene.clients[1].outcome(id),
+                bytes.len(),
+                object.len()
+            );
+        });
+    }
 }
 
 fn one_read(after: usize, then: Then, wait_us: u64) -> Read {
@@ -396,7 +483,7 @@ fn an_owner_that_takes_no_turn_ends_the_get_at_its_ladder() {
         let read = one_read(after, Then::OwnerStops(STOPS_US), WAIT_US);
         (read.one(), read.after_stall_us() - STOPS_US, read.counted)
     });
-    let late = 31 * CAPPED_US + TURN_US;
+    let late = 31 * capped_us(&client_config(1).fetch) + TURN_US;
     assert!(
         ends[0].0 == (Some(Outcome::Failed(unavailable)), Some(Decider::Wait))
             && ends[1].0 == (Some(Outcome::Incomplete(unavailable)), Some(Decider::Wait))
@@ -416,7 +503,7 @@ fn an_owner_that_closed_ends_the_get_at_its_ladder() {
                 Some(Outcome::Failed(Status::OwnerUnavailable)),
                 Some(Decider::Wait)
             )
-            && after_close <= 31 * CAPPED_US + TURN_US
+            && after_close <= 31 * capped_us(&client_config(1).fetch) + TURN_US
             && (1..=3).contains(&read.counted),
         "a GET whose owner answers for 300 ms and then closes ends by its own wait within 31 capped waits of the close, with no answer behind it: {:?} {after_close} us after the close with {} answers counted",
         read.one(),
@@ -556,7 +643,8 @@ fn started_over(
     .map_err(|(error, _)| error)
 }
 
-fn eight_gets_over_the_narrowest_ring() {
+#[test]
+fn eight_gets_behind_one_stalled_disk_complete_over_the_narrowest_ring_start_admits() {
     let (complete, read) = ring_gets(8, 2, 1);
     assert!(
         complete == 8 && read.after_stall_us() >= 5_000_000 && read.dropped > 0,
@@ -568,15 +656,10 @@ fn eight_gets_over_the_narrowest_ring() {
 }
 
 #[test]
-fn eight_gets_behind_one_stalled_disk_complete_over_the_narrowest_ring_start_admits() {
-    eight_gets_over_the_narrowest_ring();
-}
-
-#[test]
 #[should_panic(expected = "complete over a reply ring of two: 2 of 8")]
 fn negative_control_an_owner_that_answers_every_frame_of_a_waiting_read_fails_the_narrowest_ring() {
     PLANT.with(|plant| plant.set(Plant::AnswerUnspaced));
-    eight_gets_over_the_narrowest_ring();
+    eight_gets_behind_one_stalled_disk_complete_over_the_narrowest_ring_start_admits();
 }
 
 #[test]
@@ -646,7 +729,7 @@ fn start_refuses_a_ring_narrower_than_one_peers_waiting_reads_need() {
     );
     assert_eq!(
         narrow.unwrap_err().to_string(),
-        "serve.replies is 1, below 2: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests and caps.slots less those PUTs",
+        "serve.replies is 1, below 2: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests with common_gets and caps.slots less those PUTs",
         "the refusal's message names both counts and the rule"
     );
     assert_eq!(
@@ -835,7 +918,7 @@ fn mixed_cohort(replies: u32, parked_first: bool) -> (usize, Vec<Option<Outcome>
                     .get(key(name), 0, 1 << 20, now, WAIT_US)
                     .expect("the reader admits the GET")
             });
-            for _ in 0..3 * 693_000 / 2 / TURN_US {
+            for _ in 0..3 * ladder_us(&client_config(1).fetch) / 2 / TURN_US {
                 turn(&mut scene, &mut disk);
             }
             assert_eq!(

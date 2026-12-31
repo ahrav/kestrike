@@ -6156,10 +6156,57 @@ fn a_keeper_outside_the_four_trees_is_a_problem_by_name() {
     let scratch = Top::new();
     assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
     let net = with_net(&scratch);
-    let elsewhere = net
-        .parent()
-        .expect("the source directory")
-        .join("elsewhere");
+    let source = net.parent().expect("the source directory");
+    // The two rules that the admission reads for a test outside the trees.
+    let outside = |scratch: &Top| {
+        let rules: [super::Rule; 2] = [super::root_keeper, super::outside_keepers];
+        rules.map(|judge| rule(scratch, judge)).concat()
+    };
+    // The one definition of the source root's `mod.rs` decides for every test outside the trees:
+    // it hands to the library's root macro, stands alone, and nothing below it can shadow it.
+    let root = source.join("mod.rs");
+    let right = format!("{WRAPPER}#[cfg(test)]\n{KEEPER}");
+    let handing = KEEPER.replace("library_unit_test", "net_unit_test");
+    for (text, problem) in [
+        (
+            format!("#[cfg(test)]\n{handing}"),
+            "the unit_test! of crates/kestrike/src/mod.rs hands its tests to another macro \
+             than library_unit_test!",
+        ),
+        (
+            format!("{right}#[cfg(test)]\n{handing}"),
+            "the unit_test! of crates/kestrike/src/mod.rs is one of several in its file",
+        ),
+        (
+            format!("{right}#[macro_use]\npub mod net;\n"),
+            "crates/kestrike/src/mod.rs declares the module net under macro_use, which \
+             carries a unit_test! the module defines over the modules declared below it",
+        ),
+        (
+            format!("{right}declared! {{}}\npub mod net;\n"),
+            "crates/kestrike/src/mod.rs calls the macro declared below its unit_test!, which \
+             can declare a module this check does not read",
+        ),
+    ] {
+        fs::write(&root, text).expect("the file is written");
+        assert_eq!(outside(&scratch), [problem]);
+    }
+    fs::write(&root, format!("{right}pub mod net;\n")).expect("the file is written");
+    assert_eq!(outside(&scratch), [""; 0]);
+    // An inner `macro_use` at the head of a tree's `mod.rs` carries the tree's definition out.
+    let tree = net.join("mod.rs");
+    let unmarked = fs::read_to_string(&tree).expect("the file reads");
+    fs::write(&tree, format!("#![macro_use]\n{unmarked}")).expect("the file is written");
+    assert_eq!(
+        outside(&scratch),
+        [
+            "crates/kestrike/src/net/mod.rs holds an inner cfg, macro_use or path attribute at \
+             its top level, which this rule does not read and which can carry the tree's \
+             unit_test! over the modules declared below the tree"
+        ]
+    );
+    fs::write(&tree, unmarked).expect("the file is written");
+    let elsewhere = source.join("elsewhere");
     fs::create_dir(&elsewhere).expect("the directory is made");
     let keeper = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
     fs::write(elsewhere.join("kept.rs"), keeper).expect("the file is written");
@@ -7774,7 +7821,7 @@ fn a_keeper_of_cell_unit_s_trees_that_hands_elsewhere_or_leaves_its_list_is_a_pr
     assert_eq!(
         found[2],
         format!(
-            "the modules of {GATED_MODULE} that define their own unit_test! are ['commands.rs'], not ['commands.rs', 'crash.rs']"
+            "the modules of {GATED_MODULE} that define their own unit_test! are ['commands.rs', 'late_completion/mod.rs'], not ['commands.rs', 'crash.rs', 'late_completion/mod.rs']"
         )
     );
 }
@@ -8680,6 +8727,7 @@ fn a_root_macro_of_cell_unit_in_a_file_of_the_io2_trees_is_a_problem() {
         ("io2/mod.rs", "cell_unit_test", LAID),
         ("io2/measure.rs", "command_unit_test", LAID),
         ("io2/cell_form.start.rs", "command_unit_test", LAID),
+        ("io2_ceiling/driver.rs", "cell_unit_test", BESIDE),
         ("io2_journal/mod.rs", "cell_unit_test", BESIDE),
         ("io2_journal/ops_tests.rs", "cell_unit_test", BESIDE),
     ];

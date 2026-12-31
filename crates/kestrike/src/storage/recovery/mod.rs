@@ -149,6 +149,8 @@ mod persisted;
 test_module! { mod persisted_tests; }
 #[cfg(test)]
 pub(crate) mod read_mark_tests;
+#[cfg(test)]
+mod reference_fold_tests;
 mod root;
 #[cfg(test)]
 mod root_tests;
@@ -165,12 +167,16 @@ test_module! { mod session_move_tests; }
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
+mod short_removal_tests;
+#[cfg(test)]
 mod slot_counts_tests;
 #[cfg(test)]
 test_module! { mod stale_root_tests; }
 #[cfg(test)]
 test_module! { mod stored_generation_tests; }
 pub(crate) mod suffix;
+#[cfg(test)]
+mod suffix_invalidate_room_tests;
 #[cfg(test)]
 test_module! { mod suffix_margin_tests; }
 #[cfg(test)]
@@ -183,7 +189,8 @@ mod tail_confirm_tests;
 pub(crate) mod unwritten_tests;
 #[cfg(test)]
 pub(crate) use session_tests::{
-    next_session, restart_sessions, session_at, session_on, session_over, upcoming_session,
+    next_session, next_session_on, restart_sessions, session_at, session_on, session_over,
+    upcoming_session,
 };
 
 pub use block::FormatId;

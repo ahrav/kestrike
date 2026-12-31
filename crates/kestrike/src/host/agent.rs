@@ -20,7 +20,8 @@
 //!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
 //!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
 //!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
-//!   than `Serving`. A withdrawal label `suspend` in the status's entry overrides both conditions, and the next
+//!   than `Serving`. A withdrawal label `suspend` in the entry that [`Agent::own_entry`] returns for the status
+//!   overrides both conditions, and the next
 //!   start's `Starting` status, which carries the exit label `Held`, turns the bit. For refused-start and rerun exit labels, the `Held` phase determines the hold.
 //!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
 //!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
@@ -66,9 +67,10 @@
 //!   with [`PROBER_CLASS`] as its observer class. Each sent request takes one answer per prober and is kept for one
 //!   window past the time a DEAD vote on it stops counting, which covers the judging window, so a late ALIVE veto
 //!   still reaches the detector, which judges the reply's cycle and round. The turn drops expired bindings before it
-//!   reads any reply. After an accepted sync moves a prober, its bindings pass only an ALIVE reply, so
-//!   a DEAD or UNKNOWN reading counts only in the partition where the probe was requested. [`Watch::probe`] takes
-//!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
+//!   reads any reply. After an accepted sync moves a prober or takes it out of the placement, its bindings pass only
+//!   an ALIVE reply, so a DEAD or UNKNOWN reading counts only in the partition where the probe was requested.
+//!   [`Watch::probe`] takes that ALIVE veto while the last sync places the prober outside the suspect's partition and
+//!   refuses it otherwise.
 //! - KEYS-WITH-PLACEMENT: an accepted sync sets the records, the placement, the peers' keys and the directory
 //!   version together.
 //! - REPORT-PER-PERIOD: the agent seals a `SCHEMA` report on its first turn and on the first turn after each `Writer` period elapses.
@@ -89,7 +91,9 @@
 //!   ends it.
 //!   The latch also clears on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
-//!   the agent, which keeps it in memory only. A `Starting` status with no entry is its incarnation's first, so one
+//!   the agent, which keeps it in memory only. It clears as well where the agent's caller states that the volume's
+//!   store was erased ([`Agent::erased`]), which drops the volume's row and each status kept of it for a later
+//!   report with the latch: the lab build's supervisor alone says so, where its record reads emptied. A `Starting` status with no entry is its incarnation's first, so one
 //!   that arrives behind a final held status of the same incarnation is that first status delivered again: the
 //!   agent drops it, whether a latch of the final status stands or a sync cleared it. The agent judges a final status against its last sync alone, and a
 //!   turn applies its sync ahead of its statuses (SYNC-BEFORE-STATUS), so the last sync of a status that arrives in
@@ -244,6 +248,7 @@ pub struct Inputs<'a> {
     /// from the previous turn's time. A status withheld for more turns reports a read age below its true age.
     pub statuses: &'a [Status],
     pub other_version_statuses: u64,
+    pub unstarted_owners: Option<u64>,
     pub heartbeats: &'a [&'a [u8]],
     pub probes: &'a [&'a [u8]],
     pub sync: Option<Synced<'a>>,
@@ -260,27 +265,29 @@ pub struct Inputs<'a> {
     /// with no time running: the caller gives a volume's statuses ahead of its successor's notice, as the
     /// supervisor's shell does, which takes the cell ahead of each start. An agent with a sync reads the
     /// notice by the same rule, and no caller gives one to such an agent.
-    pub unread: Option<(VolumeId, Incarnation)>,
+    pub unread: &'a [(VolumeId, Incarnation)],
     /// The recovery attempts of a shard's volume since the report writer's boot, for a caller that counts
     /// them over the volume's incarnations and gives the count in every turn. A seal lays it into each entry
     /// of that shard and volume whose status says a count, a latched and a retained status's entry among
     /// them, so no report says a lower count than one sealed before it where the caller's count never falls.
-    /// An entry whose status says none keeps none, and with `None` here each entry carries its status's own.
-    pub attempts: Option<(Shard, VolumeId, u32)>,
+    /// Each entry retains its status's attempt count unless the status supplies a count and `attempts` supplies a
+    /// replacement for the same shard and volume.
+    pub attempts: &'a [(Shard, VolumeId, u32)],
 }
 
 impl Inputs<'_> {
     pub const NONE: Inputs<'static> = Inputs {
         statuses: &[],
         other_version_statuses: 0,
+        unstarted_owners: None,
         heartbeats: &[],
         probes: &[],
         sync: None,
         clock: Clock::Untrusted,
         wall_us: 0,
         host: HostSample::UNAVAILABLE,
-        unread: None,
-        attempts: None,
+        unread: &[],
+        attempts: &[],
     };
 }
 
@@ -812,7 +819,7 @@ impl Agent {
         self.watch.hold(armed);
         self.expire(now);
         self.receive(inputs.statuses, now);
-        if let Some((volume, incarnation)) = inputs.unread {
+        for &(volume, incarnation) in inputs.unread {
             self.succeeded(volume, incarnation, now);
         }
         self.other_version_statuses =
@@ -1137,11 +1144,12 @@ impl Agent {
                 let short = || VolumeEntry::unobserved(status.volume, status.shard);
                 let mut own =
                     Self::own_entry(status).or_else(|| self.began_short(status).then(short))?;
-                if let (Some((shard, volume, total)), Some(count)) =
-                    (inputs.attempts, own.recovery.attempts.as_mut())
-                    && (own.shard, own.volume) == (shard, volume)
+                let counted = (inputs.attempts.iter())
+                    .find(|(shard, volume, _)| (own.shard, own.volume) == (*shard, *volume));
+                if let (Some((_, _, total)), Some(count)) =
+                    (counted, own.recovery.attempts.as_mut())
                 {
-                    *count = total;
+                    *count = *total;
                 }
                 if own.waiting_takeover() {
                     let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
@@ -1294,6 +1302,7 @@ impl Agent {
             entries_refused: Some(refused),
             other_version_frames: Some(self.other_version_frames),
             other_version_statuses: Some(self.other_version_statuses),
+            unstarted_owners: inputs.unstarted_owners,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => {
@@ -1359,8 +1368,10 @@ impl Agent {
     /// that is not the status's own, which a seal leaves out. It holds the entry against its status alone:
     /// it does not say whether the receipt takes the status, and it does not say whether the entry encodes
     /// under the status's phase and exit label, without which a seal leaves out an entry this function
-    /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three.
-    fn own_entry(status: &Status) -> Option<VolumeEntry> {
+    /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three. The supervisor's shell
+    /// asks this function alone, for the cause of a withdrawal that its record states: a cause is the
+    /// status's where its entry is.
+    pub(crate) fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = VolumeEntry {
             ended_exit: None,
             ..status.entry?
@@ -1528,6 +1539,26 @@ impl Agent {
             self.latched.swap_remove(at);
         }
         self.carried.retain(|&(of, _)| of != volume);
+    }
+
+    /// Drops what the agent holds of `volume` from the statuses it took: the volume's row, its latch with the
+    /// grace that runs on it (HELD-RESTART-LATCH), and each exit, final status and last status that the agent
+    /// kept of the volume for a later report. The caller says so where the store those statuses spoke of was
+    /// erased under an agent that runs on, as the lab build's supervisor does where its record reads emptied by
+    /// a `reset`: no later seal carries an entry of a status the agent took ahead of the call. The order of
+    /// incarnations (INCARNATION-ORDER), the baselines, the progress totals and the counts of refused frames
+    /// stay: they are the agent's boot's and its processes' and not the store's, so a late status of an
+    /// incarnation below the volume's newest is dropped behind the call as ahead of it. The one caller's agent is
+    /// given no sync. Under a sync the call leaves the roles and their unreported runs as they stand, and what
+    /// HOST-HEALTH then reads of a role whose row the call dropped is held by no case.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the supervisor's sealer alone calls it")
+    )]
+    pub(crate) fn erased(&mut self, volume: VolumeId) {
+        self.unlatch(volume);
+        (self.statuses).retain(|kept| kept.status.volume != volume);
+        (self.left).retain(|left| left.volume != volume);
     }
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
@@ -1745,7 +1776,7 @@ impl Agent {
     }
 
     fn suspended(status: &Status) -> bool {
-        (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend))
+        Self::own_entry(status).is_some_and(|own| own.withdrawal == Some(Withdrawal::Suspend))
     }
 
     fn held_short(status: &Status) -> bool {
@@ -1769,12 +1800,8 @@ impl Agent {
         ];
         let [reads, writes] =
             errors.map(|(wide, byte)| wide.map(u64::from).or(byte.map(u64::from)).unwrap_or(0));
-        [
-            refused,
-            reads,
-            writes,
-            entry.unanswered.map_or(0, u64::from),
-        ]
+        let unanswered = entry.unanswered.map_or(0, u64::from);
+        [refused, reads, writes, unanswered]
     }
 
     fn counts_unsealed(kept: &Received) -> bool {
@@ -2202,8 +2229,8 @@ impl Agent {
     }
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
-    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in its entry
-    /// overrides both. A process is silent when its row's silence,
+    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in the entry
+    /// that [`Agent::own_entry`] returns for the status overrides both. A process is silent when its row's silence,
     /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
     /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
     /// old.
@@ -2245,11 +2272,9 @@ impl Agent {
     }
 
     fn holds(status: &Status) -> bool {
-        let suspended =
-            (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend));
         let held = status.phase == Phase::Held
             || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-        held && !suspended
+        held && !Self::suspended(status)
     }
 
     /// Sets the restart grace. `sync` keeps a status

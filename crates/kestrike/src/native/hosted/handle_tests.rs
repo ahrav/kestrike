@@ -571,6 +571,8 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(engine, None, 0);
     assert_eq!(shell.refused_reports(), 0);
@@ -623,6 +625,8 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(largest, None, 0);
     assert_eq!(
@@ -736,12 +740,15 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         failed_polls: 0,
         last_failure: None,
         strangers: pressure + 3,
+        received: pressure + 20,
+        stale: pressure + 40,
     };
     shell.report(finished(4), None, 0);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
     assert_eq!(first.strangers, 7);
+    assert_eq!((first.received, first.stale), (24, 44));
     assert_eq!(first.poll_turns, 1);
     let lent = handle.lend().expect("the one entry is free");
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
@@ -770,6 +777,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!(third.strangers, 12, "the last turn's count, no sum");
+    assert_eq!((third.received, third.stale), (29, 49));
     assert_eq!(
         third.poll_turns, 2,
         "the second report's turn beside the first"
@@ -813,6 +821,8 @@ pub(super) fn quiet() -> driver::Counters {
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     }
 }
 
@@ -939,6 +949,8 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         failed_polls: 3,
         last_failure: Some(Some(libc::ESTALE)),
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(finished, None, 0);
     let failed = (Some(3), Some(Some(libc::ESTALE)));

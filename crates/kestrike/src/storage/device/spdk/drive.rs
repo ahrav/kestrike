@@ -20,7 +20,7 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use spdk_sys as sys;
@@ -29,6 +29,7 @@ use super::super::super::disk::{CommandToken, CompletionSink, Disk, LossWord, Qu
 use super::super::super::geometry::DeviceRange;
 use super::super::super::identify::AttachFacts;
 use super::super::super::pool::Buffer;
+use super::super::super::shape::AttachShape;
 use super::super::super::status::{Classification, ControllerEvent};
 use super::super::certify;
 use super::super::holder::{Holder, SeatPhase};
@@ -49,6 +50,9 @@ pub const DRAIN_BOUND_US: u64 = 30_000_000;
 
 pub const PROOF_BOUND_US: u64 = 4 * DRAIN_BOUND_US;
 
+/// Each turn adds at most `TURN_US` to the disable's wait: SPDK advances the disable in the holder's polls alone.
+const TURN_US: u64 = 1_000_000;
+
 /// The token of the holder's reads of the drive's first two root slots.
 const HEAD: CommandToken = CommandToken::from_raw(u64::MAX);
 
@@ -58,6 +62,7 @@ type Kept = Mutex<Vec<(u64, DeviceLease)>>;
 pub struct Shared {
     lost: Arc<AtomicBool>,
     disabled: AtomicBool,
+    failed: OnceLock<usize>,
     /// One word a range: its [`SeatPhase`] in the low three bits and the count of its lends above them.
     phases: Box<[AtomicU64]>,
     leases: Box<[Kept]>,
@@ -66,6 +71,10 @@ pub struct Shared {
 }
 
 impl Shared {
+    fn unwritten(&self, range: usize) {
+        let _ = self.failed.set(range);
+    }
+
     fn phase(&self, range: usize) -> SeatPhase {
         const PHASES: [SeatPhase; 8] = [
             SeatPhase::Free,
@@ -102,6 +111,29 @@ impl Shared {
         };
         let before = self.phases[range].try_update(Ordering::AcqRel, Ordering::Acquire, lent);
         before.ok().map(|word| (word >> 3) + 1)
+    }
+
+    fn reported(&self, (range, tenure): (usize, u64), format: FormatId) -> bool {
+        let word = self.phases[range].load(Ordering::Acquire);
+        let calling = CALLING.iter().any(|phase| *phase as u64 == word & 7);
+        let first = range == 0 && word >> 3 == tenure && calling;
+        if first {
+            let formatted = &self.formatted;
+            *formatted.lock().unwrap_or_else(PoisonError::into_inner) = Some(format);
+        }
+        first
+    }
+}
+
+#[derive(Debug)]
+pub struct HeadWord {
+    shared: Arc<Shared>,
+    at: (usize, u64),
+}
+
+impl HeadWord {
+    pub fn formatted(&self, format: FormatId) -> bool {
+        self.shared.reported(self.at, format)
     }
 }
 
@@ -146,6 +178,10 @@ impl Holder for Lent {
         self.shared.disabled.load(Ordering::Acquire)
     }
 
+    fn unwritten(&self) {
+        self.shared.unwritten(self.range);
+    }
+
     fn quiet(&self) -> bool {
         let word = self.shared.phases[self.range].load(Ordering::Acquire);
         let quiet = [SeatPhase::Overdue as u64, SeatPhase::Quiet as u64].contains(&(word & 7));
@@ -178,14 +214,7 @@ impl Lent {
     /// Stores `format` as the first range's report while this tenure of the first range may call the native
     /// layer. The method returns `true` exactly when it stores `format`.
     fn formatted(&self, format: FormatId) -> bool {
-        let word = self.shared.phases[self.range].load(Ordering::Acquire);
-        let calling = CALLING.iter().any(|phase| *phase as u64 == word & 7);
-        let first = self.range == 0 && word >> 3 == self.tenure && calling;
-        if first {
-            let formatted = &self.shared.formatted;
-            *formatted.lock().unwrap_or_else(PoisonError::into_inner) = Some(format);
-        }
-        first
+        self.shared.reported((self.range, self.tenure), format)
     }
 }
 
@@ -218,7 +247,7 @@ pub(super) unsafe fn poll_out<N: Native>(
             continue;
         }
         // SAFETY: no native call is in progress, and the caller alone uses the cell.
-        unsafe { slots.staging() }.poll(Some(pair));
+        unsafe { slots.staging() }.poll(Some(pair as u32));
         // SAFETY: the caller alone polls the pair, and its callbacks reach the cell alone.
         let rc = unsafe { N::process_completions(handle.as_ptr(), depth) };
         // SAFETY: `ctrlr` remains attached during the flag read.
@@ -226,6 +255,7 @@ pub(super) unsafe fn poll_out<N: Native>(
         // SAFETY: the poll returned, so no callback runs.
         let staging = unsafe { slots.staging() };
         staging.poll(None);
+        staging.took(pair, rc);
         if !certify::certifies(rc, failed) || staging.crossed != 0 {
             return Err((rc < 0).then_some(-rc));
         }
@@ -431,6 +461,13 @@ impl<N: Native> Seat<N> {
     pub fn head(&self) -> HeadSlots {
         self.head
     }
+
+    pub fn head_word(&self) -> HeadWord {
+        HeadWord {
+            shared: Arc::clone(&self.holder.shared),
+            at: (self.holder.range, self.holder.tenure),
+        }
+    }
 }
 
 pub struct Drive<'l, N: Native = Spdk> {
@@ -445,7 +482,8 @@ pub struct Drive<'l, N: Native = Spdk> {
     /// The reading of the drive's first two root slots that [`Drive::over`] took.
     head: HeadSlots,
     closing: Option<u64>,
-    disabling: Option<u64>,
+    undrained: Option<usize>,
+    disabling: Option<(u64, u64)>,
     mark: Option<BootMark>,
     _end: LossAtDrop,
 }
@@ -520,13 +558,19 @@ impl<'l, N: Native> Drive<'l, N> {
             return Err((LendRefusal::Head, Box::new(disk)));
         };
         let limits = disk.limits.over(config.queue_depth, per as u32);
-        let ranges: Box<[Range]> = (ranges.into_iter().zip(own))
-            .map(|((name, slice), own)| Range {
-                name,
-                slice,
-                own,
-                slots: Slots::over(limits.depth, per as u32, limits.commands),
-                since: None,
+        let rings = disk.staging().rings();
+        let parts = rings.chunks_exact(per).zip(own);
+        let ranges: Box<[Range]> = (ranges.into_iter().zip(parts).enumerate())
+            .map(|(index, ((name, slice), (rings, own)))| {
+                let first = index * (per + 1) % 2;
+                let turn = (first, AttachShape::second_pair_at(entry.kind));
+                Range {
+                    name,
+                    slice,
+                    own,
+                    slots: Slots::preferring(limits.depth, rings, limits.commands, turn),
+                    since: None,
+                }
             })
             .collect();
         if let Some(io_us) = config.timeout_io_us {
@@ -560,6 +604,7 @@ impl<'l, N: Native> Drive<'l, N> {
         let shared = Arc::new(Shared {
             lost: Arc::default(),
             disabled: AtomicBool::new(false),
+            failed: OnceLock::new(),
             phases: phases.collect(),
             leases: ranges.iter().map(|_| Mutex::default()).collect(),
             formatted: Mutex::default(),
@@ -574,6 +619,7 @@ impl<'l, N: Native> Drive<'l, N> {
             entry: entry.clone(),
             head,
             closing: None,
+            undrained: None,
             disabling: None,
             mark: None,
         })
@@ -653,6 +699,15 @@ impl<'l, N: Native> Drive<'l, N> {
         self.closing.get_or_insert(now);
     }
 
+    pub fn undrained(&self) -> Option<usize> {
+        self.undrained
+    }
+
+    pub fn failed(&self) -> Option<usize> {
+        let failed = self.shared.failed.get().copied();
+        failed.filter(|_| self.closing.is_some())
+    }
+
     pub fn waits(&self, range: usize) -> bool {
         let own = self.ranges.get(range).is_some_and(|held| held.own);
         range > 0 && !own && !matches!(self.head(), HeadSlots::Roots(..))
@@ -667,7 +722,8 @@ impl<'l, N: Native> Drive<'l, N> {
     pub fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         let kept = self.shared.leases.get(range)?;
         let word = self.shared.phases[range].load(Ordering::Acquire);
-        let ended = self.disk.state == State::Stopped || word & 7 == SeatPhase::Free as u64;
+        let ended =
+            self.shared.disabled.load(Ordering::Acquire) || word & 7 == SeatPhase::Free as u64;
         let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
         let proven = |(tenure, _): &(u64, DeviceLease)| ended || *tenure < word >> 3;
         let at = kept.iter().position(proven)?;
@@ -683,6 +739,14 @@ impl<'l, N: Native> Drive<'l, N> {
     /// passes [`DRAIN_BOUND_US`] undrained, gave up undrained, or the controller is lost. A closing drive
     /// starts the controller's disable once no range's driver can call the native layer (DISABLE-LAST).
     pub fn turn(&mut self, now: u64) -> Turn {
+        self.turned(now, true)
+    }
+
+    pub fn turn_beside(&mut self, now: u64) -> Turn {
+        self.turned(now, false)
+    }
+
+    fn turned(&mut self, now: u64, frees: bool) -> Turn {
         if self.disk.state == State::Stopped {
             return Turn::Stopped;
         }
@@ -713,6 +777,9 @@ impl<'l, N: Native> Drive<'l, N> {
             }
             let waited = now.saturating_sub(*self.ranges[range].since.get_or_insert(now));
             if waited >= DRAIN_BOUND_US {
+                if self.closing.is_none() {
+                    self.undrained = Some(range);
+                }
                 self.closing.get_or_insert(now);
                 (self.shared).turn(
                     range,
@@ -729,13 +796,17 @@ impl<'l, N: Native> Drive<'l, N> {
         if calling {
             return if stuck { Turn::Kept } else { Turn::Closing };
         }
-        let began = *self.disabling.get_or_insert(now);
-        match self.disk.quiesce() {
-            QuiesceStatus::Stopped => {
-                self.shared.disabled.store(true, Ordering::Release);
-                Turn::Stopped
-            }
-            _ if now.saturating_sub(began) >= DRAIN_BOUND_US => Turn::Kept,
+        let (mut waited, last) = self.disabling.unwrap_or((0, now));
+        waited += now.saturating_sub(last).min(TURN_US);
+        self.disabling = Some((waited, now));
+        let stopped = self.disk.quiesced(frees);
+        if self.disk.disable_shown() {
+            self.shared.disabled.store(true, Ordering::Release);
+        }
+        match stopped {
+            QuiesceStatus::Stopped => Turn::Stopped,
+            _ if self.disk.disable_shown() => Turn::Closing,
+            _ if waited >= DRAIN_BOUND_US => Turn::Kept,
             _ => Turn::Closing,
         }
     }
@@ -766,7 +837,14 @@ impl<'l, N: Native> Drive<'l, N> {
         if lost {
             self.shared.lost.store(true, Ordering::Release);
         }
-        if lost || (open && late) || (!open && staging.failed_write) {
+        let failed = !open && staging.failed_write;
+        if !lost && open && late {
+            self.undrained = Some(range);
+        }
+        if failed {
+            self.shared.unwritten(range);
+        }
+        if lost || (open && late) || failed {
             self.shared
                 .turn(range, None, &[SeatPhase::Ended], SeatPhase::Quiet);
             self.closing.get_or_insert(now);
@@ -835,16 +913,23 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
         registration: &mut ArenaRegistration<'_>,
         record: LocalRecord,
     ) -> Self {
+        let mut disk = Self::leased(seat, registration);
+        disk.install_authority(record);
+        disk
+    }
+
+    fn leased(seat: Seat<N>, registration: &mut ArenaRegistration<'_>) -> Self {
         let lease = registration.range_attached(seat.holder.tenure());
         // SAFETY: the seat's controller stays valid while the seat's holder keeps it attached.
         let segments = unsafe { N::pointers(seat.ctrlr.as_ptr()) }.segments();
-        let mut disk = Self {
+        Self {
             authority: None,
             ctrlr: seat.ctrlr,
             ns: seat.ns,
             segments,
-            rung: vec![0; seat.pairs.len()].into(),
+            reaps: super::completion_cap(seat.limits.io_queue_size),
             pairs: seat.pairs,
+            ring_memory: Vec::new(),
             turn: 0,
             lane: None,
             pci: seat.pci,
@@ -852,8 +937,8 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             slots: Some(seat.slots),
             limits: seat.limits,
             part: seat.limits.transfer,
-            pace: super::super::super::parts::Pace::at(None),
-            attached: Instant::now(),
+            read_part: seat.limits.transfer,
+            write_part: seat.limits.transfer,
             slice: seat.slice,
             reservation_limits: None,
             own: None,
@@ -883,9 +968,47 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             _lock: std::marker::PhantomData,
             _owner_thread: std::marker::PhantomData,
             _native: std::marker::PhantomData,
-        };
-        disk.install_authority(record);
-        disk
+        }
+    }
+}
+
+/// The lent-range driver holds its device lease before authority installation.
+pub struct Leased<'l, N: Native = Spdk> {
+    disk: SpdkDisk<'l, N, Lent>,
+    entry: NvmeBinding,
+}
+
+impl<'l, N: Native> Leased<'l, N> {
+    pub fn new(
+        seat: Seat<N>,
+        _lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+    ) -> Self {
+        let entry = seat.entry.clone();
+        Self {
+            disk: SpdkDisk::leased(seat, registration),
+            entry,
+        }
+    }
+
+    pub fn entry(&self) -> &NvmeBinding {
+        &self.entry
+    }
+
+    pub fn into_disk(self) -> SpdkDisk<'l, N, Lent> {
+        self.disk
+    }
+
+    pub(in crate::storage::device::spdk) fn installed(
+        self,
+        authority: crate::bind::AttachAuthority,
+    ) -> Result<SpdkDisk<'l, N, Lent>, Box<SpdkDisk<'l, N, Lent>>> {
+        let Self { mut disk, entry } = self;
+        if authority.mapped() != &entry {
+            return Err(Box::new(disk));
+        }
+        disk.install_authority(authority.into_record());
+        Ok(disk)
     }
 }
 

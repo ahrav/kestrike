@@ -416,14 +416,15 @@
         "text": "val InvalidationNotReinstated = C::acks.forall(a => P::st.live.get(a.k - 1) == 0)"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i2-ebs-model-invalidation-not-reinstated --job quint --record join-coverage-ack-recovered-membership-model",
-      "bounds": "One record of the Quint lane, join-coverage-ack-recovered-membership-model, whose cases and controls the lane's judge credits together. The case join-coverage-preserve-safety checks the statement: TLC explores the module coveragePreserve of quint/joins.qnt under its step component at BOUND = 19 with the invariant safety, a conjunction that names the statement, over 5,851,736 distinct states to a depth of 20. The definition stands word for word at the baseline commit too. The fault of the control stands in the acknowledgment and not in the recovery: the acknowledged entry stays live. Under the mutant the lane's control breaks the invariant `InvalidationNotReinstated`: the control join-coverage-preserve-mutant-acknowledged-entry-stays-live makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "bounds": "One record of the Quint lane, join-coverage-ack-recovered-membership-model, whose cases and controls the lane's judge credits together. The case join-coverage-preserve-safety checks the statement: TLC explores the module coveragePreserve of quint/joins.qnt under its step component at BOUND = 19 with the invariant safety, a conjunction that names the statement, over 6,363,673 distinct states to a depth of 20. The definition stands word for word at the baseline commit too. The fault of the control stands in the acknowledgment and not in the recovery: the acknowledged entry stays live. Under the mutant the lane's control breaks the invariant `InvalidationNotReinstated`: the control join-coverage-preserve-mutant-acknowledged-entry-stays-live makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
       "assumptions": [
         "The statement is about the model. What the model stands for in the code is what its record and quint/README.md state, and that rests on review.",
-        "The model names no device kind; the row stands under ebs, the kind of the cell."
+        "The model names no device kind; the row stands under ebs, the kind of the cell.",
+        "The join takes an INVALIDATE in one step with its page write, and the reply to that write acknowledges it. The code holds the entry for a page write and answers it behind that write. The steps of quint/coverage.qnt for that, `hold`, `cover` and `answer`, are outside the join."
       ],
       "strength": "exhaustive-within-bounds",
       "witness": {
-        "check": "The search ends over the whole space, and the record's five witnesses reach an acknowledged entry across a recovery, a failed write, a lost reply and a fallback.",
+        "check": "The search ends over the whole space, and the record's five witnesses reach an acknowledged entry across a recovery, a failed write, a lost reply, behind which the recovery leaves out the entry that the committed write covers, and a fallback.",
         "expect": "join-coverage-preserve-safety: ok safety"
       },
       "mutant": {

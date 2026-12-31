@@ -19,6 +19,8 @@ mod mail;
 mod ring;
 mod runtime;
 pub(crate) mod worker;
+#[cfg(test)]
+mod wrap_tests;
 
 pub(crate) use checker::OWNER_THREAD;
 pub use checker::{BodyChecker, Checker};

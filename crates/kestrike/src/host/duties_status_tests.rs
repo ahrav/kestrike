@@ -6,13 +6,16 @@ use super::capture_tests::{capture_duties_under, policy_every, shard_record};
 use super::tests::{TEST_VIEW_US as VIEW_US, periods, records};
 use super::{Duties, Linked, Open, STATUS_US};
 use crate::failover::records::{MAX_CHAIN, Suffix};
-use crate::failover::report::{Observed, Phase, RecoveryStatus, VolumeEntry};
+use crate::failover::report::{Ended, Observed, Phase, RecoveryStatus, VolumeEntry, Withdrawal};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
+use crate::host::agent::tests::healthy_behind;
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
 use crate::host::link::{Inbound, Link, Message, Request, Run, Status, decode, encode_status};
-use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, read_held, staged, staged_over};
+use crate::host::serve::loop_tests::{
+    ROUND_US, Rounds, Stage, read_held, refusing_two_gets, staged, staged_over,
+};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
@@ -75,6 +78,49 @@ fn received(status: &Status) -> Status {
         Ok(Message::Status(status)) => *status,
         other => panic!("a status decodes to a status: {other:?}"),
     }
+}
+
+#[test]
+fn a_serving_tenure_s_status_states_the_gets_it_refused_ahead_of_its_end() {
+    use crate::failover::report::GetRefusals;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let link = leaked();
+        let mut duties = linked_duties(&stage, link);
+        let stated: RefCell<Vec<(Phase, GetRefusals)>> = RefCell::default();
+        let refused = |peer| GetRefusals {
+            busy: Some(0),
+            peer: Some(peer),
+            table: Some(0),
+            reads: Some(0),
+            deadline: Some(0),
+            followers: Some(0),
+        };
+        let both = (Phase::Serving, refused(2));
+        let (served, record) = stage.serve_until(
+            refusing_two_gets(|| stated.borrow().contains(&both)),
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if let Some(status) = link.status.take().map(|status| received(&status))
+                    && let Some(entry) = status.entry
+                {
+                    let mut stated = stated.borrow_mut();
+                    stated.push((status.phase, entry.get_refusals));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let stated = stated.into_inner();
+        assert_eq!(
+            stated.first().map(|(_, first)| *first),
+            Some(refused(0)),
+            "a tenure's counts start at 0"
+        );
+        assert!(
+            record.contains(" busy 0 peer 2 table 0 reads 0 deadline 0 followers 0 "),
+            "the tenure's last line states the same counts: {record}"
+        );
+    });
 }
 
 #[test]
@@ -202,8 +248,8 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
     });
 }
 
-/// The rounds the device has held its commands when the clock steps: four status periods, so a status turn saw
-/// them.
+/// The rounds the device has held its commands when the clock steps: four status periods, so one status turn
+/// noted them, a later one whose pick proved the queue empty knew them sent, and a third dated them.
 const SEEN_ROUNDS: u64 = 4 * VIEW_US / ROUND_US;
 /// Thirty seconds of the turn clock, written out.
 const THIRTY_S: u64 = 30_000_000;
@@ -291,7 +337,7 @@ fn unanswered_tenure(held: bool) -> UnansweredTenure {
 
 /// A device that never answers a read and a write shows in the entry of the owner's status, and the row
 /// `command-unanswered` fires once on it. Each entry ahead of the clock's step carries a known zero, since neither
-/// command is 30 s old, and the first entry 30 s behind the turn that first saw them carries 2, one for each. The
+/// command is 30 s old, and the first entry 30 s behind the turn that dated them carries 2, one for each. The
 /// entries, sealed one a report in their order, fire the row once, on the rise. Duties that take no status turn
 /// over the table and duties that read commands of one operation alone fail the counts; an owner whose entry
 /// leaves the duties' count out fails them too, and its reports fire the row no time.
@@ -350,15 +396,16 @@ fn a_device_that_answers_every_command_counts_none_unanswered_across_thirty_seco
     assert_eq!(fired_on_entries("command-unanswered", &ran.entries), 0);
 }
 
-/// A first sighting is dated behind the poll that submitted its command and not by the turn's sample. The turn
-/// whose poll submits GET 1's read stood 30 s between its sample and that submit: its step reads the turn clock
-/// 30 s above its sample, and the next turn's sample stands above that reading. The device drops that read and
-/// answers every other command, and the duties publish a status each round. Each entry of the [`SOON`] rounds
-/// behind the submit carries a known zero, since the device has held the read for those rounds alone; the clock
-/// then steps 30 s, and an entry behind that step carries 1. Duties that date a first sighting by the turn's
-/// sample count the read in the first of those rounds whose pick proves the queue empty.
+/// A command is dated by the sample of a status turn behind the one that first saw it, and not by that turn's
+/// own sample. The turn whose poll submits GET 1's read stood 30 s between its sample and that submit: its step
+/// reads the turn clock 30 s above its sample, and the next turn's sample stands above that reading. The device
+/// drops that read and answers every other command, and the duties publish a status each round. Each entry of
+/// the [`SOON`] rounds behind the submit carries a known zero, since the device has held the read for those
+/// rounds alone; the clock then steps 30 s, and an entry behind that step carries 1. Duties that date a command
+/// by the sample of the turn that first saw it count the read in the first of those rounds whose pick proves the
+/// queue empty.
 #[test]
-fn a_command_submitted_thirty_seconds_behind_its_turn_s_sample_ages_from_its_sighting() {
+fn a_command_submitted_thirty_seconds_behind_its_turn_s_sample_is_dated_by_a_later_turn_s() {
     const SOON: u64 = 6;
     let held_read = |control: &crate::storage::device::sim::SimControl| {
         let read = |held: &crate::storage::device::sim::HeldCommand| {
@@ -474,6 +521,77 @@ fn a_turn_that_ends_behind_a_recovery_of_the_transport_counts_no_command_whose_a
             !control.held().iter().any(read),
             "a pick took the read's answer"
         );
+    });
+}
+
+/// A command is dated behind a pick that ran behind its acceptance. The turn whose poll submits GET 1's read
+/// notes it; the device drops that read and answers every other command. The next turn's reclaim recovers the
+/// transport, so its poll runs no tick and no pick, and its status step sees the read under a later sample. The
+/// clock then steps 30 s, as it does where the owner's thread stands, and the duties publish a status each
+/// round. Each entry of the [`SOON`] rounds behind that step carries a known zero: the first pick that proves
+/// the queue empty shows the read sent, the turn behind it dates the read, and no turn stands 30 s above that
+/// date. The clock steps 30 s again, and an entry behind that step carries 1. Duties whose date needs no pick
+/// behind the acceptance date the read on the turn that ran no tick and count it in the first round behind the
+/// first step whose pick proves the queue empty: a read that a driver took and had not sent would count for a
+/// pause of the thread.
+#[test]
+fn a_command_seen_ahead_of_a_turn_with_no_pick_is_dated_behind_the_pick_that_shows_it_sent() {
+    use crate::net::owner_tests::RECLAIM_RECOVERS;
+    const SOON: u64 = 6;
+    let held_read = |control: &crate::storage::device::sim::SimControl| {
+        let read = |held: &crate::storage::device::sim::HeldCommand| {
+            held.operation == Operation::Read && !held.moved
+        };
+        control.held().into_iter().find(read).map(|held| held.token)
+    };
+    staged_over(warm_volume_certified(0), |mut stage| {
+        stage.patience = 5 * ROUND_US;
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let counts = RefCell::new(Vec::new());
+        let (mut sent, mut dropped_at) = (false, None);
+        let (mut paused, mut soon) = (None, None);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                if !sent && rounds.client.borrow().state() == SessionState::Active {
+                    rounds.get(1);
+                    sent = true;
+                }
+                if let (None, Some(read)) = (dropped_at, held_read(&rounds.control)) {
+                    let dropped = rounds.control.try_fault(read, Fault::DropCommand);
+                    dropped.expect("the device drops the read");
+                    // The turn behind the one that submitted the read runs no tick.
+                    RECLAIM_RECOVERS.set(true);
+                    dropped_at = Some(turn);
+                }
+                if dropped_at.is_some_and(|at| turn == at + 1) {
+                    paused = Some(counts.borrow().len());
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                }
+                if dropped_at.is_some_and(|at| turn == at + 1 + SOON) {
+                    soon = Some(counts.borrow().len());
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                }
+                if soon.is_some_and(|soon| counts.borrow().len() >= soon + 3) {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                    counts.borrow_mut().push(entry.unanswered);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(!RECLAIM_RECOVERS.get(), "a reclaim took the recovery");
+        let counts = counts.into_inner();
+        let (paused, soon) = (paused.expect("the pause"), soon.expect("the second step"));
+        assert!(paused >= 2, "entries ahead of the pause: {counts:?}");
+        assert!(soon - paused >= 4, "entries behind the pause: {counts:?}");
+        assert_eq!(counts[..soon], vec![Some(0); soon], "{paused}");
+        assert_eq!(counts.last(), Some(&Some(1)), "{counts:?}");
     });
 }
 
@@ -676,6 +794,47 @@ fn a_cell_held_on_the_turn_a_force_detach_retires_keeps_the_withdrawn_status() {
         assert_eq!((entry.serving, entry.flip), (Some(State::Withdrawn), true));
         let parked = last.parked(&served.exit);
         assert_eq!((parked.phase, parked.entry), (Phase::Parked, Some(entry)));
+    });
+}
+
+#[test]
+fn a_tenure_behind_a_held_start_that_a_suspend_ends_publishes_a_last_status_that_declares_no_hold()
+{
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let link = leaked();
+        let mut duties = unlinked_duties(&stage).linked(Linked {
+            ended: Some(Ended::Held),
+            ..linked(link)
+        });
+        let mut entered = false;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if entered {
+                    owner.authority_event(Event::Withdraw(Cause::Suspend), now);
+                    return duties.turn(owner, now);
+                }
+                let exit = duties.turn(owner, now);
+                entered = (link.status.take()).is_some_and(|status| status.entry.is_some());
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Rerun(Rerun::Withdrawn));
+        let last = link.status.take().expect("the exit turn's status");
+        let entry = last.entry.expect("the last status carries the entry");
+        assert_eq!(
+            (last.phase, last.tenure.is_some(), entry.withdrawal),
+            (Phase::Withdrawn, true, Some(Withdrawal::Suspend))
+        );
+        let bare = Status {
+            entry: None,
+            ..last
+        };
+        assert_eq!(
+            (healthy_behind(&last), healthy_behind(&bare)),
+            (true, false),
+            "the host's health with the entry and without it"
+        );
     });
 }
 
@@ -954,7 +1113,7 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
 fn count_bytes(status: &Status) -> [u8; 25] {
     let mut bytes = vec![0; crate::host::link::STATUS_LEN];
     let len = encode_status(status, &mut bytes).unwrap();
-    bytes[len - 75..len - 50].try_into().unwrap()
+    bytes[len - 185..len - 160].try_into().unwrap()
 }
 
 /// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's

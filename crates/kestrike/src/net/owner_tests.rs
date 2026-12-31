@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::task::Poll;
 
+use crate::storage::device::Operation;
+use crate::storage::device::sim::Event;
 use crate::storage::owner_fixture::{
     Device, Fault, Plant, QuiesceMode, SimControl, SimDisk, TestPlatform, arena, forge, invalidate,
     last_read, narrow, one_chain_storage, publish, publish_sequence, reserve, sequence_storage,
@@ -17,9 +19,9 @@ use crate::storage::{
 use super::adapters::fills_written;
 use super::auth::{KeyEntry, KeyError};
 use super::client::{Client, ClientConfig, ClientMemory, SessionState};
-use super::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
+use super::datagram::{DatagramError, Datagrams, Outgoing, Payload, PeerId, Received};
 use super::fetch::{Decider, FetchConfig, GAP_WAIT_US, Outcome, Releases};
-use super::frame::{MAX_WINDOW, Status};
+use super::frame::{Kind, MAX_WINDOW, Status};
 use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::owner::{
     Blockers, Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig, OwnerError, OwnerRekeyError,
@@ -31,11 +33,90 @@ use super::packet::{PacketLease, PacketPool};
 use super::parked::FollowConfig;
 use super::put::PutConfig;
 use super::requests::{RequestId, RequestTable};
-use super::serve::ServeConfig;
+use super::serve::{Fragment, Frames, Out, ServeConfig};
 use super::session::{Caps, RekeyError};
 use super::upload::UploadOutcome;
 use crate::oracle::Obligation::{Bytes, Isolation, Resources};
 use crate::sim::round::{Act, Actor, afresh, push_each, round};
+
+thread_local! {
+    /// While set, an owner's data rounds on this thread hand over every frame whole, a run's frames among them.
+    pub(crate) static WHOLE_FRAMES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Frames that a case builds itself, each handed over whole.
+pub(super) struct Whole<I>(pub(super) I);
+
+impl<I: Iterator> Iterator for Whole<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<'c, 'a, I: Iterator<Item = Out<'c, 'a>>> Frames<'c, 'a> for Whole<I> {
+    fn follow<'b>(&mut self, _: &mut [Payload<'b, 'a>; 2]) -> Option<Fragment>
+    where
+        'c: 'b,
+    {
+        None
+    }
+}
+
+/// The frames of an owner's data round, whose DATA fragments [`Owner::staged_digests`] marks as the round takes them.
+pub(super) struct Watched<'f, F> {
+    pub(super) frames: &'f mut F,
+    pub(super) marks: &'f mut (u64, u64),
+}
+
+impl<F> Watched<'_, F> {
+    fn mark(&mut self, offset: u64, digested: bool) {
+        let index = offset / u64::from(super::geometry::FRAGMENT_LEN);
+        if index < u64::from(u64::BITS) {
+            let marks = if digested {
+                &mut self.marks.0
+            } else {
+                &mut self.marks.1
+            };
+            *marks |= 1 << index;
+        }
+    }
+}
+
+impl<'c, 'a, F: Frames<'c, 'a> + Iterator<Item = Out<'c, 'a>>> Iterator for Watched<'_, F> {
+    type Item = Out<'c, 'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let frame = self.frames.next()?;
+        if frame.header.kind == Kind::Data {
+            self.mark(frame.header.offset, frame.digest.is_some());
+        }
+        Some(frame)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.frames.size_hint()
+    }
+}
+
+impl<'c, 'a, F: Frames<'c, 'a>> Frames<'c, 'a> for Watched<'_, F> {
+    fn follow<'b>(&mut self, payload: &mut [Payload<'b, 'a>; 2]) -> Option<Fragment>
+    where
+        'c: 'b,
+    {
+        if WHOLE_FRAMES.get() {
+            return None;
+        }
+        let fragment = self.frames.follow(payload)?;
+        self.mark(fragment.offset, fragment.digest.is_some());
+        Some(fragment)
+    }
+}
 
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
 pub(crate) const PRINCIPALS: [u32; 2] = [0x0C11, 0x0C12];
@@ -88,9 +169,11 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     get_reserve: 1,
     peer_get_reserve: 1,
     peer_put_reserve: 0,
+    common_gets: 0,
     maintain_work: 1 << 12,
     caller_maintains: false,
     maintain_by_marks: false,
+    held_uploads: 0,
     put: PutConfig {
         puts: 2,
         peer_puts: 1,
@@ -176,7 +259,7 @@ pub(crate) const MEASURED_OWNER: OwnerConfig = OwnerConfig {
     ..OWNER
 };
 
-pub(super) fn client_config(peer: usize) -> ClientConfig {
+pub(crate) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
         principal: CROWD[peer],
@@ -1448,12 +1531,12 @@ fn premature_returns_fail_the_byte_oracle() {
         duplicate: 30,
         ..Faults::default()
     };
-    let premature = afresh(|| transfer_twice(44, None, faults, &objects));
+    let premature = afresh(|| transfer_twice(52, None, faults, &objects));
     assert!(
         premature.altered > 0,
         "a reused buffer changed a datagram in flight"
     );
-    let counted = afresh(|| transfer_twice(44, Some(TxRelease::AtDelivery), faults, &objects));
+    let counted = afresh(|| transfer_twice(52, Some(TxRelease::AtDelivery), faults, &objects));
     assert_eq!(
         (counted.altered, counted.done),
         (0, [true, true]),
@@ -5081,9 +5164,11 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
         get_reserve: 1,
         peer_get_reserve: 1,
         peer_put_reserve: 0,
+        common_gets: 0,
         maintain_work: 1 << 12,
         caller_maintains: false,
         maintain_by_marks: false,
+        held_uploads: 0,
         put: PutConfig {
             puts: 2,
             peer_puts: 1,
@@ -9875,7 +9960,7 @@ fn two_requests_ended_in_one_turn_each_have_their_running_read_cancelled() {
 
 #[test]
 fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
-    let object = payload(900, 31);
+    let object = payload(40_000, 31);
     let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
     let buffers = arena(12);
     let receive = pool();
@@ -9897,8 +9982,17 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
         let id = client
             .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
             .unwrap();
-        let (token, next) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
-        gets.push((id, token));
+        let (second, next) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+        let events = control.events();
+        let mut reads = events.iter().rev().filter_map(|event| match event {
+            Event::Submitted(token, Operation::Read) => Some(*token),
+            _ => None,
+        });
+        assert_eq!(reads.next(), Some(second));
+        let first = reads.next().unwrap();
+        control.hold(first);
+        control.release(second);
+        gets.push((id, first));
         turn = next;
     }
     assert_eq!(owner.pass_visits(), (0, 2));
@@ -9931,6 +10025,7 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
     }
     assert_eq!(owner.pass_visits(), (1, 3));
     control.release(gets[0].1);
+    let mut bytes = Vec::new();
     drive(
         &mut [&mut client],
         &mut owner,
@@ -9938,9 +10033,76 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
         &nets,
         turn,
         200,
-        |clients| clients[0].outcome(gets[1].0).is_some(),
+        |clients| {
+            collect(clients[0], gets[1].0, &mut bytes);
+            clients[0].outcome(gets[1].0).is_some()
+        },
     );
     assert_eq!(client.outcome(gets[1].0), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+}
+
+#[test]
+fn a_whole_read_draws_no_grant_visit_and_a_quiet_turn_begins_no_reply_round() {
+    let object = payload(900, 31);
+    let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
+    let buffers = arena(12);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    for _ in 0..3 {
+        let id = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            200,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        assert_eq!(client.outcome(id), Some(Outcome::Complete));
+        assert_eq!(bytes, object);
+        assert!(client.retire(id));
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            20,
+            |_| false,
+        );
+        let rounds = owner.reply_rounds();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            20,
+            |_| false,
+        );
+        assert_eq!(owner.reply_rounds(), rounds, "20 quiet turns");
+    }
+    assert_eq!(owner.pass_visits().1, 0, "each read's one command holds it");
 }
 
 /// Microseconds the owner lets a GET wait: 50 turns of 100 us.
@@ -10451,6 +10613,7 @@ fn a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_th
             fence: scene.owner.tenure().get() - 1,
             saturated: true,
             entries: encode_entries(&[(key(1), versions)]),
+            ..CoveragePage::default()
         };
         let write = Write::Exact {
             expect: fenced.version,

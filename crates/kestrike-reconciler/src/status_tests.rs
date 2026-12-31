@@ -224,6 +224,7 @@ fn status() -> ZoneStatus {
             store: true,
         },
         unnamed: None,
+        unjudged: 0,
         gate: None,
         owed: 0,
         tick: 5,
@@ -1149,6 +1150,36 @@ fn a_publish_that_fails_at_the_sealed_status_leaves_the_previous_document() {
             error.to_string().starts_with(&format!("{SEALED}: ")),
             "{error}"
         );
+        assert_eq!(tick_of(&scratch.path().join(JSON)), json!(1));
+    }
+}
+
+/// `publish` syncs the directory after it installs or removes the sealed status and before it renames the
+/// document. `publish` can create, rename, and remove entries relative to an `O_PATH` directory descriptor, but
+/// `fsync` on that descriptor fails with `EBADF`. The publish returns that error under the sealed status's name
+/// and leaves `status.json` at the previous tick.
+#[test]
+fn a_publish_whose_directory_sync_fails_behind_the_sealed_status_leaves_the_previous_document() {
+    let scratch = Scratch::new("publish-unsynced");
+    publish(
+        &open(scratch.path()),
+        &json!({ "tick": 1 }),
+        Some(b"sealed-1"),
+    )
+    .unwrap();
+    let path_only = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(scratch.path())
+        .unwrap();
+    let directory = HeldDirectory::duplicate(path_only.as_fd()).unwrap();
+    let sealed = scratch.path().join(SEALED);
+    for seal in [Some(b"sealed-2".as_slice()), None] {
+        let error = publish(&directory, &json!({ "tick": 2 }), seal).unwrap_err();
+        let text = error.to_string();
+        assert!(text.starts_with(&format!("{SEALED}: ")), "{text}");
+        assert!(text.contains("Bad file descriptor"), "{text}");
+        assert_eq!(fs::read(&sealed).ok().as_deref(), seal);
         assert_eq!(tick_of(&scratch.path().join(JSON)), json!(1));
     }
 }

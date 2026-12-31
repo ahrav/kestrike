@@ -81,7 +81,7 @@ fn a_block_no_brace_closes_runs_to_the_code_s_end() {
 
 #[test]
 fn an_unbuilt_scope_declares_nothing() {
-    let source = "#!/usr/bin/env run\n#![allow(a)] # ! [ cfg ( any ( ) ) ]\nfn a() {}\nmod b {\n    #![cfg(false)]\n    fn c() {}\n}\nmod d { #![cfg_attr(x, cfg(false))]\nfn e() {}\n}\n";
+    let source = "                  \n#![allow(a)] # ! [ cfg ( any ( ) ) ]\nfn a() {}\nmod b {\n    #![cfg(false)]\n    fn c() {}\n}\nmod d { #![cfg_attr(x, cfg(false))]\nfn e() {}\n}\n";
     let items = items(source);
     let at = |needle: &str| source.find(needle).unwrap();
     let whole = 0..source.len();

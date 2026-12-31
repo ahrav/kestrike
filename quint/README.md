@@ -211,9 +211,17 @@ cases of `witnessReboot` and `witnessRekey`. A
 reach case's credit therefore rests on the log being the checker's own for
 the case's inputs, which the judge holds by their digests.
 
-The runner stops a case at 1100 seconds. Two cases declare a deadline of their
-own, 5400 seconds: `displaced-cleared-no-end`
-([Displaced writer model](#displaced-writer-model)) and `safety`, whose search generates 193,695,322 states, 25,309,954
+The runner stops a case at 1100 seconds. Eleven cases declare a deadline of their
+own, 5400 seconds: `join-pass-publication-safety` and
+`join-coverage-replacement-safety`
+([Cross-model joins](#cross-model-joins)), `displaced-cleared-no-end`
+([Displaced writer model](#displaced-writer-model)), `payload-safety`, which took
+1,008 seconds beside other runs on a 32-vCPU Graviton4 host and passed the 1,100
+there with three searches beside it, six of the suffix family, which are the two
+`suffix-first-entry-on-unit` searches, the two `suffix-closed-first-entry-on-unit`
+searches, `suffix-chain-one-safety` and `suffix-chain-two-safety`, each of which
+took more than 890 seconds in a run there that other searches shared, and
+`safety`, whose search generates 193,695,322 states, 25,309,954
 of them distinct, and took 2,611 seconds with eight workers on a 96-vCPU
 Graviton4 (Neoverse V2) host with other runs beside it, under Quint 0.33.0
 and Apalache 0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and
@@ -233,6 +241,20 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 ```sh
 bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
+
+A case with a temporal property also needs `TLA_TOOLS_JAR`, the path of the
+jar that `verification/tlc/expected.json` declares
+([tla/README.md](../tla/README.md#running-and-retaining-evidence)). Quint
+starts TLC as `java -cp <Apalache's jar> tlc2.TLC`, and the TLC inside
+Apalache 0.62.1 can pass a temporal property that does not hold, a fault that
+tlaplus commit `bfe0877b3a40` cures. So the runner starts Quint with a `java`
+of the case's own `bin` ahead on `PATH`, which puts that jar ahead of
+Apalache's on the class path of a `tlc2.TLC` start. Apalache's jar stays
+behind it for the modules `Apalache` and `Variants`. Such a case fails ahead
+of its start where the variable names no regular file. The runner compares no
+digest; the `quint` lane compares the jar with its declaration ahead of its
+run. A case with no temporal property runs under the TLC inside Apalache and
+reads no such variable.
 
 Ahead of its first case the runner holds the program behind `--quint` and
 the `java` on `PATH` to `verification/quint/expected.json`, the registry
@@ -1345,8 +1367,10 @@ reads the mark of the holder it shows (`ArmCapturesLiveOrMarked`), and no
 other Report, Register, preempt or tenure command of the model reads a mark,
 so the fence's model closes no clause of I3 by itself. `standbyBind` and
 `standbyAttach` can list a marked host again, since they read its attach event
-and no entry; no registered case holds them beside the fence, so the model
-holds the order up to the mark and stops short of a relist behind it. That no
+and no entry; no registered case holds them beside the fence, so these
+schedules hold the order up to the mark and stop short of a relist behind it.
+The mark schedule lists a detached host again beside the fence and holds a
+mark whose reply was lost (see "A fence's mark in doubt"). That no
 command
 of an instance reaches the volume once two settled listings omit it is the
 provider's premise, which the model does not assume; the record
@@ -1735,25 +1759,24 @@ before.
 | The record names the restart's host at `E > 0`. | `rec` holds the generation, volume and owner that `restartRecords` read, at an `E` above 0 and below `EMAX`. | The shard record, read again, names this host owner of this active volume at `E > 0`. |
 | The listing is exactly the owner's attachment. | `listed` of the volume is the host alone. | `poll::resumed` over the control plane's listing. |
 | The volume record holds the owner's attach alone. | `events` of the volume is the host alone. | The volume record's whole history is the host's one attach. |
-| Page 0 holds no fence of a tenure of the record's generation. | `fb` holds no attempt of the record's generation. | Page 0 holds zero, a seal at or below the record's generation, or an activated session of an earlier generation. |
+| Page 0 holds no fence of a tenure of the record's generation. | `st.page`, the generation of page 0's newest fence, lies below the record's generation. | Page 0 holds zero, a seal at or below the record's generation, or an activated session of an earlier generation. |
 
 The admission takes the `E` the record holds at the Report for its bump,
 as the code's admission reads the shard record again. A bump of an earlier
 attempt that commits between the restart's step 1 and its Report #1
 therefore moves the resume's bump with it.
 
-The model holds no coverage page. It reads `fb` as the stand-in for a fence
-of page 0, the stand-in `standbyRecord` reads. An attempt fences page 0
-after its FB, so on this term the model's admission is the stricter one:
-where an attempt of the record's generation reached its FB and none fenced
-page 0, the code admits the resume and the model refuses it. Those are the
-states a first acquisition or a resume leaves when it ends between its fresh
-Report and its coverage fence and its reservation is then lost: a reset
-drops the registration, or a later restart's self preempt unregisters its
-caller, which is the `Unheld` refusal of Report #2 that the code's resume
-also runs after. The checks below show nothing for a resume there. The
-strictness holds for this term alone: the code's admission reads further
-terms that the model holds no state for, which the limits below list.
+The model holds of coverage page 0 the generation of its newest fence
+(`st.page`). An attempt fences the page behind its FB: in the step of its
+Report under every schedule but the pause schedule, and in a step of its own
+(`fencePage`) under that one. So the admission also passes where an attempt
+of the record's generation reached its FB and none fenced page 0, as the
+code's does. Those are the states a first acquisition, a resume or a restart
+leaves when it ends or pauses between its Report and its coverage fence and
+its reservation is then gone;
+[the pause schedule](#pause-of-a-start-ahead-of-its-tenure) holds them. The
+code's admission reads further terms that the model holds no state for,
+which the limits below list.
 
 The steps after the admission:
 
@@ -1792,7 +1815,7 @@ completion and lands after the refusal is a Rust test boundary
 | `RecordsBeforeDevice` | Every command of the resume follows the record read of `restartRecords`. | The restart and takeover searches. |
 | `NoWriteBeforeFB` | `freshWrite` admits a restart on the resume only after its FB. | The restart search. |
 | `FreshIsEmpty` | The admission records a fresh check of the volume, and the property requires every recorded check to have found the volume unwritten. | `resumeRefusesBehindSecondAttach` and `resumeRefusesBehindUnrecordedAttach` hold it; their controls `-ignores-attachments` and `-ignores-listing` break it. |
-| `NoPredecessorEffectAfterFB` | Every write of an ended incarnation comes from `midTenure`, which follows that incarnation's FB, and that FB keeps the resume off its generation. The restart and takeover schedules start no attempt at a second generation. | `tenure-NoPredecessorEffectAfterFB`; `resume-ignores-page-fence` breaks it. |
+| `NoPredecessorEffectAfterFB` | Every counted write of an ended incarnation comes from `midTenure`, which ends an attempt that served, and that attempt's fence of page 0, taken in the step of its Report, keeps the resume off its generation. The restart and takeover schedules start no attempt at a second generation. | `tenure-NoPredecessorEffectAfterFB`; `resume-ignores-page-fence` breaks it. |
 | `EndedGrantsNothing` | The reread refuses a restart whose own entry ended, so `rc.grants` holds no FB of an ended attach. | `resumeRereadRefusesBehindFence`; its `-skips-reread` control breaks it. |
 
 No schedule steps a foreign attachment beside a restart: `foreignAttach` and
@@ -1812,39 +1835,44 @@ state the same way: a tenure fences page 0 before its first fill, so a page 0
 that holds an earlier generation's fence shows that no tenure of the
 generation served, and the restart's ready wait drains the card.
 
-The model's writes of an ended incarnation are a served tenure's. An attempt
+The counted writes of an ended incarnation are a served tenure's. An attempt
 that reached its FB and ended before its coverage fence can leave its
 activation write outstanding. Where its reservation is gone, the code admits
-the resume and that write can land after the resume's FB. The model refuses
-that resume, so this case rests on ACTIVATION-INERT in `failover/fresh.rs`
-alone: the activation unit carries no authority, a resume whose read-back
-returns the ended process's bytes refuses with no flip, and the restart
-sequence reads no activation unit.
+the resume and that write can land after the resume's FB. The pause schedule
+admits that resume too, and its paused start writes its activation record
+behind the resume's FB (`freshWrite`). `NoPredecessorEffectAfterFB` therefore
+speaks of the writes of an incarnation that held a tenure, and
+`UntenuredWritesActivationOnly` holds every earlier write to the activation
+record. That such a write changes nothing a start or a hit reads is
+ACTIVATION-INERT in `failover/fresh.rs`, which the model takes from the code:
+the activation unit carries no authority, a resume whose read-back returns
+the ended process's bytes refuses with no flip, and the restart sequence
+reads no activation unit.
 
-The model's ended first acquisition is an attempt whose bump's reply was
-lost. It issues no later command, and the model holds no coverage page, no
-record version and no Confirm step of its own. The late writes of an ended
-process therefore rest on the code alone, on the cases the obligation record
-`fresh-acquisition-resume-unfenced` names. The write that closes a start
-behind its last page fence (`close` in `failover/fresh.rs`), and with it a first
-start or a restart that pauses ahead of that write, stands outside the model as
-well:
+Under the restart and takeover schedules the model's ended first acquisition
+is an attempt whose bump's reply was lost, which issues no later command.
+The pause schedule holds a start that pauses or ends at its FB, with its page
+fence, its closing write and its late activation write as steps. The model
+holds no Confirm step, no read-back and no session on a page fence, so these
+late writes of an ended process rest on the code, on the cases the obligation
+record `fresh-acquisition-resume-unfenced` names:
 
 | Late write of the ended process | What the Rust cases hold | Model |
 | --- | --- | --- |
 | Acquire | It leaves the own pair the one holder wherever it lands, and the device refuses it for an unregistered pair. | No step. |
-| Activation write | Where the resume's read-back returns it, the resume refuses with no flip and the restart opens. `Fresh::activate` writes its own record ahead of the read-back, so one that lands before that write is overwritten; no Rust case plants that order. | No step. The paragraph above names what stays open. |
-| Confirm | Where the resume's bump commits first, the Confirm fails on the exact version of the shard record. Where the Confirm commits between the admission's read and the bump, the bump fails on that version with no flip, and the next resume activates. | The model conditions on fields and holds no version. |
-| Page fence | Where it commits ahead of the resume's own fence, the resume's session fences over it. Behind that fence it fails on the page's exact version. | The model holds no coverage page. |
+| Activation write | Where the resume's read-back returns it, the resume refuses with no flip and the restart opens. `Fresh::activate` writes its own record ahead of the read-back, so one that lands before that write is overwritten; no Rust case plants that order. | `freshWrite` of a paused start, at any turn behind the resume's FB. The model reads nothing back. |
+| Confirm | Where the resume's bump commits first, the Confirm fails on the exact version of the shard record. Where the Confirm commits between the admission's read and the bump, the bump fails on that version with no flip, and the next resume activates. | No step. The model's closing write asks what the start's bump wrote, and a bump asks that no closing write passed its attempt's read. |
+| Page fence | Where it commits ahead of the resume's own fence, the resume's session fences over it. Behind that fence it fails on the page's exact version. | `fencePage` of a paused start writes the generation's fence and asks no session. |
 
 A page-0 fence of the ended process can commit after the resume's admission
 and before the resume fences page 0. Page 0 then reads fenced at the
 generation, so the code can record and enroll a standby while the resume
 runs. The Rust case above shows the resume fencing over that write. A second
 case admits a standby at the resume's Acquire, and the reread behind the fresh
-Report then refuses the volume record. The model, whose `fb` moves only at an
-attempt's own FB, holds no such state, so the resume's exact-version bump, that
-reread and its Confirm decide what follows there, in the code alone.
+Report then refuses the volume record. The pause schedule holds the paused
+start's fence behind the resume's admission, and the closing write then
+refuses the paused start. It holds no standby, so the reread that refuses a
+resume beside one stays with the code.
 
 The restart schedule and the takeover schedule step the resume through
 `resumeReport` and `resumeFail`, and the restart schedule alone steps its
@@ -1874,7 +1902,7 @@ declare eighteen cases, which the family lists after `tenure-replay`:
 | --- | --- |
 | `tenure-reach-witnessResumeFb` | A restart on the resume reaches FB after a first acquisition whose bump committed and whose process ended before its Acquire. |
 | `tenure-reach-witnessResumeWrite` | That restart writes the medium. |
-| `tenure-reach-witnessResumeRefusedFenced` | A Report #1 with nobody holding refuses after an attempt of the generation reached FB, with every other term passing. |
+| `tenure-reach-witnessResumeRefusedFenced` | A Report #1 with nobody holding refuses after an attempt of the generation fenced page 0, with every other term passing. |
 | `tenure-mutant-resume-ignores-page-fence` | The admission with its page-0 term disabled breaks `NoPredecessorEffectAfterFB`. |
 | `tenure-run-resumeReachesFb` | The resume registers, acquires, reaches FB at `E = 2` and writes. |
 | `tenure-run-resumeRerunIssuesNoRegister` | The Acquire fails after the Register (`resumeFail`), and the next restart's resume finds its key listed and reaches FB at `E = 3`. |
@@ -1887,7 +1915,7 @@ declare eighteen cases, which the family lists after `tenure-replay`:
 | `tenure-run-resumeRereadRefusesBehindFence-skips-reread` | The resume with its reread disabled reaches FB on the ended entry and breaks `EndedGrantsNothing`. |
 | `tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments` | The admission with its listing and attach-event terms disabled passes beside the foreign write and breaks `FreshIsEmpty`. |
 | `tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing` | The admission that reads the attach events alone passes beside the unrecorded attachment's write and breaks `FreshIsEmpty`. |
-| `tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation` | An admission that requires an empty `fb` refuses behind the earlier generation's FB and misses the run's end. |
+| `tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation` | An admission that requires a page 0 with no fence refuses behind the earlier generation's fence and misses the run's end. |
 | `tenure-run-resumeRerunRegisterIssuesNothing-registers` | A Register step that always issues puts the rerun into `fencing` and misses the run's end. |
 | `tenure-run-resumeAcquireRefusesBehindHolder-acquires` | An Acquire that takes a held reservation misses the run's end. |
 
@@ -1903,7 +1931,8 @@ What these checks reach, and what stays with the code:
   term alone. `witnessResumeRefusedAttached` is reached with the stale
   attachment listed.
 - The restart and takeover schedules start no attempt at a second
-  generation, so their searches admit a resume only with `fb` empty. The
+  generation, so their searches admit a resume only over a page 0 with no
+  fence. The
   generation comparison of the page-0 term is held on its admitting side by
   the one run `resumeAdmitsBehindEarlierGeneration` and its control.
 - The schedulers reach no holder between a resume's admission and its
@@ -1999,8 +2028,15 @@ ask. The model holds no deadline and no pause between two asks.
 The restart schedule alone steps `again`. Its six searches report 9,841,869
 distinct states with the step. The other schedules' counts stand.
 
+What this does not say: the takeover, reclaim and handoff schedules hold no
+restart that asks twice under one attempt, so no search holds a second ask
+beside a standby's takeover, a reclaim or a transfer. Two outstanding bumps
+on one `E` occur in those schedules by `timeout` and a new restart, and one
+of them commits at most. The step would cost each of those searches one more
+request id, the takeover schedule's among them at 8,397,440 states a search.
+
 [The table](../crates/kestrike-tools/src/quint_check/tenure/again.rs) declares
-four cases, which the family lists directly ahead of `tenure-handoff-replay`:
+four cases, which the family lists directly ahead of the cases of a pause:
 
 | Case | Outcome |
 | --- | --- |
@@ -2008,6 +2044,305 @@ four cases, which the family lists directly ahead of `tenure-handoff-replay`:
 | `tenure-run-againRefusesBehindItsOwnFirstAsk` | The throttled ask committed. The store refuses the later one, the restart activates nothing, and the host's next restart activates on its own bump. |
 | `tenure-run-againRefusesBesideAPausedTwin` | Another attempt of the same host that read the same `E` commits ahead of both asks. It alone activates. |
 | `tenure-run-againRefusesBesideAPausedTwin-goes-on-by-a-read` | The attempt reads the record between the two asks, takes the twin's `E` for its own bump and goes on, which breaks `NoEpochReuse`. |
+
+### Pause of a start ahead of its tenure
+
+A first acquisition, its resume and a restart over a record that names no
+checkpoint take their tenure behind one more write of the shard record, the
+closing write (`close` in `failover/fresh.rs`, `Restart::run` in
+`failover/restart.rs`). Behind the fence of its last page the start writes
+the record's value again on the version of its own last write, and it
+returns no tenure where that write is refused or unanswered. The write parts
+a start that paused, with its registration gone, from the process its host
+starts next. The resume reads the record, then page 0, and bumps on the
+version it read. The paused start fences its pages and closes on the version
+of its own bump. Whichever of the two writes commits first refuses the
+other.
+
+The pause schedule, `pauseStep` from `init`, takes these steps:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `freshReportAlone`, `resumeReportAlone`, `restartReport2Alone` | The Report reaches FB and gives no tenure (`boundary`). | `Fenced::fresh` and `Fenced::restarted`, ahead of the page fences. |
+| `fencePage` | Page 0 takes the fence of the start's generation (`st.page`), and the start stands `fenced`. | `Fencing::fenced`, which fences every page under the start's session. |
+| `close(p, heard)` | The write commits where the record still holds what the start's own bump wrote and no other closing write passed that bump. The heard commit gives the tenure. A refused or unheard one ends the start with no marker and no request. | `close`, on the version of the start's own last write. |
+| `decide` | A bump commits only where no closing write passed its attempt's read of the record (`st.stale`). | The bump's exact-version write. |
+| `pause` | A start at its FB with no tenure loses its registration and the reservation it held, and `restartRecords` starts the host's next process beside it. The paused start can take each later step. | A stopped process whose device function is gone. |
+| `stop` | A start at its FB with no tenure ends with its registration kept, so the next restart takes its own path. | A process that ends between its Report and its closing write. |
+
+Every other schedule takes a start's Report, its fence of page 0 and its
+closing write in one step (`freshReport`, `resumeReport`, `restartReport2`;
+ONE-STEP in the model), with the write taken as committed and acknowledged.
+Those schedules hold no paused start: `restartRecords` starts a restart only
+once every earlier process of its host ended. The one-step form admits a
+service that the code refuses, where another commit of the record landed
+between the start's bump and its closing write, and no service the code
+lacks. So each result over those schedules covers the code's starts, and
+their searches keep their state counts. A takeover makes no closing write,
+and neither does a restart over a record that names a checkpoint: page 0
+then holds the generation's fence and the admission refuses every resume.
+The model holds no checkpoint, so its restart closes wherever it takes its
+Report alone.
+
+The model holds no version number of the shard record. Each committed
+request changes `(g, active, owner, E)`, which the request's own condition
+compares, and a closing write changes none of them. `st.stale` holds the
+attempts whose read a closing write has passed, which is the one further
+comparison an exact write makes; the resume's admission reads the record
+again and leaves the set. The model takes for granted of the store that one
+conditional write commits at most once and that its loser is told so or told
+nothing. The closing write, its decision and its reply are one step, so a
+start serves from the commit of that write, earlier than the code's start,
+which serves from the reply.
+
+| Property | Statement | Check |
+| --- | --- | --- |
+| `PausedStartYieldsToSuccessor` | No start that paused ahead of its tenure holds a tenure while a later attempt of its host holds one. | `tenure-pause-safety`, the runs below; `-close-commits-at-any-version` and `-bump-asks-no-version` break it. |
+| `UntenuredWritesActivationOnly` | Ahead of its tenure an attempt writes its activation record alone: `command` steps for an attempt that holds a tenure. | The runs below; `-commands-at-the-boundary` breaks it. |
+| `NoPredecessorEffectAfterFB` | The property speaks of the writes of an incarnation that held a tenure: `midTenure` ends a serving attempt alone. The activation record of a start that paused or ended ahead of its tenure can land behind the resume's FB. | `tenure-NoPredecessorEffectAfterFB` and `resume-ignores-page-fence`, as before. |
+
+`pauseSafety` conjoins the first two with `safety`. That a late activation
+record changes nothing a start or a hit reads is ACTIVATION-INERT in
+`failover/fresh.rs`, and two cases of the code hold it on the simulated
+disk, a late landing ahead of the next start and one while that start
+serves:
+`host::first_end_tests::a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart_reads`
+and
+`host::first_end_tests::ends::a_late_activation_write_of_the_ended_start_changes_nothing_outside_the_resume_s_read_back`.
+
+[The pause tables](../crates/kestrike-tools/src/quint_check/tenure/pause.rs)
+declare fifteen cases, which the family lists directly ahead of
+`tenure-handoff-replay`:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-pause-safety` | `pauseSafety` holds over the pause schedule: 161,237 distinct states. The graph ends at depth 36 by the instance's own limits, four processes and three bumps, under `BOUND = 40`. |
+| `tenure-reach-witnessResumeBehindBoundary` | A restart takes the resume behind a start of its generation that reached FB and paused ahead of its fence of page 0. |
+| `tenure-reach-witnessCloseGivesTenure` | A start's closing write commits with its reply heard, and the start holds its tenure. |
+| `tenure-run-resumeFollowsAStartPausedAtItsBoundary` | The first acquisition pauses at its FB. The restart takes the resume, bumps, registers, reaches FB at `E = 2` and writes. |
+| `tenure-run-resumeHoldsBehindAPausedStartsPageFence` | The first acquisition fences page 0 and pauses. The restart's Report #1 refuses `refusedUnheld` at the page. |
+| `tenure-run-pausedStartLosesItsCloseToTheResume` | The resume is admitted, the paused start fences page 0, and the resume's bump commits and the resume serves. The paused start writes its activation record behind the resume's FB (`witnessLateActivationWrite`), and its closing write is refused (`witnessPausedCloseRefused`). |
+| `tenure-run-pausedStartClosesAheadOfTheResumesBump` | The resume is admitted, and the paused start fences and closes first and holds its tenure. The store refuses the resume's bump, whose fields still hold (`witnessBumpRefusedBehindClose`). |
+| `tenure-run-unheardCloseEndsTheStartForItsRestart` | A closing write commits with its reply lost. The start ends with no tenure, and the host's restart finds its own pair holding and serves at `E = 2`. |
+| `tenure-run-restartClosesOnItsOwnBump` | A first acquisition ends at its FB with its registration kept. The restart takes its own path, its Report #2 alone, its fence of page 0 and its closing write, and holds its tenure. |
+| `tenure-run-pausedRestartLosesItsCloseToTheResume` | That restart pauses at its Report #2. The next restart takes the resume and serves at `E = 3`, and the paused restart's closing write is refused. |
+| `tenure-run-activationWriteStandsAheadOfTheTenure` | A start at its FB writes its activation record and holds no tenure. |
+| `tenure-run-pausedStartLosesItsCloseToTheResume-close-commits-at-any-version` | A closing write that commits whatever the record holds gives the paused start a tenure beside the resume's and breaks `PausedStartYieldsToSuccessor`. |
+| `tenure-run-pausedRestartLosesItsCloseToTheResume-close-commits-at-any-version` | The same closing write gives the paused restart a tenure beside the resume's. |
+| `tenure-run-pausedStartClosesAheadOfTheResumesBump-bump-asks-no-version` | A bump that asks its fields and no version commits behind the paused start's closing write, the resume serves beside that start, and the run breaks `PausedStartYieldsToSuccessor`. |
+| `tenure-run-activationWriteStandsAheadOfTheTenure-commands-at-the-boundary` | A `command` admitted at the boundary breaks `UntenuredWritesActivationOnly`. |
+
+What these checks do not say:
+
+- The schedule holds one host. A successor on another host is a takeover's,
+  whose preempt deposes the paused start; no case holds a pause beside one.
+- A pause keeps no registration, and no process that already serves pauses.
+  The code rests there on one holder of a device function at a time
+  (ONE-GROUP-HOLDER in `docs/storage-assumptions.md`) and on the state
+  directory's lock.
+- A start pauses at its FB or behind its fence of page 0. A start that
+  pauses ahead of its Acquire meets the resume's writes at its Acquire, its
+  Confirm and its page fence in the code, and the model holds no step of it.
+- `fencePage` asks no session. The code refuses a start whose page a later
+  attempt of its generation fenced (`Check::Fence`), and the model leaves
+  that start to its closing write.
+- The first acquisition's Confirm has no step. It commits on the bump's
+  version or on a reread that still names the start's tenure, so it moves
+  the version the closing write asks for and refuses nothing that the
+  model's closing write admits.
+- The reconciler's writes of the record, a spare's naming and a standby's
+  designation, pass no read: a bump or a closing write behind one commits in
+  the model where the store refuses it, which costs the code's start a
+  rerun.
+- The pause schedule's search steps no medium write: `freshWrite` and
+  `command` stamp each write with its turn, and the runs hold them.
+- The replay against the fencer holds no trace of a pause.
+
+Quint hands each case to Apalache as one JSON string, and Apalache's reader
+refuses a string of more than 20,000,000 characters. The case then fails at
+its compile with `error: error`, which the runner reports as an outcome other
+than the declared one. The family's reclaim searches stand closest to that
+limit. `tenure-reclaim-afterDecidedPreempt`, the largest of the family, is
+19,904,829 bytes of `quint compile --target json` over its case directory
+and passes. With the three
+frames of the restart state spelled out in each action
+`tenure-reclaim-ended-h3` failed at 20,053,273, and
+`tenure-reclaim-serving-h3` failed at 20,161,649 with the state of a start
+as three fields of the reclaim record. So that state stands in a variable of
+its own (`st`), the frames stand under names (`unchangedHolder`,
+`unchangedCard`, `unchangedActs`), `pauseSafety` stands apart from `safety`,
+and the steps of a pause, of a mark in doubt, of a held listing and of a
+second attach request stand in schedules of their own, whose actions the
+instance of a reclaim case leaves out. The two fields
+that `st` holds for a mark in doubt cost the largest case 12,569 bytes, and
+the three of a held listing with the gone mark's look at it 40,217, and the
+one of a second attach request with the mark's wait 25,100. A change
+that adds a step to `reclaimStep`, a conjunct to `safety` or a field to the
+reclaim record is held to that size first.
+
+### A fence's mark in doubt
+
+The takeover fence counts a host fenced once its mark stands in the volume
+record. The mark is an exact-version write (`Reconciler::mark_deposed`), and
+a reply that is lost leaves its commit open: the write can land later, when
+the provider lists the host's instance again. The loop remembers the volume
+of such a write, and its next actuation writes that record back unchanged
+ahead of every other step (`Reconciler::settle_mark`, `settle_marks` in
+`failover/zone_loop/reclaim.rs`). The write-back commits or finds the record
+moved, and either way the stored version is later than the one the mark asked
+for. A loop does the same once behind its start, for a write an ended loop
+left.
+
+The mark schedule, `markStep` from `reclaimInit`, takes these steps beside
+the named standby's takeover:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `fenceDetach(h)` | The listing drops the instance of a host whose newest entry is ended, keeps its pair and is unmarked. | The loop's detach request and the two settled listings that omit the instance. |
+| `markSend(h, heard)` | The mark is sent while the listing shows neither `h` nor a marked host. Heard, it stands. Unheard, the write is out (`st.markOut`) and the loop owes the record a write-back (`st.markOwed`). | `mark_deposed`, whose unknown reply puts the volume into the loop's `doubts`. |
+| `markLand` | The write that is out lands over the entry as its read found it. | The store commits the write behind its lost reply. |
+| `relist(h)` | The provider lists the instance of a host again whose newest entry is ended and keeps its pair, marked or not. | An attach request that lands late. |
+| `settleMark` | The loop no longer owes the write-back, and the write that is out can no longer land. | `settle_mark`, ahead of every other step of the actuation. |
+
+| Property | Statement | Check |
+| --- | --- | --- |
+| `SettledMarkNeverLands` | A mark write lands only while the loop still owes its record a write-back. | `tenure-mark-safety`, `tenure-run-markInDoubtSettlesAheadOfTheLoopsNextStep`; `-goes-on-with-no-write-back` breaks it. |
+| `safety`, `EndedGrantsNothing`, `EndOrder`, `EndedHoldsNoRole` | Each holds over the mark schedule, `TakeoverBehindFence`, `MarkFollowsEnd` and `FenceUnderEnrolledStandby` of `safety` among them. | `tenure-mark-safety`. |
+
+`markSafety` conjoins them.
+[The tables of a mark in doubt](../crates/kestrike-tools/src/quint_check/tenure/doubt.rs)
+declare six cases, which the family lists directly ahead of
+`tenure-handoff-replay`:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-mark-safety` | `markSafety` holds over the mark schedule to `BOUND = 24`: 214,499 distinct states. The bound cuts the search, nine turns behind the longest run below. |
+| `tenure-reach-witnessMarkLandsOverRelisting` | A mark in doubt lands while its host's instance is listed again. |
+| `tenure-reach-witnessMarkSettled` | The write-back runs while the mark write is out, and the host stays unmarked. |
+| `tenure-run-markInDoubtSettlesAheadOfTheLoopsNextStep` | `h3` is fenced. The owner's mark goes unheard and the owner lists again. The write-back runs, the loop detaches the owner again and its second mark is heard, and the standby's takeover CAS is submitted with only the standby listed. |
+| `tenure-run-lateLastMarkOverARelistingMeetsTheTakeoversPreempt` | The owner's mark, the fence's last write, goes unheard, the owner lists again and the mark lands. The set is complete beside the listed owner, the standby takes over, and its Preempt-and-Abort removes the owner's registration. |
+| `tenure-run-markInDoubtSettlesAheadOfTheLoopsNextStep-goes-on-with-no-write-back` | A loop that goes on with no write-back leaves the mark write out, it lands behind the loop's next step, and the run breaks `SettledMarkNeverLands`. |
+
+What these checks do not say:
+
+- One loop acts. Two loops that actuate at once stand outside the rule: the
+  second can list a host again and act on the record while the first loop's
+  mark is out.
+- A mark in doubt that lands ahead of the loop's next actuation still
+  completes the set beside a host that lists again. The takeover's
+  Preempt-and-Abort is what stops that host, as the second run shows; the
+  model's takeover has no reread of the listing.
+- The model takes for granted of the store that a write conditioned on a
+  version fails once the stored version moved. It holds no version number of
+  the volume record: the write-back's effect is that the write in doubt can
+  no longer land.
+- One mark write is out at a time, and the schedule ends no entry while one
+  is out. A committed write of another entry moves the version as the
+  write-back does, and the schedule takes the write-back for it. The code's
+  loop that failed its write-back goes on with every step but a designation.
+- The gone write in doubt, which the code settles by the same write-back, is
+  no step of the model.
+- The search is cut at its bound and steps no restart, bump or reclaim of an
+  attach.
+- Every other schedule takes the detach, its listings and the mark in one
+  step (`fenceMark`) with the mark acknowledged.
+
+### A listing held beside the one under judgment
+
+The owner's attachment listing runs on a thread of its own (`Lister` in
+`host/lane.rs`, `list` in `host/duties.rs`). A view goes out with the last
+listing the owner adopted, and the lister can adopt the next one while that
+view is out. So an owner holds two listings at once: the one its view judges
+and the one its next view will take. The reconciler's gone mark of an ended
+attach rests on the premise that its second clean listing follows the record
+read of every owner poll whose listing showed the instance. The premise has
+to cover each listing an owner holds.
+
+The listing schedule, `listStep` from `reclaimInit`, takes the reclaim of an
+attach beside these steps:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `listAgain` | While a view is out, or while the owner holds a listing for its next view, the owner adopts the current listing beside it, stamped with the owner and `E` its read saw (`st.listing`). A newer listing replaces a held one. | The lister's adoption of a listing beside a view. |
+| `viewNext` | With no view out, the held listing goes under judgment as `readListing` leaves one. | A view's submission, which takes the listing adopted ahead of it. |
+| `markGone(i)` | The mark waits until neither held listing shows the entry's instance (`heldBeside`). | The settle time between the reconciler's clean listings, which the owner's periods keep above the age of each held listing (`LISTING_HOLD_US`). |
+
+`readListing` starts a poll in this schedule only while the owner holds no
+listing for its next view. The shard record keeps its tenure.
+
+[The tables of a held listing](../crates/kestrike-tools/src/quint_check/tenure/held.rs)
+declare four cases, which the family lists directly ahead of
+`tenure-handoff-replay`. Each checks the ten properties of the reclaim
+schedule, `EndedAttachNeverRetires` among them:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-list-safety` | The properties hold over the listing schedule to `BOUND = 30`: 116,592 distinct states. The bound cuts the search, eighteen turns behind the run below. |
+| `tenure-reach-witnessTwoListingsHeld` | An owner holds two listings that show the instance of an ended entry whose detach completed. |
+| `tenure-run-goneWaitsForTheHeldListing` | The entry of `h3` ends and loses its pair. The view goes out, the lister adopts the next listing, and the detach completes. The first view keeps the volume, the next view goes out with the held listing and keeps it, and the gone mark follows. |
+| `tenure-run-goneWaitsForTheHeldListing-gone-asks-the-view-alone` | A gone mark that asks the listing under judgment alone is written behind the first view. The second view judges a listing that shows the instance of a gone entry, retires the volume and breaks `EndedAttachNeverRetires`. |
+
+What these checks do not say:
+
+- The model takes the premise and measures no time. The code bounds each
+  held listing by its age at the judgment and holds the reconciler's least
+  settle time to that age (`DETACH_SETTLE_FLOOR_US == LISTING_HOLD_US`).
+- The schedule keeps the shard record's tenure: no takeover, restart or
+  transfer steps beside a held listing, so the stamp of a held listing meets
+  no later tenure.
+- The owner holds one listing beside the one under judgment.
+- The search is cut at its bound.
+- Every other schedule starts each poll by its own listing read
+  (`readListing`) and holds no listing beside it.
+
+### A second attach request on one entry
+
+The loop asks again for the attachment of a named, enrolled standby whose
+instance a whole listing omits, on the entry the record already holds
+(`ZoneLoop::attach` in `failover/zone_loop/actuate.rs`). Such a request can
+be on its way while the record names another standby and the loop ends and
+detaches the same entry. The loop dates the first clean listing of a gone
+mark a settle time behind the latest attach or detach call for the entry
+(`ZoneLoop::release` in `failover/zone_loop/reclaim.rs`), and it sends no
+attach while its own detach of the instance settles.
+
+The asking schedule, `askStep` from `reclaimInit`, takes these steps beside
+the designation of another standby, the reclaim of the entry and the owner's
+poll and Report:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `strayDetach(i)` | The listing drops the instance of a live entry of a host other than the owner, with no detach of the loop. | A recorded instance that a whole listing omits. |
+| `attachAgain(i, lands)` | For a live, enrolled entry of the record-named standby whose instance is unlisted, the loop asks again. The request lands, or it is out (`st.asked`). The loop sends none while one is out. | `attach`, which sends `AttachVolume` on the entry the record holds. |
+| `askLands(i)`, `askLapses(i)` | The request that is out lands, whatever the entry reads by then, or ends with no attachment. | The provider's answer inside the settle time. |
+| `detachAgain(i)` | The loop detaches an ended entry again whose instance lists behind its completed detach. | The detach of an ended entry whose instance a listing shows. |
+| `markGone(i)` | The mark waits while a request of the entry is out (`askedFor`). | `release`, which waits a settle time behind the latest call for the entry. |
+
+[The tables of a second attach request](../crates/kestrike-tools/src/quint_check/tenure/asked.rs)
+declare four cases, which the family lists directly ahead of
+`tenure-handoff-replay`. Each checks the ten properties of the reclaim
+schedule, `EndedAttachNeverRetires` and `EndOrder` among them:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-ask-safety` | The properties hold over the asking schedule to `BOUND = 18`: 880,348 distinct states. The bound cuts the search, three turns behind the run below. |
+| `tenure-reach-witnessAskedBehindDetach` | An attach request is out for an entry that is ended and whose detach completed. |
+| `tenure-run-goneWaitsForTheAttachAskedAgain` | The instance of `h2` leaves the listing and the loop's second request stays out. The record names `h3` standby, the loop ends the entry of `h2`, the owner drops its pair, and the detach completes. The request lands, the loop detaches again, the gone mark follows, and the owner's poll keeps the volume. |
+| `tenure-run-goneWaitsForTheAttachAskedAgain-gone-does-not-wait` | A gone mark that does not wait is written while the request is out. The request lands, the owner's poll judges a listing that shows the instance of a gone entry, retires the volume and breaks `EndedAttachNeverRetires`. |
+
+What these checks do not say:
+
+- The model takes for granted that an attach request lands inside the
+  settle time behind its call or never, and measures no time.
+- The loop asks for the record-named standby alone. The code also asks for a
+  host that holds a census slot.
+- The schedule records no new attach and steps no takeover, restart or
+  fence. A second request beside the takeover fence's mark is not searched;
+  the mark schedule's `relist` is such a request landing late.
+- The search is cut at its bound, three turns behind the run.
+- Every other schedule asks for each entry once (`attachRequest`,
+  `lateLand`) and takes a recorded host off the listing by the loop's own
+  detach alone.
 
 ### Reclaim schedule
 
@@ -2392,7 +2727,7 @@ string, and the server refuses it. The schedule on the model's own fence
 stands on the directed cases above. For the same limit the search and its
 mutant read a copy of the model whose lines that open with `///` are
 removed (`UNDOCUMENTED` in `quint_check/tenure/ready.rs`, `undocumented` in
-`quint_check/tenure/family.rs`): Quint repeats each doc comment of a case's
+`quint_check/forms.rs`): Quint repeats each doc comment of a case's
 copy in that string, twice in its table and once in its modules. With the
 resume of a first acquisition in the model the search's string holds
 20,323,562 characters over the copy with its doc comments, which the server
@@ -2888,12 +3223,23 @@ the check-planned-transfers-recovery change adds.
 
 A pass shows these properties over one shard, three hosts and the roots'
 bounds and nothing beyond them. Of the Rust, the replay below shows the
-fencer's three sequences and the serving authority's admission on its
-committed traces and nothing else: the serving Report's judgment, the
-owner's poll and the reclaim have no tenure trace replayed against them, and
-the handoff has the three traces of
-[Replay of the outgoing transfer](#replay-of-the-outgoing-transfer), which end
-ahead of the target's activation. No tenure invariant requires
+fencer's three sequences, the reconciler's end and mark of the takeover fence, the transfer's job and the serving authority's
+admission on its committed traces and nothing else: the serving Report's
+judgment, the owner's poll and the reclaim have no tenure trace replayed
+against them, and the handoff has two sets. The three traces of
+[Replay of the outgoing transfer](#replay-of-the-outgoing-transfer) run the
+owner's drain and end ahead of the target's activation. Seven traces of
+[Replay against the fencer and the serving authority](#replay-against-the-fencer-and-the-serving-authority)
+start the transfer's job behind the withdrawal and go on to the target's
+activation or to the outgoing owner's later attempt. The seven leave out the
+drain's stages, the roll driver's order of the withdrawal and the submit, and a
+takeover over the target's bumped tenure (`witnessTakeoverOverTargetBump`):
+`takeoverStart` asks `E < EMAX`, the unedited model holds `EMAX = 3`, and the
+target's bump leaves `E = 3`. They also hold no transfer that commits while its
+reply is lost and no late transfer that commits ahead of the outgoing owner's
+bump: the outgoing trace `handoffUnknownCommitted` stops at the timeout, and
+`handoffUnknownCommittedExits` follows the target in the model alone. No tenure
+invariant requires
 the drain before the
 withdrawal: a planned restart or a transfer issued from the serving phase
 with no `planDrain`, and a command action of a draining attempt, each pass
@@ -2939,8 +3285,9 @@ completion is held, compares that sample with the model's decision, and
 requires the record behind the exit to equal it. The two lost replies differ
 in that record alone: with the transfer stored the process exits deposed, and
 without it the process ends in one planned same-host restart. No record lies
-above the drain's cut in these runs, since the client only reads behind the
-fill; `handoffSealed` holds the removal pending at the stop
+above the cut on the exit's own pass. The workspace test also runs the same
+traces over a standing checkpoint with the fill's INSERT above its cut;
+`handoffSealed` holds the removal pending at the stop
 ([Replay of the suffix manifest](#replay-of-the-suffix-manifest)). The three
 traces end before target activation.
 
@@ -2953,9 +3300,10 @@ in the target `failover_unit`, where the tests of `host` build.
 `crates/kestrike/src/failover/tenure_replay_tests.rs` replays committed
 traces of [tenure.qnt](tenure.qnt) against the `Fencer` sequences of a first
 acquisition (`Fresh::run`), a same-host restart (`Restart::run`) and a
-takeover (`Takeover::run`), against `ServingAuthority::admit`, and against
+takeover (`Takeover::run`), against `ServingAuthority::admit`, against
 the takeover fence's two record writes (`Reconciler::end_deposed` and
-`Reconciler::mark_deposed`), through
+`Reconciler::mark_deposed`), and against the planned transfer's job
+(`Job::Transfer`), through
 the shared driver of `failover::reconcile_tests::replay_driver`. Hosts `h1`,
 `h2` and `h3` are the test fixtures' hosts A, C and B. Each model process is
 one attempt: one sequence over a `Fencer` of its own on a thread of its own,
@@ -3001,11 +3349,16 @@ holder.
 | `command`, `observe` | `admit` answers `Ok`; the withdrawal is delivered |
 | `fenceEnd` | `Reconciler::deposition` of the stored record's owner and standby for the host of the entry the step names, the owner or another host of the set, then `Reconciler::end_deposed` with that host's instance as its lookup |
 | `fenceMark` | `Reconciler::deposition` for that host, then `Reconciler::mark_deposed` over two settled listings that omit its instance |
+| `planDrain` | the attempt goes on serving; the replay supplies a checkpoint, clears the fixture's spare and states the standby's limits in the volume record |
+| `transferStart` | the withdrawal for `Cause::Planned` is delivered, and `Job::Transfer` starts on an inline lane over the attempt's proxy; its read of the active volume's record is answered, and its shard write waits as the model's request |
+| `transferReply`, `transferTimeout` | the write's outcome, or `Unknown`, returns to the job, whose completion is the phase `transferred`, `transferRefused` or `transferUnknown` |
 
 After every step, the initial state included: the stored shard record's
 owner, `E` and standby equal `rec` (the owner and `E` on a trace from
 `init`, where the model names `h2` standby from `E = 0` and the code's
-record names one only after the owner's fresh Report); on a trace from
+record names one only after the owner's fresh Report); the store's own
+decision on the last shard write it decided for each process is the one
+`decided` holds; on a trace from
 `reclaimInit`, each host's latest entry of the stored volume record, read
 behind any mark, is `live`, `ended` or `gone` as the model's newest entry of
 that host is, and the fence's mark stands behind it
@@ -3025,10 +3378,12 @@ holds `registered` false and at its volume reread where it holds it true,
 and the read it waits at there and behind its Register names the volume the
 stored shard record holds as active; a
 sequence that returned its boundary
-value released its driver with no command outstanding; and `admit`, for a
-device read, a fill and a reply on a serving-clock reading that is the
-trace's `turn`, answers `Ok` for exactly the processes that are `active`
-and in `fb`.
+value released its driver with no command outstanding; the turn at which a
+restart or a takeover returned its boundary value is the model's `fb` row of
+that process, whose row must be absent from process creation until the return;
+and `admit`, for a device read, a fill and a reply on a serving-clock reading that is the
+trace's `turn`, answers `Ok` for exactly the processes that are in `fb` and
+`active` or `draining`.
 
 The model's `restartRegister` and `Restart::run` register under one
 condition: only where the restart's Report #1 listed no registration of the
@@ -3036,7 +3391,7 @@ own key. On `takeover_crash_registered_then_arm`, where the host's stopped
 takeover had registered the key, neither issues a Register, and the
 restart's first fencing command is its preempt.
 
-The code and the model differ in four places the replay states:
+The code and the model differ in seven places the replay states:
 
 - The model's `takeoverReport1` registers, takes Report #1 and checks the
   tenure in one step; `Takeover::run` takes Report #1, rereads the volume
@@ -3064,29 +3419,61 @@ The code and the model differ in four places the replay states:
   recorded pair of another host whose attach is live or whose ended entry has
   the fence's mark behind it, and refuse `refusedUnfenced` and `Unfenced` over
   a holder whose latest entry is ended with no mark. Each committed trace that
-  takes the arm holds the mark behind the former owner's entry.
+  takes the arm behind a takeover holds the mark behind the former owner's
+  entry, and each that takes it behind a transfer holds that entry live.
+- The model disables `command` from `planDrain` on, and the code admits until
+  the withdrawal: the drain's stages are the owner's, outside the replay's
+  world. At a draining state the three admissions agree and are `Ok`; the
+  phase is also read for the attempt's stand, which must be a serving attempt's.
+  The replay takes the phase `draining` only between an attempt's `planDrain`
+  and its withdrawal, where it takes no other, and the process of a `command`
+  event must be `active`.
+- The model's `transferStart` reads the tenure, `E`, the standby and the
+  volume. The code reads more and refuses more: `flip::transferred` refuses a
+  record that names no checkpoint, and `Job::Transfer` refuses a volume record
+  that is not active, that holds a modification, that enrolls no pair for the
+  target, that holds no preemptable pair of the owner, or whose limits for the
+  target, where both are stated, do not cover the owner's. `planDrain` therefore supplies a checkpoint of
+  the attempt's session, clears the fixture's spare to match the model root,
+  so that the job's read of the replacement receipt is not driven, and states
+  the standby's limits in the volume record. The job compares those with the
+  limits supplied by the outgoing storage, and it passes over a pair that
+  states none. At `transferStart` the owner of the record that the job's shard
+  write proposes is the `to` of the model's pending transfer. The model conditions the write on
+  the record's fields, the code on its version.
+- Behind a refused or an unknown transfer the model starts the outgoing
+  owner's restart once the record names that host. The product's planned exit
+  picks the restart or the exit from the record of a later view, which the
+  replay does not drive: it starts `Restart::run`, whose step 1 reads the
+  record.
 
 These requests of the code have no model step and are answered where the
 code issues them: the volume-record reread after each Report, the shard
 reads of a takeover's tenure checks and of the arm after Report #2, the
+volume-record read of the transfer's job, the
 fresh path's enrollment write and Confirm, and the reads and writes of the
 coverage pages. The generator admits no recipe in which one of those writes
 changes what a later model step reads: its recipes run one first
 acquisition alone.
 
-[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 23 traces committed
-under `crates/kestrike/src/failover/tenure_replay_fixtures`, 277 steps in
+[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 30 traces committed
+under `crates/kestrike/src/failover/tenure_replay_fixtures`, 375 steps in
 all, each the recipe of one of its `RECIPES` from the root the entry names:
 five from `init` (the first acquisition, its bump's reply lost after the
 commit and before it, and its settled bump with the late copy refused and with
-the late copy committed first) and eighteen from `reclaimInit` (a takeover to its
+the late copy committed first) and twenty-five from `reclaimInit` (a takeover to its
 FB, by an unnamed host, by `h3` after the record names it in `h2`'s place; a
 takeover whose reply was lost or whose successor stopped, and the same
 host's restart through the lineage arm, to its FB and with its Register or
 its preempt failing; a restart to its FB, with its ready wait, its Report #1,
 its preempt or its Report #2 failing, with its bump's reply lost after the
 commit and before it, refused at its Report #1 behind the fence's end, with
-its bump committed ahead of that end, and racing a takeover that wins). Each takeover of a named
+its bump committed ahead of that end, and racing a takeover that wins; and
+seven of the planned handoff, 98 steps: the target's restart behind an
+acknowledged transfer, to its FB, to a command, and refused over its own ended
+entry at its reread and at its Report #2; the outgoing owner's restart to its
+FB behind a lost reply whose write the store refuses later, and to its FB and
+to a command behind a refused transfer). Each takeover of a named
 standby follows the fence of the owner it deposes and of the third host, for
 each `fenceEnd` and then `fenceMark`. A second takeover behind the first
 needs a host that attached again, and the generator's actions hold no attach,
@@ -3103,7 +3490,7 @@ or ahead of it. The fence's end writes the shard record back and so moves the
 version that bump expects, and the model conditions on the record's fields
 and has no versions. No trace holds that order, and
 `a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it` in
-`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 27 names. The
+`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 31 names. The
 replay requires each step's event to be one that the recipe's action for the
 step records: `decideAny` and `decideOf` both record `decide`,
 `restartDeviceFail` records `restartLineagePreemptFailed` where it fails the
@@ -3114,19 +3501,20 @@ is the host of the process the step starts, the host of `nameStandby` is the
 record's standby, the cause of `observe` is the observation the step
 records, and the flag of `restartPreempt` is what the registrants show where
 the preempt's own key was registered and holding before the step. The committed
-recipes name each of the 27 actions, and the traces reach each of the 27
+recipes name each of the 31 actions, and the traces reach each of the 31
 events. A trace records
 the model's SHA-256, its root, its seed and its recipe under `#meta.tenure`,
 and the replay refuses a trace whose digest differs from the model's. The
 `tenure-replay` case of the Quint lane regenerates the traces, requires them
-to equal the committed ones and replays them.
+to equal the committed ones byte for byte and replays them.
 
 The evidence is sampled: it covers the committed schedules alone. The link
 leaves out:
 
 - the withdrawals the serving Report's judgment and the owner's poll produce
-  (`reportPoll`, `statusDeposition`, `poll`, `pollEntries`), the reclaim and
-  the handoff, and `restartRetire`: no recipe may name them;
+  (`reportPoll`, `statusDeposition`, `poll`, `pollEntries`), the reclaim,
+  `planResume` and `planRestart` of the handoff, and `restartRetire`: no
+  recipe may name them;
 - a self preempt that unregisters its caller (`restartPreempt(p, true)`): a
   recipe may name it, since the generator refuses a recipe by its action
   names alone, but no committed recipe does;
@@ -3170,9 +3558,10 @@ leaves out:
   answers them by the key each names and requires none, so an arm that issues
   no shard reread replays as conforming; the model's `restartReread` is one
   step with no store key, so the order of the arm's two rereads is
-  `Restart::run`'s alone; no committed trace refuses at an arm's reread, so
-  the traces and the control show which record the arm reads first and
-  nothing of a reread that refuses; and the hosts of the replay share one
+  `Restart::run`'s alone; `handoff_target_reread_refused` is the one committed
+  trace that refuses at an arm's reread, over the volume record's ended own
+  entry, so no trace shows a shard reread that refuses; and the hosts of the
+  replay share one
   volume, so no trace shows a read of another volume refused;
 - record versions, which are the store's where the model conditions on
   fields;
@@ -3187,7 +3576,19 @@ its Report #2 step dropped, each compared
 part of a trace altered alone, the end and the mark of the owner and of the
 third host in the model's entries, the action and each kind of argument a
 recipe names for a step, a fence step's host among them, and the recipe's
-length, an arm's Register
+length, a handoff trace with the store's decision or the transfer's reply
+dropped, or with the recorded owner, the decision, the phase, the
+withdrawal's cause or the rows of `fb` altered alone (a row cut to its key, a
+row doubled, one added with no turn or a later one, and a restart's row one
+step ahead of its boundary value or with another turn at that step), the pending transfer's
+recipient altered, a command of the draining attempt, the phase `active` at
+the drain and `draining` on a trace with no drain, the model's outcome
+altered at a selected step of each of the seven handoff traces (the
+restart's result, the store's decision on the refused and on the late
+transfer, and the process's phase after an admitted command), a transfer's job started
+with no withdrawal and a transfer's thread that sends a request behind the
+job's completion, an
+arm's Register
 that the model places elsewhere than the code (the process's `registered`
 or `fencing` altered at the bump's reply or at the Register's step, on the
 trace whose restart issues a Register and on the one whose restart issues none), a fencer that connects before its sequence starts, a restart
@@ -3195,7 +3596,10 @@ that starts its device before its record reads
 (`Plant::StartBeforeRecords`), a lineage arm that rereads its shard record
 before its volume record (`Plant::ShardRereadBeforeVolume`, which fails at
 the read the arm first waits at, on the trace whose restart issues no
-Register and on one whose restart issues it), a lineage arm that registers before its bump
+Register and on one whose restart issues it), a second volume stored as the
+shard record's active one behind the arm's bump reply (which fails at that
+reply on the trace whose restart issues no Register, where the arm waits at
+its read of the volume it restarted on), a lineage arm that registers before its bump
 (`Plant::PreemptBeforeBump`), a release that keeps a command
 (`KEEPS_COMMAND`), an observation that withdraws nothing, a replay that
 skips the fence's mark, which fails at the first `fenceMark` where the volume
@@ -3220,26 +3624,50 @@ compare-and-swap of the value it read that keeps the named slot. The set
 shrinks to a committed write's slot on that write's acknowledged success when
 its version is at least the newest the host knows and every other own write
 that has not succeeded was submitted before it, and every slot the shrink
-drops that a capture wrote enters the quarantine, which no later capture of
-the tenure places into; the slot named at the start, which no capture of the
-tenure wrote, goes free. The preservation model quarantines every slot a
-shrink drops; this model adds that exception for the start's slot, which rests
-on the END premise that the tenure's fence ended every earlier attempt. With no
-in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.
-A stale unit attempt of an earlier capture may land on its slot
-whenever a later capture wrote that slot, and recovery reads the named slot
-and starts warm only when the slot holds the named capture's units.
+drops that a capture wrote enters the quarantine; the slot named at the start,
+which no capture of the tenure wrote, goes free. The preservation model
+quarantines every slot a shrink drops; this model adds that exception for the
+start's slot, which rests on the END premise that the tenure's fence ended
+every earlier attempt.
+
+A capture places into a quarantined slot while `reuses` stands. `drain` sets
+the flag ahead of the tenure's first write: the host builds every tenure's
+set to take a quarantined slot again (`PossiblyNamed::drained`), and a set
+built without it, as nine of the replay's traces build theirs, publishes at
+most `SLOTS` captures. A
+unit command of a capture that ends in another way than a posted success
+clears the flag (`placed` with `strays`, which `capture` draws while the flag
+stands), and the attempt of that command joins `loose`. A stale unit attempt
+is one of `loose`: it may land on its slot whenever a later capture wrote
+that slot. A unit command whose success the device posted lands no later,
+which is COMPLETED-LANDS-NO-LATER of `docs/storage-assumptions.md`, an
+assumption about the device. With the flag down no placement reads how a unit
+command ended, and `capture` takes each unit for one whose attempt may still
+land, as the model did for every unit before the flag.
+The capture whose unit command ended badly goes on and publishes,
+as the code's retry of a unit does; the model has no step for that retry.
+Recovery reads the named slot and starts warm only when the slot holds the
+named capture's units.
 
 The scheduler's `step` takes captures, applications, replies, reads, Confirms
 and stale unit attempts; the recovery read runs only in the directed recipes
-that name it. One `capture` step runs from placement to
-the Publish's submission, so the
-properties carry to an implementation that processes no other placement and
-no success between a capture's placement and its Publish's submission. The
-model has no state between those two events, so it checks no schedule that
-interleaves a success or a second placement there. The Rust reservation, which
-holds a capture's slot from placement to its Publish, is checked by the tests
-of `storage::checkpoint`.
+that name it. A capture is three steps: `place` reserves its slot
+(`PossiblyNamed::reserve_stage`), `writeUnits` puts its units there, and
+`publish` submits its Publish, which takes the next own write's number and
+enters the slot into the set (`PossiblyNamed::submit`). Every other step is
+free between them, so the success of an own write can settle the set while a
+stage's units stand in its slot, as the success of a suffix step does between
+two unit writes of a pass. One stage stands at a time, as a set holds one
+reservation. `capture` is the three with no step between them: `step` offers
+it beside them, and every recipe and replayed trace but `successUnderAStage`
+takes it. The split leaves out a stage that
+ends unpublished with its slot's quarantine (`release_stage`), a placement
+refused for a standing reservation, and the copy of the set that a unit
+command reads while a suffix step holds the set, which the saturation model
+holds (`StepKeepsReservation`, `WriteMissesNamed`, `SecondUseIsSettled`).
+The projection `passPublication` of [the joins](#cross-model-joins) holds each
+unit's write, its read-back and the host's loss between the placement and the
+Publish of one pass, and neither a success nor a second placement there.
 
 | Property | Guarantee |
 |---|---|
@@ -3251,8 +3679,12 @@ of `storage::checkpoint`.
 
 [The prefix family](../crates/kestrike-tools/src/quint_check/prefix.rs) declares the cases: the first four
 properties and their conjunction at `BOUND = 8` steps, with `SLOTS = 3`,
-`NMAX = 2` and at most `CAPTURES = 4` captures; four reachability witnesses,
-each checked as the inverted invariant `not(witness)`; runs, each a recipe
+`NMAX = 2` and at most `CAPTURES = 4` captures, 843,096 distinct states
+each; seven reachability witnesses, a capture into a quarantined slot
+(`witnessReused`), a capture with a unit command that ended badly
+(`witnessStrayed`) and a success that settles the set under a stage's
+written units (`witnessSettledUnderAStage`) among them, each checked as the inverted invariant
+`not(witness)`; runs, each a recipe
 checked with `BOUND` set to its length: `slotsExhausted` (two captures fill
 the slots outside the named one, and a third is refused with two units
 submitted), `entriesAboveCap` (a capture within the cap, then one above it
@@ -3271,19 +3703,39 @@ field-scoped condition it commits and `safety` must fail), `ceWarm` (a
 published capture with no stale attempt recovers warm) and `ceE4` (three
 captures publish and succeed, the first shrink frees slot 0 and the next two
 quarantine slots 1 and 0, a fourth capture is refused, and recovery starts
-warm), the last two checked with `NoStaleLoad` as well; and eleven mutations
+warm), `reusedBehindSuccess` (a tenure whose set was built by `drain`
+publishes three captures with every unit command ended in a posted success:
+the third goes into slot 1, which the second capture's success quarantined,
+and recovery starts warm) and `strayedKeepsTheQuarantine` (the same tenure
+with a unit command of its first capture ended badly: the third capture
+leaves slot 1 alone and takes slot 2), the last four checked with
+`NoStaleLoad` as well, and `successUnderAStage` (a capture in three steps: a
+Confirm commits and its success settles the set to slot 0 between the unit
+writes and the Publish, which then enters slot 1 into the set, commits and
+settles the set to it);
+and thirteen mutations
 that must each break one property: a shrink that frees the slots it drops
-reuses slot 1 on a schedule of three published captures, and the first
-capture's attempt landing there breaks `NamedSlotHoldsItsCapture`, and with a
-recovery that starts warm whatever the slot holds the same schedule breaks
-`NoStaleLoad`, placement that ignores the set and placement
+whatever the flag reads reuses slot 1 on a schedule of three published
+captures, and the attempt of the first capture's failed unit command landing
+there breaks `NamedSlotHoldsItsCapture`, and with a recovery that starts warm
+whatever the slot holds the same schedule breaks `NoStaleLoad` (a shrink that
+frees a written slot was a planted fault while a tenure used each slot once;
+it is the code's rule now while the flag stands, and the mutant is that rule
+with no flag), a unit command's bad end that leaves the flag up lets the third
+capture of a draining tenure take slot 1 again, where the first capture's
+attempt lands (`stray-leaves-the-flag`, `NamedSlotHoldsItsCapture`),
+placement that ignores the set and placement
 against the named slot alone each break `NamedSlotHoldsItsCapture`, an
 unchecked entry count breaks `EntriesBounded`, a slot refusal that writes a
 unit, an entries refusal that writes a unit and a slot refusal that resubmits
 a unit already written each break `RefusalSubmitsNothing`, and an unresolved
 Publish that frees its slot, a shrink while a later own write is unresolved
 and a shrink on a late success of an older write each break
-`NamedIsPossible`. These are finite checks at the stated bounds.
+`NamedIsPossible`, and so does a stage that enters the set and takes its
+write's number at its placement: a Confirm's success between the unit writes
+and the Publish settles the set past the stage and quarantines its slot, and
+the Publish then commits and names that slot (`stage-numbered-at-placement`).
+These are finite checks at the stated bounds.
 
 The model's shrink compares a success's version with the newest version the
 host knows, read or acknowledged; `PossiblyNamed` compares it with the version
@@ -3296,10 +3748,11 @@ checked by the Rust tests of `storage::checkpoint`, outside the model.
 
 ### Replay against the checkpoint
 
-`crates/kestrike/src/storage/prefix_replay_fixtures` holds eight directed
-traces, 56 steps and 64 states in all: `slotsExhausted` (3 steps),
+`crates/kestrike/src/storage/prefix_replay_fixtures` holds eleven directed
+traces, 86 steps and 97 states in all: `slotsExhausted` (3 steps),
 `entriesAboveCap` (2), `cxA2` (7), `cxA2f` (8), `confirmExact` (10), `ceWarm`
-(4), `ceE4` (11) and `unknownLands` (11). `cxA2field` and `confirmField` run the recipes of `cxA2f`
+(4), `ceE4` (11), `unknownLands` (11), `reusedBehindSuccess` (11),
+`strayedKeepsTheQuarantine` (11) and `successUnderAStage` (8). `cxA2field` and `confirmField` run the recipes of `cxA2f`
 and `confirmExact` under the field-scoped condition, so neither is a trace of
 the unchanged model. Each trace carries its recipe, its step count and the
 model's SHA-256. `prefix_fixtures` writes them.
@@ -3334,7 +3787,7 @@ their count; and `ev`, which tells a staged capture from each refusal. At
 `recover` the slot reader's load must be warm with no damage, withhold nothing,
 read as installable by the reader's own report, and hold the rows the named
 capture staged. The replay installs no load. The set's slots and its
-quarantine are compared at the 44 states outside a `publish` or `confirm`
+quarantine are compared at the 61 states outside a `publish` or `confirm`
 call. A mismatch names the state and the variable.
 
 The successes, the count of stages and each stage's capture number are the
@@ -3350,7 +3803,24 @@ setup's, and the model's cap of two entries is the layout's cap of 82 rows.
 The write of a call not yet made is compared as the slot, the capture and the
 version the driver is about to hand it. The stored record's chain is empty at
 every state, so the reader replays no suffix block. The model's `nextId`,
-`prior`, `priorSubmits`, `turn` and `pending` are compared nowhere.
+`prior`, `priorSubmits`, `turn`, `pending`, `loose` and `stage` are compared nowhere:
+the set gives no reading of its reservation beside the slot of its stage's units.
+`reuses` is compared with `PossiblyNamed::reuses` at every state. Nine traces
+take no `drain`: the replay builds their set without `drained`, `reuses` is
+down in each of their states, they state a tenure that uses each slot once,
+and `loose` holds each unit they write. `reusedBehindSuccess` and
+`strayedKeepsTheQuarantine` open with `drain`, at which the driver builds the
+set again by `drained`. In the first the constructor places the third stage
+into slot 1, which the second capture's success quarantined. In the second
+the driver calls `PossiblyNamed::stray` behind the first stage, as the owner
+does behind a unit command's bad end, and the third stage goes into slot 2.
+`successUnderAStage` takes a capture in its three steps: `place` is
+`StagedCheckpoint::new`, which reserves the slot, `writeUnits` lands the
+stage's units, and `publish` is its `publish`. Between the unit writes and the
+`publish` the driver makes a `confirm`, whose success settles the set to slot
+0 with the stage's slot reserved outside it; the `publish` then enters slot 1,
+and its success settles the set to slot 1 with slot 0 free. The code agreed
+with the model's states at the first run.
 
 The difference that is ruled reads: "The model's `pending` holds the own
 writes whose reply the host awaits and drops a write at `unresolved`;
@@ -3363,7 +3833,7 @@ invariant of the model reads `pending`." That
 comparison is made at each state outside a `publish` or `confirm` call: a call
 borrows the set until it returns, and the driver makes it whole at the
 `apply`, so the set has not taken the write at the submission and has settled
-at the `apply`. At 20 of the 64 states the submission or its `apply` is inside
+at the `apply`. At 36 of the 97 states the submission or its `apply` is inside
 such a call. At state 2 of `cxA2`
 the model counts no pending write and the set one, and at state 10 of
 `confirmExact` the model two and the set one, which one case holds. For the
@@ -3378,10 +3848,11 @@ the set. The next Publish reuses the initial slot and quarantines the slot the
 late write named. The replay ends at the slot reader's report. It assumes the
 store double's exact-version semantics and intact unit writes.
 
-No trace takes `stale`, submits a write at a version the record has passed, has
-a success that leaves the set unshrunk, recovers cold or meets a damaged slot.
+No trace takes `stale`, submits a write at a version the record has passed,
+has a success that leaves the set unshrunk, recovers cold or meets a damaged
+slot.
 A set that settles on a success while a later own write is unresolved therefore
-passes all eight; the unit test
+passes all ten; the unit test
 `a_success_settles_the_set_only_after_every_earlier_write` holds that rule.
 
 A driver that makes no Confirm fails `cxA2` at state 5 on `ver` and
@@ -3405,7 +3876,7 @@ entry included, is refused ahead of the replay.
 The `prefix-replay` case makes the traces again with
 `prefix_fixtures`, requires each to equal its committed fixture byte for byte
 and replays them, so a changed model fails it. The replay is a simulation
-result. It shows agreement on these eight schedules.
+result. It shows agreement on these ten schedules.
 
 ## Coverage model
 
@@ -3421,13 +3892,36 @@ is submitted; after a failed condition or a timeout the tenure may re-read the
 page as its next basis, and after a size rejection it re-reads and writes the
 page saturated.
 
-The instance has three keys of one version each, so an entry is a point
-version; a page holds at most `CPAGE = 1` entry, and a second entry saturates
-it. Each tenure keeps at most one request per page awaiting its reply, and the
-model issues at most `REQUESTS = 6` requests in a run; the fenced-first start
-uses two of them, and raising `BOUND` leaves the budget unchanged. An
-`invalidate` always submits the coverage write, including on a saturated page
-or one that already blocks the entry. A `repeat` answers INVALIDATE(k, v) with
+The instance has three keys. Keys 1 and 2 have one version each, and key 3,
+the wide key, has three. An entry is a point version, and a key's entries
+fold into one hull: a held INVALIDATE takes each version that lies between
+two entries of its key into the coverage with the versions it names, which
+is the fold of `crates/kestrike/src/storage/cache/coverage.rs` at an
+interval bound of one. A page holds one entry a key; it takes
+`CPAGE = 1` entry from an `invalidate`, and a second key's saturates it.
+Each tenure keeps at most one request per page awaiting its reply,
+and the model issues at most `REQUESTS = 6` requests in a run; the fenced-first
+start uses two of them, and raising `BOUND` leaves the budget unchanged.
+
+An INVALIDATE goes one of two ways. `invalidate` takes the entry and submits its
+page's write in one step, including on a saturated page or one that already
+blocks the entry, and the reply acknowledges it. The other way is the road of
+`crates/kestrike/src/net/held.rs`, in three steps:
+
+- `hold` takes the entry into the tenure's coverage and evicts the resident,
+  with no request, also while a write of its page awaits its reply. Where the
+  page's entries pass `CPAGE`, the coverage can take the page as saturated then.
+- `cover` submits one write that carries every entry held on the page: those in
+  the tenure's coverage that the page value it knows does not block. The page
+  lists them all, or is saturated where they pass `CPAGE`. The code decides by
+  bytes, so the model takes both.
+- `answer` acknowledges a held entry on a coverage write of the tenure's own
+  whose reply came and whose value blocks the entry. It is enabled at any later
+  step and asks for no live tenure, since an owner answers what a commit ended
+  over several turns, also behind its withdrawal.
+
+A held entry whose write failed or got no answer stays held, and a later `cover`
+carries it. A `repeat` answers INVALIDATE(k, v) with
 no request: it is enabled where the page value the tenure holds is the value
 of a write of its own, a fence, a confirm or a coverage write, whose success
 it learned from the reply and that
@@ -3437,18 +3931,44 @@ such write would name request 0, which no reply names; the guard keeps the
 unmutated model from that step. The guard reads the
 held value alone, so the model also answers behind a re-read that shows that
 value again; the implementation answers only until a re-read
-replaces the value, so each of its answers is one of the model's. Per-key
-interval hulls lie outside the model and are covered by the implementation's
-tests.
+replaces the value, so each of its answers is one of the model's.
+
+`purge(t, k, lo, hi, full)` is an INVALIDATE of the versions `lo` to `hi` of
+key `k` that the tenure holds for a later write: the road of
+`Owner::hold_invalidation`, which removes with `Fencing::spares` and then
+holds the entry. `hold(t, k, v, full)` is the purge of one version. The
+coverage takes the named versions and the hull that the fold makes of them
+with the key's earlier entries. The tenure judges each resident of the key
+ahead of the hold, against the coverage as the hold will leave it. A
+resident stays where its version lies above `hi` and that coverage does not
+cover it: outside the new interval, outside the hull, and on a page that
+the hold does not saturate. Every other resident of the key leaves, one
+below `lo` among them. `cover` and `answer` then carry and acknowledge the
+versions the coverage holds as they do a held entry. `invalidate` and
+`repeat` stay the INVALIDATE of one version: they take the wide key only
+while the tenure holds no resident and no entry of another version of it,
+where no version is judged. `step` holds the choices of version 1 alone, so
+the earlier cases search what they searched; `stepVersions` adds the purge
+of the wide key by versions and the fills and answers of its higher
+versions.
 
 | Property | Guarantee |
 |---|---|
-| `NoAckBeforeAuthoritative` | An acknowledged INVALIDATE rests on a write of the tenure's own, learned from its reply, that committed with the tenure's fence and whose page value blocks the entry, by a tenure that fenced every page: a reply acknowledges on its coverage write, and a repeat on the fence, confirm or coverage write whose value the tenure holds; every coverage write in flight belongs to a tenure that fenced every page. |
+| `NoAckBeforeAuthoritative` | An acknowledged INVALIDATE rests on a write of the tenure's own, learned from its reply, that committed with the tenure's fence and whose page value blocks the entry, by a tenure that fenced every page: a reply acknowledges on its coverage write, an answer to a held entry on a coverage write whose reply came, and a repeat on the fence, confirm or coverage write whose value the tenure holds; every coverage write in flight belongs to a tenure that fenced every page. |
 | `CoverageNeverDecreases` | No page's fence or blocked set shrinks across its committed writes, and no tenure's covered set shrinks in a step. |
 | `FencedCoverageComplete` | A tenure that fenced every page covers every INVALIDATE an earlier tenure acknowledged. |
 | `NoCoveredResidency` | No resident FILL is an entry that its tenure or an earlier one acknowledged. |
 | `FenceOrder` | Every adoption rests on a committed fence or confirm of the tenure's own on that page. |
 | `NoAdoptionFromUnknown` | Every adoption rests on a write whose success the host learned from its reply. |
+| `SparedIsAdmitted` | What an INVALIDATE of the wide key leaves of the tenure's residents of that key is uncovered by the coverage that holds its interval: it lies outside the hull of the key's entries, on a page that the hold did not saturate. |
+
+`NoCoveredResidency` reads versions as it stands: a resident of the wide key
+is no version that its tenure or an earlier one acknowledged. Together the
+two say that what a purge spares lies outside every acknowledged interval
+and outside all that the coverage blocks behind the hold. No invariant of
+this model states the purge's own test that the version lies above `hi`: a
+resident below `lo` that the coverage leaves uncovered leaves with the purge
+here, and the key-operation model states that half as `SparedLiesAbove`.
 
 [The coverage family](../crates/kestrike-tools/src/quint_check/coverage.rs) declares the cases at `BOUND = 9` steps
 with two tenures. Runs start with every page unfenced; the other cases start
@@ -3456,15 +3976,25 @@ with tenure 1's pages fenced, and `coverage-safety-unfenced` repeats the
 safety check unfenced, as the `fence-unconditional` and
 `invalidate-before-fenced` mutations do. The cases are each property and their conjunction,
 eight reachability witnesses checked as the inverted invariant
-`not(witness)`, eighteen directed runs checked with `BOUND` set to the recipe's
+`not(witness)`, twenty-five directed runs checked with `BOUND` set to the recipe's
 length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `coverLosesToSuccessorFence`, `confirmAfterFenceTimeout`, `newerFenceWithdraws`,
 `saturationCoveredInFlight`, `ackBeforeSuccessorFence`,
 `successorFenceBeforeCover`, `rereadAfterCondition`, `saturateAfterReject`,
 `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey`,
-`fencedBeforeFirstFill`, `repeatRestsOnAcknowledgedWrite`,
-`repeatBesideSuccessorsFences` and `repeatRestsOnSuccessorsFenceWrite`), and sixteen
+`fencedBeforeFirstFill`, `heldEntriesShareOneWrite`,
+`heldBesideAWriteLeavesWithTheNext`, `answerWaitsForTheWriteThatCarriedIt`,
+`answersBehindTheWithdrawal`, `repeatRestsOnAcknowledgedWrite`,
+`repeatBesideSuccessorsFences`, `repeatRestsOnSuccessorsFenceWrite`,
+`purgeSparesTheNewerVersion`, `hullTakesTheVersionBetween` and
+`purgeThatSaturatesSparesNothing`), and nineteen
 mutations that must each break one property. In
+`answerWaitsForTheWriteThatCarriedIt` key 3 is held beside the write that carries
+key 1; that write's reply answers key 1 alone, and key 3 is answered on the next
+one. In `answersBehindTheWithdrawal` one write carries keys 1 and 3, tenure 2
+fences both pages, tenure 1 reads a newer fence and withdraws, and both answers
+follow; tenure 2 refuses the FILLs of both keys and admits the one of key 2,
+whose write failed. In
 `repeatRestsOnAcknowledgedWrite` the tenure answers two repeats of an
 acknowledged INVALIDATE with no request: the first rests on the write whose
 page value holds the entry, and the second on a later write that saturated
@@ -3483,15 +4013,56 @@ committed and whose reply timed out, `repeat-without-acknowledged-write`
 answers on a held value that blocks the entry with no acknowledged write of
 the tenure behind it, a re-read's value, and `repeat-before-fenced` answers
 on the tenure's acknowledged fence write of the entry's page while its other
-page is unfenced. These are finite
-checks at the stated bounds.
+page is unfenced. Three plant the held road's faults:
+`answer-on-a-write-that-did-not-carry-it` answers every held entry of the page at
+the page's next reply, one held beside the write among them,
+`answer-on-an-unlearned-commit` answers on a write that committed and whose reply
+did not come, and `hold-leaves-the-resident` evicts nothing at the hold. These are
+finite checks at the stated bounds. The seven searches of `safety` and of its
+properties visit 11,093,232 distinct states each, where the model without the held
+road visited 2,475,477.
+
+Four more cases search `stepVersions`, whose instance is smaller than that
+of `coverage-safety`, which holds two tenures at `BOUND = 9`.
+`coverage-safety-versions` checks `safety` for one tenure at `BOUND = 9` and
+visits 10,930,224 distinct states; `coverage-safety-versions-successor`
+checks it for a tenure and its successor at `BOUND = 7` and visits
+3,388,116. Two mutations, each searched for one tenure, end in the
+violation they name, so the search reaches a purge that spares:
+`spare-foresees-no-hull` judges a resident against the named versions and
+the earlier entries, so the hull covers what it spared
+(`SparedIsAdmitted`); and `spare-foresees-no-saturation` judges against the
+new entries and the earlier saturation, so the hold saturates the page over
+what it spared (`SparedIsAdmitted`). `hold-leaves-the-resident`, of the
+nineteen above, is the purge that evicts nothing. In
+`purgeSparesTheNewerVersion` a purge of versions 1 to 2 ends the resident of
+version 1, leaves the one of version 3, and both named versions are
+answered on the write that carried them. In `hullTakesTheVersionBetween` a
+purge of version 1 behind one of version 3 ends the resident of version 2
+that stood between them, takes version 2 into the coverage, and its FILL is
+refused. In `purgeThatSaturatesSparesNothing` a purge whose hold saturates
+the page ends the resident of the higher version.
+
+The model does not say: a purge by versions that writes at once, on
+`invalidate`'s road; a repeat of a purge whose versions the coverage
+already holds, which the code answers with its own removal; an interval
+bound above one, under which a key holds several intervals and a fold comes
+later; and the upload that a purge spares, which `fill` admits or refuses
+in one step. Two older steps of the code have no step here. The store of
+the model never gives back an older or weaker page, so the tenure that the
+code withdraws at a re-read page that blocks less than the known one, or at
+a committed write that would, is not shown. And an acknowledgment names a
+tenure, a key, a version and a write, with no asker: that a wire INVALIDATE
+joins the pair of its own session ahead of a pair under no asker is not
+said.
 
 ### Replay against the coverage client
 
-`crates/kestrike/src/storage/coverage_replay_fixtures` holds fifteen directed
-traces of the unchanged model, 215 steps together: the recipe of each of the
-fifteen runs above that hold no `repeat`, from a start with every page
-unfenced. Each carries its recipe, its step count and the model's SHA-256, and
+`crates/kestrike/src/storage/coverage_replay_fixtures` holds seventeen directed
+traces of the unchanged model, 249 steps together: the recipe of each of the
+seventeen runs above that hold no `repeat`, no `answer` and no `purge`, from a
+start with every page unfenced.
+Each carries its recipe, its step count and the model's SHA-256, and
 none is seeded. `coverage_fixtures` writes them.
 
 `crates/kestrike/src/storage/coverage_replay_tests.rs` drives the coverage
@@ -3528,17 +4099,28 @@ so a model or a client that closes a difference fails it.
   `Coverage::saturate` removes them, so at states 10 to 12 of
   `saturateAfterReject` and state 10 of `saturationCoveredInFlight` a
   tenure's coverage is compared as its covered set and its saturated pages
-  and not by `entries`. Both cover every pair of a saturated page, and every
-  invariant of the model reads the coverage through `covered`.
+  and not by `entries`. So are states 9 to 20 of `heldEntriesShareOneWrite` and 9
+  to 14 of `heldBesideAWriteLeavesWithTheNext`, where the second hold saturates
+  the page in memory. Both cover every pair of a saturated page, and every
+  invariant of the model reads the coverage through `covered` or through the
+  entries that `owed` holds back for a write.
 
-The traces take nine of the ten alternatives of `step`, all but `repeat`, or,
-counting the step alternatives plus `submit` and `withdraw`, eleven of twelve,
-of which those two run inside others:
-`fence` 50 times, `invalidate` 17, `applyId` 65, `rejectId` 1, `replyId` 63,
-`timeoutId` 3, `reread` 3, `saturateId` 1 and `fill` 12, with `submit` in 67
-of these steps and `withdraw` in 3. The model has no
+In the two runs of the held road the driver keeps the entries it held, as the
+owner does, and gives `Fencing::cover_begin` those that the page value the client
+knows does not block. The answers are the owner's step, and no trace takes one.
+
+The traces take eleven of the thirteen alternatives of `step`, all but `repeat`
+and `answer`, or, counting the step alternatives plus `submit` and `withdraw`,
+thirteen of fifteen, of which those two run inside others:
+`fence` 56 times, `invalidate` 17, `hold` 4, `cover` 3, `applyId` 74, `rejectId`
+1, `replyId` 72, `timeoutId` 3, `reread` 3, `saturateId` 1 and `fill` 15, with
+`submit` in 76 of these steps and `withdraw` in 3. The model has no
 recovery step, so no trace reaches a warm load; the record
-`a-warm-load-omits-a-covered-live-entry` holds what a load omits.
+`a-warm-load-omits-a-covered-live-entry` holds what a load omits. The test
+requires the model's text to hold the `step` declaration with its thirteen
+choices, of which the traces take eleven, as whole lines outside comments and
+once there, so a text whose `step` has one more choice is refused, also beside
+the committed declaration in a comment.
 
 A driver with no `cover_begin`, no re-read or no saturation, or that asks a
 fill of the coverage alone, fails at a named state, and so does the client
@@ -3548,7 +4130,7 @@ another model text, recipe or step count, or that records another action than
 its recipe's, is refused ahead of the replay. The `coverage-replay` case makes the
 traces again with `coverage_fixtures`, requires each to equal its committed
 fixture byte for byte and replays them, so a changed model fails it. The
-replay is a simulation result: it shows agreement on these fifteen schedules
+replay is a simulation result: it shows agreement on these seventeen schedules
 at the compared observations and is exhaustive over no bound of the model or
 of the code. Its records are `coverage-trace-correspondence` and
 `coverage-trace-regeneration`.
@@ -3643,6 +4225,10 @@ took, and the host's own join of a cut lies outside the replay. At the three
 `crash` and three `load` steps no storage stands: the replay compares the
 decoded checkpoint, and at `load` the guard's verdict and the entries it
 admits. A mismatch names the trace, the state's index and the component.
+The test requires the model's text to hold the `step` declaration whose choices
+the replay drives, as whole lines outside comments and once there,
+so a text whose `step` has one more choice is refused, also beside the
+committed declaration in a comment.
 Wherever the replay compares an entry by value, its insertion step stands
 against the slot word read just after publication for that model id, or
 against zero where no word is recorded. A
@@ -3728,7 +4314,9 @@ units (`PU = 3`), three checkpoint slots of one row unit per key
 snapshots the live entries (`CaptureConsistent`, capture model), a Publish
 names a slot in the possibly named set (`NamedIsPossible`, prefix model), an
 acknowledged invalidation is off-volume evidence the successor reads
-(`FencedCoverageComplete`, coverage model), and a takeover is an acknowledged
+(`FencedCoverageComplete`, coverage model), and so is one whose coverage write
+committed, which each later write of the page carries on
+(`CoverageNeverDecreases`), and a takeover is an acknowledged
 compare-and-swap that issues a new tenure: exact-version in the implementation
 and in this model's own takeover action, field-conditioned in the tenure
 model, which supplies `NoEpochReuse`.
@@ -3852,10 +4440,14 @@ unbounded, or an independent copy that no earlier attempt can reach.
   invalidation (coverage page), an expiry (the row's deadline, under
   EXPIRY-CLOCK), a tombstone on the frontier at or above the cut's LSN, or
   accounted damage. `eligibleIn` is the ghost specification and reads the
-  ghost sets; `excludedAt` is the media view recovery reads: the coverage set,
+  ghost sets; `excludedAt` is the media view recovery reads: the coverage sets,
   the expiry set and the tombstones on the journal blocks. An eviction whose
   tombstone never reached the media leaves its entry in S, and its payload
-  unit stays held.
+  unit stays held. The ruled exclusion of a committed, unacknowledged
+  INVALIDATE is the join's (`coveragePreserve`,
+  [Cross-model joins](#cross-model-joins)): this model commits and
+  acknowledges an invalidation in one step, so its coverage sets, `acked` and
+  `covered`, are equal.
 - A successful same-key replacement excludes its predecessor through one of
   those exclusions. A fill of a key whose evicted entry still has a pending
   tombstone is refused (`refusedReplace`), so a replacement follows its
@@ -3944,6 +4536,32 @@ unbounded, or an independent copy that no earlier attempt can reach.
   write that never completes blocks every barrier; its terminal outcome is
   the next takeover, whose fence ends the attempt and whose recovery keeps
   the entry eligible unless the tombstone landed.
+
+The model speaks of a tenure that uses each journal block and each checkpoint
+slot once between two starts, or again behind a barrier. The code runs no
+barrier inside a tenure: it takes a journal unit and a slot a second time
+behind the posted success of each of its metadata writes
+(COMPLETED-LANDS-NO-LATER). `Preserved`, `Retained` and `NoResurrection` say
+nothing of that second use, since an attempt of this model can land behind
+its completion. [The suffix model](#the-ring-of-a-tenure-of-single-reach),
+[the saturation model](#second-uses-inside-a-tenure) and
+[the displaced writer model](#displaced-writer-model) carry it.
+
+The model's load excludes an entry by each tombstone that stands on the
+journal at or above the cut (`tombVisible`), whatever block is missing ahead
+of it. The code's load cuts the tombstones behind a tail hole
+(`storage/recovery/delta_replay.rs`), as the suffix model does (`counted`,
+`cutBehind`): where a command of two blocks tears and its second block alone
+landed with the removal of a checkpoint's row, this model leaves the entry out
+and the code installs it. So `NoResurrection` here says more than the code
+does of an eviction's tombstone behind a hole. The rule is not taken into
+this model, whose tombstones complete each by itself: a completed tombstone
+can stand behind one that never landed, which no journal of the code holds,
+and the rule over that history names a loss that no fault made. An
+acknowledged INVALIDATE does not rest on a tombstone: its coverage page
+excludes the entry in the model's load and in the code's (`excludedAt` reads
+`acked` ahead of any tombstone), and `InvalidationNotReinstated` and
+`ExclusionCovered` of the `coveragePreserve` projection hold it.
 
 ### Properties
 
@@ -4286,7 +4904,8 @@ it.
 The stale-owner histories in
 `crates/kestrike/src/net/takeover_history_tests/stale_owner.rs` run a
 deposed owner beside its successor, each under an honest, a slow and a frozen
-owner clock. Three of them place the successor inside the owner's coverage
+owner clock. The histories of a lost host run under the world's default clock
+alone. Three of the deposed owner's place the successor inside the owner's coverage
 page requests, and one pauses the owner across the takeover. They are hand-written outcome witnesses with no
 trace-replay credit, and they meet no acceptance criterion of history-evidence. In `so1`
 the successor fences after the store commits and acknowledges the owner's page
@@ -4686,7 +5305,7 @@ extent each fail `tombLanded` at state 11. A registration of the middle
 successor of `chainABC` that ends by no step fails at state 8, a driver that raises the certified end to
 the durable prefix fails `tombCompleted` at state 7, where the journal-wait
 count differs from one, and a run fails
-on reaching its end with unequal comparison and state counts. Each of 82 edits to a recorded
+on reaching its end with unequal comparison and state counts. Each of 83 edits to a recorded
 state, one or more for each compared variable, fails its trace at that state.
 The `preserve-replay` case makes the traces again with
 `preserve_fixtures`, requires each to equal its committed fixture byte
@@ -4727,7 +5346,9 @@ record may be split across two blocks. One journal command is outstanding at
 a time, starts at the durable end and carries at most `RUN = 2` blocks, so a
 block lands only below the durable end plus `RUN`, and a host loss leaves any
 subset of one command's blocks on the medium. Each block names its command by
-the command's first LSN. A
+the command's first LSN. One terminal ends a command: `complete` that of a
+command of one block, and `completeRun` that of a command of several, which
+the ring's scheduler offers. A
 block below the certified end may be damaged. So may a landed block above
 it. Host loss keeps the open block
 and every unlanded attempt from the successor; the successor's fence ends the
@@ -4838,15 +5459,17 @@ behind it. Nothing on the medium tells it from a torn command, so the load
 takes the hole for the tail, installs, and drops the acknowledged records from
 that block on (`run-lostBlockInsideItsCommand`, which stands behind the ring's
 cases in the family's order). The certified end bounds the loss: a hole below
-it is damage whatever stands behind it.
+it is damage whatever stands behind it. The blocks of a command that one
+terminal ended are lost the same way, durable as they were:
+`run-completedRunLosesItsFirstBlock` of the ring's section holds that state.
 
 | Property | Guarantee |
 |---|---|
 | `OneOwner` | No two recovered entries own one payload unit or one key (P6). |
 | `ReplayReflectsCut` | A recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a whole tombstone or superseded by a later level (P5). |
 | `NoResurrection` | No recovered entry has a whole tombstone on the medium (FRONTIER), apart from one that a closed end hides from every load and one that stands behind the first hole of the record's last suffix where the load took that hole for the tail and cut it. Neither this property nor `ClosedEndExact` speaks of an INVALIDATE that was answered: its answer rests on its coverage page, which this model does not hold. |
-| `ClosedEndExact` | A load puts into its inserted and its excluded set, from each suffix that a later one follows, exactly the ids that the load which established the suffix's end put there, and it finds no hole below that end. Where a fault damaged a block below a certified end, the load is refused. A refused load installs nothing and hands on no end (CLOSED-TAIL). The property speaks of the earlier suffix's records on a load that installs, and of no entry that the load leaves out for another cause. |
-| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of its newest open tombstone was damaged, or a fault damaged a block ahead of that tombstone which the load took for the tail. The second exception is the loss that stays unreported: the tombstone may have been durable and its unit released. An INVALIDATE that was answered keeps the entry from its readers there as well, by the store's coverage page, which this model does not hold. The ghost `tombAt` keeps the first and last block LSNs of that tombstone, and forgets one that a closed end hides, unless a fault had damaged it; damage to another record's block grants no exception. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds from the first damage to one of those two blocks, a split tombstone that never became whole included. No invariant checks the hold in `evict` and `replace` apart from `RecoveredIntact`. |
+| `ClosedEndExact` | A load puts into its inserted and its excluded set, from each suffix that a later one follows, exactly the ids that the load which established the suffix's end put there, and it finds no hole below that end. Where a block below a certified end stands damaged by a fault, the load is refused; a damaged copy that a late landing of the same block replaced is no damaged block. A refused load installs nothing and hands on no end (CLOSED-TAIL). The property speaks of the earlier suffix's records on a load that installs, and of no entry that the load leaves out for another cause. |
+| `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of its newest open tombstone was damaged, or the load reported no damage while a block of the record's last suffix, from the cut on and ahead of that tombstone, one that a fault damaged, is not valid. The second exception is the loss that stays unreported: the load takes the suffix's first hole for the tail and cuts the tombstone, which may have been durable and its unit released. The damaged block can stand behind that hole. An INVALIDATE that was answered keeps the entry from its readers there as well, by the store's coverage page, which this model does not hold. The ghost `tombAt` keeps the first and last block LSNs of that tombstone, and forgets one that a closed end hides, unless a fault had damaged it; damage to another record's block does not grant this first exception, and can grant the second. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the first exception survives a later landing that replaces the damaged block. The first exception records damage and not its effect: it holds from the first damage to one of those two blocks, a split tombstone that never became whole included. No invariant checks the hold in `evict` and `replace` apart from `RecoveredIntact`. |
 | `Retained` | Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact (R2, R3). A tombstone that a closed end hides excuses no entry. |
 | `DroppedNeverReturns` | A recovery behind a fallback, the cold open first, loads no entry acknowledged before that fallback, so the cold open loads none at all (G3). `fallback-keeps-chain`, whose drop clears the checkpoint's entries and keeps its name, the cut and the chain, breaks it at the next open, which replays X's INSERT. `fallback-keeps-base`, whose drop keeps the checkpoint with its name and clears the chain, breaks `NoResurrection` at the next open, which loads X under its whole REMOVE: a removed key hits. |
 | `UnnamedHoldsNothing` | A record that names no checkpoint holds no entry and no suffix. The shape the Rust refuses is a record with a suffix and no checkpoint, which this property excludes. `fallback-leaves-suffix`, whose drop clears the name and keeps the cut and the chain, breaks it at the fallback. |
@@ -4866,22 +5489,26 @@ it is damage whatever stands behind it.
 | `TransferFollowsPublish` | Where the exit published its checkpoint at the head after fills stopped (the ghost `drainPublished`), every block on the medium from the cut on holds REMOVE records alone at the planned transfer: that checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `fill-after-stop`, whose fill is admitted after that publish, leaves X's INSERT above the cut and breaks it at the transfer. |
 | `TransferNamesOwnCheckpoint` | At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut. `transfer-before-publish`, a second tenure that hands over its predecessor's checkpoint with none of its own, and `standing-leaves-pass`, whose pass is still under way over an earlier checkpoint, break it at the transfer. |
 | `TransferKeepsRecord` | In the phases `sealed` and `transferred` the record's cut, checkpoint and chain, and whether it names a checkpoint, are as the stop of all mutations left them, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end can rise in that interval, is no part of it. The property holds of the schedules of `drainStep`: `landAsked`, which that scheduler leaves out, writes the record in `sealed` where a Publish stands asked and not landed at the stop. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer`, `transfer-lowers-standing-cut` and `transfer-drops-chain` break it at the transfer. `certify-moves-sealed-cut` breaks it at the certify behind the stop. |
+| `DrainLossAccountsDamage` | It speaks behind a host loss that ended a drain phase (`fillsStopped`, `published` or `sealed`), until the tenure that opens behind that loss acts in `serving`. The ghost `drainLoss` holds the phase, the cut, the head and the certified end at the loss. On members: where the loss ended `sealed` with the certified end at the head, a warm load that is not refused recovers exactly the live set at the loss. On damage: behind a loss in any drain phase a warm load ends in `refused` exactly when it reports damage, and a `fallBack`, which drops the whole record, has a fault on a block from the cut at the loss up to, and not including, the head that the loss left. `drain-loss-with-open-block` breaks the clause on members, and `drain-loss-drop-without-damage` and `drain-loss-drop-behind-older-damage` the clause on damage. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 247 cases, twelve of them
-over the second module, `suffixClosed`, and seventeen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 276 cases, twelve of them
+over the second module, `suffixClosed`, and twenty-six over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `first-entry-on-unit-one-safety` and `first-entry-on-unit-two-safety`
 check `safety` under the free scheduler at `BOUND = 12`. They part its schedules
 by the unit of the run's first entry, so together they take each of them, and a
-schedule with no entry stands in both: 5,531,324 distinct states each, depth 13, in
-674 and 719 seconds at eight workers. `suffix-safety` checks `safety` with no
+schedule with no entry stands in both: 5,805,108 distinct states each, depth 13, in
+740 and 755 seconds at eight workers. `suffix-safety` checks `safety` with no
 such part at `BOUND = 9`, where each of the eighteen free-scheduler properties
-alone and the six witnesses run as well.
+alone and the seven witnesses run as well. `witnessTwoLate` is a load that
+leaves two blocks of the lost owner's command late: `step` offers the load
+each set of the outstanding command's blocks, where it offered one block at
+most.
 `HandoffCutIsExact`, `TransferAtCertifiedHead`, `TransferFollowsPublish`,
-`TransferNamesOwnCheckpoint` and `TransferKeepsRecord` have no case of their own on the unmutated model: `handoff-safety`,
+`TransferNamesOwnCheckpoint`, `TransferKeepsRecord` and `DrainLossAccountsDamage` have no case of their own on the unmutated model: `handoff-safety`,
 `standing-safety` and `pass-safety` check them within `safety` under
-`drainStep`, and the twenty handoff mutants break them. The NO-SKIP and cross-level
+`drainStep`, and the twenty-three handoff mutants break them. The NO-SKIP and cross-level
 supersession hazards need 13 and 14 transitions, so the directed runs and
 mutants below cover them. Each run is a recipe checked with
 `safety` and its outcome, with `BOUND` the recipe length, beside a reach case
@@ -5010,10 +5637,12 @@ The host may be lost at any drain step, and the recovery after the transfer, the
 outgoing owner's same-host restart after a refused or unknown transfer, is
 `recover`, which then records `handoffRecover`. Three searches check `safety`
 with `drainStep` for ten turns each and must reach their last turn.
-`handoff-safety` starts after X's block is durable and certified. Its three
+`handoff-safety` starts after X's block is durable and certified. Its four
 witnesses, each after that prefix, reach a recovery after a transfer that loads
-a nonempty membership, one that reports damage and one that reports none and
-excludes an entry by a REMOVE of the sealed suffix. `standing-safety` starts
+a nonempty membership, one that reports damage, one that reports none and
+excludes an entry by a REMOVE of the sealed suffix, and a fallback behind a
+host loss that ended a drain phase (`handoff-reach-witnessDrainLostDamaged`).
+`standing-safety` starts
 after X's checkpoint is published and Y's INSERT is sealed above its cut, and
 `pass-safety` after the same INSERT is sealed above the cut of a pass that is
 still under way. Behind each of these two prefixes one witness reaches a
@@ -5028,11 +5657,28 @@ the record `suffix-transfer-keeps-record-model` checks for this model's `transfe
 alone, over the checkpoint, the cut and the suffixes of earlier tenures, and
 the transfer writer's Rust tests carry.
 
+A host loss at a drain step is judged by what the successor does behind it
+(`DrainLossAccountsDamage`, the record
+`suffix-drain-loss-accounts-damage-model`). Behind a loss in `sealed` with the
+certified end at the head, a warm load that is not refused recovers exactly the
+live set at the loss. Ahead of that certify a load can take a damaged last block
+for the tail and install without it, so the clause asks no set of that load: the
+standing properties judge it, as they judge the cold open behind a drop. A drop
+of the record needs a fault on a block from the cut up to, and not including,
+the head that the loss left. The ghost is cleared once the tenure behind the loss
+acts in `serving`, since that tenure acknowledges entries of its own. That a load over a
+damaged block below a certified end is refused with nothing live is
+`ClosedEndExact`, which `handoff-safety` searches under `drainStep`. A load whose
+first hole lies at or above the certified end, with no valid block of a later
+command behind it, installs without that block and reports nothing: that loss
+stands outside both properties.
+
 | Case | Outcome |
 |---|---|
 | `run-handoffCutExact` | The transfer follows the drain's publish and a certify through the head: the recovery loads exactly the membership at the withdrawal. |
 | `run-handoffCutDamageReported` | A block of the sealed suffix below the certified end is damaged after the transfer: the replay reports the damage, the one exception the property admits. |
 | `run-handoffLostDuringDrain` | The host is lost after the drain's publish: the successor recovers as after any host loss. |
+| `run-handoffLostDuringDrainDamaged` | X's REMOVE behind the drain's publish is certified, a fault damages its block and the host is lost: the successor drops the record, and the next incarnation opens cold with nothing loaded. |
 | `run-handoffResumeAdmitsFill` | A planned exit resumes before the transfer and admits a fill again. |
 | `run-handoffSealed` | All mutations stop with a REMOVE behind the drain's publish pending: the block completes, a certify covers it and the transfer follows. |
 | `run-handoffOnEarlierPublish` | The exit takes the checkpoint that its tenure published ahead of the stop of fills. Y's INSERT and X's REMOVE stand above that cut, the REMOVE pending when all mutations stop: the recovery loads Y from the suffix and leaves X out. |
@@ -5057,6 +5703,9 @@ the transfer writer's Rust tests carry.
 | `mutant-transfer-lowers-standing-cut` | Breaks `TransferKeepsRecord`: a second tenure hands over its standing checkpoint and the transfer writes the tenure's start as the cut. An undamaged replay would read X's INSERT again, which the checkpoint holds, and a fault on that block would instead refuse the load. Here the case checks the record comparison alone and ends at the transfer. |
 | `mutant-transfer-drops-chain` | Breaks `TransferKeepsRecord`: a second tenure hands over its predecessor's checkpoint, cut at that tenure's reserved end, and the transfer empties the chain, which holds the predecessor's suffix. That suffix ends at the cut, so a recovery would skip it even if kept and load the same membership. |
 | `mutant-certify-moves-sealed-cut` | Breaks `TransferKeepsRecord` in the phase `sealed`: the certify behind the stop of all mutations writes the head as the cut. |
+| `mutant-drain-loss-drop-without-damage` | Breaks `DrainLossAccountsDamage`: a fallback that asks for no damage drops the record behind a host loss at the drain with no fault. |
+| `mutant-drain-loss-drop-behind-older-damage` | Breaks `DrainLossAccountsDamage`: the same fallback drops the record behind a loss whose one fault lies below the cut, on a block that the record's checkpoint covers. A check that asked for any fault would pass it. |
+| `mutant-drain-loss-with-open-block` | Breaks `DrainLossAccountsDamage`: all mutations stop with X's REMOVE in the open block, the host is lost and the load brings X back. |
 
 The model states and does not establish END, DURABLE and NEW-EXCLUSION, as
 the preservation model does. The model's atomic publish captures and
@@ -5099,7 +5748,7 @@ second host can reach does.
 The ring's rule reads no reach. It rests on the posted completion of each of
 the tenure's own writes and holds no fence step inside the tenure. A second
 host that takes the shard over is `lose` and `load`, which `ringStep` takes
-with one block of the displaced owner's outstanding command late, and the
+with any blocks of the displaced owner's outstanding command late, and the
 hidden attempt and the late landing stand for every reach. The code turns the
 ring for a shard that only its own host reaches, so the cases of this section
 state what a volume of another reach would do behind the same completions,
@@ -5143,10 +5792,48 @@ of the closed end, that a later block on the unit ends a pending attempt, so
 `displaced` meets a unit that holds the landing block already only at a
 `complete` and at the two late landings.
 
+One terminal ends a command of several blocks. `completeRun(n)`, for `n` from
+2 to `RUN`, takes the first `n` pending blocks from the durable end, lands
+them and moves the durable end over all of them in one step, as `written` of
+`storage/recovery/suffix.rs` does for the blocks that `take_within` sent. Each
+block takes the command's first LSN as its name, by the `sent` that `land`
+uses. The command ends ahead of the region's first unit, where `take_within`
+ends it (`turns`), so no block behind its first lies there. The completion
+ends each hidden attempt of the command (COMPLETED-LANDS-NO-LATER), and the
+room follows the durable end as at a `complete`: the room is taken over a
+posted success and never over a sent block. The step stands in `ringStep`
+alone. The free scheduler `step`, `drainStep` and every recorded recipe end
+one block a terminal, so their states and counts stand as they were.
+
+What a completed command says of a load: a hole inside it is the tail. The
+blocks behind the hole name the hole's own command, so nothing on the medium
+shows that the hole's block was durable, and the load leaves them out with no
+report, durable and acknowledged as they were. What is left out lies at or
+above the certified end: below it a hole is damage and the load is refused
+(`LostBlockReported`), and `UncertifiedBounded` bounds the blocks above it.
+`completed-safety` searches `safety` under `ringStep` for seven free turns
+behind a root of eighteen steps on the tenure's second lap: a turning tenure
+has published at cut 2 with a capacity of 6, certified through 4 and reserved
+through 6, so a command of blocks 4 and 5 takes the units of blocks 0 and 1:
+505,106 distinct states. Six of the seven turns take a split fill, its seal,
+the terminal of its two blocks, a fault, the loss of the host and the load.
+Its witness `witnessRunTurned` reaches a `completeRun` of a turning tenure on
+units that the tenure wrote. The search of `ring-safety` reaches such a
+terminal in a successor's tenure alone: behind its root the turning tenure's
+next two blocks are 3 and 4, which one command does not carry.
+
+The one terminal of a command of several blocks can be another end than a
+posted completion. `abandonRun(n)` takes the first `n` pending blocks from the
+durable end as `completeRun` does: an attempt of each joins `stray` and may
+still land, so the device can have taken any part of the command, each block
+stays pending for the retry of the whole command (`failed`, RESEND-WHOLE of
+`storage/recovery/suffix.rs`), and `ring` reads `ended`. The step stands in
+`ringStep` alone.
+
 `AttemptsApart` joins `safety`. `ring-safety` searches `safety` under
 `ringStep` for seven free turns behind a root of fourteen steps, at which a
 turning tenure has published at cut 1, completed blocks 0 to 2 and reserved
-through its capacity of 5: 167,350 distinct states. Its two witnesses, each
+through its capacity of 5: 168,500 distinct states. Its two witnesses, each
 behind that root, reach a `complete` of a turning tenure on a unit that the
 tenure wrote (`witnessTurned`) and a `settle` that raises the capacity past
 the tenure's first `J` blocks (`witnessSettledRaise`). No case searches the
@@ -5156,7 +5843,11 @@ answered publication of an ended ring raised the capacity again. The free
 search reached that rise inside its seven steps and no violation: the first one lies 21 steps from the initial state,
 behind another root. `run-endedRingRaisesNothing` and
 `mutant-ended-ring-raises-at-a-publication` hold the rule. The model has no
-checkpoint slots, so it states nothing of a slot's second stage.
+checkpoint slots, so it states nothing of a slot's second stage. One run of
+each search one turn deeper, outside the lane and over this text of the
+model, ended with no violation at eight workers: `ring-safety` at eight turns
+in 593,709 distinct states, depth 23, in 120 seconds, and `completed-safety`
+at eight turns in 1,974,853 distinct states, depth 27, in 304 seconds.
 
 Each run is a recipe checked with `safety` and its outcome, beside its reach
 case, and each mutant breaks its property first at the last step of its
@@ -5185,12 +5876,25 @@ behind the publish, and the next takeover does not load the entry.
 | `run-tornRunInTheSecondTurn` | A turning tenure that published at cut 2 seals blocks 4 and 5, one command, for the units of blocks 0 and 1. Block 5 lands, block 4 does not, and the host is lost: the unit of block 4 holds block 0 of the same session. The load takes the hole at 4 for the tail, reports no damage, cuts the fill of block 5 and serves. |
 | `run-tornRunLandsLate` | The same tenure and the same torn command. The successor's load leaves block 4 late and records no suffix, since its region is full of required history. Block 4 lands, and the next takeover reads the lost suffix to its reserved end and loads the fills of blocks 4 and 5, with no damage. |
 | `run-lostBlockInsideItsCommand` | No ring turns here. One command carries blocks 0 and 1: block 1 lands, block 0 completes and a fault damages it. The load finds a block of the hole's own command behind it, takes the hole for the tail, reports no damage and installs nothing, and the acknowledged fill of block 0 is gone with no report. |
+| `run-twoLateBlocksLand` | No ring turns here. One command carries blocks 1 and 2, a fill of Y and the removal of X, and the host is lost with neither landed. The successor's load leaves both late, both land behind it, and its two store writes close the lost suffix at 1. The next takeover reads nothing of the two blocks: it loads X alone, and Y returns at no later load (`NoLateReturn`). |
 | `mutant-stray-keeps-the-ring` | Breaks `HistoryNotReused`: a made-up completion leaves the ring turning, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
 | `mutant-reuse-ahead-of-the-publication` | Breaks `HistoryNotReused`: a sent Publish raises the start and the capacity as an answered one does, and block 4 lands on the unit of block 0 while the record's cut is 0. |
 | `mutant-completed-lands-later` | Breaks `HistoryNotReused`: the posted completion leaves the hidden attempt of block 0, which lands over block 4. |
 | `mutant-ended-ring-raises-at-a-publication` | Breaks `HistoryNotReused`: an ended ring gets room as a turning one does, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
 | `mutant-room-over-a-pending-block` | Breaks `HistoryNotReused`: the publish at cut 1 gives the room over block 0 while its write is out, the write then ends with a made-up completion, block 4 takes that unit, and the stray attempt lands over it. |
 | `mutant-lap-block-is-damage` | Breaks `DamageFromFault`: a load that takes a block of the suffix's session on the hole's unit for a checked block of that suffix reports damage on `tornRunInTheSecondTurn`, where the unit holds the lap before and no fault damaged a block. |
+| `run-completedRunLosesItsFirstBlock` | A turning tenure on its second lap seals blocks 4 and 5, a fill each, and one terminal ends their command: both are durable under the name 4, on the units of blocks 0 and 1, and the certified end is 4. A fault damages block 4. The load takes the hole at 4 for the tail, reports no damage, leaves the durable fill of block 5 out and serves, and the certified end of the lost suffix stays 4. |
+| `run-healedBlockIsRead` | On the second lap the write of block 4 ends with a made-up completion, its retry's attempt lands unseen, a fault damages that copy, and the stray first attempt then lands a whole copy on the same unit. The load reads block 4, installs its fill, reports no damage and raises the certified end from 4 to 5. `ClosedEndExact` holds: the block below that end stands whole. |
+| `mutant-load-reads-a-damaged-block` | Breaks `ClosedEndExact`: the same history with no late landing, under a load that takes a damaged block for a valid one. It goes past block 4, which stands damaged, raises the certified end over it and is not refused. |
+| `run-failedRunLandsInPart` | On the second lap the terminal of the command of blocks 4 and 5 is no posted completion. The attempt of block 5 lands, that of block 4 does not, and the host is lost. The load takes the hole at 4 for the tail, reports no damage and serves, with the block of the lap before on the unit of block 4. |
+| `mutant-failed-run-keeps-the-ring` | Breaks `HistoryNotReused`: the failed command of blocks 4 and 5 leaves the ring turning. Its retry completes, a publication at cut 6 gives room to 10, block 8 takes the unit of block 4, and the first attempt of block 4 lands over it. |
+| `mutant-terminal-counts-an-uncarried-block` | Breaks `DamageFromFault`: a terminal that counts two blocks where its command carried block 4 alone moves the durable end over block 5, which no command wrote. The certified end follows it, and the load after the host's loss finds a hole below that end where no fault damaged a block. A writer whose terminal counts the run's limit and not the blocks that it sent does this. |
+
+What the ring's cases do not say:
+
+- `RUN` is 2, so a command of three blocks or more, up to the 16 or 256 that
+  a writer sends, is no state.
+- No search behind a root of the ring runs eight free turns.
 
 ### Closed end of an earlier suffix
 
@@ -5212,7 +5916,7 @@ one step can change the record and leave no end owed.
 
 | Step | In the model | In the code |
 |---|---|---|
-| Load | `load(late)`: the fence ends every pending attempt but the one of `late`, and the end that the load established for the chain's last suffix is owed. | the warm load; `certified` in `storage/volume/warm.rs` |
+| Load | `load(late)`: the fence ends every pending attempt but those of `late`, blocks of the lost owner's outstanding command, and the end that the load established for the chain's last suffix is owed. The free scheduler offers each set of them. | the warm load; `certified` in `storage/volume/warm.rs` |
 | First store write | `raiseEnd` | `certify_suffixes` in `storage/checkpoint.rs` |
 | Second store write | `openSuffix`; it waits until no end is owed. | `reserve_suffix`, which `open_checked` calls behind the first write |
 | All three with no stop between | `recover`, whose fence ends every attempt | the same calls |
@@ -5244,8 +5948,8 @@ reach its last turn:
 
 | Search | Root | Distinct states | Depth |
 |---|---|---|---|
-| `suffix-chain-one-safety` | One lost tenure: X is durable, and the blocks of X's REMOVE and of Y's INSERT are pending. | 6,971,363 | 21 |
-| `suffix-chain-two-safety` | Two lost tenures: X is durable in the first suffix, and X's REMOVE is pending in the second. | 4,323,563 | 21 |
+| `suffix-chain-one-safety` | One lost tenure: X is durable, and the blocks of X's REMOVE and of Y's INSERT are pending. | 7,617,519 | 21 |
+| `suffix-chain-two-safety` | Two lost tenures: X is durable in the first suffix, and X's REMOVE is pending in the second. | 4,424,408 | 21 |
 
 The second search takes the model with `RESERVE = 1`, so that a region of four
 blocks holds four suffixes. Its witness `witnessFourSuffixes` reaches a load that
@@ -5360,7 +6064,7 @@ first module.
 
 ### Stale attempt at a reused unit
 
-[attempt.qnt](attempt.qnt), module `suffixAttempt`, asks what happens when an
+[attempt.qnt](attempt.qnt), module `attempt`, asks what happens when an
 earlier write attempt lands on a unit that the same tenure freed and reused. It
 stands on the first module of `suffix.qnt` for the records, the index entries and
 the recovery, and holds by itself what that module's `fill` does in one step.
@@ -5368,8 +6072,11 @@ the recovery, and holds by itself what that module's `fill` does in one step.
 | Step | In the model | In the code |
 |---|---|---|
 | Submit | `begin` submits the command of the fill's bytes, `sendHeader` that of its header. The first command of a fill counts a write right of its allocation. | `receive_piece` in `storage/writable.rs`; `word::install` in `storage/volume/write.rs` |
-| Terminal | `terminal(c)`; the last one of the fill's own commands takes its right away. | `end_member` in `storage/volume/write.rs` |
-| Publication | `publish`, behind both terminals and with the fill's own right gone: the suffix's INSERT append | `WritableFill::publish` in `storage/publication.rs` |
+| Terminal | `terminal(c)`, of a command that went alone; the last one of the fill's own commands takes its right away. | `apply_write` and `end_member` in `storage/volume/write.rs` |
+| Small fill | `beginJoined`: one command carries the fill's header and its bytes and joins the open run, which takes two members; the right is counted at the join. A second fill is open beside the first and takes the id behind it. | `join_at` in `storage/volume/write.rs` |
+| Submission of a run | `send`: the open run goes to the device once, as one command. | `flush_open_runs` in `storage/volume/write.rs` |
+| Terminal of a run | `endRun(c, how)` ends every member of the run of `c`. A good terminal comes behind the landing of each member, a short one behind that of the members ahead of its cut, a bad one behind any, and a short or a bad one fails each member's fill. | `apply_run` and `end_run` in `storage/volume/write.rs`, which give one `Ending` to every member through `end_member`; `Ending::of` reads `Failure::Short` as `Ending::Device`, under which `end_member` counts no member as written |
+| Publication | `publish`, behind the terminal of each of the fill's commands, of a fill that no terminal failed and with the fill's own right gone: the suffix's INSERT append | `WritableFill::publish` in `storage/publication.rs` |
 | End without an entry | `abort`, at every point behind the first submission | the fill's drop or `abort` in `storage/writable.rs` |
 | Visit | the first check of `giveBack(u)`: the allocation that held the unit counts no right, and no removal of its entry waits for a durable block. An ended fill wrote no record, so its unit waits for the right alone. | `Walk::visit` in `storage/release.rs` |
 | Return | the second check of `giveBack(u)`: a right still counted there fails closed, and the unit stays out. | the assertions of `return_extent` and `return_last` in `storage/reserve.rs`, which stand in every build and poison the pool's gate |
@@ -5391,7 +6098,10 @@ decide its end.
 | `FreeHoldsNoCommand` | No unit is free while a command on it is outstanding. |
 | `StaleAttemptServesNoHit` | A read hands off the bytes that the entry's own fill wrote, or nothing, in the filling tenure and in the one that recovered the entry. |
 | `KeptContractKeepsEntry` | While no ended command lands again, the unit of a live entry holds the entry's own header and bytes. |
-| `OneHolder` | While the filling tenure serves, each unit is free, the open fill's, a live entry's or waiting for slot service, and a unit held for a REMOVE that is not durable waits. |
+| `OneHolder` | While the filling tenure serves, each unit is free, an open fill's, a live entry's or waiting for slot service, and a unit held for a REMOVE that is not durable waits. |
+| `RunEndsWhole` | One terminal ends every member of a run: no member is outstanding beside an ended one. |
+| `FailedRunFailsEveryMember` | A short or a bad terminal fails the open fill of every member of its run, and no member has an entry. |
+| `PublishedBehindItsRun` | While the filling tenure serves, no command of an entry's allocation is with the device or in the open run. |
 
 A recovery can install an entry whose unit holds another fill's bytes, since the
 stale landing changes the medium and no record. The read of that entry refuses.
@@ -5403,6 +6113,20 @@ state up to 18 steps from the initial one. `attempt-removed-safety` checks them
 for 14 steps behind a root of 11: an entry is published, removed by a durable
 REMOVE, and its unit is free again. Every read ends its run, since it changes
 nothing that a later step depends on.
+
+A joined write is searched apart from those two. `step` opens one fill at a
+time and sends each command alone. `attempt-joined-safety` checks
+`joinedSafety`, the five properties with the suffix's `safety` and the three of
+a joined write, over every schedule of `joinedStep`: `beginJoined`, `send`,
+`endRun` with each of its three ends, a landing ahead of the terminal, `abort`,
+`publish`, the suffix's `seal` and a read. The action, the conjunction
+`joinedSafety` and the five witnesses stand in the module of each joined case
+(`JOINED_STEP`, `JOINED_SAFETY` and `JOINED_WITNESSES` of the family's file),
+since each case of the model carries every definition of `attempt.qnt`. The
+premise PLACE says that the unit of a run's member stays taken through the
+run's terminal: `joinedStep` offers no `giveBack`, no removal and no loss of
+the host, so these searches return no unit. The longest schedule has 14 steps,
+and the search holds the whole graph.
 
 | Case | Outcome |
 |---|---|
@@ -5423,25 +6147,50 @@ nothing that a later step depends on.
 | `attempt-mutant-read-asks-the-key-alone` | The old header with the old bytes, under the same key, is taken for the entry's, which breaks `StaleAttemptServesNoHit`. A read that asks no identity at all hands off the same bytes. |
 | `attempt-mutant-hand-off-reads-the-unit-again` | A read that checks its buffer and hands off what the unit holds then breaks `StaleAttemptServesNoHit`. |
 | `attempt-early-return-serves-no-hit` | With both checks left out `StaleAttemptServesNoHit` still holds in all 1,421,898 states up to 12 steps: an early return can cost the later entry its hit and serves no old byte. Where the earlier attempt ends before the later fill writes, that entry still hits. |
+| `attempt-joined-safety` | `joinedSafety` holds: 1,577 distinct states, depth 15, 8 seconds. |
+| `attempt-joined-reach-neverBothMembersPublished` | Both members of one run have entries, in 9 steps. |
+| `attempt-joined-reach-neverEndedUnderItsRun` | A fill ended while its command was out in a run, in 3 steps. |
+| `attempt-joined-reach-neverEndedMemberBesideAnEntry` | A member's fill ended with no entry, and the run's other member has one, in 8 steps. |
+| `attempt-joined-reach-neverFailedOverItsBytes` | A short or a bad terminal failed a member whose own bytes lie on the medium, in 4 steps. |
+| `attempt-joined-reach-neverJoinedHit` | A read hands off the bytes of an entry whose fill was a run's member, in 7 steps. |
+| `attempt-mutant-terminal-ends-the-first-member-alone` | A terminal that ends its first member alone leaves the run's other member outstanding, which breaks `RunEndsWhole` in 6 steps. |
+| `attempt-mutant-short-terminal-counts-the-members-ahead-of-the-cut` | A short terminal that fails only the members behind its cut leaves the member ahead of it unfailed, which breaks `FailedRunFailsEveryMember` in 5 steps. The code fails every member: `Ending::of` reads `Failure::Short` as `Ending::Device`. |
+| `attempt-mutant-publish-asks-the-other-member` | A publication that asks the other fill's commands and right publishes a fill whose command is with the device, at the end of the other fill's command, which breaks `PublishedBehindItsRun` in 7 steps. |
 
 The seconds are from runs at eight workers beside other runs, on the host and
 under the builds that [Close of admission](#close-of-admission) names. The model
 is a file of its own because the former projection over `preserve.qnt` stood at
 19.9 of the 20,000,000 characters that Apalache takes for one case, and that
 model writes a fill's bytes and publishes its entry in one step. A case over
-`attempt.qnt` with the first module of `suffix.qnt` makes about 15.7 million.
+`attempt.qnt` with the first module of `suffix.qnt` makes 18.8 to 19.7 million,
+by the length of the text that Quint hands to Apalache:
+`attempt-removed-safety` is the largest at 19,675,535, `attempt-joined-safety`
+makes 19,097,429 and `attempt-safety` 18,893,722. Each definition of the file
+counts in every case, whether the case's step reaches it or not. So the
+module's frame keeps the suffix model's variables through that model's own
+frame actions, and `joinedStep`, `joinedSafety` and the witnesses of a joined
+write stand in their cases.
 
-What the module leaves out: one fill is open at a time, and a fill of a key with a
-live entry waits for its removal. The read holds no short or failed command, no
+What the module leaves out: under `step` one fill is open at a time, and a fill of a
+key with a live entry waits for its removal. The read holds no short or failed command, no
 damaged header, no typed refusal and no custody of its buffer, and a unit holds
 one checksummed chunk, so a read that hands off good chunks ahead of a refused one
 is absent (`storage/volume/tick.rs`). The write right is the one right counted:
 the code returns a slot at no right of any kind. A header's session and cache
-version, a failed terminal, a refused or unwound submission, commands joined into
-one, reader leases and objects of several extents are absent. One tenure fills and
+version, a refused or unwound submission, reader leases and objects of several
+extents are absent. One tenure fills and
 one recovery runs, and only reads run behind it. Replacements, split records,
 capture passes, certification and block damage stay with the suffix model's own
-cases. No trace ties the module to the code.
+cases. No trace ties the module to the code. Of a joined write: a fill is one
+command, so a fill with commands in two runs is absent. The second fill takes
+the id behind the first and ends behind it, since the suffix gives an entry its
+next id, and either fill can sit on either unit. A run holds two members:
+there is no run of three, since `suffix.qnt` has two payload units. A
+command that goes alone has a good terminal only. A member that a flush cuts
+from an open run for a saved refusal, and a member whose write set another
+fill took, are absent. The unit of a run's member stays taken through the
+run's terminal by the premise PLACE, and no search of a joined write returns a
+unit.
 
 ### Replay of the suffix manifest
 
@@ -5451,16 +6200,26 @@ it, the stop of mutations, an exact-version certify and the planned machine's
 decision to withdraw and transfer. The REMOVE's block is sealed and pending at
 `stopMutations`. There the machine takes the Publish outcome, asks for the
 seal and waits over the pending position; behind the block's `complete` it
-certifies at the head and withdraws, and a load of the checkpoint and the
-sealed suffix holds Y alone. A machine that reads a pending position as
-settled certifies at LSN 2, below the REMOVE, and fails at state 13. The model
+certifies at the head and withdraws, `Client::transfer` writes the record, and a
+load of the checkpoint and the sealed suffix holds Y alone. A machine that reads a
+pending position as settled certifies at LSN 2, below the REMOVE, and fails at
+state 13. The model
 has no coverage reading, so the driver feeds one that is clear and the
 machine's own tests hold rule W4. The separate tenure replay drives the
 transfer job and its reply; the suffix model has no such reply.
-The older `handoffCutExact` recipe certifies before `stopMutations`; Rust's
-final certify follows the stop and seal, an order the model's shared
-`certify` action alone cannot enforce without ruling out earlier elective
-certification.
+`handoffCutExact` and `handoffCutDamageReported` certify ahead of
+`stopMutations`. The certify before `stopMutations` is elective, and the driver
+calls `checkpoint::certify` for it. The owner's own call, `suffix_step`, would
+raise the reserved end to 4 in the same write below its bounds check, which
+refuses first: the replay's margin of 1, and under any margin that it admits this
+region of four blocks. The replay keeps the model's 3, where the target of
+`handoffCutExact` then opens its suffix. At the stop the
+machine asks for its final certify. That write leaves the certified end at 3 and
+advances the record version; the transfer uses the acknowledged read. The model's
+shared `certify` action alone cannot enforce the final one's order without ruling
+out the elective one.
+[The drop and three planned exits](#replay-of-a-drop-and-of-three-planned-exits)
+drives both traces.
 
 `handoffOnEarlierPublish` and `handoffPassUnderWay` (16 steps each) take the
 other two roads. The first record names an earlier tenure's empty checkpoint, so
@@ -5497,17 +6256,23 @@ reaches that bound with an empty reserve, and those of the two traces above
 reach it with a reserve of two blocks. The replay requires the refusal and a
 closed log at each.
 
-The traces check the transfer decision or suffix reopen, with an inline store
-and byte image under atomic encoding. They do not qualify provider durability,
+The traces check the transfer decision with its write, or the reopening of a
+suffix, with an inline store and byte image under atomic encoding. They do not
+qualify provider durability,
 crash timing, installation into a live owner or the sealed encoding.
 
 ### Replay against the suffix log and its store steps
 
 `crates/kestrike/src/storage/suffix_replay_fixtures` holds 40 directed traces,
-495 steps in all. Thirty-six traces of 429 steps use the replay below: the recipe of each
-run of the two tables ahead of the ring's section, four planned-exit
-runs among them. The other four use the manifest replay above. The
-ring's thirteen runs and `lostBlockInsideItsCommand` have no trace. The
+495 steps in all: the recipe of each run of the two tables ahead of the ring's
+section but `handoffLostDuringDrainDamaged`. Thirty-six traces of 429 steps use
+the replay below, four planned-exit
+runs among them. The other four use the manifest replay above alone, and five of
+the thirty-six run to their last state in
+[the drop and three planned exits](#replay-of-a-drop-and-of-three-planned-exits). The
+ring's fourteen runs, `lostBlockInsideItsCommand`, `twoLateBlocksLand`,
+`completedRunLosesItsFirstBlock`, `failedRunLandsInPart` and
+`handoffLostDuringDrainDamaged` have no trace. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
 its own among them. Each trace carries its recipe, its step count, the
@@ -5519,7 +6284,7 @@ and the model's SHA-256. `suffix_fixtures` writes them under the one seed
 of the other thirty-six traces: it drives a `SuffixLog` and the store's record
 through each up to its first step that it has no call for, and compares 242 of the 429 steps,
 in thirty-five traces. Of `handoffResumeAdmitsFill`, which opens with
-`stopFills`, the initial state alone is compared. `logFull` and
+`stopFills`, this replay compares the initial state alone. `logFull` and
 `uncertifiedCap` are driven to their last state. The other runs stop ahead of a
 `corrupt`, a `lose` or a `stopFills`, and `frontierBehindHole` ahead of its
 ninth step, a `land` of block 2 while block 1 is pending: the log hands its
@@ -5570,8 +6335,10 @@ At the initial state and after each step the replay compares the head,
 the durable prefix, the capacity, the recorded suffix (its session, start,
 certified end and reserved end), whether the open block holds a record, the
 count of pending blocks and the front one's content, and each unit of the
-region: a landed block as `delta::open` reads it, and an empty one by the
-model's empty block and the bytes the image was made with. It compares the
+region: a landed block as `delta::open` reads it, with its command, and an empty
+one by the model's empty block and the bytes the image was made with. A landed
+block's damaged flag is false at every compared state of these runs, and a flag
+set there fails the read of its unit. It compares the
 payload units held for a removal as `reusable` answers for the removal's
 position, with no right outstanding and admission open. The driver pairs each
 such unit with the position its append returned; no slot is retired, so no
@@ -5673,8 +6440,10 @@ step for
 it the live log; `recover`, `load`, `raiseEnd` and `openSuffix`, which open a
 successor and which [the restarts](#replay-through-the-restarts-of-a-chain)
 drive; `fallBack`, which drops
-the record behind a loss or a transfer; and the actions of the planned exit's
-machine.
+the record behind a loss or a transfer and which
+[a drop and three planned exits](#replay-of-a-drop-and-of-three-planned-exits)
+drives; and the actions of the planned exit's machine, which the manifest replay
+drives.
 
 A driver that never tells the log of a completed block fails `tombLost`
 at state 3 on the durable prefix, and one that hands the log another version
@@ -5735,10 +6504,14 @@ not establish.
 
 ### Replay through the restarts of a chain
 
+The table `RUNS` of
 `crates/kestrike/src/storage/volume/suffix_chain_replay_tests.rs` drives 24 of
-the same traces from their initial state to their last, 283 steps: every run
-above that takes a `recover` or a `load` and none of `startPass`, `publishPass`,
-`fallBack` and the planned exit. Each tenure is one restart of the owner over a
+the same traces from their initial state to their last, 283 steps: every one of
+those thirty-six that takes a `recover` or a `load` and none of `startPass`,
+`publishPass`, `fallBack` and the planned exit. Its table `DROPS` drives two more,
+which take `fallBack`, as
+[a drop and three planned exits](#replay-of-a-drop-and-of-three-planned-exits)
+says. Each tenure is one restart of the owner over a
 simulated device and the store double, through its fence, its warm load and its
 `open_suffix`.
 
@@ -5754,8 +6527,8 @@ simulated device and the store double, through its fence, its warm load and its
 | `land`, `complete` | The driver writes the block to the medium under the first LSN of its command. |
 | `corrupt` | The driver flips one bit of the block. |
 
-The replay drives 30 `recover` steps and five `load` steps. What it compares at
-each:
+Over `RUNS` the replay drives 30 `recover` steps and five `load` steps. What it
+compares at each:
 
 | A load that | Compared |
 |---|---|
@@ -5802,30 +6575,99 @@ owed end are those of the refusal. The replay is a simulation result over these 
 one restart path, the owner's own on a volume of shared reach, under
 `BlockWrite::Atomic`.
 
+### Replay of a drop and of three planned exits
+
+Two replays above take five more traces to their last state, 60 steps, in tables
+of their own (record `suffix-drop-and-planned-exit-trace-correspondence`). With
+them 35 of the 40 traces reach their last state in one replay or another, and
+465 of the 495 steps are driven.
+
+| Trace | Steps | Replay | What its last steps show |
+|---|---|---|---|
+| `coldFallbackRemovedKey`, `coldFallback` | 15, 11 | the restarts of a chain | A warm load refuses the damaged history, `fall_back` drops the checkpoint by one write of the record, and the next restart attaches cold with nothing resident, its log closed. |
+| `handoffResumeAdmitsFill` | 3 | the manifest | The machine resumes at the request's deadline and the log takes the next INSERT, whose bytes are read behind the last state. A second run over the duties and their owner refuses a fill as closed while fills are stopped, resumes on the first duties turn at or past the deadline, and publishes a fill behind it. |
+| `handoffCutExact` | 15 | the manifest | Behind the transfer's write the target fences the record, loads Y alone and opens its suffix at LSN 3. |
+| `handoffCutDamageReported` | 16 | the manifest | The target's load counts damage at LSN 2 and does not install: X and Y are what it computes, and the driver opens no log behind it. |
+
+Five differences stand between the model and the code on these traces, and the
+record gives both values of each. The model leaves the cut behind a drop at the
+reserved end, 3, and the code writes 0. The model gives the cold tenure the
+range 3 to 6 at once, and the code records none ahead of the tenure's first
+Publish. At `fallBack` the model's `damage` keeps the value it held, where the
+code's refused load counts damage. The machine has no single state for the model's
+`published`, and the model's one step `transfer` spans the write of the certify
+that the machine asked for at the stop, the machine's withdrawal, the store's
+write of the transfer and its acknowledgment. Behind a refused load the model's
+start, head and reserved end read 3, an empty range, and no log is placed. Beside
+them the epoch in the code's session lies two above the model's session from the
+target's fence on, since the transfer's write and that fence each raise the stored
+attempt.
+
+The replays above run over the store double and four delta blocks. The run over
+the duties projects the three steps of `handoffResumeAdmitsFill` onto the warm
+fixture of their own cases, 22 delta blocks and four objects: it compares the
+admission of each fill and that the record and the tenure stand, and neither the
+initial membership nor the layout. From the first turn that starts with fills
+stopped to the turn of the resume the store double commits no write, so the
+comparison sees a write where it commits behind the first sample and ahead of
+those turns and leaves the shard record with another value, and shows nothing of
+one sent later. Neither trace of the drop loads a
+suffix that the new cold tenure writes, which the code would start at LSN 0, and
+none schedules a competing write at the drop. At both targets
+the recorded predecessor starts at 0 and the reader is given the cut 2. Behind a
+transfer no replay attaches a volume or serves, and none runs on a device.
+
+No replay drives 30 of the 495 steps. `coldAgain` stops ahead of its `corrupt` at
+step 8 of 16 and `coldThenWarm` at 8 of 17. Their states up to 11 are those of
+`coldFallback`, and from 12 to 14 the model's cold tenure appends, seals and
+completes a block while the record names no checkpoint, where the code opens no
+log and records nothing; `coldAgain` then loses that tenure with no `publish`, and
+`coldThenWarm` publishes at 15.
+`fallBackUnnames` stops at 8 of 10, and its states are the first eleven of
+`coldFallback`. `publishAfterRecordedRemoval` stops ahead of its `lose` at 12 of
+13, and `handoffLostDuringDrain` ahead of its `stopFills` at 4 of 9, so no replay
+of a suffix trace loses a tenure inside a drain with a REMOVE pending.
+
+A drop that keeps the checkpoint fails `coldFallbackRemovedKey` at state 14 on
+the checkpoint's name, ahead of the next load. A machine that ignores its
+deadline, and duties that withdraw at it, fail `handoffResumeAdmitsFill` at state
+2, and a driver that hands the log its INSERT under another version fails it with
+the text of state 3: behind the last state the open record is sealed and its bytes
+are read. A driver that writes no
+transfer fails `handoffCutExact` at state 14 on the record's owner and standby,
+and one that hands the reader the suffix as certified to its start fails
+`handoffCutDamageReported` at state 16 on the damage.
+
 ## Saturation model
 
 [saturation.qnt](saturation.qnt) is the finite-resource accounting of one
 shard's recovery history (P7): the LSNs of a delta region of `J = 2`
 blocks and three checkpoint slots. Its log part holds the settled floor, the
-tenure's first LSN, the head, the durable prefix, the reserved end, the
-capacity, the count of recorded suffixes under a cap of two, and whether the
-store records the tenure's suffix. Its slot part holds each slot's place in
-the possibly named set (free, named, submitted, pending, reserved or
-quarantined), the slot the store names, the slots a unit write of the tenure
-reached, and the store's in-flight set: the sent Publishes that expect the
-store's current version and so may still apply.
+tenure's first LSN (`origin`), the start of the tenure's suffix in the stored
+record (`start`), the head, the durable prefix, the reserved end, the
+capacity, the count of recorded suffixes under a cap of two, whether the
+store records the tenure's suffix, whether the tenure's ring turns (`turns`)
+and, behind a bad end, the durable end as that end found it (`stop`). Its
+slot part holds each slot's place in the possibly named set (free, named,
+submitted, pending, reserved or quarantined), the slot the store names, the
+slots a unit write of the tenure reached, the store's in-flight set (the sent
+Publishes that expect the store's current version and so may still apply),
+the copy that a suffix step left of the reservation (`step`), whether the
+tenure takes a quarantined slot again (`reuses`), whether the reserved slot
+is one that the tenure wrote before (`again`), and the slots on which an
+attempt of a unit write that ended badly can still land (`late`).
 
 A tenure records its suffix, or is refused when the chain is at its cap. It
 extends the reserved end within the capacity. An append seals one block at
 the head, or is refused with no recorded suffix, at the reserved end, or with
-the queue's one block awaiting durability. A settled Publish raises the floor
-and the capacity, and a cut at or past the tenure's start drops every
-predecessor suffix. A reservation takes a free slot, or is refused when none
-is free. A unit write reaches the reserved slot. An abandoned stage and a slot
+the queue's one block awaiting durability. A settled Publish raises the
+floor, and a cut at or past the record's start drops every predecessor
+suffix. A reservation takes a free slot, or is refused when none can be
+taken. A unit write reaches the reserved slot. An abandoned stage and a slot
 leaving the set at a settling success go to quarantine when a unit write of
 the tenure reached them, and free otherwise; the Rust set also quarantines an
-unexposed slot that leaves, except the slot named at the tenure's start, so the
-model frees more slots than the Rust rule and its slot invariant covers it. A
+unexposed slot that leaves, except the slot named at the tenure's start, and
+takes it again under the same flag. A
 Publish is submitted, recorded in the set before it is sent, and a submitted
 Publish the client refused before sending leaves the set by the same rule. A
 sent Publish is pending and enters the in-flight set; the store applies an
@@ -5836,54 +6678,119 @@ success of a later own write that names no new checkpoint, a suffix record,
 extension or certification, settles the set the same way once no Publish is
 recorded and unsent, and its committed version ends every Publish in flight;
 the model takes that slot half as its own step beside the write's log half.
-The recorded reserved end stays within the capacity, the lower of the floor
-and the start plus `J`, which `reserve_suffix` enforces in Rust by refusing a
-suffix ending past it. The
+A suffix step takes the set to the store lane and leaves a copy of its
+reservation (`stepOut`); a unit write beside the step reads that copy, and
+the step ends acknowledged, refused or unknown (`stepEnd`) with the
+reservation that its copy named. The recorded reserved end stays within the
+capacity, the lower of the floor and the record's start plus `J`, which
+`reserve_suffix` enforces in Rust by refusing a suffix ending past it. The
 takeover starts the successor's suffix at the predecessor's reserved end with
 nothing recorded, keeps the chain, and, under `END`, leaves the store's slot
-named and every other slot free and unexposed.
+named and every other slot free and unexposed, with both flags up.
+
+### Second uses inside a tenure
+
+A tenure takes a journal unit and a checkpoint slot a second time while each
+of its metadata writes ended in a success that the device posted. `turns` in
+the log part and `reuses` in the slot part say so, and one step clears both:
+`stray(k)`, a metadata write that ends in another way, which is a journal
+block or another command of the tenure (`k` is -1) or a unit command of the
+stage on the reserved slot `k`. The code holds one mark for both
+(`journal_words.stray()` at the terminal of a failed, quiesced or abandoned
+metadata write), from which the owner sets `SuffixLog::strayed` and
+`PossiblyNamed::stray`.
+The second use rests on COMPLETED-LANDS-NO-LATER of
+`docs/storage-assumptions.md`, an assumption about the device: a write whose
+completion the device posted lands no later. A stale attempt is therefore
+one of a command that ended badly, and the model keeps no other.
+
+While the ring turns, a settled Publish at a cut above the start of the
+tenure's recorded suffix moves that start to the cut in the same write
+(`checkpoint::publish`, `raises`), and the room is one region past the lower
+of the cut and the durable end (`SuffixLog::covered`). A posted success of a
+block (`written`) gives the room over that block, up to one region past the
+settled floor. The room is taken over a posted success and never over a sent
+block: `posted` is the durable end while the ring turns. Behind a bad end the
+ring keeps the room that it has and gets one region past the lower of the
+cut and the tenure's first LSN, which is no more; `stop` holds the durable
+end as the bad end found it, and `posted` is that end from then on, since an
+attempt of any block from there on can still land.
+
+A reservation takes a slot in quarantine while `reuses` stands
+(`PossiblyNamed::unavailable`), and `again` marks it (`UnitTerms`'
+`quarantined`). A unit write into such a slot asks `reuses` as it stands at
+the write (`UnitTerms::admits`). Beside a suffix step the copy holds the flag
+of the step's start, and the writer reads the tenure's mark again at each
+command (`Duties::held`), so `stray` is offered while the step is out. A
+first use goes on behind a bad end of its own unit command, as the code's
+retry of a unit does; the model has no step for that retry. A stage that
+ends with a unit command out is `stray(k)` and then `abandonStage(k)`.
 
 | Property | Guarantee |
 |---|---|
-| `LogInductive` | `logInv` and the log part's typed domain, so a step that leaves the domain the inductive case starts from fails the case. `logInv`: start, durable prefix, head, reserved end and capacity are in order; the capacity is within `J` of the lower of the floor and the start; the blocks awaiting durability are within the queue; the chain is within its cap; a tenure with no recorded suffix has appended nothing. It implies that the required history and the tenure each span at most `J` blocks, so no two of their blocks share a unit (P7). |
-| `SlotInductive` | `slotInv`: at most one named and one reserved slot; the store's slot is named or pending in the set; no slot a unit write of the tenure reached is free; every in-flight Publish is pending in the set. It implies the store's slot is never the reserved slot, the only slot a unit write targets (P7). |
+| `LogInductive` | `logInv` and the log part's typed domain, so a step that leaves the domain the inductive case starts from fails the case. `logInv`: origin, durable prefix, head, reserved end and capacity are in order, and the record's start lies from the origin to the head; the capacity is within `J` of the lower of the floor and the record's start, and within `J` of the lower of the floor and the posted end; the ring turns exactly while no write ended badly, and then the floor lies at or below the record's start; the blocks awaiting durability are within the queue; the chain is within its cap; a tenure with no recorded suffix has appended nothing. It implies that the required history spans at most `J` blocks, so no two of its blocks share a unit, and that a block takes the unit of an own block only below the posted end, so no attempt of the earlier write can land over it (P7). |
+| `SlotInductive` | `slotInv`: at most one named and one reserved slot; the store's slot is named or pending in the set; no slot a unit write of the tenure reached is free, and every slot in quarantine is one that a unit write reached; every in-flight Publish is pending in the set; beside a step no Publish is recorded and unsent and the step's copy is the set's reservation; an attempt can land only on a slot that a unit write reached, and `reuses` is down while one can. It implies the store's slot is never the reserved slot, the only slot a unit write targets (P7). With it stand `StepKeepsReservation` and `SecondUseIsSettled`. |
+| `StepKeepsReservation` | The set that a suffix step returns holds the reservation that the step's copy named, whatever the step's end (RESERVED-APART). |
+| `SecondUseIsSettled` | A slot is reserved a second time, and written a second time, only where no attempt of an earlier unit write can still land on it. |
 | `WriteMissesNamed` | A unit write lands on a slot other than the one the store names. |
 | `RefusalChangesNothing` | A refused suffix, append or reservation leaves both parts unchanged. The refusal actions assign both parts unchanged, so this holds by construction and records the model's refusal events rather than evidence for R9. |
+
+Two statements of the model before this one are replaced. `logInv` held the
+capacity within `J` of the lower of the floor and the tenure's first LSN, and
+`historyOwnsUnits` held the tenure to `J` blocks from that LSN: a turning
+tenure breaks both by design. The capacity is now held to the record's
+start, which follows the cut, and to the posted end, and the tenure's blocks
+to one region past the posted end. `slotInv` keeps "no slot a unit write
+reached is free" in its words, since a used slot keeps the status
+"quarantined", and that status bars a reservation no more while `reuses`
+stands: `SecondUseIsSettled` carries the safety of the second use.
 
 ### Inductive checks
 
 `saturation-inductive-log` starts from every typed log state that satisfies
 `logInv`, with LSNs 0 to 5 and a capacity up to 7, beside the initial slots,
-takes one step and checks `LogInductive`: 3,862 distinct states. The start
+takes one step and checks `LogInductive`: 3,556 start states and 39,566
+distinct states. The start
 draws cover head, durable prefix and reserved end up to 7, every value the
 model reaches from `init`. `saturation-inductive-slots` starts from every typed
 slot state that satisfies `slotInv` beside the initial log and checks
-`SlotInductive`: 179,688 distinct states. TLC checks the invariant in the start states too, so each case also
+`SlotInductive`: 127,376 start states and 1,485,940 distinct states. Each
+start action draws a field from a set that the fields drawn ahead of it
+bound by a conjunct of the part's invariant, so the draws leave out no state
+that the invariant admits. A count by hand of the typed slot states under
+`slotInv`, in a program apart from the model, gives the same 127,376, and an
+earlier text of the two start actions, which drew each field from its whole
+typed domain, gave the same start states and distinct states in one run of
+each case. TLC checks the invariant in the start states too, so each case also
 checks that the invariant implies its P7 property over the typed domain. The
 two cases cover the conjunction because every action reads and writes one
 part: a log step leaves the slots as they were and reads none of them, a slot
-step does the same for the log, and the takeover's log half reads the log and
-its slot half reads the slots. These are checks over the typed domain at the
-stated constants. A closure argument for larger regions, slot counts and LSNs
-is not mechanized. A settled Publish raises the floor as a log action that
-reads no slot, so the model takes the floor's settlement as given; the Rust
-rule `settled_floor`, which returns a floor only once the possibly named set
-holds the committed checkpoint alone, and its test
+step does the same for the log, and the takeover's and `stray`'s log half
+reads the log and their slot half reads the slots. These are checks over the
+typed domain at the stated constants. A closure argument for larger regions,
+slot counts and LSNs is not mechanized. A settled Publish raises the floor as
+a log action that reads no slot, so the model takes the floor's settlement as
+given; the Rust rule `settled_floor`, which returns a floor only once the
+possibly named set holds the committed checkpoint alone, and its test
 `an_unknown_publish_keeps_the_floor_unsettled` check that coupling, and the
 `prefixSaturation` projection of [Cross-model joins](#cross-model-joins)
 checks it against the prefix model's Publishes and Confirms at finite bounds.
 
 ### Cases
 
-[The saturation family](../crates/kestrike-tools/src/quint_check/saturation.rs) declares 26 cases.
+[The saturation family](../crates/kestrike-tools/src/quint_check/saturation.rs) declares 38 cases.
 `saturation-safety` checks `safety` from the initial state at `BOUND = 8`:
-38,984 distinct states. Twelve reachability witnesses are each checked as the
+104,698 distinct states. Sixteen reachability witnesses are each checked as the
 inverted invariant: the chain, queue, reserved-end and slot refusals, a
 Publish that clears a full chain, an append past the region's first lap, a
 quarantined slot, a settling success, a takeover with a named slot, a unit
 write while the store names a slot (the antecedent of `WriteMissesNamed`), a
-submitted Publish abandoned before sending, and a later own write's success
-that ends a Publish in flight.
+submitted Publish abandoned before sending, a later own write's success
+that ends a Publish in flight, a step that ends unknown behind a unit write
+that its copy admitted, an append of a turning tenure past its first region
+(`witnessSecondLap`), a reservation of a slot that the tenure wrote before
+(`witnessReservedAgain`), and a bad end beside a suffix step whose copy names
+a slot in its second use (`witnessStrayBesideStep`).
 Each mutant replaces model text and must break its part's invariant one step
 after a start state of the inductive case.
 
@@ -5899,40 +6806,75 @@ after a start state of the inductive case.
 | `queue-uncapped` | `LogInductive`: an append is acknowledged with the queue at its bound. |
 | `append-past-reserved` | `LogInductive`: an append is acknowledged at the recorded reserved end. |
 | `extend-past-capacity` | `LogInductive`: an extension records an end past the capacity. |
+| `write-moves-the-reserved-slot` | `SlotInductive`: a settling success moves the reserved slot as it moves a slot of the set, so a step's end returns another reservation than its copy named. |
+| `stage-ends-beside-a-step` | `SlotInductive`: a stage ends while a suffix step holds the set, and the step's copy names a reservation that the set has no more. |
+| `room-over-a-sent-block` | `LogInductive`: a turning ring takes its room past the head and not past the durable end, so a block gets the unit of an own block whose write has no posted success. |
+| `publish-keeps-the-start` | `LogInductive`: a Publish of a turning tenure gives the room past the cut and leaves the start of the tenure's suffix in the record, so the capacity passes the store's bound on a reserved end. |
+| `stray-keeps-the-ring` | `LogInductive`: a write ends badly and the ring goes on turning. |
+| `reserve-ignores-the-flag` | `SlotInductive`: a reservation takes a quarantined slot whatever the flag reads, on which an attempt of an earlier unit write can still land. |
+| `write-beside-a-step-skips-the-flag` | `SlotInductive`: beside a suffix step a unit write goes into a slot in its second use by the step's copy alone, behind a bad end that came while the step was out. |
+| `stray-leaves-the-flag` | `SlotInductive`: a unit command ends badly and `reuses` stays up. |
 
 The model counts blocks and slots and carries no record, payload or replay;
 the suffix and preservation models check those. It states and does not
-establish `END`. No refinement maps its counts to the appender, the possibly
-named set or the store record: the Rust tests of `storage::checkpoint`,
-`storage::recovery::suffix` and `storage::recovery::capture` check those
-bounds, and the record `recovery-history-saturation-witnesses` lists them.
+establish `END` and COMPLETED-LANDS-NO-LATER. No refinement maps its counts
+to the appender, the possibly named set or the store record: the Rust tests
+of `storage::checkpoint`, `storage::recovery::suffix` and
+`storage::recovery::capture` check those bounds, and the record
+`recovery-history-saturation-witnesses` lists them.
+
+What the saturation model does not say:
+
+- It holds no content of a slot and no landing, so it does not show that a
+  named slot holds its capture's units behind a second use: `late` marks
+  where an attempt can land, and [the prefix model](#prefix-model) lands it.
+- A unit command that ends badly in a slot's first use is asked again by the
+  code, up to three times, and the pass can publish. The model lets that
+  stage write on and has no step for the retry or for its read-back.
+- `turnOn` of the suffix model is no step here: a tenure's ring turns from
+  its start, as every tenure's set is built to reuse, and a region whose
+  queue exceeds its blocks, where the code leaves the ring unturned, is no
+  instance.
+- The queue holds one block, so a command of several blocks is no state, and
+  `written` gives the room of each block by itself.
+- The `prefixSaturation` projection takes no `stray`: it joins the prefix
+  model's Publishes with a log whose ring turns and never stops. It takes the
+  prefix model's `capture`, the three steps of a capture with none between
+  them, so it forbids a suffix step's success between two unit writes of one
+  capture. The code takes such a success, and no result of the projection
+  speaks for it; the prefix model alone searches a success there.
 
 ## Cross-model joins
 
 cross-model-invariants asks for the cross-model safety obligations that the single-model
 cases leave as assumptions, at three interfaces. A fourth interface is an
-acknowledged invalidation through the replacement of a single-reach disk.
+acknowledged invalidation through the replacement of a single-reach disk. A
+fifth is one capture pass from its start to the settlement of its Publish.
 [joins.qnt](joins.qnt)
 checks each with one composed projection, and the coverage map below names,
 for every part of each interface, the exact existing case that checks it at
 the same interleaving abstraction or the join case that does. The
 single-model cases stay authoritative for their own models. Each join's
-`safety` keeps both source models' `safety` under the joint scheduler, and
+`safety` keeps every source model's `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
-mutation list of a registered mutant. No case compares the mutation lists,
-and none holds the prefix-saturation floor rule to the prefix model's text:
-an editor of a join mutant reads the registered mutants' lists, and an editor
-of the floor rule or of the prefix model's shrink condition reads the other.
+mutation list of a registered mutant. Two cases of the family's test file hold
+the texts: `no_join_mutant_repeats_a_registered_mutant` compares the mutation
+lists, and `the_floor_rule_is_the_prefix_models_shrink_condition` holds the
+prefix-saturation floor rule to the prefix model's text. Both compare text
+alone, so an editor still reads whether two mutants or two conditions mean the
+same.
 
 A projection module imports two source models as instances (`import
-capture(BOUND = BOUND) as C from "./capture"`). Each joint step is one
-source action with every variable of the other model unchanged, or one
-action of each model taken together, but for the steps of
-`coverageReplacement` that its reduction map marks as the module's own; the
-projection adds a ghost map from one model's state to the other's and its
+capture(BOUND = BOUND) as C from "./capture"`), and `passPublication` three.
+Each joint step is one
+source action with every variable of the other models unchanged, or one
+action of each of two models taken together, but for the steps of
+`coverageReplacement` that its reduction map marks as the module's own and two
+steps of `passPublication` that change its ghosts alone; the
+projection adds a ghost map from one model's state to another's and its
 joint invariants, and its `safety`
-is both source models' `safety` with those invariants. `turn` counts joint
+is every source model's `safety` with those invariants. `turn` counts joint
 steps to `BOUND`, and each source model counts its own actions against the
 same `BOUND`, which never binds first. A violation of a join case is a
 violation of the composed system; a pass covers every joint schedule from
@@ -5954,7 +6896,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
   must break its named joint invariant after the prefix, within `BOUND + 1`
   states, with states labelled 1 to N in order.
 
-`join-typecheck` typechecks the four modules beside the six source models. A
+`join-typecheck` typechecks the five modules beside the six source models. A
 case takes the first module alone of each source file.
 
 ### Coverage map
@@ -5967,8 +6909,8 @@ case takes the first module alone of each source file.
 | 1. The published cut's membership is the multi-step capture's checkpoint, and the allocator frees no unit the suffix holds | `join-capture-suffix-safety` (`CutIsCapture`, `AllocatorHonorsHold`), mutants `release-ignores-hold`, `pass-published-at-completion` | new: capture with suffix |
 | 1. A recovery from the pass's cut loads every eligible member of S, with abort, refusal and host loss between the boundaries | `join-capture-suffix-safety` (`CheckpointRecovered`); reach `witnessSavedExcluded`, `witnessSavedKept`, `witnessReuseAfterDurable`, `witnessLostMidPass`, `witnessAbandonedRecovered`, `witnessRefusedInPass` | new: capture with suffix |
 | 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes at least ten steps: from a start with tenure 1 fenced, tenure 2 needs submission, commit and successful reply for each of its two fences, its FILL takes one step, and tenure 1's INVALIDATE needs submission, commit and successful reply. An unfenced start also requires tenure 1 to fence both pages, raising the minimum by six steps to sixteen. At `BOUND = 9` the family's free searches of the unmutated model cannot reach such a FILL. The following seven directed runs schedule one and check safety at each reached turn, with the stated outcome required if the recipe reaches its last turn: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
-| 2. Recovery excludes an acknowledged invalidation it reads from the ghost set `acked` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation |
-| 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission`, `acknowledged-entry-stays-live` | new: coverage with preservation |
+| 2. Recovery excludes an invalidation it reads from the ghost sets `acked` and `covered` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation: no scheduler there takes `cover`, so `covered` equals `acked` in every state of that search and decides nothing in it; the join's row below holds what `covered` alone excludes |
+| 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition, and loads no entry the successor's fenced coverage covers, key 0's entry among them when its INVALIDATE committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `CoveredExcluded`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyExcluded`; mutants `recover-before-page-fence`, `exclusion-at-submission`, `acknowledged-entry-stays-live`, `recover-reads-acks-alone`, `cover-at-submission` | new: coverage with preservation |
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
 | 3. The possibly named set under exact-version Publishes and Confirms, unknown outcomes, shrink and slot quarantine | `prefix-safety`, `prefix-run-cxA2f`, `prefix-run-confirmExact`, `prefix-mutant-shrink-ignores-later`, `prefix-mutant-timeout-frees-slot` | prefix alone |
 | 3. Payload, row and tombstone-block quarantine, barrier-gated reuse, release of rows and of tombstone blocks below the new cut only at a settling acknowledgment, and one owner per unit | `preserve-safety` (`Partition`, `FreeUnexposed`, `CutsOwned`), `preserve-run-releaseReuse`, `preserve-run-journalWrap`, `preserve-mutant-release-named-rows`, `preserve-mutant-shrink-drops-named`, `preserve-mutant-reuse-after-grace` | preservation, Publish-only shrink: cited, discharged at that abstraction |
@@ -5978,11 +6920,13 @@ case takes the first module alone of each source file.
 | 4. Behind an acknowledgment that a client observed, neither the acknowledging tenure nor a later one fills or hands out the covered version, over a restart, the generation write and the return of the old disk, with a page reply that a displaced tenure adopts late | `join-coverage-replacement-safety` (`NoCoveredBytes`, `NoCoveredBytesOnceAdopted`, `ObservedIsAdopted`); reach `witnessOldDiskReopened`, `witnessNewDiskReopened`, `witnessReturnThenServes`, `witnessLateReply`, `witnessLateReplyBehindReturn`, `witnessUnknownCommit`; mutants `generation-write-clears-the-pages`, `warm-load-keeps-covered-entries`, `refused-write-acknowledged`, `displaced-fill-ignores-coverage` | new: coverage at three tenures with preservation's image of each of two disks |
 | 4. No tenure of the new generation serves from the old disk | `join-coverage-replacement-safety` (`OldDiskStaysClosed`); reach `witnessReturnThenServes`, `witnessReturnBehindLabel`; mutants `generation-write-keeps-the-label`, `label-compare-admits-any-disk` | new: the same projection, which checks the label compare as the model states it; the label's two roots and its pending state stay with `tla/Device.tla`, and the code's compare with the tests of `single-reach-label-decides-every-open` |
 | 4. The rest of I2: a tenure displaced ahead of the acknowledgment answers no GET with the covered version behind it | open in this record | the wait of a new generation carries it for a disk that one host reaches; `overlap-W-H3` and `overlap-W-H4` check the order of that tenure's last hit and its successor's first acknowledgment, under the premises of `W` on the two hosts' clocks, and neither they nor the wait's record claim I2 |
+| 5. In every state of one pass, the walk in steps, the saved removals, the placement, each unit's write and read-back, the submission and the Publish's settlement among them, the record has the named capture's cut and INSERT ids, from the Publish's commit on the named slot is the placed one with every unit read back, the store does not name the slot that the pass still writes, and a recovery behind the host's loss is warm and loads exactly the named capture's members and the whole INSERTs from its cut up to the first hole, less entries that a whole REMOVE before that tail excludes | `join-pass-publication-safety` (`NamedCutGivesOneMembership`); reach `witnessLostBeforeCommit`, `witnessUnknownPublishRecovered`, `witnessLostAfterCommit`, `witnessAppliedBehindLoss`; mutants `publish-before-read-back`, `replay-from-earlier-cut` | new: capture with suffix and prefix, one pass a trace. Several captures of a tenure stay with `prefix-safety` and `join-prefix-saturation-safety`; a slot's late landing and its second use, for a pass whose snapshot is one step, with [the displaced writer model](#displaced-writer-model) |
 
 Records: `join-capture-cut-durable-suffix-model`,
 `join-coverage-ack-recovered-membership-model`,
-`join-named-slots-settled-floor-reuse-model` and
-`join-acknowledged-invalidation-through-replacement-model`.
+`join-named-slots-settled-floor-reuse-model`,
+`join-acknowledged-invalidation-through-replacement-model` and
+`join-pass-publication-named-cut-membership-model`.
 
 ### Reduction maps
 
@@ -6017,6 +6961,7 @@ preserve.qnt as `P`):
 |---|---|---|
 | `invalidate(0)` | `C::invalidate(t, 1, 1)` by the issuing tenure | `P` unchanged |
 | `apply(i)`, `timeout(i)`, `reply(i)` | `C::applyId(i)`, `C::timeoutId(i)`, `C::replyId(i)` | `P` unchanged |
+| `apply(i)` that commits a coverage write over a live entry, labelled `commit` | `C::applyId(i)` and `P::cover(k)`, which adds the entry to `covered` | |
 | `reply(i)` of a committed coverage write | `C::replyId(i)` and `P::drop(k, "invalidate")` | |
 | `pageFence(p)`, `reread(p)` | `C::fence(2, p)`, `C::reread(t, p)` while the tenure's host runs | `P` unchanged |
 | `fill(k)` | `C::fill(t, k + 1, 1)` and `P::fill(k)` when coverage admits it; `C::fill` alone when it refuses | |
@@ -6032,7 +6977,8 @@ attempt landings, barriers, eviction, expiry, store rollback, damage, size
 rejection and the saturated rewrite stay with each model's own cases; an
 entry leaves preservation's live set at its acknowledgment while coverage
 evicts it at submission; recovery is preservation's and takes its
-invalidation exclusions from `acked`, the acknowledged INVALIDATEs, alone.
+invalidation exclusions from `acked`, the acknowledged INVALIDATEs, and from
+`covered`, the entries whose coverage write committed.
 
 `prefixSaturation` (prefix.qnt as `P`, saturation.qnt as `S`):
 
@@ -6054,7 +7000,17 @@ in flight, and prefix takes no step after it.
 `coverageReplacement` (coverage.qnt as `C` at `TENURES = 3`, `FENCED_FIRST`
 and `REQUESTS = 13`, a text replacement of the coverage copy; preserve.qnt as
 `P`, whose `st` is the image of the disk under the device name, with `away`
-as the image of the other disk). A step marked "own" writes an image by the
+as the image of the other disk). The copies hold as comments the `step`, the
+`stepVersions` and the witnesses of the coverage model, and the `step`, the
+`damageStep` and the witnesses of the preservation model: the projection drives its
+own step and reads its own witnesses, and with them the case compiles past
+the 20,000,000 characters that Apalache's reader takes for one
+specification. A case past that bound ends ahead of its search with Quint's
+bare `error: error`; in the case's directory `quint compile --target tlaplus
+--main joinCase --invariant safety case.qnt` prints the reader's line, and
+the output of the same command with `--target json` has the length the
+reader bounds. With the cuts `join-coverage-replacement-safety` stands at
+19,186,661. A step marked "own" writes an image by the
 module's text:
 
 | Joint step | Source actions | Own text |
@@ -6071,6 +7027,13 @@ module's text:
 | `supersede` | none | own: `away` takes disk 1's image, `P::st` a blank one with the record one version and one tenure on, and the label is cleared; both pages stay |
 | `open` | `P::fence` once the tenure fenced both pages and the label admits the disk | the label names the disk |
 | `openOld` | none | own: disk 1's attach ends the device commands of the tenure that runs on from it, and the open is refused. An admitted one, which only the mutants `generation-write-keeps-the-label` and `label-compare-admits-any-disk` reach, swaps the images and takes the tenure, the version and the checkpoint from the record |
+
+The code writes page 0 at a replacement that has a seal: the page's fence rises to
+the new generation and names no session (`Reconciler::seal` of
+`crates/kestrike/src/failover/reconcile.rs`). `supersede` forbids that write, since it
+leaves both pages as they are and a page's fence here is a tenure's number. No result
+of this projection speaks for it. [unfenced.qnt](unfenced.qnt) holds the seal of one
+page.
 
 State map: preservation key `k` is coverage key `k + 1` at version 1 on page
 `k`; a preservation tenure is the coverage tenure of its number, and the
@@ -6097,16 +7060,49 @@ further step. Version intervals, the saturated page, a size rejection, attempt
 landings, barriers, eviction, expiry and damage stay with each model's own
 cases.
 
+`passPublication` (capture.qnt as `C`, suffix.qnt as `S`, prefix.qnt as `P`).
+A step that names one model leaves the two others unchanged:
+
+| Joint step | Source actions | Ghosts |
+|---|---|---|
+| `bind`, `publish`, `remove`, `release`, `start`, `scan` | those of `captureSuffix`, the two refusals among them | `idOf`; `startCut` at `start` |
+| `place` | `C::complete` | `slot` takes the lowest slot outside `P::possible` and `P::quar` |
+| `writeUnit(u)`, `readBack(u)` | none | `wrote`, `back`: unit 0 is written ahead of unit 1, and each is read back behind its own write, unit 0 also behind that of unit 1. The code sends a run's write beside the read-back of the run before it on `hdd` in every pass (JOINED-RUNS) and on `ebs` while the journal presses the pass (`CapturePolicy::pairs`). On `nvme` one unit command stands at a time |
+| `submit` | `P::capture` of the checkpoint's size, once both units are read back | `pub` takes the Publish's id |
+| `apply(i)` | `P::applyId(i)`. Where the store commits the pass's Publish: with `S::publishPass` while the tenure waits for its reply, and with `S::landAsked` once the tenure gave the reply up, behind the loss as well | `late` at a commit behind the loss |
+| `succeed(i)` | `P::succeedId(i)`; that of a Confirm with `S::settle` where the tenure gave its Publish up | |
+| `unresolved(i)` | `P::unresolvedId(i)`; that of the pass's Publish in flight with `S::sendPass` | |
+| `read`, `confirm` | `P::read`, `P::confirm`, from the submission until the pass's own success is learned | |
+| `seal`, `land`, `blockDone`, `certify`, `extend`, `lose` | those of `captureSuffix` | |
+| `recover` | `S::recover` and `P::recover`; no write in flight is applied behind it | |
+
+State map: capture slots and units are the suffix's keys and units as in
+`captureSuffix`; the pass's Publish is capture 1 of the prefix model, whose
+capture 0 is the record's first checkpoint, with no entry and the cut 0.
+Reductions: `CAP = 1` as in `captureSuffix`; one pass runs in a trace, since no
+action of the capture model returns to its idle phase; the two units go in one
+order. A reply that is lost behind the commit is the history that gives it up
+ahead of the commit. A host can be lost while it waits; a commit of that
+Publish behind such a loss is reached as the history that gives the reply up
+ahead of the loss, at the cost of a turn. No step turns the suffix's ring, and a search
+over the same root and bound finds the capturing tenure's room, start and floor
+unmoved in every state, so `publishPass` ahead of the learned success gives the
+writer nothing. A stale unit attempt needs a second capture and has no step.
+Split records, damage and the capture model's own crash and load stay with
+the source models' cases.
+
 ### Bounds, states and seconds
 
 | Case | Root | `BOUND` | After the root | Distinct states | Depth | Seconds |
 |---|---|---|---|---|---|---|
 | `join-capture-suffix-safety` | two entries, their INSERT blocks durable (8 steps) | 24 | 16 | 249,279 | 25 | 36.2 |
-| `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 5,851,736 | 20 | 149.6 |
-| `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,031,786 | 12 | 79.4 |
+| `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 6,363,673 | 20 | 158.2 |
+| `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,040,938 | 12 | 90.4 |
 | `join-coverage-replacement-safety` | both keys filled on disk 1 under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 51 | 46 | 11,265,567 | 52 | 449.1 |
+| `join-pass-publication-safety` | the root of `join-capture-suffix-safety` (8 steps) | 27 | 19 | 2,208,898 | 28 | 672.5 |
 
-The last row's seconds are one run at eight TLC workers on a 32-vCPU Graviton4
+The seconds of the row of `join-coverage-replacement-safety` are one run at
+eight TLC workers on a 32-vCPU Graviton4
 (Neoverse V2) host with nothing else running, under Quint 0.33.0 and Apalache
 0.62.1 with that host's aarch64 builds of Node.js v24.22.3 and Temurin
 21.0.12.1. Its longest history has 51 steps, so the bound cuts none. The same
@@ -6115,37 +7111,40 @@ model with two lost replies in place of one, a page-request limit of 18 and
 63, in 92 minutes at 18 workers on that host beside other runs; no case holds
 that run.
 
+The row of `join-pass-publication-safety` is one run at eight TLC workers on a
+32-vCPU Graviton4 (Neoverse V2) host beside another search of 16 workers,
+under the same versions.
+
 The first row is from a 32-vCPU Graviton4 (Neoverse V2) host at eight workers
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
-Node.js v24.22.3 and Temurin 21.0.12.1.
+Node.js v24.22.3 and Temurin 21.0.12.1. The second row is from a 16-vCPU
+Graviton4 (Neoverse V2) host at eight workers, under the same versions.
 
 Quint hands Apalache a case as one JSON text and Apalache takes at most
-20,000,000 characters. The cases of `coveragePreserve` make about 17.1 million,
-so a case holds one projection and its two sources, and `joins.qnt` itself is
+20,000,000 characters. The cases of `coveragePreserve` make about 19.0 million,
+so a case holds one projection and its sources, and `joins.qnt` itself is
 past the bound.
 
 Steps of each reach and mutant trace, the states after the initial one, from
 one run at eight TLC workers at revision 0a296d414; a parallel search need
-not return the shortest trace, and trace lengths vary between runs.
-`witnessLostReplyRetained` gained its coverage and key 1 conjuncts after that
-run, and its count is from a run of that text; `witnessFallbackKeepsAcked`
-and `fallback-before-page-fence` came with the fallback, whose 1,014 more
-distinct states the `join-coverage-preserve-safety` row counts, and their
-steps are from a run of that text; `acknowledged-entry-stays-live`, whose
-acknowledgment adds the entry to `acked` and leaves it live, is from one
-run of this text on aarch64, and the row of coverage-replacement is from the
-run that its bounds row names:
+not return the shortest trace, and trace lengths vary between runs. The row
+of coverage-preserve is from the run that its bounds row names, one run of this
+text, with `cover-at-submission` from a later run of it, and the rows of
+coverage-replacement and of pass-publication are from the runs that their bounds
+rows name:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
 | capture-suffix | `witnessSavedExcluded` (18), `witnessSavedKept` (16), `witnessReuseAfterDurable` (24), `witnessLostMidPass` (11), `witnessAbandonedRecovered` (15), `witnessRefusedInPass` (12) | `release-ignores-hold` (`AllocatorHonorsHold`, 10), `pass-published-at-completion` (`CutIsCapture`, 15) |
-| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (18), `witnessLostReplyRetained` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 12), `exclusion-at-submission` (`ExclusionCovered`, 16), `fallback-before-page-fence` (`DropCovered`, 14), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8) |
+| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (17), `witnessLostReplyExcluded` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 11), `exclusion-at-submission` (`ExclusionCovered`, 17), `fallback-before-page-fence` (`DropCovered`, 12), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8), `recover-reads-acks-alone` (`CoveredExcluded`, 17), `cover-at-submission` (`ExclusionCovered`, 16) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
 | coverage-replacement | `witnessOldDiskReopened` (19), `witnessNewDiskReopened` (32), `witnessReturnThenServes` (27), `witnessReturnBehindLabel` (27), `witnessLateReply` (17), `witnessLateReplyBehindReturn` (16), `witnessUnknownCommit` (17) | `generation-write-clears-the-pages` (`NoCoveredBytes`, 19), `warm-load-keeps-covered-entries` (`NoCoveredBytes`, 19), `refused-write-acknowledged` (`NoCoveredBytes`, 18), `generation-write-keeps-the-label` (`OldDiskStaysClosed`, 14), `label-compare-admits-any-disk` (`OldDiskStaysClosed`, 14), `displaced-fill-ignores-coverage` (`NoCoveredBytes`, 11) |
+| pass-publication | `witnessLostBeforeCommit` (19), `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25), `witnessAppliedBehindLoss` (22) | `publish-before-read-back` (`NamedCutGivesOneMembership`, 16), `replay-from-earlier-cut` (`NamedCutGivesOneMembership`, 20) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
-fallback's two cases and the `acknowledged-entry-stays-live` mutant. The
+fallback's two cases and the mutants `acknowledged-entry-stays-live`,
+`recover-reads-acks-alone` and `cover-at-submission`. The
 fourteen cases of coverage-replacement took 614 seconds one case at a time in
 the run that its bounds row names. These are not lane measurements.
 
@@ -6183,20 +7182,71 @@ premises provider-contract-handoff holds, and `preserve-p4-retention-proposed` k
 blocked. A warm miss, an empty recovered set or a cold replacement satisfies
 no retained-S witness here: each requires a nonempty recovered set.
 
+The pass-publication projection holds in one search the walk of several steps,
+the removals that the walk saves beside it and the read-back of each unit,
+together with the slot, the Publish and the journal behind the load. Its
+statement: whatever the step of the pass at which its host is lost, the record
+names one capture's cut, entries and slot, and the successor loads that
+capture's members less those that a whole REMOVE excludes or a later
+incarnation of its key or a later level's owner of its unit supersedes, with the journal above the cut. Up to the store's
+commit that capture is the record's first one, which is empty, so the load is
+the journal's from the cut 0. The statement is for one pass and rests on `END`,
+DURABLE and NEW-EXCLUSION as the suffix model does, and the bound of 27 steps
+ends histories that could go on.
+
+Its two mutants break the property at the commit, ahead of a recovery. Where a
+REMOVE of entry 1 sealed before the pass stays off the medium through recovery
+in the 23-step history,
+`replay-from-earlier-cut` then loads the entries 1 and 2 where 2 alone is due:
+its replay from the cut 0 takes the entry that the named capture leaves out.
+`suffix-mutant-cut-at-publish`, whose later cut skips a recorded REMOVE, and
+`pass-published-at-completion`, whose checkpoint loses the saved member, stand
+for a wrong-cut load and a wrong checkpoint at completion, respectively. The half of the
+property that keeps the placed slot apart from the named one ahead of the
+commit has no mutant among the cases. The edit that places the pass on the
+named slot fails it at `place`; without that half the edit fails at the commit
+alone, even after loss; a history ending without a commit would pass. No case
+holds those runs.
+
+The clause on the recovery compares what the successor loads, as one equality
+over id, key and unit, with the named capture's members and the INSERTs whole
+on the medium from its cut up to the first hole, less those that a whole REMOVE excludes. A
+REMOVE with a hole from the cut on ahead of it excludes none, since the load
+takes that hole for the tail. No term reads what the replay itself reports of
+an entry that it leaves out. Over the pass's own capture no recovery within 27
+steps meets a whole INSERT at or above the cut: the least such history has 30.
+So behind the commit the journal is checked for REMOVEs alone, and its INSERTs
+are checked over the empty checkpoint at the cut 0. The recovery clause does
+not fail first in either registered mutant; their mutation lists edit
+`joins.qnt` alone. Four wrong replays in a copy of
+`suffix.qnt` fail it by hand: one that drops a removed member as
+superseded with no successor, one that counts the open block's INSERT, one
+that leaves out a landed INSERT with no completion, and one that lets a REMOVE
+behind the tail exclude. The record names each with its history.
+
+The replay of this projection can keep a member whose REMOVE is not durable.
+Where an acknowledged INVALIDATE removed the member, the warm successor leaves
+it out at its test of the fenced coverage, which the module does not hold:
+NEW-EXCLUSION is a premise on the device, and `join-coverage-preserve-safety`
+checks apart from the journal that a recovery loads no entry which the
+successor's fenced coverage covers (`CoveredExcluded`). No replay reaches the
+module yet, so no check ties a step of it to the code.
+
 The coverage-preserve projection checks that the recovering tenure's fenced
-coverage covers every invalidation recovery excludes (`ExclusionCovered`). It
-checks no exclusion derived from that coverage. `witnessLostReplyRetained`
-reaches a recovery that loads key 1's entry beside key 0's entry, whose
-INVALIDATE committed its page write while the reply timed out, with key 0's
-entry covered by the recovering tenure's fenced coverage. Key 0's entry is in
-the model's S, which excludes acknowledged invalidations only. The Rust warm
+coverage covers every invalidation recovery excludes (`ExclusionCovered`), and
+that a recovery loads no entry which that coverage covers (`CoveredExcluded`).
+A committed INVALIDATE, acknowledged or not, removes its entry from the
+model's S. `witnessLostReplyExcluded` reaches a recovery that loads key 1's
+entry and leaves out key 0's entry, whose INVALIDATE committed its page write
+while the reply timed out. The mutant `recover-reads-acks-alone`, whose commit
+adds nothing to `covered`, loads that entry and breaks `CoveredExcluded`. The mutant
+`cover-at-submission`, whose INVALIDATE adds its entry to `covered` as it submits its page
+write, leaves out an entry that no fenced page covers and breaks `ExclusionCovered`. The Rust warm
 load omits an entry its tenure's fenced coverage covers
 (`storage::volume::warm`, RETAINED-OR-REFUSED), and `oracle::preserved` judges
-an entry that only an unknown outcome removes Inconclusive. So key 1's load
-is the retention the witness shows, and key 0's load is a model outcome the
-Rust load does not produce: an implementation replay of this case
-differs from the model at that entry, and the projection leaves open whether
-a committed, unacknowledged INVALIDATE removes its entry from S.
+an entry that only an unknown outcome removes Inconclusive where no fact row settles it. The model thus
+follows the Rust load's rule at that entry. No case of this section runs the
+Rust load against the model.
 
 The coverage-replacement projection derives recovery's exclusions from the
 recovering tenure's fenced coverage, as the Rust warm load does, so a covered
@@ -6279,6 +7329,22 @@ held, with its anchor and its rights, until `certify` covers the anchor and
 frees departed fill records, `close` shuts admission, `closeService` is the
 bounded cleanup after it, and `tick` advances the clock one second.
 
+An attempt and the object it publishes carry one of two versions. `begin`
+grants an attempt at version 1 and `beginAt(2)` one at version 2.
+`invalidateSparing(high, admits)` is `Storage::invalidate_sparing` under the
+owner's test: an INVALIDATE of the versions up to `high` judges the resident
+and the key's current attempt each by its own version, and leaves one whose
+version lies above `high` where `admits` holds, the coverage's answer for
+that version with the new interval. `invalidate` is the INVALIDATE up to the
+highest version, which spares nothing. `invalidateRefused` is an INVALIDATE
+whose removal the journal refuses while a resident is to leave: the attempt
+is revoked, the resident stays mapped, and the call answers `History`, which
+acknowledges nothing. `leave` is the maintenance stage that takes out a
+resident whose read failed twice: it asks no count, so the resident leaves
+under its leases, and it is refused `Replacing` while an attempt is current.
+`step` holds the choices it held, each at version 1; `stepVersions` adds
+`beginAt(2)`, `leave` and the two INVALIDATEs of version 1.
+
 The simulator judges histories against the reference in
 `crates/kestrike/src/oracle/key_model.rs`, which states the labels a key
 may serve. This model states the slot, fill-table, right and ledger
@@ -6301,8 +7367,9 @@ against `Storage` and fed to that oracle as rows.
 | `UnitsConserved` | The free, reserved, resident and retired ledger terms equal the slot census and sum to the unit count. | P-N-15. |
 | `RemovalLegal` | An expiry removes only an unleased resident at or past its deadline, and an eviction only an unleased resident while no undeparted attempt is current. | `storage::expire` and `storage::evict` module documentation; the oracle's rules for an expiry before the deadline and an eviction while a fill is current. |
 | `ClosedAdmitsNothing` | After close no grant, reservation, receive, publication, hit or invalidation is acknowledged. | The `storage` module documentation of close; the oracle's rules for each operation after the cache closed. |
+| `SparedLiesAbove` | Behind an acknowledged INVALIDATE no resident and no current attempt of the key has a version at or below its high end. | The documentation of `Storage::invalidate_sparing` and of `Fencing::spares`; the record `purge-by-versions-spares-what-the-coverage-admits-model`. |
 
-[The keyops family](../crates/kestrike-tools/src/quint_check/keyops.rs) declares 72 cases. Every trace issues at
+[The keyops family](../crates/kestrike-tools/src/quint_check/keyops.rs) declares 84 cases. Every trace issues at
 most `SERIALS = 4` attempts and advances the clock at most `MAXT = 2`
 seconds. `keyops-safety` checks `safety`, the conjunction of the fourteen
 properties, under the free scheduler at `BOUND = 16` over `UNITS = 3`, and
@@ -6323,6 +7390,19 @@ outcome. Each mutant replaces model text and must break its property first
 at the last step of its recipe. These are finite checks at the stated
 bounds.
 
+Twelve cases are of the two versions. `keyops-safety-versions` and
+`keyops-safety-versions-two-units` check `safety`, the fifteen properties,
+under `stepVersions` at `BOUND = 14`, over three units and over two;
+`keyops-SparedLiesAbove` checks that property alone under `stepVersions` at
+`BOUND = 12`. Four witnesses under `stepVersions` at `BOUND = 12` reach an
+INVALIDATE that leaves the resident and revokes an older attempt beside it,
+one that ends the resident and leaves a newer attempt, a refused INVALIDATE
+that revokes the attempt beside the resident that stays, and a `leave` of a
+leased resident. The searches under `stepVersions` stand at 14 steps because
+one search at 16 passed 12,978,257 distinct states at its seventeenth level
+with 5,407,192 more waiting, against 3,608,685 for `keyops-safety`; the
+earlier cases search `step` and keep their counts.
+
 | Case | Outcome |
 |---|---|
 | `run-expiry` | A lookup is refused at the right limit; the deadline passes, a lookup answers `Expired`, the sweep waits for the last lease and then removes the object; service returns the unit after a certification, and a second fill reuses it and is hit. |
@@ -6333,6 +7413,7 @@ bounds.
 | `run-evict` | An eviction is refused while an attempt is current; that attempt's publication past its deadline is refused and the incumbent keeps serving; the eviction then removes the unleased incumbent, and after a close a reservation is refused. |
 | `run-close` | Close refuses a receive, a grant, a lookup and an invalidation, and the publication of the fill whose receive it refused is refused `Incomplete`; the held leases stay valid, and two close-service calls return every unit. |
 | `run-shut` | A written fill's publication after close is refused and close service returns its unit. |
+| `run-spare` | An INVALIDATE up to version 1 ends the resident of version 1 and leaves the attempt of version 2, which publishes; once service returned the first unit, a second one leaves the new resident and revokes an attempt of version 1 beside it, whose publication is refused `Superseded`; a third, behind which the coverage does not admit the resident, ends it. |
 
 | Mutant | Breaks |
 |---|---|
@@ -6357,6 +7438,9 @@ bounds.
 | `expire-removes-leased` | `RemovalLegal`: the expiry sweep removes a leased object. |
 | `evict-ignores-attempt` | `RemovalLegal`: an eviction ignores the key's current attempt. |
 | `lookup-ignores-close` | `ClosedAdmitsNothing`: a lookup ignores the close. |
+| `spare-judges-the-attempt-by-the-resident` | `SparedLiesAbove`: an INVALIDATE that leaves a newer resident also leaves the older attempt beside it. |
+| `refused-invalidate-ends-the-mapping` | `RejectOwnsNothing`: an INVALIDATE that the journal refuses still ends the resident's mapping. |
+| `leave-frees-the-slot` | `EvictNoReuse`: a `leave` returns the resident's unit at once, under its lease. |
 
 `crates/kestrike/src/storage/keyops_fixtures` holds the eight runs'
 traces, each with its recipe and the model's SHA-256.
@@ -6373,11 +7457,22 @@ the history oracle must pass with its History obligation activated; four
 altered traces fail it by the key model's rule. The `keyops-replay` case
 regenerates the traces with `keyops_fixtures`, compares their states with
 the committed fixtures and replays them. The replay shows agreement on these eight schedules; it is no
-refinement proof.
+refinement proof. `run-spare` has no committed trace, and no trace takes a step that `stepVersions`
+adds: the replay drives no INVALIDATE that spares, none that the journal refuses and no `leave`.
 
 The model holds one key, one shard and one write per fill, and its slots
 hold one unit each, so `CleanReserve` stands for every space refusal
-(`CleanReserve`, `ObjectSlotsFull`, `PayloadFull`). These stay outside it,
+(`CleanReserve`, `ObjectSlotsFull`, `PayloadFull`). It holds no coverage:
+`admits` is a choice of the step, so the model says that an INVALIDATE leaves
+only what lies above its high end, and says nothing of whether the coverage
+admits what it left; [the coverage model](#coverage-model) states that half.
+A refused INVALIDATE refunds the revoked upload's place in the index, which
+the model does not hold. The model's clock misses no time: a suspend, in
+which the clock of an entry's deadline stands still, has no step, so
+`NoServeAtDeadline` says nothing of a span that the host slept. The code
+ends the tenure at a suspend that its serving clock detects, which the
+tenure model's `observe` allows, and a shorter suspend ends nothing. These
+stay outside it,
 each with the Rust tests that check it: fill joins and their followers
 (`storage::join_tests`), fingerprint collisions (`storage::publish_tests`,
 `storage::lookup_tests`), multi-extent objects and the builder escrow
@@ -6404,8 +7499,12 @@ control.
 ## Binder model
 
 [binder.qnt](binder.qnt) models two binders, 0 and 1, that bind and release
-an NVMe controller, device 0, and an ENI, device 1. Each binder owns one
-state directory with one record. A step is one action of one binder:
+the device at address 0, an NVMe controller, and the device at address 1, an
+ENI. Each binder owns one state directory with one record. The device that
+stands at an address has a serial, the controller's serial or the ENI's ID,
+and a record holds the serial it bound at each address it names and
+whether it is of this boot or of an earlier one. A step is one action of one
+binder, or one of the host's two changes, `reboot` and `depart`:
 
 - A bind takes its owner lock (`bindOwner`), runs its first checks
   (`bindPreflight`), takes each requested device's lock (`bindDeviceLock`),
@@ -6433,10 +7532,42 @@ state directory with one record. A step is one action of one binder:
 - `crash` kills a binder between two steps, at any step after its owner
   lock. `liveOwnerRefusal` is a second call for an owner whose lock a live
   call holds.
+- `reboot` ends every call and frees every lock and guard. Every device
+  stands on its kernel driver with its override as found, and the ENI's
+  network is as the boot brings it up. Each record stays and is from then on
+  of an earlier boot. Another device may stand at each address.
+- A bind consults the other owner's record by its boot
+  (`Binder::check_unrecorded`, `Consult::Bind`). A record of this boot
+  refuses the bind where it names a requested address. An earlier record
+  refuses it where it names a requested device by its serial, and a bind
+  passes an earlier record that names its address with another serial.
+- A bind over the binder's own earlier record (`Binder::bind_earlier`)
+  passes `bindPreflight` where that record names the requested devices by
+  the serials that stand at their addresses; the model reads the record in
+  that step. `publish` writes the record of this boot over it. A rollback
+  of such a bind ends in `republish`, the write of the earlier record's mark
+  again, in the place of `unlink`.
+- `depart` is a function that leaves its address inside a boot, with another
+  device in its place on its kernel driver. A release of a record of this
+  boot passes each recorded device whose function left: `readRecord` takes
+  it out of the devices the release locks, asks about and restores, and the
+  release removes its record with nothing restored at that address
+  (`Released::Skipped`).
+- A release of the binder's own earlier record is the clear
+  (`Released::Cleared`): it locks each recorded address, consults, goes on
+  only with the device at each recorded address on its kernel driver, and
+  removes the record with no driver write. `releaseConsult` refuses a
+  release of a record of this boot where the other owner's record of this
+  boot names an address it restores, and a clear where that record names an
+  address of the earlier record with the serial it holds there. An earlier
+  record of the other owner refuses neither.
 
 The failure model is a `SIGKILL` of the binder's process while the kernel
-stays up: every completed record, sysfs and network write stays, and every
-lock and guard descriptor closes. What a process keeps of its own call ends
+stays up, and a reboot of the host. Behind a kill every completed record,
+sysfs and network write stays, and every lock and guard descriptor closes.
+Behind a reboot every completed record write and removal stays, and the
+driver, override and network state are the boot's.
+What a process keeps of its own call ends
 with the call, on a return and on a kill: its request, the devices its bind
 moved, its count modulo four of network commands and the names and writes of
 its release are empty outside a call. A fresh release recovers a surviving
@@ -6450,23 +7581,51 @@ both binders consult each other.
 
 | Property | Guarantee |
 |---|---|
-| `RecordBeforeDriverExit` | A device is off its kernel driver only while a present record names it. |
-| `OneLiveRecordPerVfioDevice` | A device on `vfio-pci` is named by exactly one present record. |
+| `RecordBeforeDriverExit` | A device is off its kernel driver only while a present record of this boot names it, at its address and by its serial. |
+| `OneLiveRecordPerVfioDevice` | A device on `vfio-pci` is named, at its address and by its serial, by exactly one present record, of this boot or an earlier one. |
 | `ReleaseRestoresOwnRecordOnly` | Every restore write of a release names a device that the release's own raw record decodes to. |
+| `WritesUnderOwnRecordOnly` | No bind, rollback or release writes a device at an address that the other binder's record of this boot names. |
+| `RollbackKeepsEarlierRecord` | A bind over its binder's earlier record returns from a rollback with that record present and of an earlier boot. |
 
-[The binder family](../crates/kestrike-tools/src/quint_check/binder.rs) declares 67 cases. `binder-safety` checks
-`safety`, the conjunction of the three properties, under the free
-scheduler: every action of either binder over every input, with no bound on
-the number of steps. The search is exhaustive for this instance: 152,323
-distinct states at depth 47, in 9 seconds with eight workers on a shared
-128-core development host and in 33 CPU seconds under a four-CPU quota, the
-limit of the CI runner service. Two binders are the fewest that reach
+A record names a device by its address and its serial. Two present records
+can name one address: an earlier record of one owner, and the record of
+this boot that the other owner wrote for another device that stands there
+now. `RecordBeforeDriverExit` holds in every reachable state, so it holds
+behind each kill: one between `publish` and the first driver write, one
+inside a move, and the one between `publish` and `republish` of a bind over
+an earlier record, where the record is of this boot, a later bind of this
+boot refuses at its first checks and a release restores what the record
+names. A release that passed a device removes its record with that device
+unrestored, and the property holds behind it on the premise below: the
+function that left took its driver state with it, and the device that
+stands at the address is on its kernel driver.
+
+[The binder family](../crates/kestrike-tools/src/quint_check/binder.rs) declares 81 cases. `binder-safety` checks
+`safety`, the conjunction of the five properties, under the free
+scheduler: every action of either binder and of the host over every input,
+with no bound on the number of steps. The search is exhaustive for this
+instance: 2,292,013 distinct states at depth 61 of the search with one worker,
+in 45 seconds and 348 CPU seconds with eight workers on a 32-vCPU Graviton4
+(Neoverse V2) host with nothing beside it, under Quint 0.33.0 and Apalache
+0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and Node.js
+v24.22.3. Ahead of the reboot the instance held 152,323 states, and its
+search took 9 seconds on that host. Two binders are the fewest that reach
 contention and a record of another owner; the controller and the ENI are the
 fewest devices that reach the per-device driver sequence and the network
-commands.
-Forty-five reach cases, each the inverted invariant of one action or one
-outcome, show the free scheduler takes each of the 31 actions and reaches
-each of the 14 outcomes. `binder-campaign` checks `safety` along the
+commands; two devices at an address are the fewest that reach an earlier
+record of an address whose device changed.
+Fifty-one reach cases, each the inverted invariant of one action or one
+outcome, show the free scheduler takes each of the 34 actions and reaches
+each of the 17 outcomes. Three more reach a step beside a record of an
+earlier boot: `binder-reach-bind-beside-an-earlier-record`, a bind at its
+return while the other binder's earlier record names an address it bound;
+`binder-reach-bind-over-an-earlier-record`, a bind over its binder's own
+earlier record at its return; and
+`binder-reach-release-beside-an-earlier-record`, a release of a record of
+this boot at its record's removal while the other binder's earlier record
+names an address it restored. A consultation that refuses every record of
+an address, the rule ahead of the reboot, reaches none of the three.
+`binder-campaign` checks `safety` along the
 225-action campaign the replay runs and requires its last action.
 
 `binder-rollback-only-moved` checks `RollbackOnlyMoved` over the same instance
@@ -6504,6 +7663,11 @@ its first driver write.
 | `release-skips-network` | `UnlinkOnlyAfterRestores`: a release that goes from its last driver write to its record's removal reaches the removal with the ENI's four network values unrestored. |
 | `release-keeps-override` | `UnlinkOnlyAfterRestores`: a release whose last driver write leaves the override reaches its record's removal with a recorded device's override still set. |
 | `release-skips-rebind` | `UnlinkOnlyAfterRestores`: a release whose bind write leaves the device driverless reaches its record's removal with a recorded device off its kernel driver. |
+| `consult-passes-earlier-record` | `OneLiveRecordPerVfioDevice`: a bind that passes every earlier record records and moves a device behind a reboot that the other binder's earlier record names by its serial. |
+| `consult-by-serial-alone` | `WritesUnderOwnRecordOnly`: a bind that judges a record of this boot by its serial passes the record of a function that left its address and writes the device that stands there. |
+| `bind-over-keeps-earlier-mark` | `RecordBeforeDriverExit`: a bind over an earlier record whose record write keeps the earlier mark takes its device off the kernel driver under a record of an earlier boot. |
+| `rollback-removes-earlier-record` | `RollbackKeepsEarlierRecord`: a rollback that removes its record whatever the bind ran over returns with the earlier record gone. |
+| `release-passes-standing-device` | `RecordBeforeDriverExit`: a release that passes every recorded device removes its record with a device that stands at its address off its kernel driver. |
 
 `crates/kestrike/src/bind/replay_fixtures` holds two traces, each with its
 recipe and the model's SHA-256: `campaign`, and `lock_gap_prefix`, the seven
@@ -6541,8 +7705,9 @@ not compared; the order of the children's steps stands for them. After every
 action each device on `vfio-pci` must also be named by exactly one owner's
 readable record.
 
-The campaign runs every action, reaches every outcome but a refused guard,
-and kills a binder six times: under the controller's lock before its record,
+The campaign runs every action but `republish`, `reboot` and `depart`,
+reaches every outcome of a bind and of a release of a record of this boot
+whose devices stand but a refused guard, and kills a binder six times: under the controller's lock before its record,
 after its record with both devices on their kernel drivers, after the first
 network command of a release, with the controller driverless, with the
 controller on `vfio-pci`, and binder 1 under the ENI's lock while the
@@ -6561,10 +7726,42 @@ device on `vfio-pci` fails the census. The `binder-replay` case regenerates
 the traces, requires the committed files to equal them and replays them. The
 replay shows agreement on these two schedules; it is no refinement proof.
 
-Outside the model: power loss, a third owner, a second ENI or volume, the
-steps inside one record write, the content of the two captures, which a
+Outside the model: power loss, a third owner, a second ENI or volume beside
+the two devices that can stand at each address, the steps inside one record
+write, the content of the two captures, which a
 `bindPreflight` or `secondCapture` input accepts or refuses whole, and the
 kernel's handling of each write, which the replay's fixture stands in for.
+
+What the model does not say of a boot's change:
+
+- A function that leaves its address takes its driver state with it, and
+  the device that stands there afterwards is on its kernel driver with its
+  override as found. The model takes this from the kernel's removal of the
+  function, and no run of this repository shows it; the row
+  LEFT-FUNCTION-STATE of `docs/storage-assumptions.md` states it.
+- A function leaves only while no call names its address, and once under one
+  record of this boot that names the address. A function that leaves under
+  a call meets the marks that the bind and the release compare ahead of
+  their writes, which are no step of this model.
+- A device stands at the one address of its kind, and one of two devices
+  stands there. A device that stands at another address behind a reboot,
+  which a bind over an earlier record takes by its serial, and a third
+  device at one address have no state.
+- A record is of the present format and of this instance. A release of a
+  record of an older format, which holds no marks, passes a device only
+  where no function stands at its address, and where the other owner's
+  earlier record names one of its addresses with another serial the binder
+  refuses it unless the release's own writes reach the recorded device
+  (`OtherRecord::Unheld`). A record of another instance refuses each call
+  that names one of its addresses.
+- A clear's refusals other than a device off its kernel driver, and a
+  rollback or a restore that fails and keeps the record of this boot
+  (`BindError::Unrestored`), have no step.
+- The replay's two schedules take no reboot, no departure and no bind over
+  an earlier record. The cases of `bind::earlier_boot_tests` and
+  `bind::attachment_change_tests` hold the binder on those roads, and no
+  trace of the model replays against it there.
+
 The ENI's network state is one bit for each of its MTU, link state, address
 and route and one for its resolved next hops. A restore's route read between
 its addresses and its routes is no step of the model, and neither are its
@@ -6666,7 +7863,11 @@ action, key or serial than its recipe entry.
 After every step the replay compares the call's outcome, the decoded record
 table and the next serial with the model's state, and the key stored beside
 each occupied record with the key of the model's record. Together the traces reach
-`init`, every choice of `step` and every outcome but `Ended`. In
+`init`, every choice of `step` and every outcome but `Ended`. The test
+requires the model's text to hold the `step` declaration whose choices the
+replay drives, as whole lines outside comments and once there,
+so a text whose `step` has one more choice is refused, also beside the
+committed declaration in a comment. In
 `second_record` each key holds one record, and the `InProgress` refusal and
 the revocation name the key of record 1, so both outcomes depend on the key
 production stored beside that record. Each trace
@@ -6696,6 +7897,13 @@ conjunct reads. The client's outcome rules,
 source custody, the read, expiry of the retained terminal row, device stops,
 volume loss, deadlines and liveness stay with Lifecycle.
 
+The model speaks of an upload that copies: both writes leave once every
+fragment is credited, so each byte on the device was checked ahead of its
+write. An upload that lends sends a fragment to the device behind its
+header's tag and checks the body beside the write;
+[payload.qnt](payload.qnt) holds that upload, and no property of this model
+says anything of it.
+
 The finite instance is one upload of two fragments whose record takes two
 write commands, range 0 carrying the record's header and range 1 the rest
 of the payload, and at most one successor upload of the same key, of one
@@ -6708,20 +7916,34 @@ base, which is when the owner hands payload to the fill; a new fragment
 behind a missing one is credited and acknowledged like any other, and
 `witnessRevokedBehindBase` reaches that branch. `differ(i)` is a copy of a credited
 fragment with other bytes and ends the upload `ConflictingData`. `cancel`
-ends it `Cancelled`. `invalidate` revokes the upload. `terminal(w, ok)` is
+ends it `Cancelled`. `invalidate` revokes the upload behind its BEGIN, in the
+authority stage as well, where the upload waits for its grant: `prepare`
+grants only an upload that no INVALIDATE revoked, and `endRevoked` ends a
+revoked one ahead of its READY as `Contended`, with no write. That end is
+the PREPARE that meets the revoked record, or the owner's turn that finds
+the upload revoked in its wait. `terminal(w, ok)` is
 the device terminal of range `w`: a failed write ends the upload
 `DeviceError`, the last successful one publishes and answers RESULT, or
 ends a revoked upload `Contended`. An upload that ends with a write
 outstanding drains until its last terminal. `sbegin` is the successor's
 BEGIN, PREPARE and DATA after a revocation, which submits its one write,
 and `sterminal(ok)` its terminal, which publishes the successor or fails
-it.
+it. `terminalWaits(w)` is the last write's good terminal on a turn in which
+the publication waits, for room in the journal or for a busy gate: the
+upload stays ready with both ranges written. `publish` is the publication
+on a later turn, which asks the revocation again and ends a revoked upload
+`Contended`. `step` holds the nine choices it held, in which the owner
+publishes inside the terminal's step; `stepWaits` adds `endRevoked`,
+`terminalWaits` and `publish`. `endRevoked` stands in `stepWaits` and not in
+`step` because a tenth choice of `step` changes the seeded traces `step_a`
+and `step_b` of the replay, whose states that replay's cases name; the
+replay takes `endRevoked` from its two recipes.
 
 Abstractions:
 
-- The owner answers, submits, fails and publishes inside the step that
-  enables it. Lifecycle lets each wait; the model keeps the one schedule in
-  which none does.
+- The owner answers, submits and fails inside the step that enables it.
+  Lifecycle lets each wait; under `step` the model keeps the one schedule in
+  which none does, and under `stepWaits` the publication alone can wait.
 - The owner learns of a revocation at the next new fragment that extends
   the cumulative base or at its last write's terminal, where Lifecycle lets
   `OFail` report it at any step after `OInvalidate`.
@@ -6729,8 +7951,11 @@ Abstractions:
   0. Lifecycle submits a payload range once its own fragments arrived.
 - A differing copy arrives only for a credited fragment, as in Lifecycle's
   `NConflict`. The successor is one step from BEGIN to its submitted write.
-- Frames to an upload that ended, an invalidation outside the ready stage
-  and a second successor are outside the model.
+- Frames to an upload that ended, an invalidation of an upload that has no
+  BEGIN or has ended, and a second successor are outside the model. An upload
+  that waits for its grant holds no run, no place and no write, so the model
+  says nothing of the waits themselves, of their deadlines or of the order in
+  which waiting uploads are granted.
 
 No equivalence between this model and `Lifecycle.tla` was checked; the
 cases below are claims about the Quint restatement. Of Lifecycle's actions
@@ -6750,9 +7975,11 @@ actions send are the inputs of `begin`, `prepare`, `data` and `cancel`.
 | `HeaderLast` | The header range submits after the payload range. |
 | `WriteCustody` | An ended upload has no write outstanding. |
 | `SuccessorIsolated` | A successor publishes only after its own write's terminal. |
+| `GrantNeedsStandingRecord` | No READY leaves for an upload that an INVALIDATE revoked. |
 
-[The put family](../crates/kestrike-tools/src/quint_check/put.rs) checks `safety`, the conjunction of the five,
-with the free scheduler at `BOUND = 10` steps. Sixteen reachability
+[The put family](../crates/kestrike-tools/src/quint_check/put.rs) checks `safety`, the conjunction of the six,
+with the free scheduler at `BOUND = 10` steps, under `step` as `put-safety`
+and under `stepWaits` as `put-safety-waits`. Seventeen reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 publication, an out-of-order first fragment, a repeated fragment answered
 while writes are outstanding, a differing copy that ends the upload at once
@@ -6762,7 +7989,10 @@ error with and without another write outstanding, a revocation learned at a
 new fragment and at the last terminal, a fragment credited under a
 revocation while the base stays at zero, a successor published beside the old
 upload's outstanding write, the old upload's late terminal after that
-publication, and a failed successor.
+publication, a failed successor and a successor published beside an upload
+that still waits revoked. Three more, under `stepWaits`, reach an upload that
+ends revoked ahead of its READY, a publication on a later turn and an upload
+that an INVALIDATE revokes between its last write's end and its publication.
 
 Two of the witnesses name a path that the event and the stage alone do not
 tell from another, and each reads a fact its action records in the state:
@@ -6777,30 +8007,37 @@ run's last action, and the run ends in the state the case names.
 | `put-beside-witnessDuplicate` | `begin`, `prepare`, `data(0)`, `data(1)`: the fragment that completes the object. | A first DATA of fragment 1 answered with both writes submitted |
 | `put-beside-witnessCancelAtAuthority` | `begin`, `prepare`, `cancel`: a cancel in the ready stage with no fragment credited. | `Cancelled`, ended, with `cancelled` at `ready` |
 
-Three directed runs are checked with
+Six directed runs are checked with
 `BOUND` set to the recipe's length, each with its reachability case:
 `put-run-published`, `put-run-late-write-beside-successor`, which passes
 through the state of Lifecycle's witness of a late write of the revoked
-serial beside its successor and runs on to the old upload's end, and
-`put-run-failed-header`. Seven mutations each break the
+serial beside its successor and runs on to the old upload's end,
+`put-run-failed-header`, `put-run-revoked-ahead-of-ready`, in which an
+INVALIDATE revokes the upload in the authority stage, a successor begins
+beside it, the upload ends with no write and the successor publishes,
+`put-run-published-later` and `put-run-revoked-before-publication`. Nine mutations each break the
 property their case names: publication with the payload range unwritten,
 under a revocation, and with a repeated fragment credited twice
 (`PublishedComplete`); a differing copy that replaces the credited bytes
 (`PublishedClientBytes`); the header range submitted first (`HeaderLast`); a
-cancel that ends the upload with writes outstanding (`WriteCustody`); and a
-successor published at its submission (`SuccessorIsolated`). These are
-finite checks at the stated bounds. The 33 cases took 179 seconds at eight
-workers, one case at a time, on a shared 128-core development host.
+cancel that ends the upload with writes outstanding (`WriteCustody`); a
+successor published at its submission (`SuccessorIsolated`); a grant of a
+revoked upload (`GrantNeedsStandingRecord`); and, as
+`put-mutant-PublishedComplete-publishes-behind-a-revocation`, a publication
+on a later turn that does not ask the revocation again (`PublishedComplete`).
+These are finite checks at the stated bounds. The 46 cases took 205
+seconds at eight workers, one case at a time, on an aarch64 host of 32 vCPUs,
+where the 33 cases before took 142 and 140 seconds in two runs.
 
 ### Replay of the PUT owner model
 
 `bash scripts/tool.sh put_fixtures --quint QUINT --output DIR` writes
-seventeen traces with `quint run --mbt`, with `DIR` and `QUINT` as
-[Writing replay traces](#writing-replay-traces) states. Fourteen traces
+nineteen traces with `quint run --mbt`, with `DIR` and `QUINT` as
+[Writing replay traces](#writing-replay-traces) states. Sixteen traces
 follow directed recipes, each run
 with `BOUND` set to its length. Three run the model's own `step` under
-pinned seeds at `BOUND = 10` and take five, seven and four steps, each
-ending in a state where `step` enables no action. All seventeen are
+pinned seeds at `BOUND = 10` and take five, seven and five steps, each
+ending in a state where `step` enables no action. All nineteen are
 committed under `crates/kestrike/src/net/put_replay_fixtures`, each naming
 the model's sha256, its recipe, its seed and its step count, and
 `each_committed_trace_is_written_byte_for_byte` of
@@ -6813,7 +8050,7 @@ to carry the names, recipes, seeds and step counts of the put declaration in
 `quint/put.qnt` and a `states` value one longer than the declared steps.
 The case `the_recording_names_the_blob_of_each_trace_model_and_loaded_module`
 of the same file requires the Git blob of `quint/put.qnt` and of each of
-the seventeen traces to equal the one that file records: a byte-identical
+the nineteen traces to equal the one that file records: a byte-identical
 regeneration passes it, and a change of those bytes fails it.
 `net::put_replay_tests` replays them against the owner of `net/put.rs`, its
 storage and the simulated disk and links, on one thread. The replay starts
@@ -6835,7 +8072,9 @@ its object. It also requires the owner's live upload count, the count of
 the device's outstanding commands and the key's visibility to equal what
 the model's state gives. At a BEGIN the replay requires one AUTHORITY with a
 nonzero allocation, and at an invalidation it requires the owner to revoke
-the upload's serial and remove no record. At the DATA where the model moves
+the upload's serial and remove no record. At an `endRevoked` the replay
+sends the upload's PREPARE, which meets the revoked record, and requires the
+`Contended` error. At the DATA where the model moves
 both ranges from `none` to `submitted`, the replay requires two new write
 commands, the model's `order` to read range 1, then range 0, and the
 header's command, at the lower device offset, to be accepted last, and it
@@ -6857,8 +8096,17 @@ outstanding counts, and from the second state on its `credit`, `data`,
 inside the model.
 Together the traces reach every choice of `step`, every reply of a terminal
 (`RESULT`, `Contended`, `DeviceError` and none), `Contended` at a DATA,
-`ConflictingData` at a differing DATA, `Cancelled` at a cancel and the
-successor's `RESULT` and `DeviceError`; the test asserts that set. The
+`ConflictingData` at a differing DATA, `Cancelled` at a cancel, `Contended`
+at an `endRevoked` and the successor's `RESULT` and `DeviceError`; the test
+asserts that set. It requires the model's text to hold the `step` declaration
+whose choices the replay drives, as whole lines outside comments and once
+there, so a text whose `step` has one more choice is refused, also
+beside the committed declaration in a comment; `stepWaits` is another action
+and its choices are not held. Two recipes hold an upload revoked in the authority stage,
+one of them beside a successor that begins while it still stands, and the
+seeded trace `step_c` cancels such an upload. No trace takes `terminalWaits`
+or `publish`: the replay drives no publication that waits, and no revoked
+upload that the owner's own turn ends in its wait for a grant. The
 replay refuses a trace in which an object names a member twice, a trace
 whose recorded `model_sha256` differs from the SHA-256 of `put.qnt`, one
 whose `states` or
@@ -6971,7 +8219,7 @@ Abstractions:
 - `admit` takes any free handle, where the request table takes the one its
   free list names. A handle and the table generation of its admission name
   one admission, which is what a release names.
-- `admits`, `freed` and `ev` are history the invariants and witnesses read;
+- `admits`, `puts`, `given`, `freed` and `ev` are history the invariants and witnesses read;
   production keeps none of them. `wrong` is the namespace's
   wrong-operation counter.
 
@@ -6979,50 +8227,56 @@ Abstractions:
 |---|---|
 | `ExactBinding` | A bound handle's record names the slot's peer and wire slot and, while its session lasts, the slot's watermark. |
 | `OneBindingPerHandle` | No two wire slots bind one handle; a live record is bound or marked unbound, never both, and a marked record has ended. |
-| `OneAdmission` | Each wire identity admits at most once per session epoch. |
+| `OneAdmission` | A PUT's wire identity admits at most once per session epoch, and a GET's once more for each give-up of its own ended record. |
 | `Capacity` | Live records stay within the table and each peer's within its share. |
 | `ExactRelease` | A release frees only the record admitted under the table generation it names. |
 
 [The identity family](../crates/kestrike-tools/src/quint_check/identity.rs) checks `safety`, the conjunction of
-the five, with the free scheduler at `BOUND = 6` steps. Twenty-three
+the five, with the free scheduler at `BOUND = 6` steps. Twenty-five
 reachability witnesses, each checked as the inverted invariant
 `not(witness)` at five steps, reach every outcome of every action: an
-admission, each of the five refusals, an end with and without a row, an
+admission, a give-up and an identity admitted again behind it, each of the five refusals, an end with and without a row, an
 unbind, a supersession, a fresh generation refused as busy on a PUT's slot,
 a release that clears its binding and one that leaves a successor's,
 a stale release (at six steps, the fewest that give a handle an earlier
 generation), a replacement plain and with a binding still draining, a
 successor admitted beside an unbound record, an identity admitted again
 under the next session, each of the four routes, and `WrongOperation`
-against a retained row alone. Three directed runs are checked with `BOUND` set
+against a retained row alone. Four directed runs are checked with `BOUND` set
 to the recipe's length, each with its reachability case:
 `identity-run-successor` (a PUT ends and unbinds, its identity is refused as
 stale on the free slot and as busy under its successor, whose binding the
 PUT's release leaves),
 `identity-run-replacement` (a request outlives its session, drains under its
 binding, and the next session admits the same generation once; a release
-naming the earlier table generation frees nothing) and
+naming the earlier table generation frees nothing),
 `identity-run-superseded` (a later generation supersedes a GET, a PUT
 admits under it, a third generation is refused as busy on the PUT's slot,
-and the superseded record's release leaves the PUT's binding). Six mutations each
+and the superseded record's release leaves the PUT's binding) and
+`identity-run-given-up` (an ended GET is given up and released, its identity
+admits once more, a later generation supersedes it, and the identity is then
+refused as stale). Eight mutations each
 break the property that names the case: an admission that skips the
 watermark check (`OneAdmission`), one that skips the busy check
 (`OneBindingPerHandle`), a supersession that ends the bound GET and keeps
 its binding (`OneBindingPerHandle`, the case
-`identity-mutant-supersede-keeps-binding`), a release that acts on a handle the slot neither
+`identity-mutant-supersede-keeps-binding`), a give-up of a PUT's record
+(`OneAdmission`, `identity-mutant-give-up-of-a-put`), one of a record that has
+not ended (`OneBindingPerHandle`,
+`identity-mutant-give-up-ahead-of-the-end`), a release that acts on a handle the slot neither
 binds nor marks (`ExactBinding`), an admission that skips the peer's share
 (`Capacity`) and a release that frees under an earlier table generation
 (`ExactRelease`). These are finite checks at the stated bounds; no
-refinement mapping to the implementation is claimed. The 37 cases took 485
+refinement mapping to the implementation is claimed. The 43 cases took 907
 seconds at eight workers, one case at a time, on a 32-vCPU Graviton4
 (Neoverse V2) host that ran other builds beside them, under Quint 0.33.0 and
 Apalache 0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and
-Node.js v24.22.3, `identity-safety` 245 of them over 11,999,515 distinct
+Node.js v24.22.3, `identity-safety` 521 of them over 12,810,331 distinct
 states.
 
 Each invariant restates the `Identity.tla` invariant of the same name. The
-model's `admit`, `refuse`, `end`, `unbind`, `supersede`, `release` and `replace` restate
-that module's `Admit`, `Refuse`, `End`, `Unbind`, `Supersede`, `Release` and `Replace`
+model's `admit`, `refuse`, `end`, `unbind`, `giveUp`, `supersede`, `release` and `replace` restate
+that module's `Admit`, `Refuse`, `End`, `Unbind`, `GiveUp`, `Supersede`, `Release` and `Replace`
 without its frames and saturating counters, and `route` restates `WrongOp`
 and adds the three routes that count nothing. `refuse` names the refusal it
 meets, which `Refuse` leaves unnamed, and no PUT cap refuses here. The
@@ -7208,7 +8462,11 @@ object whose commands each span one extent. The deep traces are nine
 directed recipes and four seeded traces of a scheduler that cancels only
 from step 18 on and fails one terminal in six. Each fixture names the
 model's digest and its instance, and a replay refuses a fixture of another
-digest or instance.
+digest or instance. The test of the base instance's traces requires the
+model's text to hold the `step` declaration whose choices the replay drives, as
+whole lines outside comments and once there, so a text whose
+`step` has one more choice is refused, also beside the committed declaration in
+a comment.
 
 ## Burst custody model
 
@@ -7312,7 +8570,10 @@ retained header is `returned`, an armed header held by the device is `kept`,
 and an armed header outside the device's held list is `untaken`.
 After the model's `close` it compares the header pool and the device only.
 Together the traces reach `init`, every choice of `step` and every outcome
-of every action.
+of every action. The test requires the model's text to hold the `step`
+declaration whose choices the replay drives, as whole lines outside comments
+and once there, so a text whose `step` has one more choice is
+refused, also beside the committed declaration in a comment.
 
 Two controls fail in those comparisons. A driver whose device proves every
 stop, or never reports a post uncertain, fails at the outcome, and one that
@@ -7518,12 +8779,18 @@ generation. Each action is one namespace call:
 - `replace` retires the session: the watermark, the row and the refused
   generation clear and the binding stays.
 - `route` classifies a generation as `Older`, `Same` or `Fresh`.
+- `supersede` is a fresh generation on a slot whose binding a request holds,
+  `Namespace::supersede`: the request ends and its record drains unbound, and
+  the binding frees as `unbind` frees it, behind a replacement as well, where
+  the slot holds no watermark and every generation is fresh.
 
 Abstractions:
 
 - One peer, one wire slot and one operation: bindings across slots and
   peers, table generations and wrong-operation routing are
-  [identity.qnt](identity.qnt)'s.
+  [identity.qnt](identity.qnt)'s. The namespace frees a binding for a fresh
+  generation only where a GET holds it, and the model's one operation stands
+  for that GET: it says nothing of a slot that binds an upload.
 - A row is present or absent; its epoch, expiry and outcome are not modeled.
 - `answered` and `readmitted` are history the invariants read: the
   identities admitted, settled or refused in each session, and whether an
@@ -7543,14 +8810,16 @@ Abstractions:
 The settle cases, which [the settle family](../crates/kestrike-tools/src/quint_check/settle.rs) declares and the tool
 `quint-check` runs from `crates/kestrike-tools/src/quint_check/settle.rs`, check
 `safety`, the conjunction of the
-three, with the free scheduler at `BOUND = 8` steps. Twenty-two reachability
+three, with the free scheduler at `BOUND = 8` steps. Twenty-five reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every outcome of every action: an admission and each refusal, a stale
 refusal of the generation a freed binding raised from its recorded refusal
 (`witnessStaleAfterRefusal`, which reads `raised`), a settle on a free
 binding with and without a row, a recorded refusal, an ignored settle and
 one below a higher recorded refusal, an end with and without a row, an
-unbind and a release each with and without a raise of the watermark, a
+unbind, a release and a supersede each with and without a raise of the
+watermark, a supersede of a request that a replaced session admitted
+(`witnessSupersededReplaced`, a slot with no watermark), a
 replacement plain and over a recorded refusal, and the three routes. Three
 directed runs are checked with `BOUND` set to the recipe's length, each with
 its reachability case: `settle-run-refused-order` (a higher and then a lower
@@ -7559,17 +8828,20 @@ both are stale once the binding unbinds), `settle-run-free-slot` (a
 settled generation keeps its row, refuses its own admission, and the next
 generation admits) and `settle-run-rowless-settle` (a generation settled
 without a row on a free binding is stale and leaves
-`witnessStaleAfterRefusal` false). Three mutations each break the property
-that names the
-case: an admission that skips the watermark check (`AnsweredOnce`), a settle
-that ignores the recorded refusal and so lowers it
-(`WatermarkCoversAnswered`) and a release that keeps the refused generation
-after the binding frees (`RefusedOnlyWhileBound`). These are finite checks
+`witnessStaleAfterRefusal` false). Four mutations each break the property
+their case names: an admission that skips the watermark check
+(`AnsweredOnce`), a settle that ignores the recorded refusal and so lowers it
+(`WatermarkCoversAnswered`), a release that keeps the refused generation
+after the binding frees (`RefusedOnlyWhileBound`) and, as
+`settle-mutant-supersede-keeps-the-refusal`, a supersede that clears the
+binding and leaves the refused generation recorded, so that the generation
+could be admitted (`RefusedOnlyWhileBound`). These are finite checks
 at the stated bounds; no refinement mapping to the implementation is
-claimed. The 33 cases took 174 seconds at eight workers, one case at a time,
-on a shared 128-core development host.
+claimed. The 43 cases took 183 seconds at eight workers, one case at a time,
+on an aarch64 host of 32 vCPUs, where the 37 cases of the model without
+`supersede` took 154 seconds.
 
-Two more directed runs check the recipes of the committed replay traces
+Three more directed runs check the recipes of the committed replay traces
 that the first two leave out, each with its reachability case, so every
 directed fixture recipe of `net::settle_replay_tests` is also a TLC-checked
 run with a stated end. `settle-run-pressure` fills the table with two
@@ -7579,13 +8851,17 @@ watermark at the second generation and no record. `settle-run-replaced`
 records a refusal, replaces the session, which forgets it, records a lower
 one that the old request's release raises, and ends after the next
 request's unbind raised its own refusal, with five identities answered over
-the two sessions. `settle.qnt` is unchanged, so the fixtures' digests stand.
+the two sessions. `settle-run-superseded` replaces the session under a bound
+request, frees the slot by a fresh generation and admits that generation
+beside the draining record, records a refusal under the new request, frees
+the slot again by a generation below that refusal, which the raised
+watermark then refuses as stale, and releases both records.
 
 ### Replay against `Namespace` with settle
 
-`bash scripts/tool.sh settle_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes eight
-traces with `quint run --mbt`: four directed recipes (`refused_order`,
-`free_slot`, `pressure`, `replaced`) and four traces of 24 steps of the
+`bash scripts/tool.sh settle_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes nine
+traces with `quint run --mbt`: five directed recipes (`refused_order`,
+`free_slot`, `pressure`, `replaced`, `superseded`) and four traces of 24 steps of the
 model's own `step` under pinned seeds. They are committed under
 `crates/kestrike/src/net/settle_replay_fixtures`, each naming the model's
 sha256, its recipe, its seed and its step count, and
@@ -7600,7 +8876,8 @@ its recipe entry. Each action is the namespace call it names; `settle`
 returns nothing, so its outcome is judged by the state after it. At an `end`
 the replay reads the slot before the call and retains a row exactly when the
 slot holds a watermark, and it requires the recorded result to be `Ended`
-then and `EndedReplaced` otherwise. After every action the replay
+then and `EndedReplaced` otherwise. At a `supersede` the call must return
+the handle of the request that held the binding. After every action the replay
 compares the slot's
 watermark, binding, row and refused generation, each record's draining
 state and the census with the model's state, and it counts admissions
@@ -7722,7 +8999,10 @@ the model's sha256, its recipe, its seed and its step count, and
 traces to carry the names and the metadata the tool's tables give and one
 more state than its recorded steps. `native::watchdog_tests::replay` replays
 them against the production `Rearmable` and its worker thread over the
-tests' scripted timer, one tick a second on that clock. The replay refuses a
+tests' scripted timer, one tick a second on that clock. The replay
+refuses, before any state replays, a trace that holds no state or whose state
+count differs from its recorded steps plus one, and it fails a trace whose
+first state is another action than `init`. It refuses a
 directed trace whose state records another action or `dt` than its recipe
 entry. A `pass` or `wake`
 advances that clock by the step's recorded `dt`. A `pass` of a worker that has not ended also sets the
@@ -7738,7 +9018,11 @@ expiry flag, the containment count, the count of waits the worker entered
 and the timeout of the last with the model's state, so a trace with a
 changed `dt` on a `pass` or `wake`, or a changed clock reading in any state,
 fails at the changed state. Together the traces reach `init`, every choice
-of `step` and every outcome of every action. The trace `disarm_at_deadline`
+of `step` and every outcome of every action. The test requires the model's text
+to hold the `step` declaration whose choices the replay drives, as whole lines
+outside comments and once there, so a text whose `step` has one
+more choice is refused, also beside the committed declaration in a comment. The
+trace `disarm_at_deadline`
 holds a disarm of an unexpired arm with the clock at the arm's reading plus
 the deadline, which `Rearmable::disarm` answers with the expiry and one
 containment, and a second disarm, which reports that expiry again. A second
@@ -8034,7 +9318,12 @@ references, which the device reference count shows as their sum, and its
 `issued` and `reissued` history stays inside the model. Together the traces
 reach `init`, every choice of `step`, the refusal `Exhausted` of `acquire`
 and of `post`, and every outcome of `ret` and `view`; the test asserts that
-set. The replay refuses a trace in which an object names a member twice, a
+set. It requires the model's text to hold the `step` declaration that the set
+is written for, as whole lines outside comments and once there,
+so a text whose `step` has one more choice is refused, also beside the
+committed declaration in a comment. The choices under `some` have to stand
+in that action outside comments, as its last lines and once there. The replay refuses a trace in which an
+object names a member twice, a
 trace whose recorded `model_sha256` differs from the SHA-256 of `pool.qnt`,
 one whose `states`
 is no array, or one that holds no state or whose state count differs from
@@ -8134,7 +9423,11 @@ stated bounds.
 [gate_replay.rs](../crates/kestrike/src/storage/volume/gate_replay.rs)
 (`storage::volume::fence::tests::gate_replay`) replays the committed traces
 against the volume's attach and compares the projected state at each trace
-state; it covers the committed schedules only. Its driver delivers the model's
+state; it covers the committed schedules only. The test requires the model's
+text to hold the `step` declaration whose choices the replay drives, as whole
+lines outside comments and once there, so a text whose `step`
+has one more choice is refused, also beside the committed declaration in a
+comment. Its driver delivers the model's
 `withdraw`, which carries the flip request, as `Cause::Attachment`, a
 retirement trigger. A withdrawal for a planned exit during the gate, which
 requests no flip, is outside the model; the Rust tests
@@ -8241,9 +9534,10 @@ steps of the model's own `step` under pinned seeds, which together reach
 `init` and every choice of `step` with each outcome; the test asserts that
 set, and it requires the model's text to hold the `step` line that list is
 written for, through a function of that text: the examples with one more
-choice are refused. Comments count in both checks: some line must match
-exactly, and the text without whitespace must contain `actionstep` exactly
-once. Each trace names the model's sha256. The replay
+choice are refused. That line must stand outside comments, with
+another declaration or the end of its module behind it, and the text outside
+comments must hold the words `action step` exactly once. Each
+trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
@@ -8300,11 +9594,22 @@ of the model's polls behind the outcome; the owner's
 ladder climbs one rung at most for each such frame, and its last rung ends
 the record; and an ACK reaches the record of the request it names, or none.
 
+It also holds the memory that a caller lends for the body. `Client::poll_into`
+of `crates/kestrike/src/net/client.rs` writes a fragment's body into the
+caller's range of that fragment while it computes the frame's tag, ahead of
+the verdict, and writes zeros there where it drops the frame. The caller's
+rule is the one of the trait `Destinations`: read a range only behind a lease
+that says copied. The model states three rules of that memory: a fragment
+taken as copied has its bound manifest's body in its range and keeps it; no
+frame whose verdict is out stands in such a range; and a frame that fails its
+check, or that the window drops, leaves zeros.
+
 The finite instance is one request of three fragments through a window of
-two, under two manifests, `A` and `B`, of three fragments each, and a third,
-`Big`, above the GET's caps, on one wire slot whose next request is its GET
-alone. Each step is one call on the core, one owner frame or one of the
-owner's timers, and its event records what the call shows:
+two, under two manifests, `A` and `B`, of three fragments each, a third,
+`Big`, above the GET's caps, and under `stepEmpty` a fourth, `Empty`, of no
+fragment, on one wire slot whose next request is its GET alone. Each step
+is one call on the core, one owner frame or one of the owner's timers, and
+its event records what the call shows:
 
 - `poll` folds the released grant in and sends the one due frame: a live
   request's CANCEL, its GET until a fragment binds the manifest or its ACK
@@ -8344,6 +9649,31 @@ owner's timers, and its event records what the call shows:
 - `retry` is the client's retry timer, which runs while the request is
   undecided, `deadline` the request's deadline and `endSession` the end of
   its session, which forgets the kept record.
+- `copy` and `verdict` are the two halves of a DATA frame under a caller that
+  lends its memory. `copy` writes the frame's body into the caller's range of
+  its fragment, whether or not the frame will pass: the client lends the
+  range only where the frame fits the window and the fragment's place is
+  empty (`FetchCore::destined`), to one frame a range, and it checks at most
+  two frames together. `verdict` is the frame's check and its dispatch. A
+  frame that passes is taken as `data` takes it, and a fragment that the
+  window then holds keeps its range and is held as copied. A frame that fails
+  its tag or its session's check, and a frame that passes and is dropped,
+  leave zeros in the range. While a verdict is out only frames take steps,
+  since the client writes a body and reads its verdict inside one poll.
+  `data` stays the frame whose body stays in its datagram.
+
+`step` is a caller that lends no memory and holds the fifteen choices it
+held. `stepInto` adds `copy` and `verdict`, and the cases of a lending caller
+search it.
+
+`empty` is a DATA frame of no fragment, the owner's answer to the GET of an
+object of no byte (`empty_due` of the serve core, `bound_empty` in
+`FetchCore::data`). Its manifest, `Empty`, counts no fragment. Where no
+manifest is bound the frame binds its own and decides `Complete` at once
+with nothing held, and the final ACK enters the kept record. Behind another
+manifest it is dropped, as a resend where the base has moved, and behind
+`Complete` it names the kept record. `stepEmpty` adds it to the choices of
+`step`.
 
 The model keeps the credit rule that decides when a grant raised by releases
 goes out by itself: the highest fragment received, the base and the grant
@@ -8393,6 +9723,13 @@ Abstractions:
   every ACK of the model is the ended request's.
 - The kept record of a request that ended with a CANCEL, from which the
   client sends the CANCEL again, is omitted.
+- The model has one wire slot, so no model says which free wire slot a new
+  request takes (`ClientNamespace::admit` ranks them in
+  `crates/kestrike/src/net/client_namespace.rs`), against the count of GET
+  records that the owner holds. The cases of `net::fetch_tests` and
+  `net::serve_tests` hold that, among them
+  `gets_at_the_owner_s_share_meet_no_refusal_over_a_hundred_rounds_retired_at_once_or_late`
+  and `a_peer_waits_behind_its_own_draining_records_with_one_get_for_each`.
 - The owner's record of a request whose session ended is outside the model.
 - Time ahead of the outcome is the three timer actions. The resend budget
   and its doubling wait, the gap ACK's wait and receipt mask, receive-pool
@@ -8401,22 +9738,34 @@ Abstractions:
 - `foreign` and `ack` are history the invariants read; production keeps
   neither. `ack` holds the request that the last ACK names and the request
   whose record it reached.
+- A body in the caller's memory is one value: the name of the manifest whose
+  fragment a frame that passes carries, or one value for the bytes of a frame
+  that fails. `dest` holds it for each fragment's range, `copied` the
+  fragments that the window took as copied, which a lease then says, and
+  `aimed` the frames whose verdict is out. The model has no byte, so it says
+  nothing of a body written in part, of two ranges that overlap or of the
+  length a caller's sink returns. It has no step in which the caller reads:
+  the three rules state what a range holds, and the caller's rule to read
+  only behind a lease that says copied is a premise.
 
 | Property | Guarantee |
 |---|---|
 | `InWindow` | A held fragment lies at or above the fragments handed out and below the grant. |
 | `BoundManifest` | Nothing is held or handed out and the base stays at zero before a fragment bound the manifest; after it every held fragment and every fragment handed out names the bound manifest. |
 | `InOrder` | The fragments handed out are those below the receipt base, in order. |
-| `CompleteNeedsAll` | `Complete` follows a bound manifest and a base at the fragment count. |
+| `CompleteNeedsAll` | `Complete` follows a bound manifest and a base at that manifest's fragment count: three, and none for `Empty`. |
 | `ExposedIsIncomplete` | A miss, a pressure refusal or a failure is the outcome only when no fragment was handed out, and `Incomplete` only when one was. |
 | `SlotFreeAtOutcome` | `close` leaves a request live only while it is undecided or its CANCEL is due: no final ACK holds the slot. |
 | `ClosedOwesOneAck` | A retired request owes no CANCEL, no GET and no ACK of its own. The kept record stands behind `Complete` alone, and only until the slot's next GET is handed to the transport. |
 | `RecordEndsInBound` | While no frame was refused, lost or held back, the owner awaits the final ACK for fewer than `QUIET = 2` polls behind the outcome. |
 | `RecordEndsInLadder` | The owner's retries number at most the frames refused, lost or held back and at most `RUNGS`, and a record that the ladder ended lost more than `RUNGS` frames. |
 | `AckNamesItsGet` | An ACK that reached a record reached the record of the request it names. |
+| `CopiedHoldsItsManifest` | A fragment that the window took as copied has its bound manifest's body in the caller's range and keeps it once handed out, so the range that a lease says copied of holds the fragment. |
+| `GoodRangeStays` | No frame whose verdict is out stands in the range of a fragment taken as copied. |
+| `DroppedLeavesZeros` | A range holds bytes only of a fragment taken as copied or of a frame whose verdict is out: a frame that fails its check or that the window drops leaves zeros. |
 
 [The window family](../crates/kestrike-tools/src/quint_check/window.rs) checks `safety`, the conjunction of the
-ten, with the free scheduler at `BOUND = 16` steps. Sixty reachability
+thirteen, with the free scheduler at `BOUND = 16` steps. Sixty reachability
 witnesses, each checked as the inverted invariant `not(witness)` at
 `BOUND = 16`, reach every action and every result an action records, among
 them a first fragment that binds the manifest above the base, a fragment
@@ -8452,8 +9801,44 @@ standing
 (`RecordEndsInBound`), a frame that names the kept record and draws no ACK
 (`RecordEndsInLadder`) and an owner's slot that gives an ACK to the request it
 binds, whichever request the ACK names (`AckNamesItsGet`).
+
+Twelve cases are of a caller that lends its memory. `window-safety-lent`
+checks `safety` under `stepInto` at `BOUND = 14` and holds 4,428,726
+distinct states; one search at `BOUND = 16` held 21,567,216 in 511 seconds at
+eight workers on an aarch64 host of 32 vCPUs beside builds, which is why the
+case stands at 14. Five witnesses under `stepInto` at `BOUND = 16` reach a
+fragment held as copied, a frame that fails and leaves zeros, a frame that
+passes, is dropped and leaves zeros, two frames whose verdicts are out
+together, and a `take` whose lease says copied. `window-run-copied` checks two
+frames together, of which the first binds the manifest and the second fails,
+then a second frame of the failed fragment, and two fragments handed out as
+copied. Four mutations each end in the violation their case names:
+`window-mutant-dropped-frame-leaves-its-bytes`, a failed frame whose range
+is not cleared (`DroppedLeavesZeros`);
+`window-mutant-copied-ahead-of-the-verdict`, a fragment that reads as copied
+from the write on (`CopiedHoldsItsManifest`);
+`window-mutant-range-of-a-held-fragment-lent`, a range lent to a frame while
+the window holds its fragment (`GoodRangeStays`); and
+`window-mutant-one-range-lent-to-two-frames`, two frames checked together
+that both take the range they name (`CopiedHoldsItsManifest`).
+
+Seven cases are of an object of no byte. `window-safety-empty` checks
+`safety` under `stepEmpty` at `BOUND = 16` and holds 8,772,982 distinct
+states. Three witnesses under `stepEmpty` reach a frame of no fragment that
+completes the request with the kept record owing its ACK, one that is
+dropped behind another manifest, and a second one that names the kept
+record. `window-run-empty` checks the GET, the frame that completes, a
+second frame and the final ACK that reaches the owner.
+`window-mutant-empty-frame-completes-a-bound-request`, a frame of no
+fragment that completes a request whose manifest a fragment bound, ends in
+a violation of `CompleteNeedsAll`. The model does not say that a DATA frame
+is dropped while the request's first GET is still due, with or without a
+fragment, and it holds no empty frame whose body a caller's memory takes,
+since such a frame has no body.
+
 These are finite checks at the stated bounds; no refinement mapping to the
-implementation is claimed.
+implementation is claimed, and no trace of the model is replayed against the
+client.
 
 ## Visit model
 
@@ -8544,7 +9929,10 @@ retired object holds, through the record layout, and each key's lookup with
 the model's visible version. A `read` step compares the bytes read under
 the retired object's lease with its version's payload. Together the traces
 reach `init`, every choice of `step` and every outcome of the unmutated
-model. The replay covers these traces of gate-ordered steps; it is evidence
+model. The test requires the model's text to hold the `step` declaration whose
+choices the replay drives, as whole lines outside comments and once
+there, so a text whose `step` has one more choice is refused, also
+beside the committed declaration in a comment. The replay covers these traces of gate-ordered steps; it is evidence
 for them and for no other schedule.
 
 ## Reclaim model
@@ -8651,9 +10039,10 @@ of the model's own `step` under pinned seeds, which together reach `init`
 and every choice of `step` with each outcome; the test asserts that set,
 and it requires the model's text to hold the `step` line that list is
 written for, through a function of that text: the examples with one more
-choice are refused. Comments count in both checks: some line must match
-exactly, and the text without whitespace must contain `actionstep` exactly
-once. Each trace names the model's sha256. The replay
+choice are refused. That line must stand outside comments, with
+another declaration or the end of its module behind it, and the text outside
+comments must hold the words `action step` exactly once. Each
+trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
@@ -8762,7 +10151,15 @@ forgets its remainder (`NoDropsMeansWholeFreeSet`), a full offer that keeps its
 smallest entry beside a larger offered run (`IndexWithinCapacity`), an
 indexed fit chosen by start (`PlacementFollowsFit`) and a reservation that leaves its units free
 (`HeldDisjoint`). These are finite checks at the stated bounds; no
-refinement mapping to the implementation is claimed.
+refinement mapping to the implementation is claimed. The allocator of the code
+no longer takes the best fit alone: it holds an index for each part of the
+payload, walks in address order from a cursor, groups units by 32 and
+reserves a run of several extents with a tail (`search`, `part_fit`,
+`next_fit`, `reserve_run` of `storage/extent/allocator.rs`). An index of a
+part names the segment of a free run on one side of the part's edge, so
+`IndexNamesMaximalRuns`, `NoDropsMeansWholeFreeSet` and `PlacementFollowsFit`
+state the earlier rule and say nothing of those modes. `HeldDisjoint`, that
+no unit goes to two holders, is checked for the earlier rule alone.
 
 ### Replay of the extent allocator model
 
@@ -8794,7 +10191,11 @@ reservations placed. A return whose recorded outcome is other than
 recorded as `NotHeld` goes to the allocator, and the replay compares the
 allocator's refusal with the recorded outcome. The model's `held` set and
 `misplaced` history stay inside the model. Together the traces reach
-`init` and every outcome of both actions; the test asserts that set. The
+`init` and every outcome of both actions; the test asserts that set. It
+requires the model's text to hold the `step` declaration that the set is
+written for, as whole lines outside comments and once there, so
+a text whose `step` has one more choice is refused, also beside the committed
+declaration in a comment. The
 replay refuses a trace in which an object names a member twice, a trace
 whose recorded `model_sha256` differs from the SHA-256 of `extent.qnt`, one
 whose `states` or
@@ -9529,7 +10930,9 @@ Abstractions:
   volume of the other shard, or the shard's own first volume once the
   control plane reported it lost, so that `retiredIsLost` keeps its premise;
   a typed retirement of the shard's own replacement is the abandon step's,
-  and none starts by `typed`. So no typed retirement reaches the receipt
+  and none starts by `typed`. Under `withdrawing` a retirement by hand also
+  takes the shard's own first volume whatever its health and the volume the
+  shard's receipt records as created. So no typed retirement reaches the receipt
   read of RETIRE-AFTER-ISSUED-CREATE: it refuses a volume of the other shard
   before that read, and it refuses the shard's own first volume `named`
   until a flip displaces it, which leaves that record active. The
@@ -9557,8 +10960,8 @@ Abstractions:
   read the model makes before the retire write; a volume found already
   retired takes a fresh shard read and then that write, in an abandon, and
   that write over the step's own shard read in a typed retirement. The model has neither the
-  settling write nor the fresh read, and `retire_spare` is outside the
-  model. A replacement retired while named spare therefore stays spare, and
+  settling write nor the fresh read. Of `retire_spare` it has the removal
+  of a named spare, in a withdrawal under `withdrawing`. A replacement retired while named spare therefore stays spare, and
   a later flip of another volume refuses on it; the racing root can open the
   next attempt while the shard still names the retired volume spare, which
   the Rust settling write refuses. A lost volume named spare but not retired
@@ -9592,6 +10995,114 @@ Abstractions:
   acknowledged, so its flip record counts only a receipt read after the
   fence.
 
+A case can open its history with the action `named`, which its own frame
+defines (`NAMED_FIRST` in the Rust loss family): first volume records as
+the create of a shard's first records stores them, each naming its shard
+and provisioned, short of active. The model's own start holds them as an
+earlier build stored them, naming no shard. A flip writes the record it
+displaces where that record stands below active or names another shard
+(`Reconciler::flip_over`). In the model the displaced record reads as
+naming no shard where it names the flip's shard short of active, so the
+flip owes it the same write, and the write leaves the record active.
+
+The root `named-spared` searches `safety` behind `named`, 7 free actions
+behind a flip parked at its spare naming: 1,240,093 distinct states at
+`BOUND` 25. The run `loss-run-named-first-volume` carries a flip from
+`named` over that read to its end, the displaced record active under its
+own shard's name. The control `flip-skips-named-first-volume` is the flip
+that owes a record that names its shard no write: its flip commits over a
+first volume left provisioned and breaks `displacedLeftActive`.
+
+What the model does not say of such records: the fifteen roots of `step`
+and the three of `withdrawing` start from first volume records that name
+no shard; no history holds one first volume named and the other unnamed;
+and the replay binds no trace that opens with `named`.
+
+The scheduler `withdrawing` adds to `step` the steps that retire a volume
+of any health:
+
+- A reconciler's loop withdraws an attempt by its own choice (`withdraw`;
+  `withdraw` and `abandon_over` in `failover/zone_loop/replace.rs`). The
+  loop does so where the active volume reads healthy again for the loss
+  run's count of ticks behind the stage's bound (`withdraws`), and where an
+  unsealed exit over a record that names a standby ended (`Exit::Ended` in
+  `failover/zone_loop/observe.rs`). The model's start is a free choice over
+  a created, unheld receipt. The step reads the receipt, the volume record
+  and the shard record as an abandon does. Where the shard record names
+  the volume spare and the volume's record names the shard, it takes the
+  volume out of the spare slot by a write at the shard version it read
+  (`unspare`, the removal of `Reconciler::retire_spare`), then retires it
+  and opens the next attempt.
+- The operator abandons a created, unheld volume by hand (`acts::abandon`
+  in `failover/acts.rs`) and retires by hand the shard's own first volume
+  or the volume its receipt records as created (`acts::retire`), each
+  whatever the volume's health. Both go through `Reconciler::retire` and
+  refuse a volume the shard record names spare.
+- A lost volume reads healthy again (`relent`). Its health then reads
+  `returned`: the statements of `HostLossCreatesNothing` read whether the
+  control plane reported a loss, whatever it reports now, and a returned
+  volume counts as healthy where a step counts the other shard's impaired
+  or lost volumes.
+
+`retiredIsLost` holds of a history of `step`, whose abandon starts over a
+created volume the step observed lost, and `safety` keeps it. Under
+`withdrawing` the operator or the loop may retire a healthy volume, and
+never one that a shard record names active (`namedActiveNotRetired`). Its
+searches therefore hold `withdrawnSafety`, each statement of `safety` but
+`retiredIsLost`.
+
+Three roots search `withdrawnSafety` under `withdrawing`, 6 free actions
+behind each prefix:
+
+| Root | The prefix ends with | Prefix | `BOUND` | Distinct states |
+|---|---|---|---|---|
+| `withdrawing-created` | a recorded volume, every process idle, the first volume reading healthy again | 13 | 19 | 3,865,032 |
+| `withdrawing-spared` | a flip parked behind its spare naming | 17 | 23 | 1,553,956 |
+| `withdrawing-fenced` | a withdrawal at its write of the spare slot beside a flip at its receipt recheck | 27 | 33 | 927,141 |
+
+Three witnesses are reached under these roots: `witnessSpareWithdrawn`, a
+withdrawal's write that takes the named spare out of the shard record;
+`witnessHandRefusesSpare`, the operator's abandon refused on an available
+volume the shard record names spare; and `witnessRetiredByHand`, a
+retirement by hand of the created volume while it reads available. Two
+directed runs are checked with their reach twins.
+`loss-run-withdrawn-spare`: beside a first volume that reads healthy again
+a withdrawal takes the available spare out, retires it and opens the
+second attempt, and the parked flip ends `conflict` at its reread.
+`loss-run-abandon-by-hand`: the operator's abandon retires an available
+created volume and opens the second attempt. The control
+`withdrawal-ignores-version` is the withdrawal whose write of the spare
+slot commits at any shard version: from `withdrawing-fenced` the flip
+commits between the withdrawal's shard read and that write, the
+retirement follows, and `namedActiveNotRetired` breaks, a spare retired
+while a shard record names it active.
+
+What the model does not say of these steps:
+
+- Of `Reconciler::retire_spare` the model has the removal alone. The write
+  that raises the active volume record's version ahead of it
+  (ATTEMPT-ENDS-WRITES), the receipt's write-back ahead of it
+  (SUPERSESSION-FENCE) and the settling shard write are no steps.
+- The operator's abandon takes the count of the other shard's impaired or
+  lost volumes that the control plane holds, where the command takes a
+  count typed by hand. Its judgment of the receipt ahead of the retirement
+  (JUDGED-AHEAD) is no step.
+- A retirement by hand starts for the created volume once the receipt
+  records it, so `retire`'s receipt read for a volume short of active
+  (RETIRE-AFTER-ISSUED-CREATE) is no step here either.
+- A volume that read healthy again is lost again and is not impaired.
+- The searches under `withdrawing` take 6 free actions, and the fifteen
+  roots of `step` take no withdrawal, no abandon by hand and no return.
+- The replay binds no trace of a history of `withdrawing`. Its abandon
+  runs `Reconciler::retire` with `Reconciler::abandon`; a withdrawal
+  through `Reconciler::retire_spare` and the operator's command have no
+  replayed trace. The code's own version check at the spare's removal
+  rests on the reconciler's own cases:
+  `a_flip_and_a_withdrawal_of_two_loops_commit_once_and_the_loser_reads_the_winner`
+  of `crates/kestrike/src/failover/zone_loop_tests/replace_closure.rs`
+  parks a peer's flip beside a loop's withdrawal and holds, in either
+  order, that one of the two commits and the other is refused.
+
 `safety` conjoins thirteen invariants. Ten of them conjoin named statements,
 31 statements in all, and each statement has witnesses that reach the states
 it constrains and mutations that must violate it by name:
@@ -9615,7 +11126,7 @@ it constrains and mutations that must violate it by name:
 | | `callFollowsIssue` | Every provider call under a token follows the committed `issued` write of its attempt. | `witnessMade`, `witnessKeptVolume` | `create-skips-issue` |
 | `OneVolumePerToken` | | One token makes at most one volume. | `witnessKeptVolume`, `witnessMadeUnknown` | `provider-forgets-tokens` |
 | `AttemptAdvancesOnlyOnTerminal` | `advanceIsTerminal` | A receipt's attempt moves past an earlier one only when the provider kept a refusal for that attempt's token or the volume it made is retired. It reads the provider's kept outcome, so an unknown create keeps its attempt. | `witnessFailedRaise`, `witnessAbandoned`, `witnessProvisionRetired` | `abandon-skips-retire`, `dropped-create-raises-attempt`, `provision-overwrites-record` |
-| | `retiredIsLost` | Only a volume the control plane reported lost is retired. | `witnessRetired` | `abandon-ignores-loss` |
+| | `retiredIsLost` | In a history of `step`, only a volume the control plane reported lost is retired. | `witnessRetired` | `abandon-ignores-loss` |
 | `EveryVolumeRecorded` | `madeIsRecorded` | A volume a token made is recorded before the receipt moves past that token's attempt. A volume made under the current attempt may be unrecorded, as after a lost create reply. | `witnessNextTokenMakes`, `witnessStaleToken` | `unknown-raises-attempt`, `provider-forgets-refusals` |
 | | `createdIsMade` | A created receipt records a volume its attempt's token made. | `witnessRecorded` | `record-writes-another-volume`, `token-omits-shard` |
 | | `recordedHasRecord` | A created receipt records a volume whose volume record exists, since the create step writes that record first. | `witnessRecorded` | `record-skips-provision` |
@@ -9625,9 +11136,9 @@ it constrains and mutations that must violate it by name:
 | | `activatesOnce` | Every committed flip replaced a shard record of the first generation, so a shard flips at most once: one flip activates one replacement. | `witnessFlipped`, `witnessFlipRefused` | `flip-write-ignores-version` |
 | `ShardFromRecords` | `madeKeepsShard` | The record of a volume a token made names the shard of that token's receipt, from the write that stores it on: the create names it, and no later write names another shard or none. | `witnessRecorded`, `witnessSpareForeign` | `provision-names-no-shard`, `provision-names-other-shard`, `flip-renames-foreign-spare` |
 | | `flipNamesShard` | Once a shard's generation moved, the record of the volume it activated and the record of the volume it displaced both name that shard. | `witnessFlipped`, `witnessDisplacedNamed`, `witnessDisplacedFoundNamed` | `flip-skips-displaced-name`, `fence-unnames-spare` |
-| | `displacedLeftActive` | Once a shard's generation moved, the record of the volume it displaced reads active or retired: the flip's write that names the shard on it leaves it at or past active, whatever state it read. | `witnessFlipped`, `witnessDisplacedNamed` | `displace-keeps-state` |
+| | `displacedLeftActive` | Once a shard's generation moved, the record of the volume it displaced reads active or retired: the flip's write that names the shard on it leaves it at or past active, whatever state it read. | `witnessFlipped`, `witnessDisplacedNamed`; behind `named` the run `loss-run-named-first-volume` | `displace-keeps-state`; behind `named` `flip-skips-named-first-volume` |
 | `RetireUnderNamedShard` | `retireNamesShard` | Every committed retired-state write was made by a step given the shard the volume's record names. | `witnessRetired`, `witnessDisplacedRetired` | `belongs-admits-unnamed`, `belongs-admits-other-shard` |
-| | `namedActiveNotRetired` | No volume that a shard record names active is retired. | `witnessRetireNamed`, `witnessRetireForeignUnnamed`, `witnessAbandonNamedActive` | `retire-ignores-shard` |
+| | `namedActiveNotRetired` | No volume that a shard record names active is retired. | `witnessRetireNamed`, `witnessRetireForeignUnnamed`, `witnessAbandonNamedActive`; under `withdrawing` `witnessSpareWithdrawn` | `retire-ignores-shard`; under `withdrawing` `withdrawal-ignores-version` |
 | `NameUnderNamedShard` | | A volume that a shard record names spare has a record that names that shard. | `witnessSpareNamed`, `witnessSpareForeign`, `witnessSpareUnnamed` | `spare-ignores-shard`, `spare-admits-unnamed` |
 
 [The loss family](../crates/kestrike-tools/src/quint_check/loss.rs) checks `safety`, the conjunction of the
@@ -9850,7 +11361,12 @@ eight workers on an
 with that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 `loss-safety-init` took 398 seconds of them with the host at rest. Compiler
 builds then held cores beside the cases from `loss-safety-opened` to the
-directed runs, so the total overstates a run on a host at rest. These
+directed runs, so the total overstates a run on a host at rest. On a
+32-vCPU Graviton4 host with nothing beside it, in one run at eight
+workers, the model's 169 checker cases took 4,252 case-seconds: 4,041 for
+the 158 that search `step`, whose graph the scheduler `withdrawing` leaves
+as it was, and 211 for the eleven under `withdrawing`. The four cases
+behind `named` took 61 case-seconds in a run of their own. These
 are finite checks at the stated bounds. The replay below ties the model to
 the reconciler for the schedules its committed traces record.
 
@@ -9865,7 +11381,12 @@ the model's operator names by hand, over the simulated store and the
 `failover::reconcile_tests::replay_driver`. Each production operation runs
 on its own thread over a proxy that parks every store request and every
 provider create until the trace's step answers it. The evidence is sampled:
-it covers the schedules of the committed traces alone. The link leaves out
+it covers the schedules of the committed traces alone. The test requires the
+model's text to hold the `step` declaration whose choices the replay drives, as
+whole lines outside comments and once there, so a text whose
+`step` has one more choice is refused, also beside the committed declaration in
+a comment. The lines under each action that `step` names have to stand in that
+action outside comments, as its last lines and once there. The link leaves out
 layouts, since every receipt and provider call carries the replay's one
 layout; the token's text beyond its equality with the production
 `Receipt::token` of the model's shard and attempt, which the expected token
@@ -10271,6 +11792,18 @@ shard, whose receipt steps are the loss model's own. The model holds:
   started beside a living owner. A step that reads the seal goes on to the
   detach whatever it read of the owner, so a flip that failed behind the
   seal is retried until it stands.
+- The end of the exit as a volume loss. A reconciler whose loop holds no
+  release of the exit starts its step beside a lost active volume
+  (`loopBeginLost`; `lost_alone` in `failover/zone_loop/plan.rs`). Over an
+  unfenced page 0 it reads its receipt, ends on a held one, and writes the
+  receipt with the cause of a volume loss in the place of the seal
+  (`Reconciler::end_exit`, which the loop's `conclude` calls). It then asks
+  for the detach with no seal, takes the two listings, reads the shard
+  record again and flips. Behind that write the receipt is a loss receipt,
+  for which `Reconciler::sealed` answers true with no read of page 0, and
+  every step goes on from its page read to the detach whatever page 0
+  holds. No seal orders the first owner's fence against that flip, so the
+  fence can land ahead of it.
 - The spare of the step's flip. A reconciler withdraws it once in a run, in
   two writes: ahead of a seal it replaces page 0 with the value it read,
   which raises the page's version, and then it retires the spare; behind a
@@ -10316,15 +11849,34 @@ refuses one wrong order:
 |---|---|---|---|---|
 | `AckedKept` (`ackedOnPage`, `ackedCovered`) | No INVALIDATE that an owner acknowledged is lost: each stands in page 0's entries and in the coverage of the owner whose session is the page's fence. | A seal that lands over a cover it did not read. | `witnessSealed`, `witnessSuccessorServes` | `seal-ignores-version`, `seal-drops-entries` |
 | `ServesOwnVolume` | No owner serves from a volume that is detached or displaced; an owner on a volume that reads lost is excepted. | A fence of page 0 that lands behind the step's read of the page and ahead of the detach or the flip. | `witnessFenceBehindSeal`, `witnessSealWithdraws`, `witnessReturnBehindDetach` | `step-skips-seal`, `seal-below-next-generation` |
-| `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, and no step replaces a generation a session of which fenced page 0. | A flip behind a fence of the generation it replaces. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation` |
+| `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, `lossEndNeedsLost`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, no step replaces a generation a session of which fenced page 0 under a receipt that kept the exit's cause, and the write that ends the exit as a volume loss stands only where the active volume of the generation it ends reads lost, with the loss road's flip behind the detach of that volume. | A flip behind a fence of the generation it replaces, under a receipt of the exit; an end written beside a volume that reads healthy. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation`, `end-ignores-volume-loss` |
 | `exitReplacesRead` | Every committed flip of the step replaced a record of the generation its shard read showed. | A flip behind another flip of the same read. | `witnessFlipBehindBump`, `witnessBumpBehindFlip`, `witnessSealFound` | `flip-ignores-version` |
-| `SealOrder` (`detachBehindSeal`, `sealBehindBarrier`, `sealReadsNoMove`, `sealReadsSpare`) | No step asks for the detach of the generation's volume ahead of a seal, no seal whose step read page 0 ahead of a withdrawal's page write commits behind it, and no step goes on to its seal from a page read under a move on the spare's host or over a record that names no spare. | A step that takes the loss road's detach where the active volume reads lost; a seal that lands behind a withdrawal it did not read; a seal written while a move holds the flip; a seal whose page read follows the spare's retirement. | `witnessSealedRespared`, `witnessOwnerReturnsUnderMove` | `step-detaches-unsealed-beside-lost-volume`, `withdrawal-keeps-page-version`, `seal-ignores-move`, `seal-ignores-withdrawn-spare` |
+| `SealOrder` (`detachBehindSeal`, `sealBehindBarrier`, `sealReadsNoMove`, `sealReadsSpare`) | No step asks for the detach of the generation's volume ahead of a seal or of the write that ends the exit as a volume loss, no seal whose step read page 0 ahead of a withdrawal's page write commits behind it, and no step goes on to its seal from a page read under a move on the spare's host or over a record that names no spare. | A step that takes the loss road's detach where the active volume reads lost and the receipt still holds the exit's cause; a seal that lands behind a withdrawal it did not read; a seal written while a move holds the flip; a seal whose page read follows the spare's retirement. | `witnessSealedRespared`, `witnessOwnerReturnsUnderMove` | `step-detaches-unsealed-beside-lost-volume`, `withdrawal-keeps-page-version`, `seal-ignores-move`, `seal-ignores-withdrawn-spare` |
 | `SealOrHold` | Of a seal and a hold of the step's receipt, at most one commits. | A seal that commits behind a hold it did not read; a hold that commits behind a seal it did not read. | `witnessHoldStopsSeal`, `witnessSealStopsHold` | `seal-writes-no-receipt-back`, `hold-writes-no-page-back` |
 
 A seal whose page read falls between a withdrawal's page write and the
 spare's retirement commits, ahead of that retirement or behind it, and
 stands over a record with no spare. The model admits that state, and
 `witnessSealedRespared` reaches the flip onto the next attempt's spare.
+
+Behind an end by loss the statement `exitNeedsUnfenced` does not speak:
+the loss road's flip can replace a generation that the first owner fenced
+behind the step's read of page 0. `lossEndNeedsLost` takes its place there,
+with `ServesOwnVolume`, which excepts an owner on a volume that reads lost,
+and `AckedKept`. The run `loss-unfenced-run-loss-road-behind-a-fence`
+reaches that flip: the first owner's fence lands between the step's page
+read and its end, the flip commits behind the detach with no seal, and
+generation 3's owner fences and serves with the acknowledged INVALIDATE in
+its coverage.
+
+What the model does not say of that end: a hold of the receipt, a
+withdrawal of the spare and a move on the spare's host beside it have no
+searched history, since the roots that search them start no step of a loop
+with no release beside a lost volume; `end_exit`'s own reread of page 0,
+which refuses over a seal, is no step, so the model's end also commits
+behind a seal that landed after the step's page read; and a step of such a
+loop that reads a fenced page ends with nothing written, where the code
+ends that exit as well.
 
 The reconciler names the write-back of page 0 PAGE-BARRIER.
 `Reconciler::bar_seal` replaces a page 0 that reads unfenced with the value
@@ -10356,11 +11908,13 @@ volume the step displaces holds no acknowledged INVALIDATE and no fill.
 ### Cases
 
 [The loss family](../crates/kestrike-tools/src/quint_check/loss_unfenced.rs)
-lists the module's 50 cases behind the loss model's own. The module
+lists the module's 56 cases behind the loss model's own. The module
 declares no constant, so a case's frame imports it whole and its `rooted`
-wrapper bounds the free turns. Twelve roots search `safety`, each a fixed
+wrapper bounds the free turns. Thirteen roots search `safety`, each a fixed
 prefix and every free action behind it, with the root's stand checked at
-the prefix's last turn. The free actions are the step's and the owners';
+the prefix's last turn. The free actions are the step's and the owners',
+the step of a loop with no release among them, which starts only beside a
+lost active volume and a lost owner;
 the root `spared` adds the withdrawal of the spare, its retirement, the
 next spare and the move, and the root `holding` adds the hold's two
 writes:
@@ -10378,11 +11932,15 @@ writes:
 | `dueling` | both reconcilers at their flip writes | 51 | 12 | 62,818 |
 | `spared` | the owner lost, with the spare's actions free | 34 | 14 | 3,525,855 |
 | `holding` | the owner lost, with the hold's two writes free | 34 | 14 | 1,170,644 |
-| `lossy` | the owner lost and the active volume read lost | 35 | 12 | 51,595 |
+| `lossy` | the owner lost and the active volume read lost | 35 | 12 | 150,158 |
+| `dying` | the first owner at its fence write, then the active volume read lost | 42 | 14 | 2,014,901 |
 
-Eighteen witnesses are reached, each as the inverted invariant under the
-root the family names for it. Two directed runs are checked with their
-reach twins: `loss-unfenced-run-whole`, in which generation 1's owner
+Nineteen witnesses are reached, each as the inverted invariant under the
+root the family names for it; `witnessExitEnded`, under the root `dying`,
+is the end written with no seal on page 0. Three directed runs are checked
+with their reach twins: `loss-unfenced-run-loss-road-behind-a-fence`, which
+the statements above describe; `loss-unfenced-run-whole`, in which
+generation 1's owner
 acknowledges an INVALIDATE, the step seals, detaches and flips, and
 generation 3's owner fences over the seal, holds that INVALIDATE in its
 coverage and acknowledges one of its own; and
@@ -10390,8 +11948,14 @@ coverage and acknowledges one of its own; and
 lands between the step's second shard read and its flip, the flip is
 refused, and a second step finds the seal and flips.
 
-Fifteen mutations each break the statement the table names. Fourteen are
+Seventeen mutations each break the statement the table names. Sixteen are
 found by the search of their root, from a state that meets the root's stand.
+`end-ignores-volume-loss` and `end-displaces-served-volume` are one
+replacement, a step of a loop with no release that starts beside a healthy
+volume: from the `fencing` root the end is written beside a volume that
+reads healthy, which breaks `lossEndNeedsLost`, and the first owner's fence
+then commits and the detach takes effect under a serving owner, which
+breaks `ServesOwnVolume`.
 `step-skips-seal` is the step without the seal: it goes from its read of
 page 0 to the detach. From the `fencing` root the first owner's fence then
 commits behind that read and the detach takes effect under a serving owner.
@@ -10415,31 +11979,44 @@ the hold's receipt write then commits at the version it read.
 reads the page and writes the receipt back, the hold reads the receipt
 behind that and commits, and the seal commits at the page version it read.
 
-The 50 cases took 658 case-seconds, the sum of the cases' own times, in
+The 56 cases took 740 case-seconds, the sum of the cases' own times, in
 one run at eight workers, one case at a time, on a 32-vCPU Graviton4
-(Neoverse V2) host that also built and tested this tree during the run,
+(Neoverse V2) host with nothing beside it,
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
 Node.js v24.22.3 and Temurin 21.0.12.1; `loss-unfenced-safety-replaced`
-took 73 seconds of them. The whole loss family, 267 cases, ran once ahead
+took 74 seconds of them. The whole loss family, 267 cases, ran once ahead
 of the statement `sealReadsSpare` and its mutation, in 6,230 case-seconds;
 the cases of its other two modules read no text of this one. The string
 Quint hands Apalache holds 19.9 million characters for the largest case,
-the run `refused-flip-retried` (19,889,301), against the
+the run `loss-road-behind-a-fence` (19,881,905, the length of
+what `quint compile --target json` writes for the case), against the
 bound of 20,000,000 the loss model's section states,
-since each case carries both modules. These are finite checks at the
-stated bounds. They check the order of the step's requests against the
-owner's; the store's contract and the listing's settle period are outside
-them. The cases of
+since each case carries both modules. A case reads the loss model without
+its doc comments (`undocumented` in `quint_check/forms.rs`), which Quint
+repeats in that string: with them the same case holds 20,008,453
+characters, and the checker refuses it. An added expression of the type of
+either module's state costs about 10,000 characters in each case, so the
+flip's writes read the loss model's records through its named definitions.
+These are finite checks at the stated bounds. They check the order of the
+step's requests against the owner's; the store's contract and the
+listing's settle period are outside them. The cases of
 `crates/kestrike/src/failover/unfenced_exit_tests.rs` run the same orders
 over the simulated store with `Reconciler::seal`, `Reconciler::flip_to`,
 `Fresh::run`, the restart sequence and the coverage fence.
 
+The module's shard record holds no standby. The seal's refusal over a
+record that names one is `overtaken.qnt`'s, and no single search holds the
+seal's order against the first owner's fence and that rule together.
+
 ### Replay against the reconciler
 
 `crates/kestrike/src/failover/unfenced_replay_tests.rs` replays the traces
-of the two directed runs, from the model's host loss on, against
+of the directed runs `whole` and `refused-flip-retried`, from the model's
+host loss on, against
 `Reconciler::seal`, `Reconciler::flip_to` and the fresh acquisition over
-the simulated store. The traces stand under
+the simulated store. The run `loss-road-behind-a-fence` has no trace there:
+its end is `Reconciler::end_exit`, which that replay does not call. The
+traces stand under
 `crates/kestrike/src/failover/unfenced_replay_fixtures`, one ITF file a
 run, written by the pinned Quint's simulator from the frame
 `quint-check cases --case NAME` prints for the run, with the run's recipe
@@ -10586,7 +12163,7 @@ Each mutation is one edit of the module:
 ### Cases
 
 [The loss family](../crates/kestrike-tools/src/quint_check/loss_succession.rs)
-lists the module's 59 cases behind those of `unfenced.qnt`. The module
+lists the module's 61 cases behind those of `unfenced.qnt`. The module
 imports nothing, so a case carries its text and a frame. The frame's import
 binds the instance: the shards that move, the last generation, the disks
 each loop lists and the writes that can be in flight at once, whichever
@@ -10693,13 +12270,37 @@ whose order against the former owner's last admission the configuration `W` of
 [the overlap model](#former-owner-overlap-model) checks. The label stands in
 the mark, where the model compares it.
 
+The scheduler `omitting` adds one read to `step`. A loop gives up its
+created disk on a live host where its disk list omits the disk on a second
+tick (`ZoneView::dropped`, which `crossing` of
+`failover/zone_loop/succession.rs` reads): S back, V retired and the next
+attempt, the rows A1 to A3. In the model the read of the V that R records
+returns as it does behind a lost host, whatever V's host is (`omitted`),
+and a later read finds the disk listed. The root `omitted` searches
+`safety` under `omitting` over the instance and the prefix of `claimed`,
+18 free actions behind R's record of disk 2: 3,074,862 distinct states.
+`witnessOmittedRetired` reaches the A2 of a claim's own finish for a disk
+whose host is live. In the model as it was that state has no history:
+`look` with `live` false needs the disk in `down`, and `down` only grows.
+
+What the model does not say of that read: the list omits the disk at the
+read alone, so a pick, a sweep and an adoption beside an omitted disk have
+no history of their own; the two ticks that the code counts and its
+condition that the list shows the shard's active volume are a free choice;
+the other twelve roots search `step`, where a loop gives up its created
+disk only behind a lost host; and no mutation is planted for this read,
+since the rows it takes are A1 and A2, whose controls `claim-retires-unfenced`
+and `retire-reads-volume-behind-fence` search `step`.
+
 ### Checks
 
 The 59 cases took 1,181 case-seconds, the sum of the cases' own times, in
 one run at eight workers, one case at a time, on a 32-vCPU Graviton4
 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with that host's
 aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1;
-`loss-succession-safety-flights` took 350 seconds of them.
+`loss-succession-safety-flights` took 350 seconds of them. The two cases
+of `omitting` took 40 case-seconds more, in a run of their own on
+such a host with nothing beside it.
 
 No statement needs W0 on the instances tried. With that write taken out of
 the module, the instance of `generations` ends with no violation at
@@ -10891,8 +12492,15 @@ with the loom kernel.
 `bash scripts/tool.sh lookup_fixtures` writes the traces with
 `quint run --mbt`: four directed recipes and six traces of sixteen steps
 of the model's own `step` under pinned seeds, which together reach `init`
-and every choice of `step` with each outcome; the test asserts that set.
-Each trace names the model's sha256. Controls: a driver that looks up the
+and every choice of `step` with each outcome; the test asserts that set. It
+requires the model's text to hold the `step` line that the set is written for,
+as a whole line outside comments and once there, so a text whose
+`step` has one more choice is refused, also beside the committed line in a
+comment.
+Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose state
+count differs from its recorded steps plus one, and it fails a trace whose
+first state is another action than `init`. Controls: a driver that looks up the
 other key, one that keeps a dropped lease and one that skips a removal
 each fail at the step they change, and a trace with a raised certified
 era fails at its state. A state's label is its event's action or the
@@ -11192,20 +12800,34 @@ implementation is claimed.
 ## Reconciler creation model
 
 [creation.qnt](creation.qnt) models the reconciler's creation steps over the
-store: `Reconciler::create_shard`, `provision` and `record_attach` in
-`crates/kestrike/src/failover/reconcile.rs`, with the store client's
-shard creation, one store request per step. It restates the creation rules
+store: `Reconciler::create_first`, `create_shard`, `provision` and
+`record_attach` in `crates/kestrike/src/failover/reconcile.rs`, with the
+store client's shard creation, one store request per step. It restates the creation rules
 that merged commits `c7e99c60b` and `8862ec7ce` (write-shard-record-volume) and that module's
 documentation state (ACKNOWLEDGED-ONLY, WRITE-ORDER) and claims nothing
 stronger.
 
-The finite instance has one shard record, which is absent or records one of
-two creations, its two coverage pages, one volume record (absent,
-provisioning, or fresh with one host's attach event), two hosts and two
-processes. `begin` starts an operation on an idle process and `request`
+The finite instance has two shard records, each absent or recording one of
+two creations, the two coverage pages of each, one volume record (absent,
+provisioning, or fresh with one host's attach event, and naming the shard
+whose first creation made it), two hosts and two processes. Host `n` owns
+shard `n`. `begin` starts an operation on an idle process and `request`
 performs its next store request:
 
-- `createShard` reads the shard record and returns it when it records the
+- `createFirst` is the first creation of shard 1 or shard 2, each over the
+  one volume, as `Reconciler::create_first` makes it. It reads its shard
+  record and returns it when it records the same creation, or refuses a
+  record of another. Otherwise it creates the volume record in one
+  conditional write: fresh, with its owner's attach event and the shard's
+  name. A refused create ends the operation with the volume recorded and
+  reads no record, so a volume record that stands is never judged as a
+  replay. Behind the acknowledged create it makes the requests of
+  `createShard` on its own shard's record and pages.
+
+- `createShard` is the shard creation of shard 1 behind a witness of a
+  volume that the model does not hold, the requests that
+  `Reconciler::create_shard` makes for a caller that holds its witness. It
+  reads the shard record and returns it when it records the
   same creation, or refuses a record of another. Otherwise it creates page
   0 and page 1, reading a page whose create refused and going on only when
   that page is empty at its first version, creates the shard record, and
@@ -11221,8 +12843,13 @@ performs its next store request:
 A create commits only on an absent record and an exact-version write only at
 its version. `unknown` ends an operation at its next write with no reply:
 the write commits, is lost, or is held, and `release` delivers the one held
-write later. `fence` is the owner's fence of a page once the shard record
-exists.
+write later. `fence` is the owner's fence of a page of shard 1 once its
+record exists.
+
+The model has two schedulers. `step` takes `createShard`, `provision` and
+`attach`, and `first` takes `createFirst` in the place of `createShard`: in
+a history of `first` each shard record is made by its first creation, and
+`ShardNamesItsVolume` and `OneShardPerVolume` speak of such a history.
 
 Abstractions:
 
@@ -11244,7 +12871,9 @@ Abstractions:
 | `WitnessMeansRecorded` | An attach witness exists only for the host whose attach event the fresh volume record holds. |
 | `OneAttachForLife` | The volume record takes the attach event of one host. |
 | `CreationReturnsItsOwnRecord` | A shard creation returns a record only when the stored shard record records its creation. |
-| `PagesBeforeTheShard` | The shard record exists only with both pages. |
+| `PagesBeforeTheShard` | A shard record exists only with both of its pages. |
+| `ShardNamesItsVolume` | In a history of `first`, a shard record exists only over a volume record that is fresh, names that shard and holds its owner's attach event. |
+| `OneShardPerVolume` | In a history of `first`, at most one of the two shard records, which name the one volume, exists. |
 
 [The creation family](../crates/kestrike-tools/src/quint_check/creation.rs) checks `safety`, the conjunction of
 the four, with the free scheduler at `BOUND = 14` steps. Twenty-one
@@ -11294,15 +12923,51 @@ check that accepts any held record (`CreationReturnsItsOwnRecord`); and a
 shard record created before its pages (`PagesBeforeTheShard`). These are
 finite checks at the stated bounds.
 
+Twelve cases hold the first creation. `creation-first-safety` checks
+`firstSafety`, the four properties with `ShardNamesItsVolume` and
+`OneShardPerVolume`, under `first` at `BOUND = 14` steps: 470,503 distinct
+states, in 53 seconds with eight workers on a 32-vCPU Graviton4 (Neoverse V2)
+host with nothing beside it, under Quint 0.33.0 and Apalache 0.62.1 with
+that host's aarch64 builds of Temurin 21.0.12.1 and Node.js v24.22.3. Six
+witnesses under `first`, each a `creation-first-reach-` case, reach a
+first creation of each shard, a first read that finds the creation's own
+record, the second shard refused at the volume create beside the first
+shard's record, a rerun that meets the volume record its own earlier create
+left, and an attach that returns its witness over a volume record that a
+first creation made. `creation-first-run-two-shards-one-volume`, with its
+reach twin, runs the first creation of shard 1 to its end and the first
+creation of shard 2 to its refused volume create. Three mutations each
+break the property named at their recipe's last action:
+
+| Mutant | Breaks |
+|---|---|
+| `refused-volume-create-judged-as-a-replay` | `OneShardPerVolume`: a first creation that goes on behind a refused volume create makes the second shard's record over the first shard's volume. |
+| `shard-creation-ahead-of-its-volume` | `ShardNamesItsVolume`: a first creation that makes the shard creation's requests with no volume create ahead makes a shard record over no volume record. |
+| `first-volume-provisioning` | `ShardNamesItsVolume`: a first creation whose create stores the volume record provisioning, with no attach event, makes a shard record over a volume record that is not fresh. |
+
+What the model does not say of a first creation: `step` and `first` share no
+history, so a shard creation behind a held witness beside a first creation
+of the same shard has no state; the owner fences the pages of shard 1 alone;
+14 steps hold two whole first creations only where the second goes on behind
+its refused create, as the first mutant does; and no trace of `first`
+replays against the reconciler, where the cases of
+`failover::create_first_tests` hold the request order, the rerun and another
+shard's act over the same volume.
+
 `crates/kestrike/src/failover/creation_replay_tests.rs` replays the
-committed traces against `Reconciler::create_shard`, `provision` and
-`record_attach` over the simulated store.
+committed traces, which take the actions of `step`, against
+`Reconciler::create_shard`, `provision` and `record_attach` over the
+simulated store.
 `failover::reconcile_tests::creation_replay::committed_creation_traces_replay_and_reach_every_step_choice`
 compares each request, each result and the stored shard record, pages and
 volume record with the model's at every state. A success takes its model
 result only when it returns the value its arguments name: the shard record
 of its creation, the provisioning record of the volume, or the attach
-witness of the volume and its host. The `creation-replay` case regenerates
+witness of the volume and its host. The test requires the model's text to hold
+the `step` declaration whose choices the replay drives, as whole lines outside
+comments and once there, so a text whose `step` has one more
+choice is refused, also beside the committed declaration in a comment. The
+`creation-replay` case regenerates
 the traces with Quint, requires their states to equal the committed
 fixtures and replays them.
 
@@ -11747,6 +13412,24 @@ Abstractions:
   or, for a release, a volume read that shows no live attach. The witnesses
   name a move by those grounds. That host is the one the write replaces or
   drops, because the write commits only at the version it read.
+
+What the model does not say of two steps the code takes:
+
+- A suspicion never ends: `suspect` adds a host to `suspicions` and no
+  action takes one back, and the root of `standbys-safety` allows one
+  suspicion. So no searched history moves a slot from a host to another and
+  back while all three live. The zone loop ends a slot's failure once its
+  age passes the bound (`Slots::expire` in `failover/zone_loop/slot.rs`) and
+  gives a shard's census slot back to the named standby it suspected
+  before, once that standby waits again and the slot host failed its own
+  clock. `SlotMovesOnlyOnEvidence` and `NewerDesignationStands` are checked
+  without that history.
+- An enrollment of a pair that the volume record already holds makes no
+  volume write (`enrollChecks`). The code writes the volume record again
+  where the standby's stated limits changed, and then writes the shard
+  record back (`enroll_standby` with `VolumeRecord::enroll_stating`). That
+  write adds no pair and raises the volume record's version, which refuses
+  a write that read the earlier version.
 
 The model takes these obligations from its caller as guards, with the
 host role limit (D29) among them:
@@ -12280,7 +13963,12 @@ traces of [standbys.qnt](standbys.qnt) against `Reconciler::reserve`,
 shared driver of `failover::reconcile_tests::replay_driver`. Each production
 operation runs on its own thread over a proxy store that parks every request
 until the trace's step answers it. The evidence is sampled: it covers the
-schedules of the committed traces alone.
+schedules of the committed traces alone. The test requires the model's text to
+hold the two lines of the `step` declaration whose choices the replay drives,
+as whole lines outside comments and once there, so a text whose
+`step` has one more choice is refused, also beside the committed declaration in
+a comment. The lines under each action that `step` names, but `deliver`, have to
+stand in that action outside comments, as its last lines and once there.
 
 The Rust standbys writer, `bash scripts/tool.sh standbys_fixtures --quint QUINT --output DIR`,
 uses the [Rust declaration](../crates/kestrike-tools/src/quint_check/standbys/fixtures.rs).
@@ -12764,8 +14452,11 @@ the workspace suite: `failover::reconcile_tests::endbind_replay` in
 committed traces under `crates/kestrike/src/failover/endbind_replay_fixtures`
 against the reconciler, and the obligation record
 `binding-end-trace-correspondence` cites it. It compares the digest each
-trace records with the model file's bytes, reads the actions of the model's
-`step` from its text, and runs no state of the model. The family lists no
+trace records with the model file's bytes and runs no state of the model. It
+requires the model's text to hold the eighteen lines of the `step` declaration
+whose choices the replay drives, as whole lines outside comments and once
+there, so a text whose `step` has one more choice is refused, also
+beside the committed declaration in a comment. The family lists no
 replay case, and its `command` refuses one with
 `the endbind replay has no declared command`. The case
 `the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`
@@ -12950,8 +14641,14 @@ replay covers the order of whole calls and a close at the two hooks.
 `quint run --mbt`: five directed recipes and six traces of fourteen steps
 of the model's own `step` under pinned seeds; the eleven traces together
 reach `init` and every choice of `step` with each outcome, and the test
-asserts that set.
-Each trace names the model's sha256. Controls: a driver that enters
+asserts that set. It requires the model's text to hold the two lines of the
+`step` declaration that the set is written for, as whole lines outside comments
+and once there, so a text whose `step` has one more choice is
+refused, also beside the committed lines in a comment.
+Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose state
+count differs from its recorded steps plus one, and it fails a trace whose
+first state is another action than `init`. Controls: a driver that enters
 without arming the close, one that exits a guard the model leaks and one
 that keeps a dropped registration each fail at the step they change, and
 a trace with a raised interval count fails at its state. A state's label
@@ -12997,6 +14694,12 @@ Abstractions:
 - A page's value is its version, so the mark's value rule, the value
   comparison of `Watermark::check`, is outside the model, as are the slot's
   digest and the file's header.
+- A slot holds a key and a version and no checkpoint presence. The code
+  writes a shard record's slot again where only that presence changed and no
+  mark rose (PRESENCE-KEPT, `note_presence`), and a crash can cut that
+  write. The model's `read` writes the file only where a mark rises, so it
+  says nothing of that write and does not say that a returned presence is
+  durable. Both images of such a slot hold the same mark.
 - The file has 64 slots and the model six, with three keys, so a raise with
   no free slot is not reached. A failing log write, which the client answers
   with `StoreError::Log` and its withdrawal, is outside the model.
@@ -13742,7 +15445,12 @@ Abstractions:
   are a publication and the supervisor's note of it. The model holds no end
   that arrives late or twice and no status of another incarnation.
 - Every backoff is one tick, so a start's number is the tick's reading. The
-  doubling of the backoff, its cap and the streak are outside the model.
+  doubling of the backoff, its cap and the streak are outside the model. The
+  code gives a planned end of an incarnation that ran `ROLL_LEAST_US` or
+  longer a backoff of zero, so the tick at that end's reading starts the next
+  incarnation. The model holds no start at the reading of an end: its four
+  properties are checked for a start one tick behind every end, and no case
+  shows them at zero.
 - A status is its incarnation and its phase. The `Starting` publication
   always succeeds; an incarnation whose `Starting` status the cell refuses
   ends with nothing published, which `kill` covers.
@@ -13836,7 +15544,11 @@ model's state. It reads no `turn`, tells no `kill` from `none` in `behind`,
 and reads `served`, `triesLeft` and `until` only in the states that hold
 them; `early` and `late` are its own bookkeeping of what the stand-ins
 published and of what the agent's turn kept. Together the traces reach
-every action of `step` and every outcome the model reaches.
+every action of `step` and every outcome the model reaches. The test requires
+the model's text to hold the `step` declaration whose choices the replay
+drives, as whole lines outside comments and once there, so a
+text whose `step` has one more choice is refused, also beside the committed
+declaration in a comment.
 
 The first control plants a driver that answers a due tick during a
 hand-over with a start and steps no core: the replay of
@@ -14120,7 +15832,8 @@ with a checksum in its header that is of no body, or with an altered header.
 | `receive` | Checks H, reads no byte of the body, and claims the place once under the upload's session. A frame of another upload and a repeat on a claimed place leave nothing. |
 | `submit`, `refuse` | Sends the piece's write, or finds no room for it and leaves it for the next submit. Each submit, a repeat included, reads the upload's authority again. |
 | `land`, `terminal`, `failed` | Each page of a command lands at any step ahead of the command's terminal, also behind its owner's end. A failed write ends the upload. |
-| `settle` | Reads what the pass over T found, at any step behind the claim, reads the authority again and compares the header's word with the checksum of the pass. Anything but a pass ends the upload. |
+| `settle` | Reads what the pass over T found, at any step behind the claim, reads the upload's session and key again and compares the header's word with the checksum of the pass. A false T over a piece that the fill has not taken frees the place, and the upload goes on with a later copy. A false T over a taken piece, a word that differs and a moved session end the upload. A piece can pass behind a revocation or a loss of ownership. |
+| `resend` | A second copy on a claimed place is checked whole at once. A copy that passes takes the place of one that the fill has not taken and whose pass is still to be read, and the owner takes nothing from that pass. |
 | `acknowledge`, `firstPage`, `publish` | The acknowledgment follows the piece's check. The first page in a command of its own follows every check and takes the checksums of the passes. The entry follows every check and every terminal and reads the authority again. |
 | `end`, `giveBack` | A cancel or a deadline ends the upload. Its places come back behind the terminal of every write sent to them. |
 | `evict`, `leave`, `writeBlock`, `flushLog`, `reuse` | An object leaves the index, with a removal that joins the journal or with no block of its own. An eviction, an INVALIDATE and an expiry each have a removal. An entry that a load read whole and omitted has none, and no production owner takes that step later in a tenure. A block is written and then flushed. The object's places can come back once no later start can read a name of it. |
@@ -14133,22 +15846,31 @@ with a checksum in its header that is of no body, or with an altered header.
 **The authority of an upload** is three conditions: it is open under its own
 key, its record is not revoked, and the owner owns the shard and is not closed.
 One variable stands for the session and its key together. Any of the three can
-go at any step. The owner reads them at each submit, at the check of each body,
-at the first page and at the publication. The model lets one of them go at a
-time, since each reading asks all three and a reading that leaves one out fails
-by that one.
+go at any step. The owner reads all three at each submit, at the first page and at
+the publication. At the check of a body it reads the session and its key alone, so
+a piece can pass and be acknowledged behind a revocation or a loss, and the
+publication is the reading that keeps such an upload out. The model lets one of
+them go at a time, since a reading that leaves one out fails by that one.
 
 **The packet of a piece is held by two hands**, the write and the check. It goes
 back to the receive pool once both let go, also behind a cancel and behind a
 failed write. An ended upload holds no piece, so a pass that outlives it finds
 no place, and the packet waits for it all the same.
 
-**A failed check stays by the upload's own number.** A check fails by a false T,
-also where it is read behind the upload's end, or by a word that differs from the
-checksum of the pass. It ends an open upload, and that end clears the upload's
-slot. The number keeps the failure through the end, the return of the places, a
-crash and each later start. No upload with a failed check is ever listed, and
-none takes another piece.
+**A failed check of a taken piece stays by the upload's own number.** The fill has
+taken a piece once a write of it was sent, or was asked for and found no room. A
+check fails by a false T, also where it is read behind the upload's end, or by a
+word that differs from the checksum of the pass. It ends an open upload, and that
+end clears the upload's slot. The number keeps the failure through the end, the
+return of the places, a crash and each later start. No upload with such a check is
+ever listed, and none takes another piece.
+
+**A false T over a piece that waits costs that copy alone.** Its bytes went to no
+drive, so the place is free again as if the copy had never come, and any copy can
+claim it. A piece whose first copy waits for its pass can also pass by a second
+copy. Both roads lead back to states that the upload reaches without them: the
+searches visit as many distinct states as they did ahead of these steps, over more
+transitions.
 
 **The first page has two orders.** By default it leaves in a command of its own
 behind every piece's submit and every body's check. With `BESIDE` it leaves in
@@ -14171,7 +15893,7 @@ answer stays out. The owner's cases hold that part:
 - `a_full_pool_returns_each_removal_behind_its_certified_end_and_its_rest_keeps_100_of_100_fills`
   and `a_certified_end_that_stands_still_holds_every_removal_and_the_fills_go_on_once_it_moves`
   of `crates/kestrike/src/storage/volume/removed_slot_tests.rs`;
-- `units_a_load_left_out_return_one_hold_a_turn_behind_the_first_publish_and_each_hold_wakes_a_waiting_put`
+- `units_a_load_left_out_return_hold_by_hold_behind_the_first_publish_and_each_hold_wakes_a_waiting_put`
   of `crates/kestrike/src/storage/volume/warm_tests.rs`; and
 - `a_start_behind_a_failed_unit_serves_its_restored_hits_while_its_fills_wait_for_the_first_publish`
   of `crates/kestrike/src/host/duties_capture_tests.rs`.
@@ -14287,7 +16009,7 @@ another. No case asks for a state where it does.
 | `AckBehindBodyTag` | An acknowledged piece passed its own check: T is true over the sender's bytes for that place, under a true header whose word agrees. |
 | `FirstPageInOrder` | The first page leaves in one of the two orders above, for the kind of fill that sends it, with the checksums that this order gives it. |
 | `AuthorityAtSubmit` | The upload's authority stood at each submit of a piece, a repeat included, and at the submit of the first page. |
-| `MovedSessionEndsUpload` | The authority stood at the check of each body that passed. |
+| `MovedSessionEndsUpload` | The upload's session and key stood at the check of each body that passed. |
 | `AuthorityAtListing` | The authority stood at the publication. |
 | `ListedIsProven` | Every live entry, and every object that a row or an INSERT names, carries the mark above. |
 | `EntryIsNamed` | Every live entry has a row or an INSERT in the metadata. |
@@ -14297,7 +16019,7 @@ another. No case asks for a state where it does.
 | `PlaceWaitsForTerminals` | While an owner serves, a place with a write to come belongs to that write's upload. |
 | `PacketWaitsForBothHands` | No packet goes back while its write or its check holds it. |
 | `HandedOutIsUnnamed` | No place that an upload holds, or that a write of it can still reach, lies under another object that a later load can name. |
-| `FailedCheckEndsUpload` | No upload of which a check failed is a live entry or has a row or an INSERT, and none takes a piece behind that check. |
+| `FailedCheckEndsUpload` | No upload of which the check of a taken piece failed is a live entry or has a row or an INSERT, and none takes a piece behind that check. |
 
 Nine of them read marks that a step leaves: what the step had to ask is computed
 at the step from the state's parts, beside the condition that the step itself
@@ -14307,7 +16029,7 @@ not a later read is harmed.
 ### The payload cases
 
 [The payload family](../crates/kestrike-tools/src/quint_check/payload.rs)
-declares 112 cases. A case with no recipe binds `BOUND` to 0, where the model
+declares 121 cases. A case with no recipe binds `BOUND` to 0, where the model
 counts no step, so a search that passes held its property in every state of the
 instance and not up to a depth. The last tenure of an instance serves reads
 alone.
@@ -14346,9 +16068,10 @@ tenure whose shard record still names an earlier tenure's checkpoint; an answere
 Publish that keeps an earlier tenure's suffix; and an own suffix behind an end
 that the opening had to raise.
 
-Sixteen directed runs, each with its `-reached` case, end where their names say:
+Nineteen directed runs, each with its `-reached` case, end where their names say:
 `fill-ends-well`, `fill-recovered`, `first-page-lands-behind-a-cancel`,
-`altered-body-landed`, `places-of-a-refused-upload-filled`,
+`place-freed-by-a-false-tag-taken-again`, `second-copy-passes-ahead-of-the-first`,
+`piece-passes-behind-a-revocation`, `altered-body-landed`, `places-of-a-refused-upload-filled`,
 `altered-body-landed-at-a-crash`, `one-place-of-two-used-again`,
 `both-halves-of-a-REPLACE-lost`, `removal-with-no-record-behind-the-Publish`,
 `certified-end-taken-without-an-answer`, `misread-block-holds-every-unit`,
@@ -14385,7 +16108,7 @@ in no violation once its control's change is taken out.
 
 A recipe ends at the first state that breaks the property the table names, and
 its case checks that property alone. A search with no recipe on the control's
-instance also ended in the same violation for each of the 50 controls that
+instance also ended in the same violation for each of the 53 controls that
 change the model, so the search can break each of these rules by itself. Every
 control was also run against each of the other 13 properties, in runs that are no
 cases of the family. Thirteen break another one at an earlier step.
@@ -14412,7 +16135,10 @@ control's name stands behind `payload-control-`.
 | `packet-back-at-the-terminal-alone` | The packet returns while its check holds it. | `PacketWaitsForBothHands` | |
 | `packet-back-at-a-cancel` | A cancel returns the packets at once. | `PacketWaitsForBothHands` | |
 | `failed-check-leaves-the-upload-open` | A failed check leaves the upload as it was, and the upload takes its next piece. | `FailedCheckEndsUpload` | |
-| `failed-upload-begins-again` | A failed check ends its upload, the places come back, and the upload begins again under its number and takes a piece. | `FailedCheckEndsUpload` | |
+| `failed-upload-begins-again` | A failed check of a taken piece ends its upload, the places come back, and the upload begins again under its number and takes a piece. | `FailedCheckEndsUpload` | |
+| `place-of-a-taken-piece-freed` | A false T frees the place of a piece whose write is out as well, and the upload takes another copy. | `FailedCheckEndsUpload` | |
+| `second-copy-taken-unchecked` | A second copy takes the place of a waiting one and counts as passed with nothing read. | `AckBehindBodyTag` | |
+| `second-copy-over-a-taken-piece` | A second copy passes for a piece whose altered body is on the drive, and the entry is published over it. | `HitReturnsItsOwnBytes` | `EntryHoldsCheckedBytes` |
 | `header-s-tag-unread` | A frame is claimed with H unread. | `OneCommandAClaim` | |
 | `repeat-admitted-on-a-claimed-place` | The claim does not ask whether the place is claimed. | `OneCommandAClaim` | |
 | `place-claimed-behind-the-submit` | The write goes out ahead of the claim. | `OneCommandAClaim` | |
@@ -14422,7 +16148,8 @@ control's name stands behind `payload-control-`.
 | `repeat-of-a-submit-asks-no-authority` | A submit that found no room is repeated behind a loss, with nothing read again. | `AuthorityAtSubmit` | |
 | `first-page-asks-no-authority` | The first page leaves behind a revocation. | `AuthorityAtSubmit` | |
 | `listing-asks-no-authority` | The entry is published behind a new key, with every check and terminal ahead of it. | `AuthorityAtListing` | |
-| `second-read-asks-no-session`, `-no-revocation`, `-no-ownership` | The read behind T leaves one of the three out. | `MovedSessionEndsUpload` | |
+| `listing-asks-no-revocation`, `-no-ownership` | With `BESIDE`, the last body's check passes behind a revocation or a loss, and the publication leaves that one out. | `AuthorityAtListing` | |
+| `second-read-asks-no-session` | The read behind T leaves the session and its key out. | `MovedSessionEndsUpload` | |
 | `places-back-at-a-deadline` | An ended upload's places come back at once. | `PlaceWaitsForTerminals` | |
 | `start-ahead-of-the-ended-owner-s-writes` | A start gives places while a write of the ended owner can land. | `PlaceWaitsForTerminals` | |
 | `listed-ahead-of-a-terminal` | The entry is published with the first page's write under way. | `EntryHoldsCheckedBytes` | `ListedIsProven` |
@@ -14462,20 +16189,21 @@ holds the first body under a first page that names the second.
 
 No trace ties the model to code. This table names the function that holds each
 step, and says where the PUT takes another order. The rows of
-`crates/kestrike/src/net/` are of this tree, whose frames carry one tag. What
-stands behind a † was read at the storage head
-`e037fc6a1445b6c433fc5cf9ed0f0e73d84cb872`, which brings the fill that lends its
-pieces. A change that brings the form with two tags brings its row up to date.
+`crates/kestrike/src/net/` are of this tree, whose PUT DATA frames carry two tags.
+What stands behind a † was read at the storage head
+`e037fc6a1445b6c433fc5cf9ed0f0e73d84cb872`, which brought the fill that lends its
+pieces.
 
 | Step | Function | What it does |
 |---|---|---|
-| `receive` | `KeyRing::authenticate_with_crc` of `crates/kestrike/src/net/auth.rs`, then `PutCore::data` of `crates/kestrike/src/net/put.rs` behind `Put::takes` | Another order: a frame has one tag, over header and body, and it is checked whole ahead of the claim. A free ring slot then takes the fragment once, under the upload's session, key, serial and grant. A repeat with other bytes ends the upload, where the model drops it. |
+| `receive` | `Owner::accept_data` of `crates/kestrike/src/net/owner.rs`, then `PutCore::claim_place` of `crates/kestrike/src/net/put.rs` behind `Put::takes` | The header's tag is checked ahead of the claim. A free place then takes the fragment once, under the upload's session, key, serial and grant. A fragment sent ahead of its grant waits unread and is claimed at the grant (`Put::holds`), as one that arrives then. |
+| `resend` | `PutCore::resent` of `crates/kestrike/src/net/put.rs`, behind `Owner::settle_data` of `crates/kestrike/src/net/owner.rs` | A frame on a claimed place is checked whole. Over a waiting place whose check is owed it takes the place, and `PutCore::placed` then finds nothing owed for the first copy's verdict. Over a checked or a taken fragment its bytes are compared, and other bytes end the upload, which is `end` here. |
 | `begin` | `Word::fill_refusal` of `crates/kestrike/src/storage/readiness.rs`; `WritableFill::lend_piece` of `crates/kestrike/src/storage/writable.rs`, which calls `Volume::sends_ahead` of `crates/kestrike/src/storage/volume/readiness.rs` once a fill | `fill_refusal` refuses each new fill as `Bootstrapping` while the hold on fills stands. The commit of every warm load sets the hold. `Word::opened` ends it when the tenure's suffix log opens, unless the load lost a checkpoint unit. `Volume::replaced` ends it in either case, at the tenure's first committed or confirmed Publish. `sends_ahead` answers whether the fill's pieces go ahead of their checks: yes while `lends` of `crates/kestrike/src/host/duties.rs` found no other tenure in the record of the last answer, and while `Volume::certain` finds the highest returned removal at or below the certified end. |
 | `submit` | † `flush` of `crates/kestrike/src/storage/writable.rs`, then `Volume::write_segment` of `crates/kestrike/src/storage/volume/write.rs` | A full segment with an unchecked piece waits, `Owed`, unless the fill's answer is yes. `write_segment` admits the fill's serving token at each write, a repeat included. `WritableFill::receive_piece` reads the revocation at the start of each `lend`, `lend_offer` and `receive`, so one reading serves the pieces of one offer. |
 | `land`, `terminal`, `failed` | `end_member` of `crates/kestrike/src/storage/volume/write.rs` | The set's write right ends at its last terminal, and a failed command fails the set. |
-| `settle` | `Authenticated::check_body` of `crates/kestrike/src/net/auth.rs`; † `WritableFill::verified` and `WritableFill::refuted` | Another order: the tree checks a body ahead of its claim, so there is no second read. `verified` compares the pass's checksum with the word that the fill holds, in either order of page and pass, and a difference refutes the fill for good. |
+| `settle` | `Owner::settle_verdict` and `Owner::settle_checked` of `crates/kestrike/src/net/owner.rs`, then `PutCore::settle_place` or `PutCore::refuse_place` of `crates/kestrike/src/net/put.rs`; † `WritableFill::verified` and `WritableFill::refuted` | `Sessions::admit_checked` and `Put::takes` read the session again. `refuse_place` frees the place of a fragment that waits in the window and ends the upload over one that the fill took. `verified` compares the pass's checksum with the word that the fill holds, in either order of page and pass, and a difference refutes the fill for good. |
 | `acknowledge` | `PutCore::flush_acks` | At the end of the turn that took the fragment. The ACK of a fragment that came ahead of its grant waits for the client to ask again or for 1,500 us behind the PREPARE, and an upload that ends first sends none. |
-| `firstPage` | † `flush` | The header's segment goes last and waits until no piece is owed. No function sends it beside an unchecked piece. |
+| `firstPage` | † `flush` | The header's segment goes last. In a fill that checks first it waits until no piece is owed, which is this step. In a fill that sends ahead `flush` submits it with unchecked pieces, once every payload byte is in its place and the fill has room for the record's chunk checksums; there `submit` carries the page with the last piece (`BESIDE`). |
 | `publish` | `WritableFill::publish` of `crates/kestrike/src/storage/publication.rs`, † `WritableFill::is_ready` | It asks the serving token and the device's loss again under the shard's gate, and it refuses until every unit ended with success and every stated byte is checked. |
 | `end` | `PutCore::end`, `PutCore::tick` and `PutCore::retire_peer` | An ended upload drains until its last terminal. |
 | the packet's return | † the write set's lending pair, `Volume::return_ended_lent` | The set holds a lent packet until its write ends. The check's own hold is for the change that joins the two tags to the lending fill. |
@@ -14512,6 +16240,9 @@ pieces. A change that brings the form with two tags brings its row up to date.
 - The entry's key, since each identity here holds the allocation.
 - Any step of an owner between H and the claim. One call does both, and what goes
   between them is read at the submit.
+- The packet of a first copy that a second one replaced. The checking thread's own
+  hold keeps it until the pass ends (`Owner::keep_places`), and the model has one
+  packet a place.
 - A journal whose blocks land out of their order, and the refusal of a load that
   finds a whole block behind a damaged one. The model lets such a load take the
   damaged block for the tail, which allows more.
@@ -14538,21 +16269,31 @@ pieces. A change that brings the form with two tags brings its row up to date.
 
 [rewrite.qnt](rewrite.qnt) models one write that goes to the place of a published
 object. On a local drive an object that is much read is written once more at its
-own place, from the bytes that a hit just read and verified. The model states the
-rule ahead of its code.
+own place, from the bytes that a hit just read and verified. The code of a rewrite
+in one command stands, switched off. The code of one in two commands comes behind this
+model.
 
 An instance has two keys, two places with one copy of each, and records of two
 blocks: the first holds the header, the second the last piece and the padding. At
 the start each key has an object on a place of its own. One to three tenures
 follow one another on one host.
 
+Two constants add a part. With `COMMANDS` at 2 a record is longer than one command
+of the drive, and each of its blocks goes in a command of its own. With `FOLLOWS`
+the hit that asked for a rewrite is followed to its answer. Elsewhere that hit is
+over at the decision. A search with neither has the state count that it had ahead of
+the two.
+
 | Step | What it does |
 |---|---|
 | `ask`, `read` | A hit reads its record block by block. The first block has to name the object, and each has to match its checksum. A block that fails ends the hit as a miss, and that record is marked. |
-| `read` with `asks` and `room` | A hit that read the whole record leaves its buffer to a rewrite. The rewrite is decided with a slot of the drive's queue in hand, below the limit of the rewrites, while no fill waits for a slot and no hit waits for the place, and never on a place that a failed write or read marked. With no slot nothing is decided. |
+| `read` with `asks` and `room` | A hit that read the whole record leaves its buffer to a rewrite. The rewrite is decided with a slot of the drive's queue in hand for each of its commands, below the limit of the rewrites, while no fill waits for a slot and no hit waits for the place, and never on a place that a failed write or read marked. With a slot too few nothing is decided. |
+| `read` under a rewrite in two commands, `desert` | The rewrite is decided at the check of the first piece, and the hit reads the second one under it (`gathering`). Where that piece matches its checksum the rewrite holds both and goes on as decided. Where it does not, or where the hit leaves by a cancel or its own deadline, the rewrite is dropped with its slots and the held hits go on. |
 | `giveUp` | A decided rewrite is given up at any step ahead of its submit. This stands for the count of ticks that ends its wait for the open reads, and for a record or an owner's state that went. The slot goes back, the held hits go on, and nothing was sent. |
-| `submit` | Behind the open reads of the place, the owner's state and the record's listing are read again and both blocks go out. |
-| `land`, `endWell`, `endBadly`, `deadline` | Each block lands by itself, in any order. The write ends with success once both landed, with an error whatever landed, or short with a block that did not land. A deadline with no terminal is a step of its own. Every end but a success, and the deadline, mark the record and hold its place for the attach. |
+| `submit` | Behind the open reads of the place, the owner's state and the record's listing are read again and the next command goes out: both blocks in one, or one block each in two steps. |
+| `cut` | The second command does not leave behind the first one: the owner's state or the record's listing went, the first one ended badly, or the driver refused it though it held a slot. The rewrite then ends with the first one, and a command that never left is no failure. |
+| `land`, `endWell`, `endBadly`, `deadline` | Each block lands by itself, in any order. A command ends with success once its blocks landed, with an error whatever landed, or short with a block that did not land, and its slot goes back. The place and every buffer are held until each command that left has ended. A deadline with no terminal is a step of its own, and no command leaves behind it. Where a command was no success, the last end marks the record and holds its place for the attach, and so does the deadline. |
+| `answer`, `leave` | With `FOLLOWS`: the hit that asked keeps its bytes under the rewrite. Behind the last end or a give-up it hands them out where the owner's state and the record's listing stand, and ends with no byte elsewhere. By a cancel or its own deadline it leaves ahead of that. A rewrite that was not sent goes with it, and one at the drive stays. |
 | `maintain` | The next maintenance call takes a marked record out by the durable removal, that exact record and no other. Until then it stays listed, and a hit can read it behind its checks. |
 | `alter` | Another hand fills a buffer that went back with a block still to land: with bytes that are no record, or with a block of the other key's record. |
 | `release`, `expire` | A held hit goes on once its place is open, behind a second reading of the owner's state and its record's listing, or it ends by its own deadline. |
@@ -14588,6 +16329,54 @@ controls. Hits that overlap keep the place read for ever there, so a rewrite of 
 most read objects, the ones it is for, is never sent. The count of ticks would give
 each attempt up, and the next one would end the same way.
 
+### A rewrite in two commands
+
+- **The decision.** It falls at the check of the first piece, ahead of the hit's second
+  read. New hits of the place wait from there on, so no read of it starts beside that
+  read (`rewrite-control-new-hits-read-beside-the-second-read`). The count of ticks and a
+  give-up run from there as well.
+- **The source.** A hit that reads the whole record, in the commands in which it was
+  written. The rewrite keeps the buffer of the first piece while the second one is read.
+  A buffer that went back in between leaves other bytes in the first command
+  (`rewrite-control-first-buffer-back-ahead-of-the-second-read`), and a second piece that
+  no check matched puts them in the second (`rewrite-control-second-piece-unchecked`).
+- **The drop.** Where the second read fails its check, or its hit leaves, the rewrite goes
+  with it. One that stayed would wait for a piece that never comes, until the count of
+  ticks ends it (`rewrite-control-rewrite-outlives-its-second-read`).
+- **The queue.** Both commands have their slot at the decision. With one slot in hand
+  the first command could leave and the second be refused, which would leave a
+  published record half written for as long as the queue stays full
+  (`rewrite-control-second-submit-refused-behind-the-first`).
+- **The hold.** The place and both buffers are held until the end of each command. Let
+  go at the first end, the buffer of the other one takes other bytes, and the place
+  goes to a new object that the other one then writes over (three controls,
+  `-buffers-back-at-the-first-end`, `-place-back-at-the-first-end` and
+  `-place-of-two-commands-lands-over-a-successor`).
+- **The failure.** One command that ends in an error or short, or a deadline with one of
+  them open, makes the whole a failed rewrite, whatever the other one did
+  (`rewrite-control-first-command-s-error-forgotten`).
+- **Between the submits.** The second command asks the owner's state and the listing for
+  itself, since time passes in the call that sends the first
+  (`rewrite-control-second-submit-asks-no-authority`, `-no-revocation`). Where they went,
+  or where the driver refuses it, it does not leave, and the rewrite ends with the first
+  command's end. A command that never left is no failure: what landed are the record's
+  own bytes, so the record stays whole and listed, and the held hits read it
+  (`rewrite-reach-second-command-refused-and-the-record-stays`). Counted as a failure it
+  costs a sound object (`rewrite-control-unsent-second-command-costs-the-record`). Where
+  the record left meanwhile, its place comes back by its ordinary road
+  (`rewrite-reach-INVALIDATE-between-the-submits-then-the-place-used-again`).
+
+### The deadline counts without the hit that asked
+
+The deadline of an open rewrite is the one of the hit that asked. It has to count
+also where that hit was cancelled ahead of it. Tied to the hit, a write that the drive
+never ends holds its place with no end, the record stays listed, and each new hit
+waits (`rewrite-control-deadline-goes-with-the-asking-hit`).
+
+The model has no idle turn. In the code the deadline of a cancelled hit is read in a
+turn that has work, so on an idle volume the write is given up at the first such turn
+behind the deadline. A hit that waits for the place makes that work.
+
 ### What the rewrite keeps
 
 | Property | Guarantee |
@@ -14603,17 +16392,19 @@ each attempt up, and the next one would end the same way.
 | `DeadlineIsNoEnd` | Behind a deadline with no terminal the place and the buffer are held as ahead of it. |
 | `RestartServesWholeOrMisses` | A block of a listed object that passes a hit's checks behind a restart is the object's own, and no barred version is listed. |
 | `ListedObjectLiesWhole` | Each listed object lies whole on its place, but for one whose own rewrite lost its buffer with a block still to land. |
-| `NoHitWaitsForASlot`, `SlotGoesBack` | A decided rewrite that a hit waits for holds its slot, and behind a give-up or a terminal it holds none. |
+| `NoHitWaitsForASlot`, `SlotGoesBack` | A rewrite that a hit waits for holds a slot for each command that has not ended, and behind a give-up or the last terminal it holds none. |
+| `NoCommandIsLeftBehind` | No second command stays behind for want of a slot. |
+| `UnsentCostsNoRecord` | A record is marked for its rewrite only where a command of it ended in no success or the deadline passed, and not for a second command that never left. |
 | `HitWaitsForOneRewrite` | A hit waits for one rewrite of its place. |
-| `NoReadStartsBehindTheDecision` | No read of the place starts between the decision and the give-up or the terminal. |
-| `AuthorityIsReadAgain` | The owner's state and the record's listing stood at each submit and where each held hit went on. |
+| `NoReadStartsBehindTheDecision` | No read of the place starts between the decision and the give-up or the terminal, but for the second piece of the hit that asked. |
+| `AuthorityIsReadAgain` | The owner's state and the record's listing stood at each submit, where each held hit went on, and where the hit that asked handed its bytes out. |
 | `RewriteIsAlone` | No read of the place is open beside the write. |
 | `RewritesAreFew` | The rewrites that hold a slot stay within `LIMIT`. |
 | `RewriteYieldsToFills` | No rewrite is decided while a fill waits for a slot. |
-| `progress` | Where each open read goes on and each submit is made that can be, a decided rewrite goes out, or its record or its owner's state went. The count of ticks is not needed for it. |
-| `holdEnds` | Where the count of ticks ends, each open rewrite has its deadline, each marked record leaves and each held hit goes on, no hit waits for ever, also beside a read that never ends. |
+| `progress` | Where each open read goes on and each submit is made that can be, a decided rewrite goes out, or its record or its owner's state went. Behind its first command the second one leaves or is cut. The count of ticks is not needed for it. |
+| `holdEnds` | Where the count of ticks ends, each open rewrite has its deadline, each marked record leaves and each held hit goes on, no hit waits for ever, the one that asked among them, also beside a read that never ends. |
 
-`safety` is the conjunction of the nineteen properties ahead of the last two, and
+`safety` is the conjunction of the twenty-one properties ahead of the last two, and
 `anyDrive` is `safety` without `ListedObjectLiesWhole`. The last two are temporal.
 
 ### What a cut in the middle of a rewrite leaves
@@ -14651,7 +16442,7 @@ In all five every hit and every restart serves an object whole or misses it.
 ### The rewrite cases
 
 [The rewrite family](../crates/kestrike-tools/src/quint_check/rewrite.rs) declares
-74 cases. A case with no recipe binds `BOUND` to 0, where the model counts no step,
+114 cases. A case with no recipe binds `BOUND` to 0, where the model counts no step,
 so a search that passes held its property in every state of the instance and not up
 to a depth. T counts the tenures, F the fills, K the keys that hits ask for, and H
 the hits at one time. One rewrite is under way at a time but in
@@ -14659,49 +16450,80 @@ the hits at one time. One rewrite is under way at a time but in
 
 | Case | T, F, K, H | Outcome | Seconds |
 |---|---|---|---|
-| `rewrite-safety` | 2, 0, 1, 2 | `safety` holds in 417,424 distinct states. | 14 |
-| `rewrite-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 183,400. The object of one tenure is written again in the next, and the third one opens over it. | 10 |
-| `rewrite-fill-safety` | 1, 1, 1, 1 | `safety` holds in 4,752,016. | 76 |
-| `rewrite-both-keys-safety` | 1, 0, 2, 1 | `safety` holds in 4,664,144. | 118 |
-| `rewrite-two-rewrites-safety` | 1, 0, 2, 1 | `safety` holds in 4,922,444. | 81 |
-| `rewrite-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 425,792 where a cut leaves other bytes in a block. | 14 |
-| `rewrite-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 434,160 where a cut leaves other bytes in a unit across two places. | 15 |
-| `rewrite-progress`, `rewrite-hold-ends` | 2, 0, 1, 2 | `progress` and `holdEnds` hold in 417,424. | 48 and 46 |
-| `rewrite-broad-third-tenure-safety` | 3, 1, 1, 1 | `safety` holds in 26,869,142. | 465 |
-| `rewrite-broad-both-keys-safety` | 2, 0, 2, 1 | `safety` holds in 13,295,532. | 220 |
+| `rewrite-safety` | 2, 0, 1, 2 | `safety` holds in 417,424 distinct states. | 17 |
+| `rewrite-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 183,400. The object of one tenure is written again in the next, and the third one opens over it. | 11 |
+| `rewrite-fill-safety` | 1, 1, 1, 1 | `safety` holds in 4,752,016. | 132 |
+| `rewrite-both-keys-safety` | 1, 0, 2, 1 | `safety` holds in 4,664,144. | 137 |
+| `rewrite-two-rewrites-safety` | 1, 0, 2, 1 | `safety` holds in 4,922,444. | 98 |
+| `rewrite-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 425,792 where a cut leaves other bytes in a block. | 17 |
+| `rewrite-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 434,160 where a cut leaves other bytes in a unit across two places. | 17 |
+| `rewrite-asking-hit-safety` | 2, 0, 1, 2 | `safety` holds in 828,560 with the hit that asked followed to its answer. | 24 |
+| `rewrite-asking-hit-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 355,176, the same over three tenures. | 14 |
+| `rewrite-two-commands-safety` | 2, 0, 1, 2 | `safety` holds in 1,067,584 with a record in two commands and the hit that asked. | 33 |
+| `rewrite-two-commands-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 261,436 with a record in two commands. | 13 |
+| `rewrite-two-commands-fill-safety` | 1, 1, 1, 1 | `safety` holds in 6,232,836, the same. | 130 |
+| `rewrite-two-commands-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 537,584, the same. | 20 |
+| `rewrite-two-commands-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 551,744, the same. | 21 |
+| `rewrite-progress` | 2, 0, 1, 2 | `progress` holds in 417,424. | 61 |
+| `rewrite-hold-ends` | 2, 0, 1, 2 | `holdEnds` holds in 417,424. | 67 |
+| `rewrite-two-commands-progress` | 2, 0, 1, 1 | `progress` holds in 336,136 with two commands and the hit that asked. | 54 |
+| `rewrite-two-commands-hold-ends` | 2, 0, 1, 1 | `holdEnds` holds in 336,136 with both. | 87 |
+| `rewrite-broad-third-tenure-safety` | 3, 1, 1, 1 | `safety` holds in 26,869,142. | 600 |
+| `rewrite-broad-both-keys-safety` | 2, 0, 2, 1 | `safety` holds in 13,295,532. | 307 |
 
-Run the seven searches ahead of the broad ones, the two temporal cases, the directed
-runs and the controls on every change of the model or of the family. The searches
-and the temporal cases took 422 seconds, and the directed runs and the controls
-405, one case at a time at eight workers on eight CPUs, beside three such runs on
-the other CPUs of the host. The two broad searches took 685, and the
-scheduled lane runs them with the rest.
+The seconds are of one run of the family, four cases at a time at eight
+workers on a 32-vCPU share of a Graviton4 host, 2,605 case-seconds in all. The cases of a
+record in two commands and of the hit that asked are 40 of the 114 and took 631 of
+them. Run every case but the two broad ones on every change of the model or of the
+family. The scheduled lane runs those with the rest.
 
-Twenty-one directed runs reach what their names say, each behind
-`rewrite-reach-`: `ends-well`, `open-read-ends-first`,
+A record in two commands is searched for one rewrite at a time: with two other hits over
+two tenures, with one over three, and with one beside a fill in one tenure. No case has
+it beside a second rewrite, with both keys read, or beside a fill with a later tenure
+behind it. One run of each of these three outside the cases held `safety`: in 8,702,876
+distinct states and 323 seconds, in 21,926,652 and 538, and in 34,260,314 and 830.
+They were of the form that decides behind the second piece, ahead of the step that
+reads it under the rewrite.
+
+Thirty-seven directed runs reach what their names say, each behind `rewrite-reach-`:
+`ends-well`, `open-read-ends-first`,
 `given-up-beside-an-open-read-then-the-held-hit-reads`,
 `decided-again-behind-a-give-up`, `held-hit-goes-on`,
 `reset-between-two-blocks-then-warm`, `reset-between-two-blocks-then-cold`,
 `object-of-an-earlier-tenure`, `kill-puts-other-bytes-on-the-second-block`,
-`kill-puts-another-record-on-the-place`,
-`error-lands-late-and-its-removal-is-lost`,
-`failed-record-is-read-ahead-of-its-removal`,
-`held-hit-ends-behind-the-deadline`,
+`kill-puts-another-record-on-the-place`, `error-lands-late-and-its-removal-is-lost`,
+`failed-record-is-read-ahead-of-its-removal`, `held-hit-ends-behind-the-deadline`,
 `short-end-then-the-place-used-behind-the-next-start`,
-`INVALIDATE-meanwhile-then-the-place-used-again`,
-`eviction-meanwhile-then-an-error`, `authority-lost-meanwhile`,
-`success-behind-the-deadline-beside-a-successor`, `torn-first-block-is-missed`,
-`torn-second-block-is-missed` and `unit-across-two-places-costs-the-neighbour`.
+`INVALIDATE-meanwhile-then-the-place-used-again`, `eviction-meanwhile-then-an-error`,
+`authority-lost-meanwhile`, `success-behind-the-deadline-beside-a-successor`,
+`torn-first-block-is-missed`, `torn-second-block-is-missed`,
+`unit-across-two-places-costs-the-neighbour`,
+`asking-hit-hands-out-behind-the-terminal`,
+`asking-hit-ends-with-no-byte-behind-an-INVALIDATE`,
+`asking-hit-cancelled-then-the-deadline-ends-the-hold`,
+`two-commands-end-in-the-other-order`, `one-command-ends-ahead-of-the-other-s-submit`,
+`first-command-fails-and-the-second-ends-well`,
+`second-command-fails-and-the-first-lands-later`,
+`first-command-fails-ahead-of-the-second-s-submit`,
+`INVALIDATE-between-the-submits-then-the-place-used-again`,
+`authority-lost-between-the-submits`, `one-command-over-its-deadline`,
+`reset-between-the-submits-then-warm`, `second-command-refused-and-the-record-stays`,
+`new-hit-waits-through-the-second-read`,
+`second-read-fails-its-check-and-the-rewrite-goes` and
+`given-up-ahead-of-the-second-piece`.
 
 Each control changes one place of the model or one premise, and a recipe ends at the
 first state that breaks the property of its row. A search with no recipe on the
-control's instance ended in the same violation for each of the 39 that have a
-recipe. Each recipe was also run against the eighteen other properties. Four break
+control's instance ended in the same violation for each of the 52 that have a
+recipe. Each recipe was also run against the twenty other properties. Six break
 another one at an earlier step: `failed-rewrite-lands-over-a-successor` breaks
 `FailedPlaceStaysHeld` where its place comes back, `deadline-taken-for-an-end` breaks
 `RewriteNamesNothingAnew` at the deadline, `rewrite-lands-over-a-successor` breaks
-`AuthorityIsReadAgain` at its submit, and `record-s-identity-unasked` breaks
-`RestartServesWholeOrMisses` at the open. `hit-reads-beside-the-rewrite` breaks
+`AuthorityIsReadAgain` at its submit, `record-s-identity-unasked` breaks
+`RestartServesWholeOrMisses` at the open,
+`place-of-two-commands-lands-over-a-successor` breaks `OpenPlaceGoesToNobody` where
+its place comes back, and `second-piece-unchecked` breaks `HitReturnsItsOwnBytes` at
+its second read. `hit-reads-beside-the-rewrite` breaks
 `NoReadStartsBehindTheDecision` at its last step as well. A control's name stands behind `rewrite-control-`.
 
 | Control | What a writer changed | Property that fails |
@@ -14736,28 +16558,41 @@ another one at an earlier step: `failed-rewrite-lands-over-a-successor` breaks
 | `rewrite-ahead-of-a-waiting-fill` | The decision does not ask for a waiting fill. | `RewriteYieldsToFills` |
 | `record-s-identity-unasked` | A hit does not compare the first block's identity, and a kill put another record there. | `HitReturnsItsOwnBytes` |
 | `block-s-checksum-unasked` | A hit does not compare a later block's checksum, and a kill put other bytes there. | `RestartServesWholeOrMisses` |
+| `asking-hit-asks-no-revocation`, `-no-authority` | The hit that asked hands its bytes out behind the terminal with one reading left out. | `AuthorityIsReadAgain` |
+| `deadline-goes-with-the-asking-hit` | The deadline of an open rewrite counts only while the hit that asked is there. | `holdEnds` |
+| `buffers-back-at-the-first-end` | With two commands: the first end lets both buffers go. | `RewriteChangesNoByte` |
+| `place-back-at-the-first-end` | The first end lets the place go. | `OpenPlaceGoesToNobody` |
+| `place-of-two-commands-lands-over-a-successor` | The same, and the other command lands on the next object of the place. | `ListedObjectLiesWhole` |
+| `second-submit-refused-behind-the-first` | The rewrite is decided with one slot for its two commands. | `NoCommandIsLeftBehind` |
+| `unsent-second-command-costs-the-record` | A second command that never left counts as a failed one. | `UnsentCostsNoRecord` |
+| `first-command-s-error-forgotten` | The last end alone is read, and it is a success. | `FailedRecordLeaves` |
+| `first-buffer-back-ahead-of-the-second-read` | The rewrite keeps the buffer of the last piece alone. | `RewriteChangesNoByte` |
+| `second-piece-unchecked` | The second piece goes into the rewrite whether or not it matches its checksum. | `RewriteChangesNoByte` |
+| `new-hits-read-beside-the-second-read` | New hits wait from the second piece on and not from the first check. | `NoReadStartsBehindTheDecision` |
+| `rewrite-outlives-its-second-read` | A hit that leaves ahead of its second piece leaves the rewrite behind. | `progress` |
+| `second-submit-asks-no-authority`, `-no-revocation` | The second submit leaves one reading out. | `AuthorityIsReadAgain` |
 | `writes-outlive-the-next-connect` | No change of the model: `DISABLE` is off, and the write lands on the next tenure's object. | `ListedObjectLiesWhole` |
 | `drive-tears-a-block`, `drive-updates-two-places-as-one` | No change of the model: `DRIVE` is `"torn"` or `"wide"`. | `ListedObjectLiesWhole` |
 
 ### The functions at the model's steps of the rewrite
 
-No trace ties the model to code. What stands behind a † was read at the storage
-revision `1f4346702131417a41b7b1c7de6aba817a4b01ee`, which brings the rewrite
-switched off. Those rows were filled from the items' names and signatures and from
-what the commits that bring them state. The bodies were not compared with the model's
-steps. The other rows are of this tree. A change that brings the rewrite brings its
-rows up to date.
+No trace ties the model to code. The rows were filled by reading each function beside
+its step. The code starts with the act off. The rows of a rewrite in two commands name
+the functions of the change that brings it, which lands behind this model: until it
+does, the code writes a record in one command alone.
 
 | Step | Function | What it does |
 |---|---|---|
 | `ask`, `read` | `Volume::read_key` of `crates/kestrike/src/storage/volume/attach.rs`, the read's progress in `crates/kestrike/src/storage/volume/read.rs` | A read hands out a chunk once the header named the entry and the chunk's checksum matched. Its device commands are several, and the model takes each block as one step. |
-| the decision in `read` | † `Volume::rewrite_due`, `rewrite_admits`, `rewrite_room` and `Rewrites::begin` of `crates/kestrike/src/storage/volume/rewrite.rs` | A decided rewrite holds its write slot from the decision on. The object is listed, no fill waits for a write command, no hit waits for the place, and one of the `REWRITES`, 2, is free. |
-| `giveUp` | † `rewrite_give_up`, with `REWRITE_WAIT` | The wait for the open reads ends at 2,000 ticks. The slot goes back, the held hits read, and nothing was sent. |
-| `submit` | † `rewrite_step`, `rewrite_ready`, `listed` and `rewrite_submit`; the buffer by `ReadRecord::rewrite_buffer` of `crates/kestrike/src/storage/volume/read.rs` | One command from the read's own buffer over the range that it read, once no other read of the object has a command out. Loss, close, readiness and the authority are read ahead of it. |
-| `endWell`, `endBadly`, `maintain` | † `apply_rewrite`, then `leave_stage` of `crates/kestrike/src/storage/maintain.rs` | Another terminal than a success records the units and the object as a read that failed twice does, and the next maintenance call takes that exact object out. Open: the item that keeps such a record from being a source in between. |
-| `release` | † no item carries it in its name | The hit that gave its buffer is held to the terminal as well, where the model ends it at the decision. The commit names close and the authority as read again ahead of its release. Open: the record's listing and the grant. |
-| `deadline` | † no item carries it in its name | Another form: the deadline is the hit's. The hit ends, and the write keeps the place and the buffer until its terminal. The record stays listed with no mark, where the model marks it. |
-| the switch | † `Volume::rewrite_in_place` | A volume starts with the act off. The model has no switch. |
+| the decision in `read` | `Volume::rewrite_due`, `rewrite_admits`, `rewrite_room` and `Rewrites::begin` of `crates/kestrike/src/storage/volume/rewrite.rs` | A decided rewrite holds its write slot from the decision on. The object is listed, no fill waits for a write command, no hit waits for the place, and one of the `REWRITES`, 2, is free. |
+| `giveUp` | `rewrite_give_up`, with `REWRITE_WAIT` | The wait for the open reads ends at 2,000 ticks. The slot goes back, the held hits read, and nothing was sent. |
+| `submit` | `rewrite_step`, `rewrite_ready`, `listed` and `rewrite_submit`; the buffer by `ReadRecord::rewrite_buffer` of `crates/kestrike/src/storage/volume/read.rs` | One command from the read's own buffer over the range that it read, once no other read of the object has a command out. Loss, close, readiness and the authority are read ahead of it. |
+| `endWell`, `endBadly`, `maintain` | `apply_rewrite` and `rewrite_unwritten`, then `leave_stage` of `crates/kestrike/src/storage/maintain.rs` | Another terminal than a success records the units and the object as a read that failed twice does, and the next maintenance call takes that exact object out. Where the table of failed places has no free entry the code drops the mark and the model does not. |
+| `gathering`, `cut` | `ReadRecord::first_of_two` of `crates/kestrike/src/storage/volume/read.rs`; `verify` with `Checked::First` and `range_of` of `crates/kestrike/src/storage/volume/tick.rs`; `Rewrites::keep_first`, `gathering` and `gathered`, `rewrite_submit`, `apply_rewrite` and `rewrite_released` of `crates/kestrike/src/storage/volume/rewrite.rs` | A record that a hit read in two commands goes back in two over the ranges that it read. The first piece's buffer goes into the rewrite's table at its check. Each of the two submits reads loss, close, the listing and the authority for itself. A second command that was never sent ends as a give-up, and the object is kept. |
+| `answer`, `leave` | the visit of a `Stage::Verified` read in `crates/kestrike/src/storage/volume/tick.rs`; `Volume::cancel_read` of `crates/kestrike/src/storage/volume/attach.rs` | The hit that gave its buffer asks the authority and the record's listing behind the terminal. A cancelled one ends, and its operation stays in the table until the write ends. |
+| `release` | the submit of a waiting read in `crates/kestrike/src/storage/volume/attach.rs`, refused as `Unsubmitted::Rewrite` while a rewrite names the object | The held hit asks the authority again and reads. It does not ask the record's listing, where the model does. |
+| `deadline` | `rewrite_step` | The deadline is the one of the hit that asked and counts whatever became of that hit. The write keeps the place and the buffer until its terminal, and the record is marked. |
+| the switch | `Volume::rewrite_in_place` | A volume starts with the act off. The model has no switch. |
 | the failed read | `FailedWrites::record_read` of `crates/kestrike/src/storage/failed_writes.rs`, `leave_stage` of `crates/kestrike/src/storage/maintain.rs` | On a kind with one copy the failed command is read once more. The same end twice records the units and the object, and the next maintenance call removes that exact object. The model marks the record at the first failed check. |
 | `evict`, `invalidate` | `evict_step` of `crates/kestrike/src/storage/evict.rs`, `Storage::invalidate` of `crates/kestrike/src/storage/remove.rs` | The mapping ends and the removal joins the journal. |
 | `flush`, `giveBack` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs`, `Walk::visit` of `crates/kestrike/src/storage/release.rs` | A place comes back behind the removal's durable block and once no right is counted on its slot. |
@@ -14767,11 +16602,16 @@ rows up to date.
 ### What the rewrite model leaves out
 
 - **A tie to the code.** No trace runs the model's steps on a function.
+- **The ranges of the two commands.** Each command of a hit reads what one command of the
+  write takes, so a hit that read the record in other pieces is no source. The model
+  has one block for each command and no other cut.
 - **When a rewrite is due.** The count of the blocks read, the choice by what a hit
   reads, the draw that spreads the starts, the figure of the bytes written so, and the
   gain that a size has to show.
 - **The numbers.** The ticks ahead of a give-up, the deadline, the limit of the
   rewrites and the longest hold of a hit.
+- **A second hit that asked.** Where the hit of an earlier rewrite of a place has its bytes
+  still to hand out at the next decision there, the next one is not followed.
 - **A read that ends ahead of its command.** A hit's command and its answer are one
   step here. A read that ends at its deadline can leave its command at the drive, so
   the wait for the open reads has to be the wait for their terminals.
@@ -15369,7 +17209,20 @@ the place ended in a success that the device posted.
   Behind an end that the driver made up, a deadline or an abort among them, the
   device can still take bytes from the command's buffer. The model lets such an
   attempt land torn and sends nothing again. A reservation conflict ends the
-  tenure. A slot unit goes out once.
+  tenure. A slot unit goes out once. The code asks a slot unit again, with the
+  same bytes and up to three times in a row, where its write ended in an error
+  or it read back unequal, and the pass then goes on and can publish. The
+  model ends the pass at a slot unit's first bad end (`fails`), so it says
+  nothing of a published slot on which an attempt of a failed unit command can
+  still land. The journal here sends one block, waits for its posted success
+  and sends the next (`sendNext`), where the code has up to 16 or 256 blocks
+  of one command out under one terminal. So the model says nothing of a failed
+  command whose blocks landed in part, of a resend of several blocks, or of
+  several blocks of a displaced owner that land behind a start, and its load
+  (`holed`) calls each good block behind a hole damage, where the code takes
+  the hole of a torn command for the tail.
+  [The suffix model](#the-ring-of-a-tenure-of-single-reach) holds a command
+  of two blocks, its one terminal and its load.
 - **A payload unit** is taken again within a tenure on every kind of volume,
   shared volumes too, once its object's REMOVE is durable and no command on it
   is open, and it needs no settled cut. The code's wait behind that REMOVE for the
@@ -15614,13 +17467,13 @@ model with the item that carries it, or says that none does.
 | `freeSlot`, `reuses`, `abandonPass` | `PossiblyNamed::reuses`, `PossiblyNamed::admits`, under which `publish` refuses a slot in its second use behind a bad end as `Superseded`, and the release of a stage with a command out, of `crates/kestrike/src/storage/checkpoint.rs` |
 | `fails`, `stopsReuse` | `SuffixLog::failed`, `SuffixLog::strayed` and `JournalWords::stray`, for a write of the metadata area |
 | `resends`, `RETRIES` | `SuffixLog::take_within`, which encodes each attempt from the block's kept payload, and `metadata_retries` of `crates/kestrike/src/storage/volume/config.rs`. Behind a deadline, a stop or a reservation conflict the log still offers the block, and the volume holds its writer shut (`delta_shut` of `crates/kestrike/src/storage/volume/metadata.rs`). |
-| `freeUnit`, `HOLDS_GRANTED` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs`, and `ExtentAllocator::hold` with its four checks, of `crates/kestrike/src/storage/extent/allocator.rs` |
+| `freeUnit`, `HOLDS_GRANTED` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs`, and `ExtentAllocator::hold` with its four checks, of `crates/kestrike/src/storage/extent/allocator.rs`. `HOLDS_GRANTED` false, a full pool that takes back a unit it refuses to hold, is the model's alone: the code keeps such a unit taken and stops the fills of the attach (FAILED-PLACE-KEPT, `try_hold` of `crates/kestrike/src/storage/reserve.rs`). |
 | `publish`, `leastCut` | `publish` of `crates/kestrike/src/storage/checkpoint.rs` |
 | `confirms`, `settled` | `write` and `PossiblyNamed::succeeded` of the same file, for every own write of the record: `confirm`, `certify`, the raised end, a reservation and a later `publish`. The model takes a write that also certifies or opens as `confirms` and then that step. |
 | `starts`, its reads | `replayed` under CLOSED-TAIL and CHECK-BEFORE-APPLY of `crates/kestrike/src/storage/recovery/delta_replay.rs`, the unit's identity in `crates/kestrike/src/storage/recovery/checkpoint.rs`, and `Volume::stage_warm` of `crates/kestrike/src/storage/volume/warm.rs`, which installs what a damaged slot leaves |
 | `clears` | `fall_back` of `crates/kestrike/src/host/fallback.rs` and `dropped` of `crates/kestrike/src/failover/flip.rs` |
 | `raises`, `opens`, `takesRecords` | `open_suffix` of `crates/kestrike/src/storage/checkpoint.rs`, and `SuffixLog::require`, under which an unopened log refuses each change |
-| `answer` | The header and checksum comparison of a read; `a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss` of `crates/kestrike/src/host/duties_capture_tests.rs` |
+| `answer` | The header and checksum comparison of a read: `check_header` of `crates/kestrike/src/storage/record/header.rs` and the chunk table's comparison in `crates/kestrike/src/storage/volume/tick.rs` |
 | `DISABLE` | `connect_locked` of `crates/kestrike/src/storage/device/spdk/disk.rs` |
 | `DETACH`, `END_FOREIGN` | The takeover fence's marks and the takeover's preempt (`crates/kestrike/src/failover/takeover.rs`), and the lineage arm's preempt (`crates/kestrike/src/failover/restart.rs`) |
 | A second use of a block or a slot on a shared volume | `Duties::begin` of `crates/kestrike/src/host/duties.rs`, which builds each tenure's set with `PossiblyNamed::drained(true)` |
@@ -15889,3 +17742,302 @@ that no caller waits on, and with one entry a held request always has its
 waiter, so the condition is never true in this instance. `oneTerminal` has
 no mutant among the cases, and `deadlineEnabled`, which holds by
 construction, can have none. These are finite checks at the stated bound.
+
+## Followed volume model
+
+[following.qnt](following.qnt) models one shared volume that several owner
+threads serve between two hosts. One shard leads: its record carries the
+volume's registration, its reservation and its tenure. Each other shard has a
+record, a key and a coverage page of its own, and follows the leader by one
+exact-version write that raises its own `E` and names the leader's `E` in a
+member `under`. No code of the tree runs this design. The model stands ahead of
+the change of the shard record that the design needs, and it states the rules
+that such a change has to keep.
+
+The store, the takeover fence, the preempt, the Report and the serving window
+carry the words of [the tenure model](#tenure-model), the fence of a page those
+of [the coverage model](#coverage-model). The stop of one range beside living
+siblings is the subject of [the siblings model](#siblings-model).
+
+The steps are those of a host, of a thread and of the store:
+
+- `mark` is the takeover fence on the owner's host, `attach` a new attach of
+  that host once it neither owns nor holds, `takeover` and `restart` the write
+  of the leading record at the next `E`, `preempt` the preempt with the Report
+  behind it, and `kill` the end of a host's process at any point.
+- `report` is a thread's own passing Report, `read` its read of its shard's
+  record, `follow` its write, with an answer or with none, and `landFollow` the
+  late landing of a write with no answer. A commit refuses every follow that
+  stands on the older record. `load` fences the page and takes what the record
+  names, `lapse` ends a window and `stop` a thread.
+- `leave` is the exit of the leading process for a transfer or for a flip that
+  its host asks for. `transfer` and `flip` are the landings of the write that it
+  sent. A flip lands behind the mark as well.
+- `publish` sends a PUT's write, `land` lands it, `certify` names the object in
+  the record, and `invalidate` is an INVALIDATE of every object so far, which
+  its page's write acknowledges.
+
+A hit is no step. Every state judges each hit that a thread can answer in it,
+with the bytes on its place now, or with bytes that it read ahead of a preempt.
+A thread answers inside its window alone. It acknowledges an INVALIDATE while it
+serves, inside its window or not, as `Owner::cover_open` admits one.
+
+Two reductions make the searches whole:
+
+- Each `E` and each object is relabelled by its rank among those in use, so an
+  instance holds any number of tenures, follows and PUTs.
+- One follower stands for several. A thread's step reads its own shard and the
+  hosts' part of the state alone, and a host's step asks the same of every
+  shard. A history of several shards with the steps of all but one left out is
+  a history of the one, and each rule below speaks of one shard.
+
+| Property | Guarantee |
+|---|---|
+| `removedStaysRemoved` | No thread of either host can answer a hit with an object that an acknowledged INVALIDATE removed. |
+| `hitReadsItsOwnWrite` | A hit that a thread can read from its range now reads the object that the thread holds. In the code the check of a record's header turns other bytes into a miss. |
+| `oneHostServes` | At most one host answers hits of a shard. |
+| `followsNeverFall` | No write of a shard's record lowers its (generation, `under`). |
+| `tenureTakenOnce` | A thread takes a tenure under which no thread fenced the page before it. |
+| `leaderMayFollow` | No shard's record stands above the present leader, so the leader's thread can follow. |
+| `equalPairIsOwn` | A record under the generation and `E` of a running process names that process's host. |
+| `progress` | From every state behind which the environment stops, the shard comes to be served by the leader that the volume's record names. |
+
+The model rests on these premises: an exact-version store; NEW-EXCLUSION, a host
+that does not hold submits nothing; FENCE-EXCLUSION with a settle time longer
+than every serving window, so that the mark closes the host's windows and ends
+its open writes; and the end of a host's own open writes at the disable in its
+restart's connect.
+
+`ENDS` is the switch on END-foreign for each range's queue pair: the ranges
+whose open writes a preempt ends. The design's searches set it to the empty set,
+so none of its roads rests on that premise:
+
+| Road to the next tenure | What ends the displaced thread's window | What ends its open write | Needs a preempt that ends it |
+|---|---|---|---|
+| Takeover, flip behind the mark | The settle time | The detach | No |
+| Planned transfer | Its withdrawal ahead of the exit | Its completion ahead of the exit | No |
+| Flip that the host asks for | Its withdrawal ahead of the exit | Nothing, and it lands on the former volume alone | No |
+| Restart of the host's process | The end of the process | The disable in the connect | No |
+| Restart of one range in place | The end of the thread | Its completion ahead of the next Report | No |
+| A late attach ahead of the preempt | Nothing | The preempt | Yes |
+
+The last road is outside the design and outside FENCE-EXCLUSION: an attach
+request that acts behind the fence's second listing brings the displaced host
+back, and its process goes on. `RELISTS` admits it. A preempt that ends every
+open write keeps the bytes right there, and an acknowledged INVALIDATE can still
+be passed over, with one owner a volume as with a follower. The road closes
+where the displaced process ends on its ended attach ahead of the mark, as an
+owner's poll does (ENDED-GRANTS-NOTHING).
+
+The family [following](../crates/kestrike-tools/src/quint_check/following.rs)
+declares 37 cases. Three searches and the temporal case hold every reachable
+state of their instance:
+
+| Case | Instance | Distinct states |
+|---|---|---|
+| `following-safety` | One follower, `ENDS` empty | 108,903 |
+| `following-leading-shard-safety` | The leading shard alone, `ENDS` empty | 2,419 |
+| `following-late-attach-ended-by-the-preempt` | One follower with a late attach, `hitReadsItsOwnWrite` alone | 303,299 |
+| `following-progress` | One follower, with the step behind which the environment stops | 217,806 |
+
+Thirteen directed runs reach the ends that the rules speak of, and take each
+action of the step together with the controls: a warm takeover, an INVALIDATE by
+the displaced thread between the preempt and the follow, a certify that refuses
+a follow, a follow with no answer that lands under a later thread and under a
+later process, a restart of a range and of the host, a transfer that keeps the
+follower warm and one that does not land, both flips, and a volume that the
+displaced host takes back.
+
+Each control breaks its rule at the last step of its history. The first
+fourteen change the model, the last four the instance:
+
+| Control | Breaks | Its history |
+|---|---|---|
+| `follower-serves-under-an-older-leader` | `removedStaysRemoved` | The heir serves on the tenure it read, and the displaced thread acknowledges an INVALIDATE under the same session. |
+| `window-opens-with-no-Report` | `removedStaysRemoved` | A displaced thread opens its window again behind the preempt and answers behind the heir's INVALIDATE. |
+| `follow-over-a-newer-leader` | `followsNeverFall` | A thread that reported ahead of the mark follows behind the heir's follow. |
+| `under-alone-lets-a-former-generation-follow` | `followsNeverFall` | The same behind a flip, where `under` starts again at 1. |
+| `under-alone-shuts-a-new-generation-out` | `leaderMayFollow` | A flip behind a leader at 2 finds the record at 2 and the new leader at 1. |
+| `two-leaders-of-one-tenure` | `equalPairIsOwn` | A takeover that keeps the leading `E` finds the displaced host's record under its own pair. |
+| `thread-takes-a-tenure-that-it-did-not-write` | `tenureTakenOnce` | A thread whose follow has no answer takes the tenure that its predecessor served under. |
+| `transfer-ahead-of-a-follower-s-withdrawal` | `removedStaysRemoved` | The follower serves on, the heir follows and acknowledges an INVALIDATE. |
+| `two-hosts-serve-behind-such-a-transfer` | `oneHostServes` | The same, one step shorter. |
+| `range-starts-again-behind-the-exit` | `removedStaysRemoved` | A withdrawn range starts again ahead of the transfer's landing. |
+| `flip-asked-for-ahead-of-a-follower-s-withdrawal` | `removedStaysRemoved` | The follower's Reports pass on the former volume while the heir serves the new one. |
+| `range-read-ahead-of-its-follow` | `removedStaysRemoved` | The displaced thread acknowledges an INVALIDATE between the read and the follow. |
+| `transfer-ahead-of-a-follower-s-drain` | `hitReadsItsOwnWrite` | A write left open lands over the heir's object. |
+| `detach-leaves-a-write-open` | `hitReadsItsOwnWrite` | The same behind a takeover, with FENCE-EXCLUSION broken. |
+| `follow-with-no-Report` | `progress` | A displaced thread follows again and again, and each commit refuses the heir's follow. |
+| `late-attach-lands-a-write`, `late-attach-lands-a-write-with-one-owner` | `hitReadsItsOwnWrite` | A write sent behind the late attach lands behind a preempt that ends none. |
+| `late-attach-passes-over-an-INVALIDATE`, `late-attach-with-one-owner` | `removedStaysRemoved` | A window opened behind the late attach outlasts a preempt that ends every write. |
+
+Two larger instances were searched outside the cases, each to its end with no
+violation of `safety`. They hold several shards at once, which the reduction to
+one follower leaves out:
+
+- The leading shard and one follower, `ENDS` empty: 6,680,375 states.
+- Two followers, with a preempt that ends the leading shard's writes alone and
+  one follow of a record with no answer at a time: 68,432,471 states.
+
+LIMITS: a finite instance of a model written by hand, and of no code. It has
+two hosts, one key and one place a shard, one open write a range, one flip and
+at most two follows of a record with no answer at once. It has no clock: a
+window can end at any step, and a view of a record is a thread's stop at any
+step, so the model says nothing of how soon a displaced thread ends. A write of
+the leading record whose answer is lost is that write and a kill. The readers of
+the volume's record, a journal and a checkpoint slot, the drain of a range
+beside living siblings, a third host, a store that returns an older record, the
+time from an admission to the datagram's leaving the host and a client killed on
+a host with no IOMMU are absent.
+
+## Shared page answered ahead of its write
+
+[tails.qnt](tails.qnt) models a page of last bytes that several objects share, where
+a fill is answered ahead of that page's write. A fill lays its first page on a unit of
+its own and the last 1 to 128 bytes of its body on one row of the open page. It is
+answered behind the good end of its own unit: the index names it, and its row stands
+in the writer's list in memory. Its INSERT names the page, so it joins the journal
+behind the page's good end. Until then the object stands in memory alone.
+
+Two models hold this form, and each statement has one of them as its owner.
+
+| Model | What it holds |
+|---|---|
+| [tail.qnt](tail.qnt), [the shared tail page model](#shared-tail-page-model) | The two steps of the publication, the REMOVE of a recorded earlier version at the answer, the INSERT that is dropped for a fill that left, the failed page that takes its pending fills out, the planned stop that journals each object, and the return of the units. |
+| `tails.qnt` | What a read takes for the row, the end of the wait for the INSERT, a bad end of the page in two steps, the count of a stop that ends inside its bound, and the journal against the index, key by key. |
+
+`tails.qnt` takes the two steps of the publication as its ground and restates no
+property of `tail.qnt`. Its instance is three fills over two keys, two slots and two
+pages, in one tenure that writes and one that reads behind a start. A fill's number is
+its version and stands for its bytes.
+
+| Step | What it does |
+|---|---|
+| `begin` | A fill takes its own unit, whose write leaves, the lowest free slot, and a row of the open page. Where no page is open it opens the lowest blank one. |
+| `endOwn`, `abandon` | The terminal of the own unit's write, good or bad. A fill with no answer can end: its client left, or the owner refused its publication. Its row stays on the page. |
+| `answer` | Behind the good end of the own unit. Ahead of the page's end the object joins the index with its row in the list, and its INSERT waits. The REMOVE of a recorded version that it replaces joins the journal in this step, and a version whose own INSERT still waits loses that INSERT for good. Behind the page's good end the answer is one record with the INSERT. A version that an INVALIDATE covers gets no answer. |
+| `send`, `endPage` | The one write of the open page, and its terminal: good with the whole page on the drive, or bad with none, a part or the whole of it there. |
+| `record` | The INSERT, behind the page's good end. The row leaves the list, and a read takes it from the page. |
+| `expire`, `leave` | The wait for the INSERT ends, and from there the object gets none. An object whose wait ended, or whose page ended badly, leaves the index and the list in a step of its own. Until then a read still takes its row from the list. |
+| `invalidate` | An acknowledged INVALIDATE of a key covers each version that a fill has begun. A recorded object leaves with its REMOVE in the journal. One whose INSERT waits leaves with no record, and that INSERT is dropped for good. Its row stays in the list until its page ends. |
+| `beginHit`, `endHit` | A read takes the object from the index and then its row: from the list while the list holds it, asked by the object's whole identity, else from the page on the drive. |
+| `flush` | The journal's next record becomes durable. |
+| `stop`, `endStop` | A requested stop takes no fill, answers none and sends the open page. Pages end and INSERTs join the journal while it waits. At the end of its wait it counts the answered objects whose INSERT still waits. |
+| `cut`, `recover` | A power cut, or the end of the stopped owner: a page under its write lands whole, in part or not, the memory is gone, and the journal keeps its durable records. The next start installs those records in order and leaves out each version that an acknowledged INVALIDATE covers. The tenure behind it serves reads alone. |
+
+### What the model of the answered page keeps
+
+Each property is a state invariant and a conjunct of `safety`, and each has one control,
+a single text replacement of the model's copy that breaks it at the last step of its
+recipe.
+
+| Property | Guarantee | Control |
+|---|---|---|
+| `HitServesItsOwnBytes` | The index gives a key an object that was put under it. A read takes from the list the row of its own object, also where an earlier object of its slot still has a row there, and each object under a read has its first page on the drive. | `tails-control-row-asked-by-the-slot`: the list hands a read the first row of the object's slot. A second object of a slot then reads the row of the first. |
+| `SoundObjectIsServed` | A read fails its check only over a page that ended badly. A read that began ahead of an INVALIDATE, or of a later version, of its object still finds the row in the list. | `tails-control-row-asked-under-the-slot-s-mark`: the list is asked only while the slot's mark says that the INSERT waits. A removal clears the mark, and the read goes to a page that is not on the drive. |
+| `JournalNamesTheIndex` | For each key the journal of the writing tenure names the object of the index or none. A flush of that journal therefore leaves a later start no version that the index did not hold. | `tails-control-INVALIDATE-leaves-the-waiting-INSERT`: the INVALIDATE takes the object out of the index and leaves its INSERT waiting, so the journal later names an object that the index does not hold. |
+| `LostIsAMiss` | Each object of the index can be read, behind a start as well: its first page is on the drive, and its row is in the list or on the drive. An answered object whose page ended badly keeps its row in the list until it leaves the index. | `tails-control-bad-end-keeps-its-objects-in-the-index`: a bad end takes the rows of its page out of the list and leaves the objects in the index. |
+| `StopCountsItsLosses` | The count of a stop that ends inside its bound is the number of objects in the index that no INSERT of the journal names. | `tails-control-stop-counts-no-answered-object`: the stop counts none. |
+
+Two of the five controls stand in the family `tail` in that model's form, and stay
+here because their property would have no failing case without them:
+`tail-control-dropped-INSERT-that-still-comes` beside
+`tails-control-INVALIDATE-leaves-the-waiting-INSERT`, for `JournalNamesTheIndex`, and
+`tail-control-failed-page-s-answered-fills-stay-visible` beside
+`tails-control-bad-end-keeps-its-objects-in-the-index`, for `LostIsAMiss`. An INSERT
+ahead of the page's end and a REMOVE that waits for the page's end have their controls
+in the family `tail` alone.
+
+A read does not show an INVALIDATE that leaves the INSERT waiting. The index of the
+tenure holds no such object, and the next start leaves the version out by the
+coverage. The journal shows it: it names a version that the index does not hold, and a
+load that omits an entry by its coverage counts that entry.
+
+The premises:
+
+- UNIT: a unit that a fill or a page took stays taken for the run. No step gives one
+  back, and the model says nothing of when one may come back.
+- SLOT: a slot goes to a new fill once its object left the index, or its fill ended
+  with no answer, and no read holds it. The row of the earlier object can still stand
+  in the list then.
+- COMPLETED-LANDS and DURABLE: a write that ended with success landed whole, and it is
+  on the drive behind every cut, as a flushed journal record is.
+- SEAL: a page that landed in part fails its seal, and a read takes no row of it.
+- COVERAGE: an INVALIDATE is acknowledged behind the committed write of its coverage,
+  which every later start reads.
+
+### What a cut costs behind an answer
+
+A power cut takes what stands in memory alone. An object that was answered and has no
+durable INSERT is gone at the next start, with its page whole on the drive or not, and
+its key is a miss (`tails-reach-cut-behind-an-answer-leaves-the-key-a-miss`). Where
+that object replaced a recorded version, the REMOVE of that version joined the journal
+at the answer. A cut ahead of the REMOVE's flush leaves the earlier INSERT alone on
+the drive, and the next start serves the earlier version again
+(`tails-reach-replaced-version-read-again-where-the-cut-took-its-REMOVE`). Both are
+the stated limit of every fill, with a shared page and without one:
+[the durability guarantees](../docs/durability-guarantees.md) give the records of the
+unflushed tail as what a power cut finds, and an acknowledged REPLACE in it reverts
+its key. An acknowledged INVALIDATE is no part of that limit, since its coverage is
+committed ahead of its acknowledgment.
+
+### The cases of the answered page
+
+[The family `tails`](../crates/kestrike-tools/src/quint_check/tails.rs) has 17 cases:
+the typecheck, one search, ten directed runs and the five controls. `tails-safety`
+checks `safety` over the whole state graph of the instance, with two reads under way
+at the most: 4,801,111 distinct states at a depth of 29. `BOUND` is 0 there, and the
+model counts no step. A directed run and a control bind `BOUND` to the length of their
+recipe and declare a trace of one state more, so each ends at its recipe's last
+action.
+
+| Directed run | What it reaches |
+|---|---|
+| `tails-reach-read-takes-the-row-from-the-list-ahead-of-the-page` | A read of an answered object while its page is open: the row comes from the list, and nothing of the page is on the drive. |
+| `tails-reach-read-takes-the-row-from-the-page-behind-the-record` | A read behind the INSERT: the list holds no row, and the read takes it from the page. |
+| `tails-reach-read-across-an-INVALIDATE-takes-the-row-from-the-list` | A read takes the object, an INVALIDATE takes it out of the index, and the read then finds the row in the list, whose entry stays until the page ends. |
+| `tails-reach-second-object-of-a-slot-takes-its-own-row` | An object leaves the index by an INVALIDATE while its page is open, a later fill takes its slot and is answered, and a read of the later object takes its own row beside the earlier one's. |
+| `tails-reach-wait-for-the-INSERT-ends-and-the-object-leaves` | The page landed, the wait for the INSERT ends, and the object leaves with no record, its page whole on the drive. |
+| `tails-reach-object-of-a-failed-page-is-read-from-the-list-until-it-leaves` | A page ends badly with a part of it on the drive. A read of its answered object still takes the row from the list, and the object then leaves with no record. |
+| `tails-reach-page-lands-for-the-answered-object-beside-a-fill-with-no-answer` | Two fills share a page and one ends with no answer. The page lands with both rows, and the answered object is recorded and read from it. |
+| `tails-reach-stop-counts-the-answered-object-with-no-INSERT` | Two objects are answered, a stop sends their page, one INSERT joins the journal, and the stop's wait ends with a count of 1. |
+| `tails-reach-cut-behind-an-answer-leaves-the-key-a-miss` | [A cut behind an answer](#what-a-cut-costs-behind-an-answer), with the page whole on the drive. |
+| `tails-reach-replaced-version-read-again-where-the-cut-took-its-REMOVE` | A cut ahead of the flush of the REMOVE that the later version's answer queued: the next start reads the earlier version again. |
+
+The seventeen cases gave their outcomes under `quint-check` in 173 and in 176 seconds
+over two runs, one case at a time with eight workers on a 32-vCPU share of a Graviton4
+host with no other run beside them, with the aarch64 builds of the pinned releases.
+The search took 102 seconds in each run and each other case under 5.
+
+### What the model of the answered page leaves out
+
+The model has no clock. The page's wait behind its first row, the 50,000 microseconds
+in which a refused INSERT is tried again and the stop's bound are an order of steps:
+`send`, `expire` and `endStop` can come at any step. It checks no liveness, so it does
+not show that an object whose page ended badly leaves. An INSERT that the journal
+refuses for a while is a `record` that comes at a later step, and a removal that the
+index refuses for a while is a `leave` that comes at a later step; the model counts no
+attempt. The list has room for every answered object of the instance, where the
+writer's holds 256 and answers a fill that finds it full behind its page, which is the
+`answer` behind the page's good end. A row lies in the list alone: a slot with a place
+in the table of kept last bytes keeps the row there for as long as its object lives,
+under the same compare of the object's identity, and the model has no such place. An
+eviction takes the road of the INVALIDATE without its coverage and is no step. A stop
+ends its tenure, where the owner can resume a drain and take fills again. A checkpoint
+is no part of the model, since no property here asks for one.
+
+SLOT asks less than the writer's code holds, and less than `tail.qnt`, where a slot
+stays held to the end of its page's write
+(`tail-control-slot-used-again-ahead-of-the-tail-page-s-end`). In the code an entry of
+the list keeps a read right on its object for as long as it holds a row, a slot comes
+back at zero rights alone, and the place beside a slot is cleared in that return. So
+the code has no two rows on one slot, and `tails-control-row-asked-by-the-slot` shows
+what the compare of the identity holds without that right.
+
+Two slots let two fills be under way at one time. A search with three slots, one for
+each fill, and one read is no case: by hand it ended once with 7,097,361 distinct
+states at a depth of 29 in 145 seconds and nothing broken.
+
+The return of a unit, the MOVE of a member to another page, the count of a page's
+members and the pass that reads it: set down. No trace ties a step of the model to a
+function of the writer.

@@ -193,7 +193,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause::Cause;
-use super::duties::{CaptureRefusal, Duties, Linked, Periods, Records, STATUS_US};
+use super::duties::{CaptureRefusal, Duties, Linked, PassEnd, Periods, Records, STATUS_US};
 use super::exit::{Exit, Refusal, Rerun};
 use super::fallback::{Fallback, fall_back};
 use super::fencer::{Admit, Connect, Fencer, Release};
@@ -240,8 +240,8 @@ use crate::storage::checkpoint::{Cut, SuffixBounds};
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
     BufferArena, CaptureConfig, CaptureError, CapturePolicy, CommandTable, Disk, EngineBudget,
-    OpenReason, Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource,
-    contain,
+    OpenReason, Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, VolumeReport,
+    WarmSource, contain,
 };
 
 pub use super::serve::{turn, unwound};
@@ -765,6 +765,8 @@ where
             spare.map(|single| single.admit),
         ),
     };
+    let began = contain(|| steps.now_us()).ok().flatten();
+    let fencer = fencer.dated(steps, began);
     let reached = Reached::of(&record, execution);
     let selected = (role, reached);
     let dated = (&mut *recovery, started);
@@ -1524,6 +1526,13 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// ```text
     /// line=program-unlocked shard=<s> volume=<id> pid=<pid> incarnation=<n> step=<maps|lock> errno=<code> locked=<bytes> unlocked=<bytes|unread> memlock_soft=<bytes|unlimited|unread> memlock_hard=<bytes|unlimited|unread>
     /// ```
+    ///
+    /// Behind a restart or a fresh acquisition of this incarnation whose connect returned a driver,
+    /// [`incarnate`] calls `write` once with [`RecoveryStatus::connect_us`] in seconds, six decimals:
+    ///
+    /// ```text
+    /// line=connect-wait shard=<s> volume=<id> pid=<pid> incarnation=<n> wait_s=<seconds>.<microseconds>
+    /// ```
     pub sink: &'r mut dyn std::io::Write,
     /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
     /// directly ahead of the call of `opened`:
@@ -1686,6 +1695,12 @@ pub struct Ending<S, L, Z, T> {
     /// status, and its caller reruns the process as it does behind a park that ended [`Rerun::Records`].
     pub left: Option<Exit>,
     pub open: Opening,
+    /// The counters of a tenure's volume and of its PUTs, read by its owner's shutdown, behind the last publication and
+    /// the last RESULT. `None` where no owner served and where one did not shut down.
+    pub counted: Option<(VolumeReport, crate::net::PutReport)>,
+    /// The checkpoint passes that ended last, and behind them the one that the tenure's end cut off, as the tenure's
+    /// last turn read them.
+    pub passes: Vec<PassEnd>,
     /// The class of the sequence's own refusal, as the volume's recovery status took it ([`Ended::refusal`]);
     /// `None` for an end no sequence's refusal made.
     pub refusal: Option<RecoveryRefusal>,
@@ -2006,6 +2021,7 @@ where
     // restart, and the request to retire of a restart whose own sequence ends on one (RETIRE-HANDED).
     let observed = Cell::new(None);
     let mut retiring = None;
+    let (mut counted, mut passes) = (None, Vec::new());
     // The client stands here for the lane's start, which takes it once its lane stands: a start that fails or
     // unwinds ahead of that leaves the client here, for the result. A client that a start left here beside the
     // lane it returned drops as the incarnation returns.
@@ -2060,6 +2076,7 @@ where
                 step.unwrap_or_else(|| Err("the vetting step was taken".to_owned()))
             };
         let selecting = (inputs, instance, execution, vetting);
+        let attempts = recovery.recovery(0).attempts;
         let dated = (&mut *recovery, &mut now_us);
         // A standby role's wait is told through the stop flag and the caller's `park`, its view period, which
         // the driver lends here and keeps for a park.
@@ -2100,6 +2117,16 @@ where
         };
         // A standby retains the vetting step until the driver drops it.
         let burst = unvetted(&mut vet);
+        let began = recovery.recovery(0).attempts != attempts;
+        if let Some(waited_us) = recovery.connect_us().filter(|_| began) {
+            let (pid, started) = (run.0, run.1.get());
+            let (shard, volume) = (shard.get(), holder.volume.as_str());
+            let (seconds, micros) = (waited_us / 1_000_000, waited_us % 1_000_000);
+            let line = format!(
+                "line=connect-wait shard={shard} volume={volume} pid={pid} incarnation={started} wait_s={seconds}.{micros:06}\n"
+            );
+            let _ = contain(|| drop(sink.write(line.as_bytes())));
+        }
         let (mut tenure, role) = match (begun, burst) {
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
             // Where the step's drop unwound,
@@ -2421,6 +2448,9 @@ where
             if ends {
                 duties.end_turn(owner, now);
             }
+            if built || ends {
+                passes = duties.last_passes(owner, now);
+            }
             stops.store(stop, Ordering::Release);
             duty.or(hooked)
         };
@@ -2430,7 +2460,10 @@ where
         let sample = || (*clock.borrow_mut())();
         let served = contain(|| serve(gate, owner, &stops, sample, turns, record, patience_us));
         let (exit, held) = match served {
-            Ok(Served::Ended { exit, shutdown }) => (exit, Held::shut(*shutdown)),
+            Ok(Served::Ended { exit, shutdown }) => {
+                counted = Some((shutdown.volume, shutdown.puts));
+                (exit, Held::shut(*shutdown))
+            }
             Ok(Served::Kept { ending, kept }) => (ending, Held::Owner(kept)),
             Err(_) => (Exit::Rerun(Rerun::Unwound), Held::Unwound(None)),
         };
@@ -2526,6 +2559,8 @@ where
         role: read,
         left,
         open,
+        counted,
+        passes,
         refusal,
         fallback,
         unpublished,

@@ -1,5 +1,6 @@
 //! [`view`] renders a `HostReport` as a JSON object in the form of the cases of the host report contract,
-//! `failover/report/contract.json` in `kestrike`: the header, the host part and one object for each entry.
+//! `failover/report/contract.json` in `kestrike`: the header, the host part, one object for each entry and one for
+//! each second owner.
 //!
 //! A field the contract names `<path>` stands at `<path>` of the view, and one it names `entries.<path>` at
 //! `<path>` of each entry. Each label is its variant's kebab-case name, the label the contract's table lists at
@@ -148,11 +149,12 @@ fn recovery(e: &VolumeEntry) -> Value {
             "retained_us": t.retained_us,
             "fill_us": t.fill_us,
         },
+        "connect_us": e.connect_us,
     })
 }
 
 /// The fields of an entry that count: its retention, its backlog, its recovery I/O, its store outcomes, its
-/// unanswered device commands and its volume's holdings.
+/// refused uploads and its volume's holdings.
 fn counts(e: &VolumeEntry) -> Value {
     let retention = e.retention.map(|kept| {
         json!({
@@ -174,7 +176,7 @@ fn counts(e: &VolumeEntry) -> Value {
             "slot_withheld": kept.slot_withheld,
         })
     });
-    let store = e.store;
+    let (store, puts, gets) = (e.store, e.put_refusals, e.get_refusals);
     json!({
         "retention": retention,
         "suffix": { "blocks": gauge(e.suffix.blocks), "flush_lag_us": e.suffix.flush_lag_us },
@@ -202,12 +204,38 @@ fn counts(e: &VolumeEntry) -> Value {
         "read_failed": e.read_failed,
         "write_failed": e.write_failed,
         "holds_refused": e.holds_refused,
-        "unanswered": e.unanswered,
+        "put_refusals": {
+            "journal": puts.journal,
+            "class": puts.class,
+            "slots": puts.slots,
+            "runs": puts.runs,
+            "retired": puts.retired,
+            "client": puts.client,
+            "other": puts.other,
+        },
+        "fills_waiting": e.fills_waiting,
+        "store_silent": e.store_silent,
         "holdings": {
             "members": e.holdings.members,
             "free_slots": e.holdings.free_slots,
             "free_units": gauge(e.holdings.free_units),
             "slots_floor": e.holdings.slots_floor,
+        },
+        "exceeded": e.exceeded.map(|over| json!({
+            "volume_iops_us": over.volume_iops_us,
+            "volume_throughput_us": over.volume_throughput_us,
+            "instance_iops_us": over.instance_iops_us,
+            "instance_throughput_us": over.instance_throughput_us,
+        })),
+        "grown_bytes": e.grown_bytes,
+        "unanswered": e.unanswered,
+        "get_refusals": {
+            "busy": gets.busy,
+            "peer": gets.peer,
+            "table": gets.table,
+            "reads": gets.reads,
+            "deadline": gets.deadline,
+            "followers": gets.followers,
         },
     })
 }
@@ -216,7 +244,16 @@ fn counts(e: &VolumeEntry) -> Value {
 pub fn view(report: &HostReport) -> Value {
     let (host, writer) = (&report.host, report.writer);
     let (headroom, detector) = (host.headroom, host.detector);
-    let entries = (report.entries.iter()).map(|e| joined([authority(e), recovery(e), counts(e)]));
+    let reading = |e: &VolumeEntry| joined([authority(e), recovery(e), counts(e)]);
+    let entries = report.entries.iter().map(reading);
+    let second_owners = report.second_owners.iter().map(|second| {
+        json!({
+            "entry": second.entry,
+            "ranges": second.ranges,
+            "index": second.index,
+            "reading": reading(&second.reading),
+        })
+    });
     json!({
         "schema": report.schema,
         "writer": { "host": writer.host.get(), "boot": hex(&writer.boot) },
@@ -248,7 +285,9 @@ pub fn view(report: &HostReport) -> Value {
         "entries_refused": host.entries_refused,
         "other_version_frames": host.other_version_frames,
         "other_version_statuses": host.other_version_statuses,
+        "unstarted_owners": host.unstarted_owners,
         "entries": entries.collect::<Vec<_>>(),
+        "second_owners": second_owners.collect::<Vec<_>>(),
     })
 }
 

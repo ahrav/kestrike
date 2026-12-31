@@ -40,8 +40,8 @@ Thread timing needs separate evidence.
 | Safety bug | The cache serves or publishes bytes other than the object's, loses an object it published or an upload whose publication it acknowledged, admits one wire identity twice, releases custody a device still holds, or crosses a session or owner isolation boundary. | Critical |
 | Correctness bug | The cache breaks any other agreed property: an assertion in cache code fails, a frame states something false, a state machine reaches a state its invariant excludes, or a model invariant fails. | Critical |
 | Minor bug | An agreed property breaks and the effect stays in a report counter, a diagnostic, a status more conservative than the contract states, a document or comment that misstates a contract the code keeps, or the test harness. | Normal; fix it |
-| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | Owner decides |
-| Design question | The cache does what its agreed contract says, and you propose a different contract. | Owner decides |
+| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | The lead of the ticket decides |
+| Design question | The cache does what its agreed contract says, and you propose a different contract. | The lead of the ticket decides |
 | Harness result | The run ended `unsuccessful` or `inconclusive`, or the scenario's own goal or generator stopped it. | Fix when it costs coverage |
 
 Classify a violation by the effect its replay shows. When the effects with
@@ -103,12 +103,14 @@ observed makes that behavior the contract unless another of the six places
 forbids it, and your finding is then an observation or a design question.
 
 A bound, deadline or expectation that you introduce is a hypothesis. A run
-that exceeds it is an observation until the owner adopts the bound as a
-property. When two sources disagree, such as a comment and a merged pull
-request's notes, or a merged pull request's disclosure and an obligation
-record, report the disagreement, classify the finding against the source
-that forbids the behavior, and ask the owner which one holds. Correct the
-other text after the owner answers; that correction is a minor bug fix.
+that exceeds it is an observation until the lead of its ticket adopts the
+bound as a property, with the reason in `docs/DECISIONS.md`. When two
+sources disagree, such as a comment and a merged pull request's notes, or a
+merged pull request's disclosure and an obligation record, report the
+disagreement and classify the finding against the source that forbids the
+behavior. The lead of the ticket decides which one holds, behind one read by
+a reviewer of another model family, and records the reason. Correct the
+other text in the same change; that correction is a minor bug fix.
 
 ## Write a profile or scripted history
 
@@ -202,8 +204,9 @@ minor bug in the harness, and give its run count. A `cluster-swarm-`
 control's run can end with no effect with every check working, as on a
 member of one owner, so a few such runs alone show no defect. A
 `cluster-order-` control is caught only on a root whose run forms its
-premise, about one run in a hundred at depth 3 (roots 1 to 300 at
-generator version 4 and the default counts), so give its run count and
+premise, about one run in 23 at depth 3 (13 of the roots 1 to 300 at
+generator version 5 and the default counts; about one in a hundred, 3 of
+those roots, at generator version 4), so give its run count and
 report none caught as a candidate minor bug in the harness only from
 about 1,000 finished runs at the default counts, a working value. Count
 the no-effect endings the supervisor lists as uncredited, leave out runs
@@ -360,8 +363,9 @@ contract run. When a defect escaped simulation because the two devices
 differ, add a row and a pin for each side in the fix's pull request. The
 guard `every_listed_difference_is_pinned` checks each pin against the
 obligation catalog, the test inventory and the hardware manifest, and names
-what is missing. The owner approves, in that pull request, each new
-or changed row whose treatment is `Outside`.
+what is missing. A reviewer of another model family than the author's
+approves, in that pull request, each new or changed row whose treatment is
+`Outside`.
 
 ### Replay a control run
 
@@ -1211,10 +1215,10 @@ report it as a candidate.
    the defect fails the test or history again.
 4. Two read-only reviewers on different models judge it independently and
    agree. A split verdict keeps it a candidate at its class; report both
-   verdicts. A verdict that depends on the owner's intent makes it a design
-   question. When that intent is which of two disagreeing sources holds, the
-   finding keeps the class that disagreement gives it until the owner
-   answers.
+   verdicts. A verdict that depends on what is intended makes it a design
+   question, which the lead of the ticket decides. When the question is which
+   of two disagreeing sources holds, the finding keeps the class that
+   disagreement gives it until that decision is recorded.
 5. When a model under `tla/` or `quint/` covers the property, its model case
    passes.
 6. The effect is stated for builds with and without debug assertions, and the
@@ -1253,14 +1257,17 @@ requires.
   same pull request; the protocol contract case fails while a row's pin
   declares no violation. Delete a row when its issue closes for any reason.
 - **Observations and design questions.** Report the finding under its class
-  and state the current contract. A pull request may pin the current behavior
-  with tests and correct documentation.
+  and state the current contract. If a ticket's run gave the finding, its
+  lead decides; otherwise, if a ticket's change gave it, that ticket's lead
+  decides. Where no ticket did, preview and open one for the finding as for a
+  bug, and its lead decides. A pull request may pin the current behavior with
+  tests and correct documentation.
 - **Improvements.** A pull request that improves availability or performance
   proceeds when it preserves every agreed property. Title and describe it as
   an improvement. State each model or obligation-catalog edit it makes, and
   report its cost: memory per unit, work added to a hot path, and
-  model-checking time. A large cost goes to the owner for a decision before
-  the change continues.
+  model-checking time. The lead of the ticket decides on a large cost before
+  the change continues, and records the reason.
 - **Harness results.** Fix the profile, generator or goal when the result
   costs coverage, and report the lost coverage until then.
 
@@ -1312,11 +1319,8 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 15
-minutes, the least whole minute that holds 1.8 times the step's 484 s in
-the lane's record of 2026-12-28, the rule
-[the CI guide](ci.md) states for each build step; the
-lane's deadlines sum to 361 minutes, 58 above the workflow's 303-minute step. In
+builds the target in its step `build-storage`, whose deadline follows the rule
+[the CI guide](ci.md) states for each build step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
@@ -1329,11 +1333,11 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 52 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 55 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 18 minutes.
+step `build-cell`.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
@@ -1354,12 +1358,15 @@ A row's state is `reached` with the named run's
 count at the sites the tool can count (a lower bound; see the limits
 below), `unreached` with how far the run came (`measured`) and a reason row,
 `unplaced` when the mapping rules cannot place it, or `unmeasured` for a
-variant declared after the named run. The header names the run and keeps
+variant declared after the named run, and for one whose later site needs
+nothing that a profile lacks. The header names the run and keeps
 the live count of `unplaced` rows. The tool under `verification/reach/tool/`
-writes the register; `oracle::reach_guard_tests` in the workspace suite
-fails when register and source disagree or a row stands out of the order
-`sync` writes, and the case `reach_paths` of the tools' test target fails on
-each path the tool refuses.
+writes the register. `oracle::reach_guard_tests` in the workspace suite
+fails when the listed variants and the rows disagree or a row stands out of
+the order `sync` writes, and it reads the form alone of a row's `sites`. The
+cases `reach_paths` of the tools' test target compare them with the source
+through the tool's own parser, and fail on each row whose `sites` a `sync`
+would change and on each path the tool refuses.
 
 Each reason row that an `unreached` row names carries `kind` and
 `missing`. `kind` is `step` (a workload step no profile takes), `fault` (a
@@ -1406,8 +1413,8 @@ that module that holds no second enum of the name, as
 `crate::net::driver::Refusal::Busy`, or import the enum by such a path.
 
 When the guard reports a variant without a row, a row without a variant or
-a row out of order,
-run the command it prints for the family that failed and commit the
+a row out of order, or `reach_paths` reports a row that differs from the
+source, run this command for the family that failed and commit the
 register. The command parses the source alone and takes seconds:
 
 ```sh
@@ -1418,6 +1425,14 @@ cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml 
 each deleted one, and writes the source's `sites` into every other row. That
 row's state, count, `measured`, reason and cause stay those of the named run,
 so its `sites` can name a function that the run's commit did not hold. `sync`
+prints each row whose `sites` it changed as `moved`, with the sites that went
+and came and the row's reason. Read that reason against the new sites before
+you commit. Where its `missing` no longer says why each site is absent from
+the run, change `missing` on every reason row of the key, or point the row
+at a reason row of the same `measured` value that does; bring a function
+group's `functions` to its rows' sites. Where a new site needs nothing that
+a profile lacks, no `missing` holds: give the row the state `unmeasured`
+without its `count`, `measured` and `reason`. `sync`
 also keeps every reason row, so delete a reason row that no row names before
 you commit. `sync --status`
 prints the number of `unmeasured` rows and the rows. This line reads the

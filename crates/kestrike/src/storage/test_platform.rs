@@ -51,6 +51,7 @@ pub(crate) enum Op {
     MapHuge(HugepageSize),
     AdviseHuge,
     AdviseNormal,
+    AdviseDontFork,
     Bind,
     Protect,
     Populate,
@@ -522,6 +523,18 @@ unsafe impl Platform for TestPlatform {
         }
     }
 
+    unsafe fn advise_dont_fork(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        self.record(Op::AdviseDontFork, None, base.as_ptr() as usize, len)?;
+        match self.backing {
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Linux(linux) => unsafe { linux.advise_dont_fork(base, len) },
+            // The heap backing gives the kernel no advice, so its range stays
+            // in a forked copy: this `Ok` places the call and its range in the
+            // log and shows no exclusion.
+            Backing::Heap { .. } => Ok(()),
+        }
+    }
+
     unsafe fn protect_read_write(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
         self.record(Op::Protect, None, base.as_ptr() as usize, len)?;
         match self.backing {
@@ -806,6 +819,77 @@ impl super::Storage<TestPlatform> {
         let (_, report, ..) = replayed.expect("the limits");
         let lsns = |holes: &[Hole]| holes.iter().map(|hole| hole.lsn).collect();
         (lsns(&report.damage), lsns(&report.tails))
+    }
+}
+
+#[cfg(test)]
+pub(crate) use super::recovery::delta_replay::LOADS;
+
+#[cfg(test)]
+pub(crate) fn plant_checkpoint(
+    medium: &mut [u8],
+    layout: &crate::failover::records::Layout,
+    write: super::device::BlockWrite,
+    (checkpoint, slot): (super::checkpoint::Checkpoint, u32),
+    entries: &[super::CaptureEntry],
+) -> u32 {
+    use super::recovery::checkpoint::{Counted, encode_counted};
+    let seal = (super::Crc32c::detect(), write);
+    let members = (entries, Counted::of(entries));
+    let units = encode_counted(
+        seal,
+        checkpoint,
+        members,
+        layout.slot_units,
+        &mut Vec::new(),
+    );
+    let units = units.expect("the entries encode");
+    for (unit, encoded) in (0..).zip(&units) {
+        let at = layout.prefix_unit(slot, unit).expect("a unit of the slot") as usize;
+        medium[at * super::IO_UNIT..(at + 1) * super::IO_UNIT].copy_from_slice(&encoded[..]);
+    }
+    units.len() as u32
+}
+
+#[cfg(test)]
+pub(crate) fn plant_journal(
+    medium: &mut [u8],
+    (layout, write): (&crate::failover::records::Layout, super::device::BlockWrite),
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    (seq, changes): (u64, &[(super::CaptureEntry, super::CaptureEntry)]),
+) {
+    use super::recovery::delta::{Block, Cause, Record, blocks, identity_of};
+    use super::recovery::delta_tests::{packed_at, packed_sectored_at};
+    let first = Block {
+        shard,
+        session,
+        lsn,
+    };
+    let replaced = |(old, new): &(super::CaptureEntry, super::CaptureEntry)| Record::Replace {
+        old: identity_of(old),
+        cause: Cause::Evict,
+        new: new.clone(),
+    };
+    let records: Vec<Record> = changes.iter().map(replaced).collect();
+    let units = match write {
+        super::device::BlockWrite::Atomic => packed_at(first, (seq..).zip(&records)),
+        super::device::BlockWrite::Sealed => packed_sectored_at(first, seq, &records),
+    };
+    let [unit] = &units[..] else {
+        panic!("{} records take {} blocks", records.len(), units.len());
+    };
+    let region = blocks(layout);
+    let at = (layout.units - region + lsn % region) as usize * super::IO_UNIT;
+    medium[at..at + super::IO_UNIT].copy_from_slice(&unit[..]);
+}
+
+#[cfg(test)]
+pub(crate) fn replayed_live<D: super::device::Disk>(
+    volume: &mut super::Volume<'_, '_, TestPlatform, D>,
+) {
+    use super::readiness::State;
+    if super::store_tests::replay_fixture(volume) == Ok(State::Replaying) {
+        assert_eq!(volume.complete_replay(), Ok(State::Live));
     }
 }
 
