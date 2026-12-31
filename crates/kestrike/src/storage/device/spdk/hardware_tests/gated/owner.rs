@@ -62,7 +62,9 @@ use super::super::cell::state;
 use super::clock::{self, Provider, Source};
 use super::endings;
 use super::ops::{Memory, Wire};
+use super::pass::{Loaded, Named};
 use super::relay::Relayed;
+use super::replayed::Replayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
 use super::successor::{Stated, Taking};
 use crate::bind::FreshRecords;
@@ -112,7 +114,7 @@ use crate::storage::{
     SpdkAttachError, Storage,
 };
 
-const START_FORM: u64 = 1;
+const START_FORM: u64 = 3;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
@@ -134,7 +136,7 @@ const PACED_UNIT_NS: u64 = 100_000;
 /// whose limits fall below that minimum returns a `bounds` refusal before writing to the store.
 pub(crate) const DEADLINE_FLOOR_US: u64 = 100_000;
 
-const CAPTURE: CaptureConfig = CaptureConfig {
+pub(super) const CAPTURE: CaptureConfig = CaptureConfig {
     n_max: sizing::CAPTURE_SLOTS,
     slot_bound: sizing::CAPTURE_SLOTS,
     byte_trigger: u64::MAX,
@@ -266,9 +268,11 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     }
 }
 
-/// The device rig's adapter hands the rig's capped driver to the cache unchanged.
+/// The device rig's adapter hands the rig's capped driver to the cache unchanged. `spare` is the count of queue
+/// slots its driver starts with beside the rig's table depth, for commands that the cache's table does not issue.
 pub(crate) struct Direct {
     limits: ReservationLimits,
+    spare: u16,
 }
 
 pub(crate) enum Attacher {
@@ -293,7 +297,11 @@ pub(crate) type Stored = Storage<TestPlatform>;
 
 impl Direct {
     pub(crate) fn new(limits: ReservationLimits) -> Self {
-        Self { limits }
+        Self::sparing(limits, 0)
+    }
+
+    pub(crate) fn sparing(limits: ReservationLimits, spare: u16) -> Self {
+        Self { limits, spare }
     }
 }
 
@@ -314,7 +322,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     }
 
     fn gated(&mut self, rig: &mut Spdk<'a, 'l>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        rig.start_gated()
+        let depth = rig.depth;
+        rig.depth = depth.saturating_add(self.spare);
+        let started = rig.start_gated();
+        rig.depth = depth;
+        started
     }
 
     /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name
@@ -759,6 +771,12 @@ struct Scope<'d> {
     restart_played: AtomicBool,
     /// Each successful connect replaces `queue`, so subsequent start records report the latest driver's queue grant.
     queue: Mutex<Value>,
+    /// The time ceiling of the tenure's capture policy, in nanoseconds of the turn clock.
+    ceiling_ns: u64,
+    /// What the first serving turn read of the recovery of a restart that opened warm, and null for every other
+    /// accepted open: the entries that its load installed, those that its conversion omitted, and the suffix records
+    /// that the recovery read whole ([`Replayed`]).
+    recovered: OnceLock<Value>,
 }
 
 impl Scope<'_> {
@@ -829,6 +847,8 @@ impl Scope<'_> {
             "seed": self.pattern.0,
             "keys": self.pattern.1,
             "queue": *queue,
+            "ceiling_ns": self.ceiling_ns,
+            "recovery": self.recovered.get(),
         });
         drop(queue);
         let name = self.start_name();
@@ -847,6 +867,18 @@ impl Scope<'_> {
         let name = super::successor::record_name(self.ordinal);
         (self.written(&name, line.as_bytes(), Put::Replacing))
             .map_err(|error| format!("successor record {:?}", error.kind()))
+    }
+
+    /// Writes the record of the checkpoint that the start's warm load was given, ahead of the open record: an
+    /// accepted open stands beside it. An entry that stands at its name stays, and no open is accepted beside it.
+    fn loaded(&self, open: Opened, checkpoint: Option<Named>) -> Result<(), String> {
+        if open == Opened::Warm && checkpoint.is_none() {
+            return Err("loaded record: a warm open names no checkpoint".to_owned());
+        }
+        let of = (self.run.as_str(), self.cycle, self.ordinal);
+        let (name, line) = Loaded::of(of, checkpoint);
+        (self.written(&name, line.as_bytes(), Put::First))
+            .map_err(|error| format!("loaded record {:?}", error.kind()))
     }
 
     fn line(
@@ -1180,6 +1212,8 @@ where
         read: OnceLock::new(),
         restart_played: AtomicBool::new(false),
         queue: Mutex::new(Value::Null),
+        ceiling_ns: gated.ceiling_ns,
+        recovered: OnceLock::new(),
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
@@ -1268,6 +1302,10 @@ fn joined(first: Option<String>, then: Option<String>) -> Option<String> {
 /// An accepted open as the tenure's writer records it: warm or cold, whether a first acquisition opened it, and the
 /// generation and session it serves at.
 type Accepted = (Opened, bool, (u64, u64));
+
+/// What the serving turn that read the tenure's first Publish hands the writer: its reading of the turn clock, the
+/// accepted open, the successor's line, the clock's members and the checkpoint that the warm load was given.
+type Submitted = (u64, Accepted, Option<String>, clock::Stated, Option<Named>);
 
 /// What a start's record states of its tenure's first Publish: a cause word and the turn that read it committed.
 /// The word classes the start by `named`, whether its store named a checkpoint as the start began, and observes
@@ -1441,7 +1479,7 @@ fn pooled(
 /// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
 /// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
 /// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
-/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// places, less the ones that a takeover's disk borrows. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
 /// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
 /// width that the plan still holds.
 ///
@@ -1760,7 +1798,8 @@ const RECEIVE_RESERVE: u32 = 8;
 pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
     let values = shape.values();
     let response = arena.config().pool(PoolKind::ReadResponse).count;
-    let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
+    let held = crate::net::buffers_a_read(values.read_ahead, u32::MAX);
+    let backed = crate::net::read_backed(values.read_ops, response, held);
     let puts = sizing::put_cap(shape);
     let slots = puts.saturating_add(backed);
     let share = |count: u32| count / super::cut::peers();
@@ -1897,6 +1936,7 @@ where
     // sequence's own checks'.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
     let restarting = Cell::new(None::<Reach>);
+    let replayed = Rc::<Replayed>::default();
     let vet =
         |client: &mut Client<_, _>, read: Role, volume: &VolumeRecord, record: &ShardRecord| {
             VETTING.with(|hook| {
@@ -1905,6 +1945,9 @@ where
                 }
             });
             restarting.set(matches!(read, Role::Restart).then_some(record.reach));
+            if matches!(read, Role::Restart) {
+                replayed.begun(&volume.layout);
+            }
             let outdated = match (read, sized_as_owner) {
                 // `vet` requires owner sizing only for `Fresh` and `Restart` reads.
                 (Role::Standby { .. } | Role::Unnamed, _) => None,
@@ -1963,7 +2006,11 @@ where
                 *scope.queue.lock().unwrap_or_else(PoisonError::into_inner) =
                     stated["queue"].clone();
                 let capped = inside.borrow_mut().wrap(capped, pair);
-                Ok((Relayed::tapped(capped, tap), pair, attacher))
+                Ok((
+                    Relayed::tapped(capped, tap, Rc::clone(&replayed)),
+                    pair,
+                    attacher,
+                ))
             }
             Err(refused) => {
                 let stop = match (refused.unproven, refused.stop) {
@@ -2117,7 +2164,7 @@ where
                     run_units: 1,
                     walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
                     defer_blocks: 0,
-                    stated_blocks: 0,
+                    spread_unit_ns: 0,
                 },
             )),
             roll: None,
@@ -2230,6 +2277,8 @@ where
     let serving: RefCell<Option<Result<Serving<'_, '_>, String>>> = RefCell::new(None);
     let release = |held: Held<'_, '_, '_, TestPlatform, Relayed<W::Inner>, _>| {
         halt.store(true, Ordering::Release);
+        // The lane's thread is joined behind this stop: by the duties' end, or by their drop where the stop unwinds.
+        super::instants::lane_ends();
         // The operations' wire and server end here, with the driver's stop and ahead of the store lane's end.
         let serving = serving.borrow_mut().take();
         let serving = serving.as_ref().and_then(|serving| serving.as_ref().ok());
@@ -2262,10 +2311,13 @@ where
             // A custody whose release unwound was dropped in the frame that unwound, the driver with it: no
             // stop of it is proven, whatever the transport that is left.
             Held::Unwound(_) => Err(Cut::unproven("release unwound")),
-            // An end that parks with no disk hands over its transport alone. The gated transport is the
-            // in-memory link, which holds no device. This stop answers where the connect left a driver's start
-            // with its stop unproven or unfinished: that verdict stands for this stop too.
-            Held::Transport(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
+            // An end whose connect never ran and that parks hands over its transport alone. The gated transport
+            // is the in-memory link, which holds no device, and no connect kept one.
+            Held::Transport(_) => Ok(()),
+            // The custody says that the connect ran and refused. What the gated connect kept is a driver's
+            // start that it refused, whose stop the rig ran and the connect recorded: this stop answers with
+            // that verdict, so a start whose stop stayed unproven or unfinished is followed by no park.
+            Held::Refused(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
                 Some(Stopped::Unproven(what)) => Err(Cut::unproven(what.clone())),
                 Some(Stopped::Unfinished(what)) => Err(Cut::new(what.clone())),
                 _ => Ok(()),
@@ -2288,17 +2340,19 @@ where
     let latest = Cell::new(None);
     let (incarnated, write) = std::thread::scope(|threads| {
         let waiting = Cell::new(gated.successor.is_some_and(Taking::waits));
-        let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>, clock::Stated)>();
+        let (submit, submitted) = mpsc::channel::<Submitted>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
         let seeded_here = &seeded;
         let writer = move || {
-            let Ok((turn_us, (open, fresh, session), succeeded, stated)) = submitted.recv() else {
+            let Ok((turn_us, accepted, succeeded, stated, loaded)) = submitted.recv() else {
                 return;
             };
+            let (open, fresh, session) = accepted;
             let code = open_code(open, fresh);
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, Some(Some(turn_us))))
                     .and_then(|()| scope.succeeded(succeeded.as_deref()))
+                    .and_then(|()| scope.loaded(open, loaded))
                     .and_then(|()| scope.accepted(open, &code, session, &stated))
             });
             let panicked = || "open record writer panicked".to_owned();
@@ -2380,7 +2434,9 @@ where
             started
         };
         let gates = (&gate, StandbyGate::qualified());
-        let starts = (vet, lane, opened);
+        // The gated owner runs under no supervisor that keeps a restart's request to retire: its intake refuses,
+        // and the request comes back in the incarnation's end.
+        let starts = (vet, lane, opened, |_: incarnation::Retiring| false);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let open_writes = super::cut::armed_here().map(|armed| armed.open_writes);
         let incarnated = incarnate(
@@ -2397,6 +2453,7 @@ where
                     latest.set(Some(status));
                     let _ = state.send(status);
                 }
+                super::takeover::turned();
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
@@ -2410,6 +2467,30 @@ where
                         return Some(Exit::Fault(why.clone()));
                     }
                     let (open, fresh, session) = accepted.get()?;
+                    if scope.recovered.get().is_none() {
+                        let recovery = match (open, restarting.get()) {
+                            (Opened::Warm, Some(_)) => {
+                                let loaded = crate::host::serve::tests::loaded_record(owner);
+                                let loaded = loaded.zip(owner.warm_layout());
+                                let seal = super::super::cell::binding::seal(storage);
+                                let counted = (loaded.zip(seal)).and_then(|(loaded, seal)| {
+                                    replayed.counted((&loaded.0, &loaded.1), seal)
+                                });
+                                let Some(counted) = counted else {
+                                    return Some(Exit::Fault("replayed records".to_owned()));
+                                };
+                                let warm = owner.recovery_report().warm;
+                                let (installed, omitted) = (warm.installed, warm.omitted);
+                                json!({"installed": installed, "omitted": omitted, "replayed": counted})
+                            }
+                            _ => {
+                                replayed.ended();
+                                Value::Null
+                            }
+                        };
+                        let _ = scope.recovered.set(recovery);
+                    }
+                    let refused = || owner.authority_report().refusal.is_some();
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }
@@ -2424,8 +2505,10 @@ where
                             capture_lost: (reported.lane_lost, reported.capture_lost),
                             storage,
                             session: session.1,
+                            held_invalidations: owner.held_invalidations(),
                             ending: duty_ended.get() || serving.drain.is_some(),
                             stopped: &stopped,
+                            refused: &refused,
                             dir: &scope.dir,
                             publish: &published,
                         }
@@ -2455,7 +2538,11 @@ where
                                     &owner.volume_report().clock,
                                     &owner.recovery_report(),
                                 );
-                                let accepted = (now, (open, fresh, session), line, stated);
+                                let of = (open, fresh, session);
+                                let loaded =
+                                    (open == Opened::Warm).then(|| duties.loaded_from(owner));
+                                let loaded = loaded.flatten().map(Named::from);
+                                let accepted = (now, of, line, stated, loaded);
                                 *write = match submit.send(accepted) {
                                     Ok(()) => Write::Running,
                                     Err(_) => Write::Done(Err("open record writer".to_owned())),
@@ -2518,6 +2605,9 @@ where
         stopped: released,
         client,
         refusal: class,
+        unreceived: _,
+        counted: _,
+        passes: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),

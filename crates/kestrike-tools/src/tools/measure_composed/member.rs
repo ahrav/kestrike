@@ -1,4 +1,4 @@
-//! `split` removes the final `composition` member of a workload file's text and decodes its four values.
+//! `split` removes the final `composition` member of a workload file's text and decodes its four values and its optional `young_keys`.
 
 use crate::measure::reader::{self, Value};
 
@@ -13,6 +13,8 @@ const KEYS: [&str; 4] = [
     "replace_share",
     "attach_budget_bytes",
 ];
+pub const YOUNG_KEYS: &str = "young_keys";
+pub const YOUNG_KEYS_MAX: u64 = 1 << 32;
 
 /// A share is a numerator over a power of ten.
 pub type Share = (u64, u64);
@@ -28,6 +30,8 @@ pub struct Member {
 pub struct Split {
     pub plain: String,
     pub member: Member,
+    /// `young_keys` holds `composition.young_keys`. A file without the key yields `None`.
+    pub young_keys: Option<u64>,
 }
 
 fn refused(key: &str, what: &str) -> String {
@@ -53,16 +57,22 @@ fn share(key: &str, value: &Value) -> Result<Share, String> {
     Ok((numerator, 10u64.pow(digits.len() as u32)))
 }
 
-fn member(value: &Value) -> Result<Member, String> {
+fn member(value: &Value) -> Result<(Member, Option<u64>), String> {
     let Value::Object(members) = value else {
         return Err(format!("{MEMBER}: is not an object"));
     };
-    if let Some((key, _)) = members
-        .iter()
-        .find(|(key, _)| !KEYS.contains(&key.as_str()))
-    {
+    let known = |key: &str| KEYS.contains(&key) || key == YOUNG_KEYS;
+    if let Some((key, _)) = members.iter().find(|(key, _)| !known(key)) {
         return Err(refused(key, "the key is unknown"));
     }
+    let young_keys = match members.iter().find(|(name, _)| name == YOUNG_KEYS) {
+        None => None,
+        Some((_, Value::Integer(keys))) if (1..=YOUNG_KEYS_MAX).contains(keys) => Some(*keys),
+        Some(_) => {
+            let range = format!("is not an integer from 1 to {YOUNG_KEYS_MAX}");
+            return Err(refused(YOUNG_KEYS, &range));
+        }
+    };
     let named = |key: &str| {
         let found = members.iter().find(|(name, _)| name == key);
         found
@@ -102,12 +112,13 @@ fn member(value: &Value) -> Result<Member, String> {
             return Err(refused(KEYS[3], &range));
         }
     };
-    Ok(Member {
+    let member = Member {
         retired_units,
         invalidate_share,
         replace_share,
         attach_budget_bytes,
-    })
+    };
+    Ok((member, young_keys))
 }
 
 /// `back` trims trailing JSON whitespace from `bytes[..at]` and returns the start index of a matching `word` suffix, or `None`.
@@ -142,13 +153,17 @@ pub fn split(bytes: &[u8]) -> Result<Split, String> {
         return Err(format!("{MEMBER}: the member is not the file's last"));
     }
     let (_, last) = members.remove(at);
-    let member = member(&last)?;
+    let (member, young_keys) = member(&last)?;
     let unplain = || format!("{MEMBER}: its text is not a plain last member");
     let text = std::str::from_utf8(bytes).map_err(|_| unplain())?;
     let range = cut(text).ok_or_else(unplain)?;
     let plain = format!("{}{}", &text[..range.start], &text[range.end..]);
     match reader::parse(plain.as_bytes()) {
-        Ok(Value::Object(left)) if left == members => Ok(Split { plain, member }),
+        Ok(Value::Object(left)) if left == members => Ok(Split {
+            plain,
+            member,
+            young_keys,
+        }),
         _ => Err(unplain()),
     }
 }

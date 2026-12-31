@@ -8,8 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use super::PATCHES;
 use super::burst::Unproven;
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim,
-    current_eni, marked_eni, stations, stop_allowed, stop_functions,
+    DataplaneError, POOLS, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim,
+    current_eni, marked_eni, owner_pools, owners_devices, stations, stop_allowed, stop_functions,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortError, PortReading, PortReport};
@@ -527,7 +527,7 @@ fn stations_come_from_the_inventory() {
     );
 }
 
-/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and the native build pins, and it states a port's allowance counters as the read gave them: the five counts, or `None` for a read that gave none.
+/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and, last, the native build pins: a start asks the card for no count.
 #[test]
 fn the_startup_report_records_every_setting() {
     let report = StartupReport {
@@ -551,6 +551,7 @@ fn the_startup_report_records_every_setting() {
             rx_offloads: 6,
             tx_offloads: 0x8006,
             rx_ring: 1024,
+            rx_wanted: 1024,
             tx_ring: 256,
             segments: 3,
             data_room: 9344,
@@ -565,7 +566,6 @@ fn the_startup_report_records_every_setting() {
         instance: "i-0123456789abcdef0".into(),
         eni: "eni-0123".into(),
         bdf: "0000:00:06.0".into(),
-        allowances: Some([0; 5]),
         configuration: None,
     };
     let text = report.to_string();
@@ -583,19 +583,27 @@ fn the_startup_report_records_every_setting() {
         "wc kernel 6.1.0-wc config aa patch wc-1 vfio_pci /lib/modules/6.1.0-wc/extra/vfio-pci.ko 4C1D bb",
         "mac 0a:11:22:33:44:55",
         "mappings 1",
-        "allowances Some([0, 0, 0, 0, 0])",
         &format!("native {}", spdk_sys::PINS),
     ] {
         assert!(text.contains(needle), "{needle} in {text}");
     }
-    let unread = StartupReport {
-        allowances: None,
+    let last = text.lines().last();
+    let pins = format!("native {}", spdk_sys::PINS);
+    assert_eq!(last, Some(&*pins), "a start reads no count of the card");
+    assert_eq!(report.short_ring(), None, "the ring is the one it wanted");
+    let bounded = StartupReport {
+        port: PortReport {
+            rx_ring: 512,
+            ..report.port
+        },
         ..report.clone()
-    }
-    .to_string();
-    assert!(
-        unread.ends_with("\nallowances None"),
-        "a read that gave no count states none: {unread}"
+    };
+    assert_eq!(
+        bounded.short_ring().as_deref(),
+        Some(
+            "the network function 0000:00:06.0 grants a receive ring of 512 frames where the plan asks for 1024: \
+             frames that arrive behind a full ring are lost, and their senders send them again"
+        )
     );
     let budget = HostBudget {
         enis: 2,
@@ -1115,4 +1123,73 @@ fn the_host_fixture_s_root_reads_mode_0700_under_an_open_umask() {
         );
         assert_eq!(mode, 0o700, "the fixture's root: {mode:o}");
     });
+}
+
+#[test]
+fn several_owners_devices_are_the_drive_s_controller_and_each_owner_s_function_or_a_refusal() {
+    let (host, root) = host();
+    let drive = || Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    let owner = |bdf: &str| {
+        let mut record = mappings(false);
+        record.eni.as_mut().unwrap().eni.bdf = bdf.into();
+        record
+    };
+    let at = |device: u8| PciAddress {
+        domain: 0,
+        bus: 0,
+        device,
+        function: 0,
+    };
+    let two = [owner("0000:00:06.0"), owner("0000:00:07.0")];
+    let devices = owners_devices(&host, &drive(), &two);
+    assert_eq!(devices, Ok(vec![at(0x1f), at(6), at(7)]));
+    assert_eq!(owners_devices(&host, &drive(), &[]), Ok(vec![at(0x1f)]));
+
+    let refused =
+        |drive: &Mappings, owners: &[Mappings]| owners_devices(&host, drive, owners).err();
+    let inventory = |named: &'static str| Some(DataplaneError::Inventory(named));
+    let with = |change: fn(&mut Mappings)| {
+        let mut record = owner("0000:00:07.0");
+        change(&mut record);
+        [owner("0000:00:06.0"), record]
+    };
+    assert_eq!(refused(&mappings(true), &two), inventory("role"));
+    assert_eq!(refused(&mappings(false), &two), inventory("drive"));
+    let controller = with(|record| record.nvme = mappings(true).nvme);
+    assert_eq!(refused(&drive(), &controller), inventory("role"));
+    let bare = with(|record| record.eni = None);
+    assert_eq!(refused(&drive(), &bare), Some(DataplaneError::NoEni));
+    let foreign = with(|record| record.instance = "i-0fffffffffffffff0".into());
+    assert_eq!(refused(&drive(), &foreign), inventory("instance"));
+    let stale = with(|record| record.boot = OTHER_BOOT.into());
+    assert_eq!(refused(&drive(), &stale), inventory("boot"));
+    let marked = with(|record| record.marks.eni = Some(crate::bind::InstanceMark::of(4712)));
+    assert_eq!(refused(&drive(), &marked), inventory("function"));
+    let twice = [owner("0000:00:06.0"), owner("0000:00:06.0")];
+    assert_eq!(refused(&drive(), &twice), inventory("shared"));
+    let beside = [owner("0000:00:06.0"), owner("0000:00:1f.0")];
+    assert_eq!(refused(&drive(), &beside), inventory("shared"));
+    let unparsed = [owner("0000:00:06.0"), owner("eth1")];
+    assert_eq!(refused(&drive(), &unparsed), inventory("address"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_packet_pools_of_four_owners_and_of_one_carry_fifteen_names_that_the_library_holds_whole() {
+    const HELD: usize = 25;
+    let one = POOLS.map(|pool| pool.to_owned());
+    let every: Vec<_> = (0..4).flat_map(owner_pools).chain(one).collect();
+    let apart: std::collections::BTreeSet<_> = every.iter().collect();
+    assert_eq!(apart.len(), 15, "{every:?}");
+    assert!(
+        every.iter().all(|name| name.count_bytes() <= HELD),
+        "{every:?}"
+    );
+    assert_eq!(
+        owner_pools(2),
+        [c"kestrike-hdr.2", c"kestrike-pay.2", c"kestrike-rx.2"].map(ToOwned::to_owned)
+    );
 }

@@ -29,39 +29,50 @@ use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
     Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused, STOOD,
-    Shared, Signals, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling, filling_with,
-    kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed, unreached,
-    watched,
+    Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling,
+    filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed,
+    unreached, watched,
 };
+use super::hold::Arming;
 use super::instant_tests::heard;
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
-use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape};
+use super::reading_tests::By;
+use super::successor::Taking;
+use super::successor_tests::local;
+use super::takeover;
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::failover::record::LocalRecord;
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
 const KEYS: u64 = 8;
-const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
+pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
 /// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, and
 /// the pattern that exercise's workload gives.
-struct Cycle {
-    setup: Setup,
-    exercise: Exercise,
-    acts: Acts,
+pub(super) struct Cycle {
+    pub(super) setup: Setup,
+    pub(super) exercise: Exercise,
+    pub(super) acts: Acts,
 }
 
 impl Cycle {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        Self::of(KEYS)
+    }
+
+    /// A cycle whose exercise states `keys` keys.
+    pub(super) fn of(keys: u64) -> Self {
         let setup = owner_setup();
         super::owner_tests::bind_alone(&setup);
         let exercise = Exercise {
             base: based(&setup.state),
             workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
             seed: SEED,
-            keys: KEYS,
+            keys,
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
@@ -82,17 +93,17 @@ impl Cycle {
         }
     }
 
-    fn dir(&self) -> &Path {
+    pub(super) fn dir(&self) -> &Path {
         &self.setup.state
     }
 
-    fn base(&self) -> &Base {
+    pub(super) fn base(&self) -> &Base {
         &self.exercise.base
     }
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
-    /// and ready records, and the armed record of a start that was given an instant.
-    fn started(&self, ordinal: u64, given: &Given) {
+    /// and ready records, the armed record of a start that was given an instant, and the record of a takeover's form.
+    pub(super) fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
@@ -102,18 +113,19 @@ impl Cycle {
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
+        takeover::lodged(base, ordinal, given.takeover).unwrap();
     }
 
-    fn ledger(&self) -> Ledger {
+    pub(super) fn ledger(&self) -> Ledger {
         let held = Book::open(self.dir(), &self.exercise.header()).unwrap();
         held.expect("the cycle's ledger").0
     }
 
-    fn record(&self, ordinal: u64) -> Option<Record> {
+    pub(super) fn record(&self, ordinal: u64) -> Option<Record> {
         Record::read(self.dir(), self.base(), ordinal).unwrap()
     }
 
-    fn report(&self, ordinal: u64) -> Value {
+    pub(super) fn report(&self, ordinal: u64) -> Value {
         let name = record_name("check", ordinal);
         let text = state::read(self.dir(), &name)
             .unwrap()
@@ -122,21 +134,36 @@ impl Cycle {
     }
 
     /// The end record that the owner's command writes behind a tenure of `ordinal` that stopped clean.
-    fn ended(&self, ordinal: u64) {
+    pub(super) fn ended(&self, ordinal: u64) {
         let end = end_record(self.base(), ordinal, Ended::Clean);
         state::publish(self.dir(), &record_name("end", ordinal), end.as_bytes()).unwrap();
     }
 }
 
+/// What a case does to the device of a serving tenure: it runs at each service of the owner's rig.
+pub(super) type Device = Box<dyn FnMut(&SimControl)>;
+
+pub(super) fn untouched() -> Device {
+    Box::new(|_| {})
+}
+
 /// `killable` arms the kill of a simulated owner: once `kill` is raised, no device command executes from the
-/// owner's next service on, and the tenure's `stop` is raised.
-fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
+/// owner's next service on, and the tenure's `stop` is raised. `device` runs ahead of each look at `kill`.
+fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>, mut device: Device) {
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let watched = Rc::clone(&attached);
     rig.watch = Some(Box::new(move |control| {
-        *watched.borrow_mut() = control.cloned();
+        let ended = watched.replace(control.cloned());
+        // The rig drops its driver behind this call. The cache's table knows none of the recording disk's writes, so
+        // without this a copy of the control could still land one from a buffer that the stop gave back.
+        if let (None, Some(ended)) = (control, ended) {
+            ended.drop_pending();
+        }
     }));
     let servicing = move || {
+        if let Some(control) = attached.borrow().as_ref() {
+            device(control);
+        }
         if !kill.load(Ordering::Acquire) {
             return;
         }
@@ -152,12 +179,58 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
 
 /// `tenure` runs the tenure of start `ordinal` on the calling thread under the watch of `given`'s instant, while
 /// `commands` runs on a thread of its own once the open record stands. A park or a raised `kill` ends the tenure
-/// as a kill does; the end of `commands` asks for its stop. It returns the tenure, what `commands` returned and
-/// how often the owner parked.
+/// as a kill does; the end of `commands` asks for its stop where no `kill` is raised. It returns the tenure, what
+/// `commands` returned and how often the owner parked.
 fn tenure<T: Send>(
+    cycle: &Cycle,
+    rigs: (&mut Sim<'_>, &mut Doubled),
+    start: (u64, &Given),
+    commands: impl FnOnce(&AtomicBool) -> T + Send,
+) -> (Tenured, T, u32) {
+    tenure_over(cycle, rigs, start, untouched(), commands)
+}
+
+/// `tenure_over` is [`tenure`] with `device` run at each service. A start that was given a takeover's form runs
+/// over the recording disk and its shortened shape, as the owner's command runs one; the disk waits for no
+/// terminal at its hand-back, since nothing services the simulated device there.
+pub(super) fn tenure_over<T: Send>(
+    cycle: &Cycle,
+    rigs: (&mut Sim<'_>, &mut Doubled),
+    start: (u64, &Given),
+    device: Device,
+    commands: impl FnOnce(&AtomicBool) -> T + Send,
+) -> (Tenured, T, u32) {
+    tenure_as(cycle, rigs, start, device, &Hosting::OWN, commands)
+}
+
+/// Whose tenure [`tenure_as`] runs. `taking` is the second host's takeover with that host's own record, and `None` for
+/// the cycle's first host. `turn` runs on the owner's thread ahead of each reading of its turn clock, where the owner
+/// holds none of the thread's hooks. `clock` is the clock of an armed tenure's disk, with the microseconds that the disk
+/// waits for its terminals at the hand-back. `ended` is raised once the tenure returned, while the case's commands still
+/// run.
+pub(super) struct Hosting<'h> {
+    pub(super) taking: Option<(&'h Taking, &'h LocalRecord)>,
+    pub(super) turn: &'h dyn Fn(),
+    pub(super) clock: (fn() -> Option<u64>, u64),
+    pub(super) ended: Option<&'h AtomicBool>,
+}
+
+impl Hosting<'_> {
+    pub(super) const OWN: Self = Self {
+        taking: None,
+        turn: &|| {},
+        clock: (clock_us, 0),
+        ended: None,
+    };
+}
+
+/// `tenure_as` is [`tenure_over`] for the host of `hosting`.
+pub(super) fn tenure_as<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
+    device: Device,
+    hosting: &Hosting<'_>,
     commands: impl FnOnce(&AtomicBool) -> T + Send,
 ) -> (Tenured, T, u32) {
     cycle.started(ordinal, given);
@@ -165,7 +238,7 @@ fn tenure<T: Send>(
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     );
-    killable(rig, Arc::clone(&kill), Arc::clone(&stop));
+    killable(rig, Arc::clone(&kill), Arc::clone(&stop), device);
     let (parks, unkilled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
     let (parked, expired) = (Rc::clone(&parks), Rc::clone(&unkilled));
     let (killing, raised) = (Arc::clone(&kill), Arc::clone(&stop));
@@ -187,26 +260,62 @@ fn tenure<T: Send>(
     let open = cycle.dir().join(record_name("open", ordinal));
     let (tenured, done) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
-            let _requested = Raised(&requested);
+            let requested = Raised(&requested);
             let begun = Reading::now();
             while !open.exists() && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            commands(&kill)
+            let done = commands(&kill);
+            if kill.load(Ordering::Acquire) {
+                std::mem::forget(requested);
+            }
+            done
         });
         let turns = PacedTicks::default();
+        let (first, plain) = (ordinal == 1 && hosting.taking.is_none(), Run::of(ordinal));
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
             keys: KEYS,
             stop: Some(&stop),
             requested: Some(&requested),
             stops_at_open: false,
-            patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            patience_us: if first { 200_000 } else { 10_000_000 },
+            ceiling_ns: super::commands::ceiling(
+                super::hold::Armed::Nothing,
+                given.ceiling_ns,
+                cycle.base().limit_s,
+            ),
             serving_clock: &Paced::open,
-            ticks_ns: &|| turns.read(),
-            ..Run::of(ordinal)
+            ticks_ns: &|| {
+                (hosting.turn)();
+                turns.read()
+            },
+            shape: takeover::shortened(shape(), given.takeover).unwrap(),
+            local: hosting
+                .taking
+                .map(|(_, record)| local(&cycle.setup, record)),
+            successor: hosting.taking.map(|(taking, _)| taking),
+            pair: hosting
+                .taking
+                .map_or(plain.pair, |(_, record)| record.pair()),
+            ..plain
         };
-        let tenured = tenured_by(rig, doubled, &cycle.setup, run);
+        let inside = doubled.again();
+        let armed = given.takeover.map(|form| takeover::Armed {
+            former: hosting.taking.is_none(),
+            form,
+            dir: cycle.dir().to_path_buf(),
+            base: cycle.base().clone(),
+            ordinal,
+            ends: takeover::shortened(shape(), given.takeover).unwrap().bytes,
+            clock: hosting.clock.0,
+            patience_us: hosting.clock.1,
+        });
+        let by = By(&cycle.setup, run);
+        let (tenured, _) = takeover::tenured(rig, inside, Arming::Plain, by, armed);
+        if let Some(ended) = hosting.ended {
+            ended.store(true, Ordering::Release);
+        }
         (tenured, client.join().unwrap())
     });
     drop(watching);
@@ -218,7 +327,7 @@ fn tenure<T: Send>(
     (tenured, done, parks.get())
 }
 
-fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
+pub(super) fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
     let exit = filling(
@@ -334,7 +443,7 @@ fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, Strin
     ((exit, String::from_utf8(out.text).unwrap()), live)
 }
 
-fn check(exercise: &Exercise) -> (i32, String) {
+pub(super) fn check(exercise: &Exercise) -> (i32, String) {
     let mut out = Vec::new();
     let exit = check_into(exercise, &mut out);
     (exit, String::from_utf8(out).unwrap())
@@ -348,7 +457,14 @@ fn check_into(exercise: &Exercise, out: &mut impl std::io::Write) -> i32 {
     };
     let seams = (commands::answering, commands::remote);
     let exercise = exercise.clone();
-    checking(exercise, own_euid(), &seen, seams, &mut clock_us, out)
+    checking(
+        exercise,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        out,
+    )
 }
 
 /// The report that a standing check of start `ordinal` hands: the record's name and `text`.
@@ -360,7 +476,7 @@ fn handed(ordinal: u64, text: &str) -> Handed {
 }
 
 /// The object of the line `out` holds under `tag`.
-fn tagged(out: &str, tag: &str) -> Option<Value> {
+pub(super) fn tagged(out: &str, tag: &str) -> Option<Value> {
     let line = (out.lines()).find_map(|line| line.strip_prefix(tag)?.strip_prefix(' '))?;
     serde_json::from_str(line).ok()
 }
@@ -812,12 +928,13 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
 }
 
 /// A connection whose answers a case changes: a miss for each read of `miss`, and other bytes in each hit of
-/// `other`. It notes the act and the key of each request it hands on in `sent`.
-struct Changing<'s, C> {
-    call: C,
-    miss: Option<u64>,
-    other: Option<u64>,
-    sent: Option<&'s RefCell<Vec<(Op, u64)>>>,
+/// `other`. A hit with no bytes, which the judged-error form is, stays as it is. It notes the act and the key of
+/// each request it hands on in `sent`.
+pub(super) struct Changing<'s, C> {
+    pub(super) call: C,
+    pub(super) miss: Option<u64>,
+    pub(super) other: Option<u64>,
+    pub(super) sent: Option<&'s RefCell<Vec<(Op, u64)>>>,
 }
 
 impl<C: Call> Call for Changing<'_, C> {
@@ -832,8 +949,9 @@ impl<C: Call> Call for Changing<'_, C> {
         } else if let Replied::Hit { bytes, .. } = &mut reply.replied
             && read.is_some()
             && read == self.other
+            && let Some(first) = bytes.first_mut()
         {
-            bytes[0] ^= 0xff;
+            *first ^= 0xff;
         }
         Ok(reply)
     }
@@ -856,7 +974,14 @@ fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Val
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     let out = String::from_utf8(out).unwrap();
     let result = tagged(&out, "RESULT");
     // The command prints a verdict as an object with `CLOCK` behind it, and beside no verdict it prints no line.
@@ -1078,6 +1203,9 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
     let (key, _) = filled(&cycle.ledger())[0];
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
+    // Text at the name of a settle record, which an exercise with `late` alone writes: behind a start with no
+    // instant neither `check` nor `reuse` reads it, so it refuses nothing here.
+    state::publish(dir, &record_name("settle", 1), b"no record of a settle\n").unwrap();
     let (second, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
         let seen = Seen {
             boot: None,
@@ -1648,9 +1776,9 @@ impl Drop for Swapped {
 /// A connection that passes each call through and runs `behind` at its drop. The standing check drops its
 /// connection as it returns, behind its report and its lines, so `behind` runs between that check and the
 /// judgment of the cycle.
-struct Behind<'b, C> {
-    call: C,
-    behind: Option<Box<dyn FnOnce() + 'b>>,
+pub(super) struct Behind<'b, C> {
+    pub(super) call: C,
+    pub(super) behind: Option<Box<dyn FnOnce() + 'b>>,
 }
 
 impl<C: Call> Call for Behind<'_, C> {
@@ -1694,6 +1822,88 @@ fn behind_a_kill<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) ->
         "{second:?}"
     );
     done
+}
+
+#[test]
+fn a_fill_a_reuse_and_a_check_act_in_the_directory_their_caller_hands_them_behind_another_at_the_state_path()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let given = Given::default();
+    let sent = cycle.acts.steps().count() as u64;
+    let handed = || {
+        let held = commands::state_held(dir, own_euid()).expect("the cycle's state directory");
+        (StateDir::Held(held), Swapped::of(dir))
+    };
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, filled, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let (held, swapped) = handed();
+        let mut out = Vec::new();
+        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        let exit = filling(exercise, held, &given, commands::remote, timing, &mut out);
+        let planted = swapped.planted();
+        drop(swapped);
+        kill.store(true, Ordering::Release);
+        (exit, planted)
+    });
+    assert_eq!(
+        filled,
+        (0, Vec::new()),
+        "the fill sends its pattern from the handed directory and writes no entry at the state path"
+    );
+    assert_eq!(
+        cycle.ledger().lines.len() as u64,
+        sent,
+        "the row of each act stands in the handed directory's ledger"
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let commands = |_: &AtomicBool| {
+        let (held, swapped) = handed();
+        let reused = reusing(exercise, held, commands::remote, &mut clock_us);
+        let reused = (reused, swapped.planted());
+        drop(swapped);
+        let (held, swapped) = handed();
+        let seen = Seen {
+            boot: None,
+            host_time: false,
+        };
+        let (seams, mut out) = ((commands::answering, commands::remote), Vec::new());
+        let checked = checking(
+            exercise.clone(),
+            (held, None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
+        let checked = (checked, swapped.planted());
+        drop(swapped);
+        (reused, checked, String::from_utf8(out).unwrap())
+    };
+    let (second, (reused, checked, out), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), commands);
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    assert_eq!(
+        (reused, checked),
+        ((0, Vec::new()), (0, Vec::new())),
+        "the reuse and the check exit 0 and write no entry at the state path: {out}"
+    );
+    let tally: Option<Reused> = recorded(dir, "reuse", 2, cycle.base()).unwrap();
+    assert!(tally.is_some(), "the reuse record of the handed directory");
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    assert_eq!(result["ok"].as_bool(), Some(true), "{out}");
+    assert_eq!(
+        result_of(&cycle.report(2))["ok"].as_bool(),
+        Some(true),
+        "the check's report stands in the handed directory"
+    );
 }
 
 #[test]
@@ -1878,15 +2088,22 @@ fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap())
 }
 
 /// A connection that passes each call through and answers the read of one key with a hit of the stated bytes at
 /// version 0, which the standing check resolves to the issued version whose content the bytes equal.
-struct Stale<C> {
-    call: C,
-    hit: Option<(u64, Vec<u8>)>,
+pub(super) struct Stale<C> {
+    pub(super) call: C,
+    pub(super) hit: Option<(u64, Vec<u8>)>,
 }
 
 impl<C: Call> Call for Stale<C> {
@@ -1965,7 +2182,14 @@ fn check_reading(
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -4157,7 +4381,7 @@ fn a_check_whose_rewrite_of_the_report_fails_publishes_no_more_under_its_name_an
 }
 
 /// `later` simulates start `ordinal` opening while the check of start 2 is pending.
-fn later(exercise: &Exercise, opened: (u64, u64), report: bool) -> Vec<String> {
+pub(super) fn later(exercise: &Exercise, opened: (u64, u64), report: bool) -> Vec<String> {
     opening_from(exercise, 2, opened, report)
 }
 
@@ -4203,7 +4427,7 @@ fn opening_from(
 
 /// `refuse` rewrites the open record of start `ordinal`, which [`later`] planted, as a refused open that names
 /// no generation and no session.
-fn refuse(dir: &Path, ordinal: u64) {
+pub(super) fn refuse(dir: &Path, ordinal: u64) {
     let name = record_name("open", ordinal);
     let open = state::read(dir, &name).unwrap().expect("the open record");
     let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
@@ -4212,7 +4436,7 @@ fn refuse(dir: &Path, ordinal: u64) {
     state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
 }
 
-fn second_session(dir: &Path) -> u64 {
+pub(super) fn second_session(dir: &Path) -> u64 {
     let open = state::read(dir, &record_name("open", 2)).unwrap();
     let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
     open["session"].as_u64().expect("the session of start 2")
@@ -4585,6 +4809,7 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
             session: Some(session),
             armed: Some(armed(payload, None)),
             record,
+            settled: None,
         };
         let flight = super::crash::in_flight(&acts, &ledger, &[interrupted]);
         let missed = BTreeSet::from([gone.key]);
@@ -4685,12 +4910,14 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
         record: Some(hold(acked, Value::Null)),
+        settled: None,
     };
     let later = Interrupted {
         ordinal: 2,
         session: Some(SESSION + (1 << 32)),
         armed: None,
         record: None,
+        settled: None,
     };
     assert_eq!(
         super::crash::in_flight(&acts, &ledger, &[writer, later]),
@@ -5145,7 +5372,14 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
                 let mut out = Vec::new();
                 let seams = (commands::answering, noting);
                 let held = exercise.clone();
-                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+                let exit = checking(
+                    held,
+                    (own_euid(), None),
+                    &seen,
+                    seams,
+                    &mut clock_us,
+                    &mut out,
+                );
                 let report = state::read(dir, &record_name("check", 1)).unwrap();
                 let checked = (
                     exit,
@@ -5163,7 +5397,14 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
                 let mut out = Vec::new();
                 let seams = (commands::answering, noting);
                 let held = exercise.clone();
-                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+                let exit = checking(
+                    held,
+                    (own_euid(), None),
+                    &seen,
+                    seams,
+                    &mut clock_us,
+                    &mut out,
+                );
                 let opened = SCANNED.with(|hook| hook.borrow_mut().take().is_none());
                 let report = state::read(dir, &record_name("check", 1)).unwrap();
                 let moved = (
@@ -5217,7 +5458,14 @@ fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahe
         let mut out = Vec::new();
         let seams = (commands::answering, noting);
         let held = exercise.clone();
-        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let exit = checking(
+            held,
+            (own_euid(), None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
         assert_eq!(
             (exit, out, dialed.get(), stands("check")),
             (1, Vec::new(), 0, false),
@@ -5261,7 +5509,14 @@ fn a_check_with_no_pattern_record_exits_2_behind_a_serving_owner_and_leaves_a_to
             let mut out = Vec::new();
             let seams = (commands::answering, noting);
             let held = exercise.clone();
-            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let exit = checking(
+                held,
+                (own_euid(), None),
+                &seen,
+                seams,
+                &mut clock_us,
+                &mut out,
+            );
             let report = state::read(dir, &record_name("check", 1)).unwrap();
             let checked = (exit, out, dialed.get(), report.is_some());
             (checked, torn, std::fs::read(&path).unwrap())
@@ -5695,7 +5950,14 @@ fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
         let mut out = Vec::new();
         let seams = (|_: &Path| Ok(false), commands::remote);
         let held = returning.clone();
-        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let exit = checking(
+            held,
+            (own_euid(), None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
         (exit, String::from_utf8(out).unwrap())
     };
     let whole = check();
@@ -7469,7 +7731,14 @@ fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_o
             let mut out = Vec::new();
             let seams = (commands::answering, connect);
             let judged = successor.clone();
-            let checked = checking(judged, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let checked = checking(
+                judged,
+                (own_euid(), None),
+                &seen,
+                seams,
+                &mut clock_us,
+                &mut out,
+            );
             let reported = state::read(dir, &record_name("check", 2)).unwrap();
             let check = (checked, made.get(), out.is_empty(), reported.is_some());
             (reuse, check)
@@ -8179,6 +8448,7 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
             session: Some(SESSION),
             armed: None,
             record,
+            settled: None,
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 1, "result": result});
@@ -8282,6 +8552,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
             session: Some(SESSION),
             armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
             record,
+            settled: None,
         };
         let why = unreached(
             &interrupted,
@@ -8356,6 +8627,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         session: Some(SESSION),
         armed: Some(armed("streaming", Some(2))),
         record: Some(asked.clone()),
+        settled: None,
     };
     let mut mixed = stream[..15].to_vec();
     mixed.push((Op::Fill, 0, 1, SESSION + 1));
@@ -8384,6 +8656,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         session: Some(SESSION),
         armed: None,
         record: Some(held_record("asked", (0, 0), &[])),
+        settled: None,
     };
     let acts = [
         (Op::Fill, 0, 1, SESSION),
@@ -8446,6 +8719,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
         record: Some(held_record(payload, (1, 0), &range)),
+        settled: None,
     };
     let ended = met_record(1, 0, 3);
     let result = json!({"ok": true, "reason_code": "opened warm"});
@@ -8498,6 +8772,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         session: Some(SESSION),
         armed: None,
         record: None,
+        settled: None,
     };
     let unmissed = BTreeSet::new();
     let rule = |ledger: &Ledger| {
@@ -8568,6 +8843,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
         session: Some(SESSION),
         armed: Some(armed(word, (word == "streaming").then_some(2))),
         record,
+        settled: None,
     };
     let mut answer = held_record("asked", (0, 0), &[]);
     answer.ask = Some(1);
@@ -8592,6 +8868,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
         session: Some(SESSION),
         armed: None,
         record: Some(twin.clone()),
+        settled: None,
     };
     let withheld = [
         (
@@ -8645,6 +8922,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
                 session: Some(SESSION),
                 armed: None,
                 record: None,
+                settled: None,
             }],
             pattern,
             0,
@@ -8811,6 +9089,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             session: Some(SESSION),
             armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
             record: Some(record),
+            settled: None,
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
@@ -8918,6 +9197,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             session: Some(SESSION),
             armed: None,
             record: Some(record),
+            settled: None,
         };
         let result = json!({"ok": false, "reason_code": standing});
         let report = json!({"missed_fills": 0, "result": result});
@@ -8968,6 +9248,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             session: Some(SESSION),
             armed: None,
             record: Some(record),
+            settled: None,
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
@@ -9016,6 +9297,7 @@ fn a_ledger_one_row_short_owes_the_fill_it_lacks_and_a_miss_of_that_key_fails_ou
         session: Some(session),
         armed: None,
         record,
+        settled: None,
     };
     let (ledger, lost) = (rows(3), acts.steps().nth(3).expect("a fourth act"));
     assert_eq!(
@@ -9125,6 +9407,7 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
         record: Some(record),
+        settled: None,
     };
     let counts = |read: u64, exact: u64, missed: &[u64], other: &[u64], covered: u64| {
         let mut record = reuse_record(1, covered);
@@ -9380,6 +9663,7 @@ fn a_reuse_record_that_states_every_range_covered_beside_other_bytes_or_a_furthe
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
         record: Some(held_record(payload, (1, 0), &range)),
+        settled: None,
     };
     let counts = |read: u64, other: &[u64], covered: u64| {
         let mut record = reuse_record(1, covered);
@@ -9529,6 +9813,7 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
             session: Some(session),
             armed: None,
             record: Some(record),
+            settled: None,
         }
     };
     let stream = Stream {
@@ -9704,7 +9989,14 @@ fn a_check_is_no_result_where_the_judged_start_opened_under_the_interrupted_star
             let mut out = Vec::new();
             let seams = (commands::answering, connect);
             let held = exercise.clone();
-            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+            let exit = checking(
+                held,
+                (own_euid(), None),
+                &seen,
+                seams,
+                &mut clock_us,
+                &mut out,
+            );
             (exit, String::from_utf8(out).unwrap(), report())
         };
         let apart = check_under(served);
@@ -9879,7 +10171,14 @@ fn refilled_behind_a_clean_start(shared: bool, carried: bool) -> (i32, Value, Va
         let mut out = Vec::new();
         let seams = (commands::answering, connect);
         let held = exercise.clone();
-        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let exit = checking(
+            held,
+            (own_euid(), None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
         let out = String::from_utf8(out).unwrap();
         let report = state::read(dir, &record_name("check", last)).unwrap();
         let report = serde_json::from_str::<Value>(report.expect("the check report").trim_end());
@@ -9992,6 +10291,7 @@ fn session_rows_above_a_hold_s_acknowledged_acts_are_no_result_and_stay_placed_b
             session: Some(SESSION),
             armed: held.then(|| armed(payload, None)),
             record: Some(record),
+            settled: None,
         };
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": 0, "result": result});
@@ -14353,4 +14653,6 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
     );
 }
 
+mod ceiling;
+mod pass;
 mod point;

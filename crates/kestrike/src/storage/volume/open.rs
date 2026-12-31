@@ -41,6 +41,9 @@ pub enum OpenReason {
     /// [`Unread`] it holds.
     Clocked(LoadRefusal, ClockReason, Option<Box<Unread>>),
     Unfit,
+    SharedPages {
+        lacks_bytes: u64,
+    },
     /// `Unread` formats a warm load's refusal code, then ` cause={cause:?}` for a recorded cause, then the fields
     /// of [`Unread`]. The account stands behind a box in both variants that hold one, so its fields add nothing
     /// to the size of an open reason or of a cause that carries one.
@@ -204,7 +207,6 @@ coded!(AttachError:
     ClockScale { provider, contract }, ChunkLenNotDividingBuffer { chunk_len, buffer_len },
     ReadCommandFit { needed, limit }, ReceiveBuffersBelowFills { buffers, needed }, Table(error),
     VolumeExceedsDevice { raw_bytes, capacity }, Envelope(error), WriteJoin { write_join, write_max },
-    WriteCut { write_cut, write_max },
     AlreadyAttached, RecoveryLimits { unit },
     NamedSlot { units, metadata_units };
     wraps Profile, Metadata
@@ -358,6 +360,12 @@ impl fmt::Display for OpenReason {
             }
             Self::Unfit => f.write_str(
                 "OpenReason::Unfit warm plan past the engine budget, cold plan attached",
+            ),
+            Self::SharedPages { lacks_bytes } => write!(
+                f,
+                "OpenReason::SharedPages lacks_bytes={lacks_bytes} engine_bytes has no room for the tables of the \
+                 shared tail pages that hold objects of this volume; the checkpoint is kept; start under the file of \
+                 the start before"
             ),
             Self::Unread(refusal, cause, unread) => {
                 refusal.write_code(f)?;

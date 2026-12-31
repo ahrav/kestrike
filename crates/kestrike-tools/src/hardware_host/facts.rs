@@ -8,13 +8,20 @@
 //! A device name joins the PCI devices directory as a pure POSIX path: an absolute name replaces the
 //! directory and `..` stays, so a name can leave the `/sys` root. The module trusts the roots and the
 //! names its caller gives and reads them with the caller's authority.
+//!
+//! The module's reader also serves the hardware lane's reads of a run's files, a case's
+//! transcripts and a role's receipt, and holds the byte budgets of those reads and of the
+//! observer's log: [`TRANSCRIPT_BYTES`], [`RECEIPT_BYTES`] and [`LOG_BYTES`]. Each is a guard of
+//! the host's memory, and a file past its budget is refused whole, with no prefix of it read
+//! as the file.
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::cpuinfo::{cpu_features, cpu_identity, cpu_model};
@@ -236,6 +243,11 @@ pub fn read(path: &Path) -> Option<Text> {
 /// A file longer than the most bytes [`read_within`] may return.
 pub(crate) struct TooLong;
 
+/// The most bytes of the VFIO no-IOMMU parameter that [`host_facts`] reads. The kernel writes the
+/// parameter as `Y` or `N` and a line feed; 64 bytes stand well above that, and a longer file is
+/// no such parameter and is recorded as unread.
+const NOIOMMU_BYTES: usize = 64;
+
 /// `read_within` reads `path` as [`read`] does, through a read that stops one byte past `most`: it
 /// returns the text of a regular file of at most `most` bytes, and `Ok(None)` wherever `read`
 /// returns `None` for such a file.
@@ -258,6 +270,67 @@ enum Unread {
     /// close failed.
     Failed,
     TooLong,
+    /// The opened file is another than the one the caller holds open.
+    Other,
+}
+
+/// The file at a path is not read as the file its caller made: it is longer than the caller's
+/// budget, or it is another file than the one the caller holds open.
+pub(crate) enum Refused {
+    TooLong,
+    Replaced,
+}
+
+/// The most bytes the lane reads of one of a case's two transcripts. The number is a guard of the
+/// host's memory and no model of a run: no recorded run of the tree holds a transcript to ground
+/// it. A case that prints 35 KiB in every second of the longest deadline the committed manifest
+/// declares, 1,800 seconds, stays under it, and the lane holds a transcript some four times at
+/// its peak, so the two streams of a case at the budget cost about 512 MiB.
+pub const TRANSCRIPT_BYTES: usize = 64 << 20;
+
+/// The most bytes read of an episode's observer log, by the observer under its lock and so by
+/// the lane and the fault controller. A guard of the host's memory, as [`TRANSCRIPT_BYTES`] is,
+/// with no recorded run of the tree behind it: an event is a line of some hundreds of bytes, so
+/// the budget holds more than 100,000 events, against the tens that the roles of an episode of
+/// the committed manifest append.
+pub const LOG_BYTES: usize = 64 << 20;
+
+/// The most bytes the lane and the fault controller read of a role's receipt. A guard of the
+/// host's memory, as [`TRANSCRIPT_BYTES`] is, with no recorded run of the tree behind it: the
+/// receipt of the committed manifest's largest role, ten cases with their events, is some
+/// 100 KiB by its members, and the budget stands more than 100 times above that.
+pub const RECEIPT_BYTES: usize = 16 << 20;
+
+/// `read_made` reads `path` as [`read_within`] does where the regular file it opens is the one
+/// `made` holds open: the two descriptors report one device and one inode. A file keeps both
+/// numbers for as long as a descriptor of it stays open, so while the caller holds `made` no
+/// other file answers for the one it names. It returns `Ok(None)` wherever `read` returns `None`.
+///
+/// # Errors
+///
+/// `read_made` returns [`Refused::Replaced`] where the file it opened is another than `made`'s,
+/// or the status of either descriptor cannot be read, and reads no byte of such a file; and
+/// [`Refused::TooLong`] where the read returns more than `most` bytes.
+pub(crate) fn read_made(path: &Path, made: &File, most: usize) -> Result<Option<Text>, Refused> {
+    let lookup = |path: &Path| fs::metadata(path).map(drop);
+    match text_looked(path, most, lookup, Some(made)) {
+        Err(Unread::Other) => Err(Refused::Replaced),
+        Err(Unread::TooLong) => Err(Refused::TooLong),
+        found => Ok(found.unwrap_or(None)),
+    }
+}
+
+/// `bytes_within` is [`read_within`] for the bytes as the file holds them, with no decoding: the
+/// bytes of a regular file of at most `most` bytes, and `Ok(None)` wherever `read` returns `None`.
+///
+/// # Errors
+///
+/// `bytes_within` returns [`TooLong`] where the read returns more than `most` bytes.
+pub(crate) fn bytes_within(path: &Path, most: usize) -> Result<Option<Vec<u8>>, TooLong> {
+    match bytes_looked(path, most, |path| fs::metadata(path).map(drop), None) {
+        Err(Unread::TooLong) => Err(TooLong),
+        found => Ok(found.unwrap_or(None)),
+    }
 }
 
 /// The module's one reader, from which [`read`] and [`read_within`] answer. `Ok(None)` is an
@@ -270,15 +343,30 @@ enum Unread {
 /// its absent answer included. So a caller tells an absent file from one the reader could not
 /// read by what that lookup found, which says nothing of the path at a later time.
 fn text_within(path: &Path, most: usize) -> Result<Option<Text>, Unread> {
-    text_looked(path, most, |path| fs::metadata(path).map(drop))
+    text_looked(path, most, |path| fs::metadata(path).map(drop), None)
 }
 
-/// [`text_within`] with `lookup` as its one lookup of the path's pure form.
+/// [`text_within`] with `lookup` as its one lookup of the path's pure form and, where `made` is
+/// given, with [`Unread::Other`] for an opened file that is another than the one `made` names by
+/// its device and inode. The text is that of the bytes [`bytes_looked`] returns.
 fn text_looked(
     path: &Path,
     most: usize,
     lookup: impl FnOnce(&Path) -> io::Result<()>,
+    made: Option<&File>,
 ) -> Result<Option<Text>, Unread> {
+    let bytes = bytes_looked(path, most, lookup, made)?;
+    let decoded = |bytes: Vec<u8>| newlines(String::from_utf8_lossy(&bytes).into_owned());
+    Ok(bytes.map(|bytes| Text::from(decoded(bytes)).strip()))
+}
+
+/// The one open and the one bounded read behind every reader of this module.
+fn bytes_looked(
+    path: &Path,
+    most: usize,
+    lookup: impl FnOnce(&Path) -> io::Result<()>,
+    made: Option<&File>,
+) -> Result<Option<Vec<u8>>, Unread> {
     let pure = paths::pure_bytes(path.as_os_str().as_bytes());
     let pure = Path::new(OsStr::from_bytes(&pure));
     if pure.as_os_str().as_bytes().contains(&0) {
@@ -294,6 +382,12 @@ fn text_looked(
     let Ok(Opened::File(file)) = open_regular(pure) else {
         return Err(Unread::Failed);
     };
+    let identity = |file: &File| file.metadata().map(|status| (status.dev(), status.ino()));
+    if let Some(made) = made
+        && !matches!((identity(&file), identity(made)), (Ok(opened), Ok(made)) if opened == made)
+    {
+        return Err(Unread::Other);
+    }
     let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
     let read = (&file).take(past).read_to_end(&mut bytes);
@@ -304,8 +398,7 @@ fn text_looked(
     if bytes.len() > most {
         return Err(Unread::TooLong);
     }
-    let text = newlines(String::from_utf8_lossy(&bytes).into_owned());
-    Ok(Some(Text::from(text).strip()))
+    Ok(Some(bytes))
 }
 
 /// An object from each of `names`, in order, to `<vendor>:<device>` read from the files `vendor` and
@@ -393,15 +486,31 @@ fn found(path: &Path, member: &'static str) -> Result<Option<fs::Metadata>, Fact
     })
 }
 
-fn entries(path: &Path) -> Result<usize, FactsError> {
+/// The count of the IOMMU groups under `path`: its entries that are directories under a canonical
+/// decimal name, one or more ASCII digits with no leading zero but the name `0` itself, as the
+/// kernel names a group by its number. Every other entry, as a stray file or a directory of
+/// another name, is no group; an entry's own type decides, and a link is none.
+fn group_count(path: &Path) -> Result<usize, FactsError> {
     let listing = |error| FactsError::Listing {
         path: path.to_owned(),
         error,
     };
-    fs::read_dir(path)
-        .map_err(listing)?
-        .try_fold(0usize, |count, entry| entry.map(|_| count + 1))
-        .map_err(listing)
+    let mut count = 0;
+    for entry in fs::read_dir(path).map_err(listing)? {
+        let entry = entry.map_err(listing)?;
+        let name = entry.file_name();
+        let decimal = match name.as_bytes() {
+            [b'0'] => true,
+            [first, rest @ ..] => {
+                (b'1'..=b'9').contains(first) && rest.iter().all(u8::is_ascii_digit)
+            }
+            [] => false,
+        };
+        if decimal && entry.file_type().map_err(listing)?.is_dir() {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 fn integer(value: i64) -> Integer {
@@ -430,10 +539,12 @@ fn optional(text: Option<Text>) -> Value {
 /// envelope or the devices are falsy. `cpu_family` and `cpu` also read the kernel's machine word, and
 /// `cpu` its processor word. `hugepage_size` is the stripped value of the first `Hugepagesize` line of
 /// `meminfo`, and `hugepages` every line that starts with `HugePages_` or `Hugepagesize`.
-/// `iommu_groups` counts the entries of `<sys>/kernel/iommu_groups` where it is a directory;
-/// `vfio` is read from `<sys>/module/vfio/parameters/enable_unsafe_noiommu_mode`: `noiommu` for a
+/// `iommu_groups` counts the groups of `<sys>/kernel/iommu_groups` where it is a directory: its
+/// entries that are directories under a canonical decimal name;
+/// `vfio` is read from `<sys>/module/vfio/parameters/enable_unsafe_noiommu_mode`, through a read of
+/// at most [`NOIOMMU_BYTES`] bytes: `noiommu` for a
 /// text of `Y`, else `unreadable` where that file could not be read and is not absent, as a
-/// missing entry or a link to nothing is, else `iommu` for a count above 0,
+/// missing entry or a link to nothing is, or is longer than that bound, else `iommu` for a count above 0,
 /// else `unavailable`. A lookup of the parameter that ends in `ELOOP` did not read it: a link to
 /// itself gives that error, and so does a chain of links past the kernel's bound that ends at a
 /// file. A null `vfio_noiommu` is an absent or an unread file, and `vfio` tells the
@@ -465,9 +576,9 @@ pub fn host_facts(
     let cpuinfo = read(&proc.join("cpuinfo")).unwrap_or_default();
     let flags = cpu_features(&cpuinfo);
     let parameter = sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode");
-    let noiommu = text_within(&parameter, usize::MAX);
+    let noiommu = text_within(&parameter, NOIOMMU_BYTES);
     let members = match found(&groups, "iommu_groups")? {
-        Some(status) if status.is_dir() => entries(&groups)?,
+        Some(status) if status.is_dir() => group_count(&groups)?,
         _ => 0,
     };
     let lines = meminfo.splitlines();

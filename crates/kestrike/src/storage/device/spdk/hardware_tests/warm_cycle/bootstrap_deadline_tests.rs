@@ -31,12 +31,12 @@ impl<'a> Start<'a> for Sim<'a> {
 
     fn halted(&mut self, mut disk: Self::Disk) -> Result<(), Cut> {
         let left = self.control().map_or(0, SimControl::outstanding);
-        let ended = left == 0 || disk.quiesce() == QuiesceStatus::Stopped;
-        let stopped = self.stop_driver(disk);
-        match ended {
-            true => stopped,
-            false => Err(Cut::unproven(format!("{left} commands stay in flight")).behind(stopped)),
+        if left == 0 || disk.quiesce() == QuiesceStatus::Stopped {
+            return self.stop_driver(disk);
         }
+        // A stop with no proof leaves the commands with the device.
+        self.dropped(disk);
+        Err(Cut::unproven(format!("{left} commands stay in flight")))
     }
 }
 
@@ -1198,7 +1198,8 @@ fn the_share_is_the_one_the_host_s_plan_states() {
         .unwrap()
         .split_whitespace()
         .collect();
-    assert_eq!(stated, "bytes:share,interval:1_000_000,owners:1,");
+    let of_owners = "bytes:share.saturating_mul(u64::from(owners)),interval:1_000_000,owners:u32::from(owners),";
+    assert_eq!(stated, of_owners);
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
         let (paced, _) = crate::storage::AttachShape::pass_share(kind);
         assert_eq!(paced, SHARE.bytes, "{kind}");

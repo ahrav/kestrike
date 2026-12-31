@@ -107,6 +107,7 @@ impl Counts {
 pub(crate) struct Composed<'v> {
     pub(super) geometry: VolumeGeometry,
     pub(super) slot_count: usize,
+    pub(super) tail_slots: usize,
     pub(super) reserve_units: u64,
     pub(super) read_ops: u32,
     pub(super) read_commands: u32,
@@ -114,7 +115,7 @@ pub(crate) struct Composed<'v> {
     pub(super) metadata_commands: u32,
     pub(super) metadata_retries: u32,
     pub(super) write_join: u32,
-    pub(super) write_cut: u32,
+    pub(super) pages_out: u32,
     pub(super) recovery: RecoveryLimits,
     pub(super) clock: ClockContract,
     pub(super) record: ValidRecordConfig,
@@ -130,6 +131,10 @@ impl<'v> Composed<'v> {
         Self {
             geometry: descriptor.geometry,
             slot_count: descriptor.slot_count,
+            tail_slots: match storage.pool().image.tables.shares_tails() {
+                true => descriptor.slot_count,
+                false => 0,
+            },
             reserve_units: storage
                 .live_pool()
                 .map_or(0, |pool| pool.image.reserve_units),
@@ -139,7 +144,7 @@ impl<'v> Composed<'v> {
             metadata_commands: storage.metadata_commands,
             metadata_retries: storage.metadata_retries,
             write_join: storage.write_join,
-            write_cut: storage.write_cut,
+            pages_out: storage.pages_out,
             recovery: storage.recovery,
             clock: storage.clock,
             record: storage.record,
@@ -159,6 +164,11 @@ impl<'v> Composed<'v> {
         Some(Self {
             geometry: config.geometry(),
             slot_count: volume.slot_count,
+            tail_slots: if volume.shared_tails {
+                volume.slot_count
+            } else {
+                0
+            },
             reserve_units: volume.reserve_units,
             read_ops: volume.read_ops,
             read_commands: volume.read_commands,
@@ -166,7 +176,7 @@ impl<'v> Composed<'v> {
             metadata_commands: volume.metadata_commands,
             metadata_retries: volume.metadata_retries,
             write_join: volume.write_join,
-            write_cut: volume.write_cut,
+            pages_out: volume.pages_out,
             recovery: volume.recovery,
             clock: volume.clock,
             record: config.record(),
@@ -197,6 +207,7 @@ impl<'v> Composed<'v> {
             n_max: entries as usize,
             record_chunk_len: self.record.chunk_len(),
             extents: self.largest.extents() as usize,
+            tails: self.tail_slots != 0,
         }
     }
 
@@ -209,7 +220,6 @@ impl<'v> Composed<'v> {
             receive_buffer: pooled.pool(PoolKind::ReceiveWrite).buffer_len,
             metadata_commands: self.metadata_commands,
             write_join: self.write_join,
-            write_cut: self.write_cut,
             chunk: self.record.chunk_len(),
         }
     }
@@ -263,6 +273,7 @@ impl Pooled {
 pub(crate) struct Driven<'d> {
     pub(super) geometry: DeviceGeometry,
     pub(super) long_write: u32,
+    pub(super) long_read: u32,
     pub(super) reservation: Option<ReservationLimits>,
     pub(super) facts: Option<&'d AttachFacts>,
 }
@@ -272,6 +283,7 @@ impl<'d> Driven<'d> {
         Self {
             geometry: disk.geometry(),
             long_write: disk.long_write(),
+            long_read: disk.long_read(),
             reservation: disk.reservation_limits(),
             facts: disk.attach_facts(),
         }
@@ -288,6 +300,7 @@ impl<'d> Driven<'d> {
                 ..serving.geometry()
             },
             long_write: serving.long_write(),
+            long_read: serving.long_read(),
             reservation,
             facts: serving.attach_facts(),
         }

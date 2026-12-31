@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use super::super::bound::{Activated, first_build, registered};
+use super::super::bound::{Activated, first_build, registered, step_parks_over};
 use super::super::marked::{held_files, under_mark, unmarked};
 use super::*;
 use crate::bind::authority_tests::{Setup, states};
@@ -44,14 +44,14 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-struct Place {
+pub(in crate::soak) struct Place {
     setup: Setup,
     boot: String,
     pool: PathBuf,
 }
 
 impl Place {
-    fn new() -> Self {
+    pub(in crate::soak) fn new() -> Self {
         let setup = Setup::new();
         let boot = setup.lock.mappings().unwrap().boot;
         let user = fs::metadata("/proc/self").unwrap().uid();
@@ -67,7 +67,7 @@ impl Place {
         starts(&self.setup.state, &self.pool)
     }
 
-    fn files(&self) -> HeldStart {
+    pub(in crate::soak) fn files(&self) -> HeldStart {
         let files = self.setup.lock.held_start(&self.pool).unwrap();
         files.paged(PAGE)
     }
@@ -117,7 +117,13 @@ impl Attaching<'static, TestPlatform, Scripted> for Filed<'_> {
         let (storage, spare) = self.steps.build(shape)?;
         release(spare)?;
         let platform = TestPlatform::heap(4096);
-        let arena = arena_with(platform, Some(reservation_limits()), shape, self.files)?;
+        let arena = arena_with(
+            platform,
+            Some(reservation_limits()),
+            shape.maintenance_pool(self.steps.kind),
+            shape,
+            self.files,
+        )?;
         Ok((storage, arena))
     }
 
@@ -238,7 +244,7 @@ fn a_soak_killed_behind_its_attach_leaves_its_files_and_its_mark_and_no_start_of
         let mark = fs::read_to_string(state.join(BOOT_MARK_NAME)).ok();
         assert_eq!(mark.as_deref(), Some(BOOT), "the mark stands");
         assert_eq!(names(&first), ["arena"], "the arena's file stands");
-        assert_eq!(fs::metadata(first.join("arena")).unwrap().len(), 4 * PAGE);
+        assert_eq!(fs::metadata(first.join("arena")).unwrap().len(), 6 * PAGE);
         assert_eq!(names(&owner), ["0"], "no later start has a directory");
     };
     left();
@@ -268,7 +274,7 @@ fn a_soak_killed_behind_its_attach_leaves_its_files_and_its_mark_and_no_start_of
     let refused = quiet_boot(host, lock, shown, &ahead, &pool).unwrap_err();
     let stand = format!(
         "1 file of {} bytes in length stands in {}",
-        4 * PAGE,
+        6 * PAGE,
         owner.display()
     );
     assert!(
@@ -316,7 +322,7 @@ fn an_owner_s_start_behind_a_killed_soak_proves_the_devices_gives_its_files_back
     assert_eq!(stands(), left, "a refused start gives nothing back");
 
     let lifted = owner.start(true).expect("the lifting start ends");
-    let back = "; 1 file of 8388608 bytes in length of this owner's earlier starts went back to the pool; \
+    let back = "; 1 file of 12582912 bytes in length of this owner's earlier starts went back to the pool; \
                 the next start goes on";
     assert!(lifted.ends_with(back), "{lifted}");
     assert_eq!(stands(), (None, Vec::new()));
@@ -427,13 +433,20 @@ fn a_soak_that_does_not_show_its_controller_off_keeps_its_files_and_its_mark() {
     );
 }
 
+pub(in crate::soak) const HELD_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands, and files under the mark of the boot keep its device memory once it has ended: start no run, release, bind or zeroing on this host, keep a soak's receipt as it stands, end this process with SIGKILL, then start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here or that start is refused, and escalate with these lines";
+
+const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+
 fn parked_and_unwound() {
     let unproven = "the volume's stop stayed unproven";
     let panicked = "run: planted behind the attach\nkestrike: the run unwound with its controller's stop unproven";
-    for (address, words, panics) in [
-        ("scripted:soak-marked-unproven", unproven, false),
-        ("scripted:soak-marked-panicked", panicked, true),
+    for (address, words, panics, filed) in [
+        ("scripted:soak-marked-unproven", unproven, false, true),
+        ("scripted:soak-marked-panicked", panicked, true, true),
+        ("scripted:soak-unmarked-unproven", unproven, false, false),
+        ("scripted:soak-unmarked-panicked", panicked, true, false),
     ] {
+        let (saved, reader, writer) = piped_standard_error();
         let (parking, parked) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let place = Place::new();
@@ -448,27 +461,70 @@ fn parked_and_unwound() {
             };
             let steps = Steps::new(address, &[LARGEST], &Log::default());
             let (under, patience) = (
-                (place.boot.as_str(), Some(place.files())),
+                (place.boot.as_str(), filed.then(|| place.files())),
                 Duration::from_millis(5),
             );
             let ran = soaked(&place.setup.lock, under, (steps, patience), &mut behind);
             let _ = parking.send(Err(ran));
         });
-        let (why, state, pool, boot) = parked
-            .recv_timeout(Duration::from_secs(60))
+        let park = parked.recv_timeout(Duration::from_secs(60));
+        let printed = String::from_utf8(drained(saved, reader, writer)).unwrap();
+        let (why, state, pool, boot) = park
             .expect("the soak parks or returns")
             .expect("the soak parks");
         assert_eq!(why, words);
-        let marked = fs::read_to_string(state.join(BOOT_MARK_NAME)).ok();
-        assert_eq!(marked, Some(boot), "{address}: the mark stands");
-        let first = starts(&state, &pool).join("0");
-        assert_eq!(
-            names(&first),
-            ["arena"],
-            "{address}: the arena's file stands"
+        let act = if filed { HELD_ACT } else { PARK_ACT };
+        let notice = format!(
+            "\n{act}\nkestrike: {words}; custody stays held until the host is contained\n{ENDS}\n"
         );
+        assert!(printed.ends_with(&notice), "{address}: {printed}");
+        let marked = fs::read_to_string(state.join(BOOT_MARK_NAME)).ok();
+        assert_eq!(marked, filed.then_some(boot), "{address}: the mark");
+        let first = starts(&state, &pool).join("0");
+        match filed {
+            true => assert_eq!(names(&first), ["arena"], "{address}: the arena's file"),
+            false => assert_eq!(names(&pool), [""; 0], "{address}: no file"),
+        }
         fs::remove_dir_all(&pool).unwrap();
         fs::remove_dir_all(state.parent().unwrap()).unwrap();
+    }
+
+    for filed in [true, false] {
+        let (saved, reader, writer) = piped_standard_error();
+        let (parking, parked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let place = Place::new();
+            let files = filed.then(|| place.files());
+            let limits = Some(reservation_limits());
+            let arena = arena_with(
+                TestPlatform::heap(4096),
+                limits,
+                EBS.maintenance_pool(DeviceKind::Ebs),
+                &EBS,
+                files.as_ref(),
+            );
+            step_parks_over(&arena.unwrap());
+            let (state, pool) = (place.setup.state.clone(), place.pool.clone());
+            HELD.set(Some(Box::new(move |_: &str| {
+                let _ = parking.send((state, pool));
+            })));
+            connect::hold("the acceptance step outlived its deadline")
+        });
+        let park = parked.recv_timeout(Duration::from_secs(60));
+        let printed = String::from_utf8(drained(saved, reader, writer)).unwrap();
+        let (state, pool) = park.expect("the step parks");
+        fs::remove_dir_all(&pool).unwrap();
+        fs::remove_dir_all(state.parent().unwrap()).unwrap();
+        let act = if filed { HELD_ACT } else { "" };
+        let notice = format!(
+            "kestrike: the acceptance step outlived its deadline; custody stays held until the host is \
+             contained\n{ENDS}\n"
+        );
+        let expected = [act, &notice].join(if filed { "\n" } else { "" });
+        assert_eq!(
+            printed, expected,
+            "an acceptance step, its arena in a file: {filed}"
+        );
     }
 
     let place = Place::new();
@@ -538,11 +594,70 @@ fn a_mark_and_files_belong_to_a_listed_host_whose_devices_take_physical_frames_a
 }
 
 #[test]
+fn an_arena_refused_for_want_of_pages_names_what_stands_in_the_pool_and_no_other_refusal_does() {
+    use crate::storage::HugepageSize::TwoMiB;
+    let place = Place::new();
+    let earlier = place.files();
+    let left = fs::File::create(earlier.directory().unwrap().path().join("arena")).unwrap();
+    left.set_len(3 * PAGE).unwrap();
+    let files = place.files();
+    let refused = |(op, code), files| {
+        let platform = TestPlatform::heap(4096);
+        platform.fail_at(Fail {
+            op,
+            ordinal: 1,
+            code: OsCode(code),
+            region: None,
+        });
+        arena_with(
+            platform,
+            Some(reservation_limits()),
+            EBS.maintenance_pool(DeviceKind::Ebs),
+            &EBS,
+            files,
+        )
+        .map(|_| ())
+        .expect_err("the platform refuses the arena")
+    };
+    for (fail, short) in [
+        ((Op::MapHuge(TwoMiB), libc::ENOMEM), true),
+        ((Op::Populate, libc::EFAULT), true),
+        ((Op::MapHuge(TwoMiB), libc::EINVAL), false),
+        ((Op::Populate, libc::EIO), false),
+    ] {
+        let (own, line) = (refused(fail, None), refused(fail, Some(&files)));
+        let more = line.strip_prefix(own.as_str());
+        let more = more.unwrap_or_else(|| panic!("{fail:?}: the arena's own words: {line}"));
+        let pool = format!("; the hugepage pool {} ", place.pool.display());
+        let held = format!(
+            "; earlier starts of this owner left 1 file of 6291456 bytes in length under {}",
+            place.starts().display()
+        );
+        assert_eq!(
+            [more.starts_with(&pool), more.contains(&held)],
+            [short; 2],
+            "{fail:?}: a short pool's line that names no file asks for more pages where files hold them: {line}"
+        );
+        assert!(
+            short || more.is_empty(),
+            "{fail:?}: the pool is not short: {line}"
+        );
+    }
+}
+
+#[test]
 fn a_start_whose_directory_holds_the_arena_alone_is_refused_ahead_of_its_registration() {
     let place = Place::new();
     let files = place.files();
     let platform = TestPlatform::heap(4096);
-    let arena = arena_with(platform, Some(reservation_limits()), &EBS, Some(&files)).unwrap();
+    let arena = arena_with(
+        platform,
+        Some(reservation_limits()),
+        EBS.maintenance_pool(DeviceKind::Ebs),
+        &EBS,
+        Some(&files),
+    )
+    .unwrap();
     let env = Environment::detached();
     let policy = crate::native::DmaPolicy {
         allow_no_iommu: true,

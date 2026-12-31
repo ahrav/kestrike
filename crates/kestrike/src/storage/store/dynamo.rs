@@ -81,6 +81,8 @@ pub trait Exchange {
         (self.write_all(writes), Pace::Slow)
     }
 
+    fn request_us(&self) -> Option<u64>;
+
     fn call_times(&self) -> Option<CallTimes> {
         None
     }
@@ -188,6 +190,10 @@ impl<X: Exchange> Store for Dynamo<X> {
 
     fn namespace(&self) -> Namespace {
         self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }
 

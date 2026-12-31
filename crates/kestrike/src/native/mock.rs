@@ -11,7 +11,10 @@ use spdk_sys as sys;
 
 use std::num::NonZeroU32;
 
-use super::burst::{Health, Port, PortCounts, Prepared, Translation, TxBurst, Unproven};
+use super::burst::{Burst, Health, Port, PortCounts, Prepared, Translation, TxBurst, Unproven};
+use super::burst_tests::{LOCAL, PEERS};
+use super::egress::EgressRead;
+use super::ena_tests::NativePool;
 use super::wire::{RxMeta, Station, Wire};
 use crate::net::FRAME_OVERHEAD;
 
@@ -48,6 +51,30 @@ pub(crate) fn watch() -> RecoveryWatch {
 pub(crate) fn unarmed_watch() -> RecoveryWatch {
     let no_worker = |_, _| Err(std::io::Error::other("no watchdog thread"));
     RecoveryWatch::with_start(Duration::from_secs(60), Arc::new(NoContainment), no_worker)
+}
+
+/// Burst logic over `port`, whose receive pool it sets, and the three pools of a leaked arena.
+pub(crate) fn burst(port: MockPort, watch: RecoveryWatch) -> Burst<'static, MockPort> {
+    let arena = arena();
+    let header = arena_pool(arena, PoolKind::PacketHeader, Role::Header);
+    let payload = payload_pool(arena, COUNT);
+    let receive = arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
+    let port = MockPort {
+        receive: Some(receive.state),
+        ..port
+    };
+    let translate: Box<dyn Fn(usize, usize) -> Option<u64>> = Box::new(iova);
+    let recheck: Box<dyn Fn() -> bool> = Box::new(|| true);
+    Burst::new(
+        port,
+        Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap(),
+        [header.state, payload.state, receive.state],
+        Box::leak(Box::new(Forged(translate, recheck))),
+        watch,
+        8,
+        &mut EngineBudget::unlimited(),
+    )
+    .unwrap()
 }
 
 /// A leaked heap arena: read-response sources, packet receive buffers of 16 KiB and header buffers of 4 KiB.
@@ -178,7 +205,8 @@ pub(super) unsafe fn unarmed_pool_over(
             spec.count,
         )
     }));
-    let pool = mock(state);
+    let buf_len = (layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize) as u16;
+    let pool = mock(state, private, buf_len);
     for index in 0..spec.count {
         // SAFETY: each object's mbuf lies at its buffer's mbuf offset inside the live arena, and the caller holds no reference into the kind's buffers.
         unsafe {
@@ -186,7 +214,7 @@ pub(super) unsafe fn unarmed_pool_over(
                 object(base, spec.buffer_len as usize, index),
                 pool.mp,
                 private,
-                (layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize) as u16,
+                buf_len,
             )
         };
     }
@@ -223,7 +251,7 @@ pub(super) unsafe fn payload_pool_over(arena: &BufferArena<TestPlatform>, count:
             count,
         )
     }));
-    let pool = mock(state);
+    let pool = mock(state, PRIVATE, 0);
     for index in 0..count {
         // SAFETY: each descriptor lies inside the leaked memory.
         unsafe { init_mbuf(object(base, stride, index), pool.mp, PRIVATE, 0) };
@@ -232,11 +260,18 @@ pub(super) unsafe fn payload_pool_over(arena: &BufferArena<TestPlatform>, count:
     pool
 }
 
-fn mock(state: &'static OpsState) -> MockPool {
-    // SAFETY: an all-zero pool structure is a valid empty value.
-    let mp: Box<sys::rte_mempool> = Box::new(unsafe { std::mem::zeroed() });
+fn mock(state: &'static OpsState, private: usize, buf_len: u16) -> MockPool {
+    let native = Box::new(NativePool {
+        // SAFETY: an all-zero pool structure is a valid empty value.
+        pool: unsafe { std::mem::zeroed() },
+        private: sys::rte_pktmbuf_pool_private {
+            mbuf_data_room_size: buf_len,
+            mbuf_priv_size: private as u16,
+            flags: 0,
+        },
+    });
     MockPool {
-        mp: Box::leak(mp),
+        mp: Box::into_raw(native).cast(),
         state,
     }
 }
@@ -540,7 +575,12 @@ pub(crate) struct MockPort {
     pub(crate) unwind_after_post: bool,
     /// The script of the port's counts, which a case that keeps a clone writes and reads while a burst holds the port. A port with none answers each count absent.
     pub(crate) counted: Option<Rc<Counted>>,
+    /// What a read of the port's egress count does and gives, on the thread that makes it. A port with none reads no such count.
+    pub(crate) egress: Option<Arc<dyn Fn() -> Option<u64> + Send + Sync>>,
+    pub(crate) far: Option<Far>,
 }
+
+pub(crate) type Far = Box<dyn FnMut(&mut MockPort)>;
 
 /// What a case scripts of a mock port's counts, and reads of it, through a clone of its own.
 #[derive(Default)]
@@ -599,6 +639,13 @@ impl MockPort {
         }
     }
 
+    fn meet(&mut self) {
+        if let Some(mut far) = self.far.take() {
+            far(self);
+            self.far = Some(far);
+        }
+    }
+
     /// Frees every held chain as the device would after transmit, and returns every queued segment.
     pub(crate) fn complete(&mut self) {
         for head in self.held.drain(..) {
@@ -608,6 +655,11 @@ impl MockPort {
         while !self.segment_returns.is_empty() {
             self.return_segment();
         }
+    }
+
+    pub(crate) fn stopped(&mut self) {
+        self.held.append(&mut self.arriving);
+        self.complete();
     }
 
     /// Returns the first queued segment through its own pool's ops.
@@ -632,6 +684,7 @@ unsafe impl Port for MockPort {
 
     fn rx_burst(&mut self, out: &mut [*mut sys::rte_mbuf]) -> usize {
         self.calls += 1;
+        self.meet();
         let n = out.len().min(self.arriving.len());
         for (slot, mbuf) in out.iter_mut().zip(self.arriving.drain(..n)) {
             *slot = mbuf;
@@ -709,6 +762,7 @@ unsafe impl Port for MockPort {
 
     fn tx_cleanup(&mut self, _budget: NonZeroU32) -> i32 {
         self.calls += 1;
+        self.meet();
         self.cleanups += 1;
         if !self.segment_returns.is_empty() {
             self.return_segment();
@@ -728,6 +782,11 @@ unsafe impl Port for MockPort {
 
     fn rx_ring(&self) -> u32 {
         self.ring
+    }
+
+    fn egress_read(&self) -> Option<EgressRead> {
+        let read = Arc::clone(self.egress.as_ref()?);
+        Some(EgressRead::new(move || read()))
     }
 
     fn counts(&self) -> PortCounts {

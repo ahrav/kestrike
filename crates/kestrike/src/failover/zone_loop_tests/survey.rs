@@ -15,7 +15,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
 use crate::failover::standbys::tests::{report_of, roomy};
-use crate::failover::standbys::{Attach, Census, Closed, Need, Population, own_entry_closed};
+use crate::failover::standbys::{Attach, Census, Closed, Need, Population, Zone, own_entry_closed};
 use crate::failover::takeover::tests::{c_host, c_pair};
 use crate::failover::zone_loop::config::{Fraction, ZoneBounds};
 use crate::failover::zone_loop::directory::{
@@ -306,6 +306,7 @@ impl Scene {
         let shards = (self.shards.iter())
             .map(|records| ShardView {
                 shard: records.record.shard,
+                owner: Some(records.record.owner),
                 records: Ok(Some(records.clone())),
             })
             .collect();
@@ -329,6 +330,7 @@ impl Scene {
                 census: Ok(self.census.clone()),
                 shards,
                 unnamed: Some(0),
+                unjudged: 0,
                 proved: BTreeMap::new(),
                 disks: BTreeMap::new(),
                 dropped: BTreeSet::new(),
@@ -337,6 +339,7 @@ impl Scene {
             dropped: 0,
             refused: Vec::new(),
             absent: Vec::new(),
+            undecoded: Vec::new(),
         }
     }
 
@@ -2521,6 +2524,15 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
     }
 }
 
+/// The phase and the exit label under which each row of the two cases below reads its entry: as an owner's duties
+/// publish it, with neither, and as a bring-up that parked on its request publishes it, in the phase `parked`
+/// under the label `retire`. The planner reads the request from the serving state, the metadata outcome and the
+/// flip flag, so both forms read alike.
+const PUBLISHED: [Option<(OwnerPhase, crate::failover::report::Ended)>; 2] = [
+    None,
+    Some((OwnerPhase::Parked, crate::failover::report::Ended::Retire)),
+];
+
 #[test]
 fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
     use crate::failover::report::Metadata;
@@ -2537,24 +2549,29 @@ fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
         (Metadata::OtherDevice, Some(State::Recovering), false),
         (Metadata::BlankDevice, Some(State::Recovering), false),
     ] {
-        let mut scene = Scene::standby_needs(1);
-        scene.shards[0].entries = vec![owner_entry(1, |entry| {
-            entry.metadata = Some(metadata);
-            entry.serving = serving;
-        })];
-        let plan = scene.plan();
-        let state = state_of(&plan, 1);
-        let retirement = (
-            ShardState::RetirementRequested,
-            Some(Blocker::RetirementRequested),
-        );
-        assert_eq!(
-            state == retirement,
-            retires,
-            "{metadata:?} {serving:?}: {state:?}"
-        );
-        if retires {
-            assert!(plan.steps.is_empty());
+        for published in PUBLISHED {
+            let mut scene = Scene::standby_needs(1);
+            scene.shards[0].entries = vec![owner_entry(1, |entry| {
+                entry.metadata = Some(metadata);
+                entry.serving = serving;
+                if let Some((phase, ended)) = published {
+                    (entry.phase, entry.ended) = (Some(phase), Some(ended));
+                }
+            })];
+            let plan = scene.plan();
+            let state = state_of(&plan, 1);
+            let retirement = (
+                ShardState::RetirementRequested,
+                Some(Blocker::RetirementRequested),
+            );
+            assert_eq!(
+                state == retirement,
+                retires,
+                "{metadata:?} {serving:?} {published:?}: {state:?}"
+            );
+            if retires {
+                assert!(plan.steps.is_empty());
+            }
         }
     }
 }
@@ -2577,13 +2594,19 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
             State::Closed,
         ] {
             let stands = !matches!(serving, State::Withdrawn | State::Closed);
-            for flip in [false, true] {
+            for (flip, published) in [false, true]
+                .into_iter()
+                .flat_map(|flip| PUBLISHED.map(|published| (flip, published)))
+            {
                 let mut scene = Scene::standby_needs(1);
                 scene.shards[0].record.reach = reach;
                 scene.shards[0].entries = vec![owner_entry(1, |entry| {
                     entry.metadata = Some(Metadata::ForeignFormat);
                     entry.serving = Some(serving);
                     entry.flip = flip;
+                    if let Some((phase, ended)) = published {
+                        (entry.phase, entry.ended) = (Some(phase), Some(ended));
+                    }
                 })];
                 let plan = scene.plan();
                 let state = state_of(&plan, 1);
@@ -2595,10 +2618,13 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
                 assert_eq!(
                     signals,
                     (requested, requested),
-                    "{reach:?} {serving:?} flip {flip}: the state and the blocker both read the request or neither does: {state:?}"
+                    "{reach:?} {serving:?} flip {flip} {published:?}: the state and the blocker both read the request or neither does: {state:?}"
                 );
                 if state == retirement {
-                    assert!(plan.steps.is_empty(), "{reach:?} {serving:?} flip {flip}");
+                    assert!(
+                        plan.steps.is_empty(),
+                        "{reach:?} {serving:?} flip {flip} {published:?}"
+                    );
                 }
             }
         }
@@ -4808,7 +4834,7 @@ fn a_fresh_need_takes_a_host_of_the_lost_owners_partition_and_color() {
     assert_eq!(state_of(&plan, 1), (enrolling, None));
 }
 
-/// ORDER: among steps in flight a fresh-host need comes first, then shard number.
+/// Among steps in flight a fresh-host need comes first, then shard number.
 #[test]
 fn in_flight_steps_order_by_need_then_shard() {
     let mut scene = Scene::new(vec![
@@ -7467,15 +7493,26 @@ fn warm_up_lasts_until_every_source_completes_after_the_settle_time() {
 fn warm_up_lasts_over_records_whose_live_attaches_bind_no_instance_of_the_directory() {
     let config = roomy_fixture(6, 2).zone.bounds.config().clone();
     let settle = (2 * config.report_period_us).max(config.attach_settle_us);
-    // The instance each shard's live attach entry binds, and whether warm-up ends once the settle time passed.
+    // Each case gives the instance each shard's live attach entry binds, the directory's optional host instance from
+    // another zone, and whether warm-up ends after the settle time.
     let cases = [
-        ([Some(900), Some(901)], false),
-        ([Some(900), None], false),
-        ([Some(900), Some(2)], true),
-        ([None, None], true),
+        ([Some(900), Some(901)], None, false),
+        ([Some(900), None], None, false),
+        ([Some(900), Some(901)], Some(900), false),
+        ([Some(900), Some(2)], Some(900), true),
+        ([Some(900), Some(2)], None, true),
+        ([None, None], None, true),
     ];
-    for (bound, ends) in cases {
+    for (bound, elsewhere, ends) in cases {
         let mut fixture = roomy_fixture(6, 2);
+        if let Some(of) = elsewhere {
+            let mut other = HostEntry {
+                instance: instance(of),
+                ..entry(8, 1)
+            };
+            other.placement.zone = Zone(2);
+            fixture.listing.as_mut().unwrap().hosts.push(other);
+        }
         for (number, of) in (1..=2).zip(bound) {
             let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
             let read = client.read::<VolumeRecord>(Key::Volume(volume(number)));
@@ -7514,7 +7551,7 @@ fn warm_up_lasts_over_records_whose_live_attaches_bind_no_instance_of_the_direct
         let mut listing = fixture.listing.clone().unwrap();
         listing.version += 1;
         let gone = HostEntry {
-            instance: instance(900),
+            instance: instance(bound[1].unwrap_or(900)),
             state: DirectoryState::Retired,
             ..entry(7, 1)
         };
@@ -9423,7 +9460,7 @@ fn the_reclaim_steps_follow_the_in_flight_steps_and_precede_the_reservations() {
     );
 }
 
-/// ORDER: every `ReleaseAttach` follows every `Attach` and `Detach` of the plan, whatever their shards, so a
+/// Every `ReleaseAttach` follows every `Attach` and `Detach` of the plan, whatever their shards, so a
 /// release runs after each listing those steps read in the call.
 #[test]
 fn the_gone_marks_follow_every_attach_and_detach_of_the_plan() {

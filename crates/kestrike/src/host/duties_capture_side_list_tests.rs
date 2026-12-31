@@ -144,7 +144,7 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                         match fill_bytes_until(owner, storage, &mut filling, fill, deadline) {
                             None => {}
                             Some(Ok(())) => filled = n,
-                            Some(Err(FillPublishError::History)) => {
+                            Some(Err(FillPublishError::History(_))) => {
                                 capture.policy.changed_bytes(u64::MAX);
                                 asked += 1;
                             }
@@ -246,7 +246,14 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                 exit
             },
         );
-        assert_eq!(served.exit, Exit::Stopped);
+        let stopped = match removals {
+            Removals::BurstThenPoison => Exit::Fault(crate::host::serve::TAIL_UNREAD.to_owned()),
+            _ => Exit::Stopped,
+        };
+        assert_eq!(
+            served.exit, stopped,
+            "a poisoned capture mutex gives the stop no count of its pending records"
+        );
         assert_eq!(filled, RESIDENTS, "every FILL published");
         let (counter, published_before, abandoned_before) =
             judged.expect("a pass started behind the FILLs");

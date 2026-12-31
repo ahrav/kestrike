@@ -14,7 +14,8 @@
 //!
 //! Down, every end gives the controller to one stop, and the stop has one of two callers. The incarnation's
 //! own stop, where one runs, takes the driver or the fencer's table it is handed, or the handle of the
-//! withheld attach where it is handed the transport alone, as ahead of an exit's park, and leaves the
+//! withheld attach where it is handed the transport alone, as ahead of an exit's park, or in the custody
+//! of a connect that ran and refused, and leaves the
 //! stopped controller in the stage's place. A stop that stays unproven there keeps the process in the stop
 //! itself and never comes back to the release. Where no stop of the incarnation ran, as behind a bring-up
 //! that ended ahead of its body or a standby's run that returned its transport, the handle is still the
@@ -76,6 +77,14 @@ impl<'l> Stage<'l> {
     /// controller no connect took. `None` once either took it.
     pub(crate) fn take(&self) -> Option<LabPending<'l>> {
         self.pending.take()
+    }
+
+    /// Runs `body` over the handle of the withheld attach, which stays with the stage. `None` once a connect or a stop took it.
+    pub(crate) fn lent<T>(&self, body: impl FnOnce(&LabPending<'l>) -> T) -> Option<T> {
+        let pending = self.pending.take()?;
+        let value = body(&pending);
+        self.pending.set(Some(pending));
+        Some(value)
     }
 
     /// Stops what `handed` holds to its proven stop and keeps the stopped controller for the release.
@@ -153,7 +162,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
-        // A controller that no end of the incarnation stopped: the handle of a connect that never ran.
+        // A controller that no end of the incarnation stopped: the handle that no connect took.
         if let Some(pending) = self.pending.take() {
             self.halt(LabHanded::Pending(pending))?;
         }

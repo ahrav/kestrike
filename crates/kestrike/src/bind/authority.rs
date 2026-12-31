@@ -153,6 +153,9 @@ thread_local! {
     /// How many times the calling test thread has asked [`private_read_in`] for the `assignment` file. It is a
     /// count alone: nothing the reader returns depends on it.
     pub(super) static ASSIGNMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times the calling test thread has asked [`private_read_in`] for the `host.key` file, a count
+    /// alone as well.
+    pub(super) static KEY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn private_read_in(
@@ -164,6 +167,10 @@ fn private_read_in(
     #[cfg(test)]
     if name == ASSIGNMENT_NAME {
         ASSIGNMENT_READS.set(ASSIGNMENT_READS.get() + 1);
+    }
+    #[cfg(test)]
+    if name == HOST_KEY_NAME {
+        KEY_READS.set(KEY_READS.get() + 1);
     }
     Mappings::read_bytes_in(directory, OsStr::new(name), bound as u64, |meta| {
         meta.mode() & 0o777 == 0o600 && meta.uid() == owner
@@ -476,7 +483,7 @@ impl OwnerLock {
         let Some((instance, boot)) = host.shown_instance_and_boot() else {
             return Ok(Err(AdmissionError::Instance));
         };
-        let mut mappings = self.mappings()?;
+        let mut mappings = self.entered()?;
         mappings.check_current(&instance, &boot)?;
         let binding = record.binding();
         if binding.instance != instance {
@@ -693,8 +700,8 @@ impl OwnerLock {
         Ok(owner)
     }
 
-    /// The state directory's owner and its verified assignment.
-    fn assignment(&self) -> Result<(u32, AuthenticatedAssignment), AdmissionError> {
+    /// The state directory's owner, its host key and the assignment that verifies under that key.
+    fn assignment(&self) -> Result<(u32, [u8; 32], AuthenticatedAssignment), AdmissionError> {
         let owner = self.check_authority_directory()?;
         let key: [u8; 32] = private_read_in(self.directory(), HOST_KEY_NAME, 32, owner)
             .map_err(|_| AdmissionError::HostKey)?
@@ -708,7 +715,7 @@ impl OwnerLock {
         )
         .map_err(|_| AdmissionError::Assignment(assignment::AssignmentError::Length))?;
         let assignment = assignment::verify(&bytes, &key).map_err(AdmissionError::Assignment)?;
-        Ok((owner, assignment))
+        Ok((owner, key, assignment))
     }
     /// The host's verified assignment: the `host.key` and `assignment` files of the held state directory, read
     /// behind the directory check, the assignment's tag verified under the host key. It writes nothing.
@@ -721,7 +728,21 @@ impl OwnerLock {
     /// `Assignment(Length)` also stands for an assignment file that cannot be read as a private regular file of
     /// the directory's owner, an absent one among them.
     pub fn verified_assignment(&self) -> Result<AuthenticatedAssignment, AdmissionError> {
-        self.assignment().map(|(_, assignment)| assignment)
+        self.keyed_assignment().map(|(_, assignment)| assignment)
+    }
+    /// The bytes of the `host.key` file beside the assignment whose tag verified under them, from the one read of
+    /// [`verified_assignment`](Self::verified_assignment). A caller inside the crate derives a host's keys from
+    /// this key, so the key it derives from is the one its assignment verified under and comes from no second
+    /// read of the file. It writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`verified_assignment`](Self::verified_assignment), with no key beside any of them.
+    pub(crate) fn keyed_assignment(
+        &self,
+    ) -> Result<([u8; 32], AuthenticatedAssignment), AdmissionError> {
+        self.assignment()
+            .map(|(_, key, assignment)| (key, assignment))
     }
     /// The lock's verified assignment with the binding of instance, volume and attachment that the admission
     /// checks admit for it, confirming the instance through `metadata`: the binding [`FreshRecords`] takes. It
@@ -740,7 +761,7 @@ impl OwnerLock {
         host: &Host,
         metadata: &dyn Metadata,
     ) -> Result<(AuthenticatedAssignment, Binding), AdmissionError> {
-        let (_, assignment) = self.assignment()?;
+        let (_, _, assignment) = self.assignment()?;
         let (binding, _) = self.binding(host, metadata, &assignment)?;
         Ok((assignment, binding))
     }
@@ -758,7 +779,7 @@ impl OwnerLock {
         host: &Host,
         metadata: &dyn Metadata,
     ) -> Result<AttachAuthority, AdmissionError> {
-        let (owner, assignment) = self.assignment()?;
+        let (owner, _, assignment) = self.assignment()?;
         self.prepare_checked(owner, host, metadata, assignment)
     }
     #[cfg(test)]
@@ -787,7 +808,7 @@ impl OwnerLock {
         key: Key,
         cas: impl FnOnce() -> Result<(), C>,
     ) -> Result<(), FreshError<C>> {
-        let (owner, assignment) = self.assignment()?;
+        let (owner, _, assignment) = self.assignment()?;
         let metadata = Imds::connect(60).map_err(|_| AdmissionError::Instance)?;
         self.fresh_checked(owner, host, &metadata, &assignment, attempt, key, cas)
     }
@@ -867,7 +888,7 @@ impl OwnerLock {
         metadata: &dyn Metadata,
         key: Key,
     ) -> Result<LocalRecord, AdmissionError> {
-        let (owner, assignment) = self.assignment()?;
+        let (owner, _, assignment) = self.assignment()?;
         let (binding, mapped) = self.binding(host, metadata, &assignment)?;
         attached(&mapped)?;
         let a = assignment.fields();
@@ -916,7 +937,7 @@ impl OwnerLock {
         {
             return Err(AdmissionError::Instance);
         }
-        let mut mappings = self.mappings().map_err(|_| AdmissionError::Volume)?;
+        let mut mappings = self.entered().map_err(|_| AdmissionError::Volume)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
@@ -1100,7 +1121,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         {
             return Err(AdmissionError::Instance);
         }
-        let mappings = self.lock.mappings().map_err(|_| AdmissionError::Volume)?;
+        let mappings = self.lock.entered().map_err(|_| AdmissionError::Volume)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;

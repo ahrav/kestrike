@@ -1,6 +1,6 @@
 use crate::failover::records::{Host, Reach, VolumeId, VolumeState};
 use crate::failover::report::ReportError;
-use crate::failover::sim::{host, layout};
+use crate::failover::sim::{host, layout, on_threads};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::sources::Unreachable;
@@ -77,9 +77,17 @@ fn lost_beside(retired: u64, cost_us: u64, started: bool) -> Told {
 #[test]
 fn a_lost_host_beside_retired_hosts_at_7_ms_is_taken_over_on_the_tick_of_a_zone_with_none() {
     let groups = |hosts: u64| hosts.div_ceil(AT_ONCE as u64);
-    for (retired, started) in [(823, false), (4_048, false), (4_048, true)] {
-        let beside = lost_beside(retired, 7_000, started);
-        let alone = lost_beside(0, 7_000, started);
+    let rows = [
+        (823, false),
+        (4_048, false),
+        (4_048, true),
+        (0, false),
+        (0, true),
+    ];
+    let told = on_threads(rows.len(), |at| lost_beside(rows[at].0, 7_000, rows[at].1));
+    let (told, zones_of_none) = told.split_at(3);
+    for (&(retired, started), beside) in rows.iter().zip(told) {
+        let alone = &zones_of_none[usize::from(started)];
         let row = format!("{retired} retired, started at the loss: {started}");
         assert_eq!(alone.taken_over.len(), alone.lost_owners, "{row}");
         assert_eq!(beside.taken_over, alone.taken_over, "{row}");
@@ -115,8 +123,8 @@ fn replaced_beside(volumes: usize, cost_us: u64) -> (Option<usize>, Vec<usize>) 
 
 #[test]
 fn a_lost_volume_beside_1_500_retired_volumes_in_error_is_replaced_as_beside_none() {
-    let (beside, reads) = replaced_beside(1_500, 5_000);
-    let (alone, _) = replaced_beside(0, 5_000);
+    let replaced = on_threads(2, |at| replaced_beside([1_500, 0][at], 5_000));
+    let ((beside, reads), (alone, _)) = (&replaced[0], &replaced[1]);
     assert!(alone.is_some());
     assert_eq!(beside, alone);
     assert_eq!(reads.iter().sum::<usize>(), 0, "{reads:?}");
@@ -124,11 +132,18 @@ fn a_lost_volume_beside_1_500_retired_volumes_in_error_is_replaced_as_beside_non
 
 #[test]
 fn a_run_s_restart_read_reads_each_of_5_000_retired_volumes_once() {
-    let mut cell = standing(HOSTS);
-    displace(&mut cell, 5_000, false);
-    cell.restart();
-    cell.fixture.world.report_us = 5_000;
-    let (beside, alone) = (lose_host_1_of(cell, 5_000), lost_beside(0, 5_000, true));
+    let displaced = || {
+        let mut cell = standing(HOSTS);
+        displace(&mut cell, 5_000, false);
+        cell.restart();
+        cell.fixture.world.report_us = 5_000;
+        lose_host_1_of(cell, 5_000)
+    };
+    let told = on_threads(2, |at| match at {
+        0 => displaced(),
+        _ => lost_beside(0, 5_000, true),
+    });
+    let (beside, alone) = (&told[0], &told[1]);
     assert_eq!(alone.taken_over.len(), alone.lost_owners);
     assert_eq!(beside.taken_over, alone.taken_over);
     let reads = displaced_reads(&beside.surveys);

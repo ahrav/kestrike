@@ -34,7 +34,7 @@ use crate::storage::device::{
     scripted_attached, scripted_device_commanded, scripted_registers, scripted_silent,
     scripted_silent_over, scripted_writes,
 };
-use crate::storage::gate_fixture::{self, Reserving, gate_log, reserving};
+use crate::storage::gate_fixture::{self, PickEvent, Reserving, gate_log, reserving};
 use crate::storage::owner_fixture::{
     Device, TestPlatform, arena_on, heap_storage_on, last_read, set_clock, storage_over,
     write_tokens,
@@ -452,6 +452,10 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
 
 const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
+fn park_words() -> &'static str {
+    PARK_ACT.strip_prefix("kestrike-soak: remedy: ").unwrap()
+}
+
 #[test]
 fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_ahead_of_its_notice()
 {
@@ -494,7 +498,7 @@ fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_a
                         let _ = parked.send(why.to_owned());
                     })));
                     let failed = Err("volume: a refused attach".to_owned());
-                    super::bound::parks_behind(&failed);
+                    super::bound::parks_behind(&failed, true, park_words());
                     hold(why)
                 });
                 let held = park.recv_timeout(Duration::from_secs(60));
@@ -575,7 +579,7 @@ fn a_park_s_lines_hold_the_park_s_act_behind_a_failure_of_any_act_and_behind_no_
     use super::bound::park_lines;
     use crate::storage::MetadataOutcome;
     assert_eq!(
-        park_lines(None),
+        park_lines(None, park_words()),
         format!("kestrike-soak: the soak recorded no failure ahead of this park\n{PARK_ACT}")
     );
     let zeroing = SoakFailure::Metadata {
@@ -587,7 +591,7 @@ fn a_park_s_lines_hold_the_park_s_act_behind_a_failure_of_any_act_and_behind_no_
     let rerun = SoakFailure::Interrupted;
     for failure in [rerun, zeroing, restore, no_space(), SoakFailure::Untracked] {
         assert_eq!(
-            park_lines(Some(failure)),
+            park_lines(Some(failure), park_words()),
             format!("kestrike-soak: {failure:?}\nkestrike-soak: cause: {failure}\n{PARK_ACT}")
         );
     }
@@ -877,15 +881,25 @@ fn an_environment_failure_releases_the_arena_before_the_storage_s_first_unmap() 
     }
 }
 
-fn refused_arena(reservations: Option<ReservationLimits>, shape: &AttachShape) -> String {
+fn refused_arena(
+    reservations: Option<ReservationLimits>,
+    kind: DeviceKind,
+    shape: &AttachShape,
+) -> String {
     let (platform, arena_log) = logged_platform(Some(Fail {
         op: Op::MapHuge(crate::storage::HugepageSize::TwoMiB),
         ordinal: 1,
         code: OsCode(libc::ENOMEM),
         region: None,
     }));
-    let error = arena_with(platform, reservations, shape, None)
-        .expect_err("the platform refuses the arena's map");
+    let error = arena_with(
+        platform,
+        reservations,
+        shape.maintenance_pool(kind),
+        shape,
+        None,
+    )
+    .expect_err("the platform refuses the arena's map");
     assert_eq!(
         arena_log
             .calls(Op::MapHuge(crate::storage::HugepageSize::TwoMiB))
@@ -896,13 +910,13 @@ fn refused_arena(reservations: Option<ReservationLimits>, shape: &AttachShape) -
 }
 
 #[test]
-fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_the_act() {
+fn a_soak_arena_refused_its_hugepages_names_six_pages_of_2_mib_on_node_0_and_the_act() {
     assert_eq!(
-        refused_arena(Some(reservation_limits()), &EBS),
+        refused_arena(Some(reservation_limits()), DeviceKind::Ebs, &EBS),
         format!(
-            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+            "arena: the Map of 6 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
              there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); \
-             reserve 4 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
+             reserve 6 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
              raise that limit, and run again",
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         )
@@ -910,18 +924,21 @@ fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_th
 }
 
 #[test]
-fn an_arena_of_the_nvme_kind_s_first_shape_with_no_reservation_pool_asks_for_two_pages_of_2_mib() {
-    let shape = AttachShape::expected(DeviceKind::Nvme, CHUNK);
-    assert_eq!(
-        refused_arena(None, &shape),
-        format!(
-            "arena: the Map of 2 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
-             there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); \
-             reserve 2 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
-             raise that limit, and run again",
-            std::io::Error::from_raw_os_error(libc::ENOMEM)
-        )
-    );
+fn an_arena_with_no_reservation_pool_asks_for_three_pages_of_2_mib_on_nvme_and_eleven_on_hdd() {
+    for (kind, pages) in [(DeviceKind::Nvme, 3), (DeviceKind::Hdd, 11)] {
+        let shape = AttachShape::expected(kind, CHUNK);
+        assert_eq!(
+            refused_arena(None, kind, &shape),
+            format!(
+                "arena: the Map of {pages} hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run \
+                 short there or this process's hugetlb control group is at its reservation limit \
+                 (hugetlb.2MB.rsvd.max); reserve {pages} free 2 MiB pages on node 0 beyond the native \
+                 environment's draw from the same pool, or raise that limit, and run again",
+                std::io::Error::from_raw_os_error(libc::ENOMEM)
+            ),
+            "{kind:?}"
+        );
+    }
 }
 
 /// If `Op::Populate` fails and the platform refuses the rollback unmap, the
@@ -937,8 +954,14 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
         region: None,
     }));
     platform.fail_at(REFUSED_UNMAP);
-    let error = arena_with(platform, Some(reservation_limits()), &EBS, None)
-        .expect_err("the platform refuses the arena's populate");
+    let error = arena_with(
+        platform,
+        Some(reservation_limits()),
+        EBS.maintenance_pool(DeviceKind::Ebs),
+        &EBS,
+        None,
+    )
+    .expect_err("the platform refuses the arena's populate");
     let [(base, len)] = arena_log.mapped()[..] else {
         panic!("premise: the arena made one mapping: {:?}", arena_log.all());
     };
@@ -1004,6 +1027,35 @@ fn a_recorded_soak_failure_outranks_a_drain_error() {
                 "the teardown error behind the recorded failure is the one notice of the four calls"
             );
         },
+    );
+}
+
+#[test]
+fn a_run_that_ended_on_an_error_also_names_the_teardown_that_failed_behind_it() {
+    use super::bound::closed;
+    let ran = || Err("clock: Unread".to_owned());
+    let finished = || Err("environment finish: Busy".to_owned());
+    assert_eq!(
+        [
+            closed(ran(), finished()),
+            closed(ran(), Ok(())),
+            closed(Ok(None), finished()),
+            closed(Ok(None), Ok(())),
+        ],
+        [
+            Err("clock: Unread; environment finish: Busy".to_owned()),
+            ran(),
+            Err("environment finish: Busy".to_owned()),
+            Ok(None),
+        ],
+        "the run's error stands first. An end that gives it alone tells no one that the environment stayed up"
+    );
+    let source = include_str!("bound.rs");
+    let text = &source[source.find("\npub(super) fn bound_run<").unwrap()..];
+    let body = crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+    assert!(
+        body.ends_with("||release(arena));closed(outcome,finished)})"),
+        "the run's last act joins its outcome and its teardown: {body}"
     );
 }
 
@@ -1257,6 +1309,7 @@ fn sim_arena() -> BufferArena<TestPlatform> {
     arena_with(
         TestPlatform::heap(4096),
         Some(gate_fixture::limits()),
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         None,
     )
@@ -1874,6 +1927,721 @@ fn one_poll_retires_a_read_on_every_read_operation_of_the_shape() {
     assert_eq!(drain(&mut storage), Ok(()));
 }
 
+/// What a close records whose read-back reads eight keys back while the device holds every read, one on each
+/// read operation of the shape the soak attaches with. Eight keys are published, and the read-back issues one
+/// single-command read for each. The device holds all eight; as the read-back's patience passes at a pass's
+/// head, it releases the first `released` of them and keeps the rest, and from there on each pick of the driver
+/// hands over one completion, as a driver may. Returns the close's failure, whether it drained, and the reads
+/// its cancels met, in their order: each read's identity, its key and whether it stood Stalled at its cancel.
+fn closed_over_eight_held_read_back_reads(
+    released: usize,
+) -> (Option<SoakFailure>, bool, Vec<(u64, u8, bool)>) {
+    const KEYS: u8 = 8;
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let patience = Duration::from_millis(200);
+    let config = SoakConfig {
+        patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    for key in 0..KEYS {
+        publish(&mut soak, key);
+    }
+    assert!(
+        soak.witnesses.served,
+        "premise: the volume served, so the close reads its keys back"
+    );
+    let held = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (holds, device) = (Rc::clone(&held), control.clone());
+    super::AT_READ_BACK.set(Some(Box::new(move || {
+        for command in device.held() {
+            let read = command.operation == Operation::Read && !command.posted;
+            if read
+                && !holds.borrow().contains(&command.token)
+                && device.try_hold(command.token).is_ok()
+            {
+                holds.borrow_mut().push(command.token);
+            }
+        }
+    })));
+    let passed = Rc::new(Cell::new(false));
+    let (holds, passes, device) = (Rc::clone(&held), Rc::clone(&passed), control.clone());
+    super::AT_EXPIRY.set(Some(Box::new(move |head| {
+        if head && !passes.get() && holds.borrow().len() == usize::from(KEYS) {
+            for token in holds.borrow().iter().take(released) {
+                device.release(*token);
+            }
+            gate_fixture::PICK_CAP.set(Some(1));
+            std::thread::sleep(patience);
+            passes.set(true);
+        }
+    })));
+    CANCELLED.take();
+    soak.observe_cancel = Some(note_cancelled);
+    let ended = soak.close();
+    super::AT_READ_BACK.take();
+    super::AT_EXPIRY.take();
+    assert!(
+        passed.get(),
+        "premise: the device held eight read-back reads, and the patience passed at a pass's head"
+    );
+    (
+        ended.failure,
+        matches!(ended.closed, Closed::Drained(_)),
+        CANCELLED.take(),
+    )
+}
+
+thread_local! {
+    /// The reads a close's cancels met since the last take, in their order: each read's identity, its key and
+    /// whether it stood Stalled at its cancel.
+    static CANCELLED: std::cell::RefCell<Vec<(u64, u8, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn note_cancelled(read: &super::Read) {
+    CANCELLED.with_borrow_mut(|met| met.push((read.id, read.key, read.stalled)));
+}
+
+/// Lifts the cap on the reserving double's picks where a case ends, by its return or by a failed assertion.
+struct Uncapped;
+
+impl Drop for Uncapped {
+    fn drop(&mut self) {
+        gate_fixture::PICK_CAP.set(None);
+    }
+}
+
+/// The read-back's deadline credits every read whose completion stands ready at the device. The device releases
+/// eight read-back reads as the patience passes, one on each read operation of the shape, and each pick of the
+/// driver hands over one completion, so seven completions stand ready behind the pick of the deadline's poll.
+/// The close ends with no failure and drains. A read-back that sweeps its deadline behind one poll marks the
+/// seven reads behind its pick Stalled.
+#[test]
+fn eight_reads_whose_completions_stand_ready_at_the_read_back_s_deadline_are_each_credited_by_picks_of_one()
+ {
+    assert_eq!(
+        closed_over_eight_held_read_back_reads(8),
+        (None, true, Vec::new())
+    );
+}
+
+/// The read-back's deadline waits for no completion that has not come. The device releases seven of eight
+/// read-back reads as the patience passes and keeps the eighth, whose completion never stands ready, and each
+/// pick of the driver hands over one completion. The close ends Stalled with that read: the one read its cancels
+/// meet is the read of the eighth key, it stands Stalled at its cancel, and the failure carries its identity. A
+/// read-back that polls until its ledger holds no read never ends here, one that credits every read of its
+/// ledger at the deadline ends with no failure, one that sweeps behind one poll leaves its cancels seven reads,
+/// and one that marks a read it had credited names another identity.
+#[test]
+fn a_read_the_device_keeps_beside_seven_ready_ones_at_the_read_back_s_deadline_ends_the_close_stalled()
+ {
+    let (failure, _drained, cancelled) = closed_over_eight_held_read_back_reads(7);
+    let [(kept, key, stalled)] = cancelled[..] else {
+        panic!("the close cancels the one read the device kept: {cancelled:?}");
+    };
+    assert_eq!(
+        (key, stalled),
+        (7, true),
+        "the read of the eighth key stands Stalled at its cancel"
+    );
+    assert!(
+        matches!(failure, Some(SoakFailure::Stalled { id, .. }) if id == kept),
+        "{failure:?} names read {kept}"
+    );
+}
+
+/// A completion that first stands ready behind the poll at a read's deadline earns no credit. One read is out
+/// and the device leaves it unrung: the doorbell rings at the pick of the poll that reads the clock at the read's
+/// deadline, that pick hands over nothing, and the device posts the completion at its next tick. The poll ends
+/// with the read Stalled, as a soak that sweeps behind one poll of the volume ends it. A soak that polls the
+/// volume again ahead of its sweep ticks the device, takes the completion and credits a read that was not ready
+/// at its deadline.
+#[test]
+fn a_read_whose_completion_first_stands_ready_behind_the_poll_at_its_deadline_ends_stalled() {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    registry.borrow_mut().unrung = true;
+    assert_eq!(soak.read(0), Ok(()));
+    registry.borrow_mut().unrung = false;
+    let token = last_read(&control).expect("premise: the read reached the device");
+    assert_eq!(
+        control.unrung(),
+        [token],
+        "premise: the device holds the one read unrung"
+    );
+    let read = &soak.reads[0];
+    let stalled = SoakFailure::Stalled {
+        run: read.run,
+        id: read.id,
+        op: read.op,
+        deadline: read.deadline,
+    };
+    soak.clock = Some(Stepped::by(read.deadline, SOAK_STEP));
+    soak.poll();
+    assert_eq!(
+        (control.unrung(), control.deliverable()),
+        (Vec::new(), 0),
+        "premise: the poll's pick rang the doorbell, and no completion stands posted behind it"
+    );
+    assert_eq!(
+        (soak.reads.len(), soak.stalled, soak.failure()),
+        (1, 1, Some(stalled)),
+        "the read's completion did not stand ready at the poll that read the clock at its deadline"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(stalled));
+}
+
+/// The pair of the case above: a read whose completion stands posted ahead of the poll that reads the clock at
+/// its deadline is credited by that poll.
+#[test]
+fn a_read_whose_completion_stands_posted_ahead_of_the_poll_at_its_deadline_is_credited() {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let token = held_reads(&mut soak, &control, 0, 1)[0];
+    control.release(token);
+    control.post(token);
+    let due = soak.reads[0].deadline;
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.stalled, soak.failure()),
+        (0, 0, None),
+        "the completion stood posted at the poll that read the clock at the read's deadline"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
+/// Control: a deadline's takes reach their bound at a pick of one. A read stands posted on each of the shape's
+/// eight read commands as the clock reaches their deadlines, and each pick of the driver hands over one
+/// completion. The poll that reads the clock there credits all eight behind eight picks, one for each
+/// completion; the ledger then holds no read, which ends the taking. A soak that sweeps its deadlines behind one
+/// poll of the volume ends the seven reads behind that poll's pick Stalled, and so does one whose takes number
+/// fewer than the command slots the table holds occupied, for the reads behind its last take.
+#[test]
+fn a_read_posted_on_every_read_command_is_credited_at_its_deadline_by_picks_of_one_completion() {
+    let _uncapped = Uncapped;
+    let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    {
+        let config = SoakConfig {
+            patience: PATIENT.patience,
+            ..SMALL_BODIES
+        };
+        let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+        publish(&mut soak, 0);
+        let tokens = held_reads(&mut soak, &control, 0, EBS.read_commands);
+        soak.poll();
+        assert_eq!(
+            (soak.reads.len(), soak.failure()),
+            (EBS.read_commands as usize, None),
+            "premise: the device holds every read"
+        );
+        let due = (soak.reads.iter().map(|read| read.deadline).max())
+            .expect("a read on every read command");
+        for token in tokens {
+            control.release(token);
+            control.post(token);
+        }
+        soak.clock = Some(Stepped::by(due, SOAK_STEP));
+        gate_fixture::PICK_CAP.set(Some(1));
+        let ((), events) = gate_fixture::traced(|| soak.poll());
+        gate_fixture::PICK_CAP.set(None);
+        let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
+        assert_eq!(
+            (
+                soak.reads.len(),
+                soak.stalled,
+                soak.failure(),
+                events.iter().filter(picks).count()
+            ),
+            (0, 0, None, EBS.read_commands as usize),
+            "each completion that stood posted on a read command as the deadlines came is credited: {events:?}"
+        );
+        let ended = soak.close();
+        assert_eq!(ended.failure, None);
+        assert!(matches!(ended.closed, Closed::Drained(_)));
+    }
+    assert_eq!(drain(&mut storage), Ok(()));
+}
+
+/// Control: a command written ahead of a deadline's poll is released by that poll's own pick and by no take. A
+/// read stands on each of the shape's eight read commands: seven completions are posted, and the last read's
+/// command was written and stands unrung, as a submit behind the pick of the poll before leaves it. The device
+/// finishes what a ring releases before the next pick. The first ring of the poll that reads the clock at the
+/// deadline, its own pick's, releases that one command, no later ring releases any, and the takes behind it
+/// credit all eight. A soak that gave its first pick the takes' reap would leave the command unrung and end its
+/// read Stalled.
+#[test]
+fn a_command_written_ahead_of_a_deadline_s_poll_is_released_by_that_poll_s_pick_alone() {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, EBS.read_commands - 1);
+    soak.poll();
+    for token in tokens {
+        control.release(token);
+        control.post(token);
+    }
+    registry.borrow_mut().unrung = true;
+    assert_eq!(soak.read(0), Ok(()));
+    registry.borrow_mut().unrung = false;
+    assert_eq!(
+        (soak.reads.len(), control.unrung().len(), soak.failure()),
+        (EBS.read_commands as usize, 1, None),
+        "premise: a read is out on every read command, and the last one's command stands unrung at the device"
+    );
+    let due =
+        (soak.reads.iter().map(|read| read.deadline).max()).expect("a read on every read command");
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    registry.borrow_mut().completes_rung = true;
+    let picks = registry.borrow().rung.len();
+    soak.poll();
+    registry.borrow_mut().completes_rung = false;
+    let rung = registry.borrow().rung[picks..].to_vec();
+    let later: usize = rung.iter().skip(1).sum();
+    assert_eq!(
+        (
+            rung.first().copied(),
+            later,
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure()
+        ),
+        (Some(1), 0, 0, 0, None),
+        "(the commands the poll's first ring released, the commands its later rings released, the reads the \
+         ledger holds, the reads marked Stalled, the failure)"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
+/// Control: the first take that finds the device with nothing to hand over ends the taking. One read is due and
+/// the device keeps its command. The poll that reads the clock at the deadline makes two picks, its own and one
+/// take's, and ends the read Stalled. A soak that went on taking until its bound makes a third pick, and one
+/// that made no take makes one.
+#[test]
+fn a_due_read_the_device_keeps_ends_stalled_behind_the_poll_s_pick_and_one_take() {
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let _kept = held_reads(&mut soak, &control, 0, 1);
+    let read = &soak.reads[0];
+    let stalled = SoakFailure::Stalled {
+        run: read.run,
+        id: read.id,
+        op: read.op,
+        deadline: read.deadline,
+    };
+    soak.clock = Some(Stepped::by(read.deadline, SOAK_STEP));
+    let ((), events) = gate_fixture::traced(|| soak.poll());
+    let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
+    assert_eq!(
+        (
+            events.iter().filter(picks).count(),
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure()
+        ),
+        (2, 1, 1, Some(stalled)),
+        "(the picks of the poll, the reads the ledger holds, the reads marked Stalled, the failure): {events:?}"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(stalled));
+}
+
+/// A take whose reap took an entry from the device's queue is no idle take, though it handed nothing over. Two
+/// due reads stand posted with a completion between them that matches no command, and each pick hands over one
+/// completion. The poll's own pick takes the first read's; the first take's reap takes the unmatched completion,
+/// which is no terminal and no read's bytes; the second take, the last the bound allows, takes the second
+/// read's, and the poll ends with no read left and no failure. A soak that ends its taking at a take with
+/// nothing to hand over stops at the unmatched completion and ends the second read Stalled with its completion
+/// at the device.
+#[test]
+fn a_take_whose_reap_took_a_completion_of_no_command_does_not_end_the_taking() {
+    use crate::storage::device::sim::Injection;
+    use crate::storage::device::{Completion, DeviceStatus};
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, 2);
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.failure()),
+        (2, None),
+        "premise: the device holds both reads"
+    );
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("two reads");
+    let stale = soak.volume.report().stale;
+    control.release(tokens[0]);
+    control.post(tokens[0]);
+    // A later generation of the second read's slot, which no command holds.
+    control.inject(
+        Completion {
+            token: CommandToken::from_raw(tokens[1].raw() + (1 << 16)),
+            status: DeviceStatus::Kernel(4096),
+        },
+        Injection::Foreign,
+    );
+    control.release(tokens[1]);
+    control.post(tokens[1]);
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    gate_fixture::PICK_CAP.set(Some(1));
+    soak.poll();
+    gate_fixture::PICK_CAP.set(None);
+    assert_eq!(
+        (
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure(),
+            soak.volume.report().stale - stale
+        ),
+        (0, 0, None, 1),
+        "(the reads the ledger holds, the reads marked Stalled, the failure, the completions that matched no \
+         command)"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
+/// A stated limit, and not the wanted verdict: the taking can end at its bound while a due read's completion
+/// stands posted. Two due reads stand posted with two completions between them that match no command, and each
+/// pick hands over one completion. The poll's own pick takes the first read's. The table then holds one
+/// command, the second read's, so the soak makes at most two takes. Each take's reap takes one unmatched
+/// completion, which ends no command and spends that take, and neither take is idle. The taking ends at its
+/// bound, behind three picks, and the judgment ends the second read Stalled with its completion still at the
+/// device. A soak that took until an idle take, or under a wider bound, makes a fourth pick and credits the
+/// read, and one that ended its taking at a take with nothing to hand over makes two picks.
+#[test]
+fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_them_ends_stalled() {
+    use crate::storage::device::sim::Injection;
+    use crate::storage::device::{Completion, DeviceStatus};
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, 2);
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.failure()),
+        (2, None),
+        "premise: the device holds both reads"
+    );
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("two reads");
+    let second = &soak.reads[1];
+    let stalled = SoakFailure::Stalled {
+        run: second.run,
+        id: second.id,
+        op: second.op,
+        deadline: second.deadline,
+    };
+    let stale = soak.volume.report().stale;
+    control.release(tokens[0]);
+    control.post(tokens[0]);
+    // Two later generations of the second read's slot, which no command holds.
+    for generation in [1, 2] {
+        control.inject(
+            Completion {
+                token: CommandToken::from_raw(tokens[1].raw() + (generation << 16)),
+                status: DeviceStatus::Kernel(4096),
+            },
+            Injection::Foreign,
+        );
+    }
+    control.release(tokens[1]);
+    control.post(tokens[1]);
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    gate_fixture::PICK_CAP.set(Some(1));
+    let ((), events) = gate_fixture::traced(|| soak.poll());
+    gate_fixture::PICK_CAP.set(None);
+    let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
+    let posted: Vec<CommandToken> = (control.held().iter())
+        .filter(|command| command.posted)
+        .map(|command| command.token)
+        .collect();
+    assert_eq!(
+        (
+            events.iter().filter(picks).count(),
+            soak.volume.report().stale - stale,
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure(),
+            posted.as_slice()
+        ),
+        (3, 2, 1, 1, Some(stalled), &tokens[1..]),
+        "(the picks of the poll, the completions that matched no command, the reads the ledger holds, the \
+         reads marked Stalled, the failure, the commands whose completion stands posted at the device): \
+         {events:?}"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(stalled));
+}
+
+/// A take reaches a due read's completion that the full pick of the deadline's poll left at the device. A read
+/// stands on each of the shape's eight read commands, and the open fill holds one write at the device. As the
+/// clock reaches the reads' deadlines nine completions stand posted, one more than a pick takes: seven reads',
+/// the write's and then the eighth read's. The pick of the poll that reads the clock there comes back filled to
+/// its limit of eight and leaves the eighth read's completion at the device. One take hands that completion
+/// over, the ledger then holds no read, and the poll ends behind two picks with every read credited. A soak
+/// that sweeps its deadlines behind one poll of the volume ends the eighth read Stalled. So does one that ends
+/// its taking where the poll's pick came back full, reading a full pick as a drained device, and each case of
+/// picks of one completion passes that soak, since no pick of theirs comes back full.
+#[test]
+fn a_due_read_that_the_full_pick_of_the_deadline_s_poll_left_at_the_device_is_credited_by_one_take()
+{
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let reads = held_reads(&mut soak, &control, 0, EBS.read_commands);
+    let written = write_tokens(&control).len();
+    assert_eq!(soak.fill(1), Ok(()));
+    soak.poll();
+    let write = *write_tokens(&control)
+        .get(written)
+        .expect("premise: the open fill submitted a write");
+    assert_eq!(
+        control.try_hold(write),
+        Ok(()),
+        "premise: the write is pending"
+    );
+    assert_eq!(
+        (
+            soak.reads.len(),
+            soak.filling.is_some(),
+            control.held().len(),
+            soak.failure()
+        ),
+        (EBS.read_commands as usize, true, 9, None),
+        "premise: a read on every read command and the open fill's one write, each with a command the device \
+         holds, and no other command there"
+    );
+    let due =
+        (soak.reads.iter().map(|read| read.deadline).max()).expect("a read on every read command");
+    let (last, ahead) = reads.split_last().expect("eight reads");
+    for token in ahead.iter().chain([&write, last]) {
+        control.release(*token);
+        control.post(*token);
+    }
+    assert_eq!(
+        (control.deliverable(), control.pending()),
+        (9, 0),
+        "premise: nine completions stand posted, the eighth read's behind the write's, and the device holds \
+         no other command"
+    );
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    let ((), events) = gate_fixture::traced(|| soak.poll());
+    let picks: Vec<(usize, usize)> = (events.iter())
+        .filter_map(|event| match event {
+            PickEvent::Pick { limit, raw } => Some((*limit, *raw)),
+            PickEvent::Drained(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        (
+            picks.as_slice(),
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure()
+        ),
+        (&[(8, 8), (8, 1)][..], 0, 0, None),
+        "(each pick of the poll by its limit and the completions it handed over, the reads the ledger holds, \
+         the reads marked Stalled, the failure)"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
+/// The close compares the last of seven posted workload reads where each pick of the driver hands over one
+/// completion of the device. Seven reads are held through the read-back, whose one read takes the shape's eighth
+/// read operation, and posted in the order of their submits as it ends, and from there on a pick takes one. The
+/// soak expects another generation of the last read, so its bytes fail the compare, and the close ends with that
+/// key's `Bytes` failure. A close that polls once ahead of its cancels takes one completion, cancels the last
+/// read with its bytes unread, and ends with no failure.
+#[test]
+fn the_close_compares_the_seventh_posted_workload_read_under_picks_of_one_completion() {
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    assert!(
+        soak.witnesses.served,
+        "premise: the volume served, so the close reads its key back"
+    );
+    let tokens = held_reads(&mut soak, &control, 0, 7);
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.failure()),
+        (7, None),
+        "premise: the device holds every read"
+    );
+    let last = soak.reads.last_mut().expect("seven reads");
+    last.generation += 1;
+    let misread = SoakFailure::Bytes {
+        key: 0,
+        generation: last.generation,
+    };
+    let passes = Rc::new(Cell::new(0_u32));
+    let (heads, device) = (Rc::clone(&passes), control.clone());
+    super::AT_EXPIRY.set(Some(Box::new(move |head| {
+        let reads = |command: &crate::storage::device::sim::HeldCommand| {
+            command.operation == Operation::Read && !command.posted
+        };
+        // The second pass's head stands behind the read-back's one read, which no hold kept at the device.
+        if head && heads.get() < 2 && device.held().iter().filter(|held| reads(held)).count() == 7 {
+            heads.set(heads.get() + 1);
+            if heads.get() == 2 {
+                for token in &tokens {
+                    device.release(*token);
+                    device.post(*token);
+                }
+                gate_fixture::PICK_CAP.set(Some(1));
+            }
+        }
+    })));
+    let ended = soak.close();
+    super::AT_EXPIRY.take();
+    assert_eq!(
+        passes.get(),
+        2,
+        "premise: the device posted the seven reads at the head of the read-back's last pass"
+    );
+    assert_eq!(ended.failure, Some(misread));
+}
+
+/// The terminal of a cancelled command takes a place of a pick, so the commands the soak abandoned count among
+/// what a deadline's taking must get through. Eight reads of one key are out, one on each read command of the
+/// shape, and the soak cancels the first seven, whose commands the table keeps abandoned. The device posts those
+/// seven completions and then the last read's, each pick of the driver hands over one completion, and the poll
+/// that reads the clock at that read's deadline credits it. A soak that sweeps behind one poll of the volume
+/// ends the read Stalled behind one abandoned terminal, and so does one that counts its takes from the commands
+/// the table holds attached, one here, behind two.
+#[test]
+fn a_posted_read_behind_the_terminals_of_seven_cancelled_reads_is_credited_at_its_deadline() {
+    const ABANDONED: usize = 7;
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, ABANDONED as u32 + 1);
+    for at in 0..ABANDONED {
+        soak.cancel(at);
+    }
+    soak.poll();
+    let table = soak.volume.table_report();
+    assert_eq!(
+        (soak.reads.len(), table.abandoned, soak.failure()),
+        (1, ABANDONED as u32, None),
+        "premise: the ledger holds the last read, and the table keeps the cancelled reads' commands abandoned"
+    );
+    // Posted in the order of their submits, the abandoned commands' completions stand ahead of the last read's.
+    for token in tokens {
+        control.release(token);
+        control.post(token);
+    }
+    let due = soak.reads[0].deadline;
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    gate_fixture::PICK_CAP.set(Some(1));
+    soak.poll();
+    gate_fixture::PICK_CAP.set(None);
+    assert_eq!(
+        (soak.reads.len(), soak.stalled, soak.failure()),
+        (0, 0, None),
+        "the read's completion stood posted at the poll that read the clock at its deadline"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+    assert!(matches!(ended.closed, Closed::Drained(_)));
+}
+
+/// A poll at which no read's deadline has come picks the device's completions once: a further take belongs to a
+/// deadline alone. Eight reads stand posted, one on each read command of the shape, none is due, and each pick
+/// of the driver hands over one completion: the one pick takes one, and the seven behind it wait for the next
+/// polls.
+#[test]
+fn a_poll_at_which_no_read_is_due_picks_the_device_s_completions_once() {
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    let tokens = held_reads(&mut soak, &control, 0, 8);
+    for token in tokens {
+        control.release(token);
+        control.post(token);
+    }
+    gate_fixture::PICK_CAP.set(Some(1));
+    let ((), events) = gate_fixture::traced(|| soak.poll());
+    gate_fixture::PICK_CAP.set(None);
+    let picks = |event: &&PickEvent| matches!(event, PickEvent::Pick { .. });
+    assert_eq!(
+        (
+            events.iter().filter(picks).count(),
+            soak.reads.len(),
+            soak.failure()
+        ),
+        (1, 7, None),
+        "one pick, which takes one of the eight completions: {events:?}"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
 #[test]
 fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
     let validated = storage_config(&SMOKE, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
@@ -1899,13 +2667,19 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
         for kind in [PoolKind::ReadResponse, PoolKind::ReceiveWrite] {
             assert_eq!(pools.pool(kind).buffer_len, EBS.buffer_bytes, "{kind:?}");
         }
+        let maintenance = pools.pool(PoolKind::Maintenance);
+        assert_eq!(
+            (maintenance.count, maintenance.buffer_len),
+            (16, 262_144),
+            "a buffer of the shape's command length for each of the 16 reads a warm load keeps outstanding"
+        );
         assert_eq!(
             (
                 pools.pool(PoolKind::Reservation).buffer_len,
                 pools.backing_len()
             ),
-            (4096, 8_388_608),
-            "with two reservation buffers of 4 KiB the soak's arena maps four 2 MiB hugepages"
+            (4096, 12_582_912),
+            "with two reservation buffers of 4 KiB the soak's arena maps six 2 MiB hugepages"
         );
     }
 
@@ -1943,7 +2717,7 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
 }
 
 #[test]
-fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_check_admits() {
+fn the_soak_s_arena_maps_six_hugepages_at_every_registrant_count_the_input_check_admits() {
     let env = Environment::detached();
     for (registrants, report, buffer) in [
         (1, 192, 4096),
@@ -1959,22 +2733,58 @@ fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_chec
             report,
             "{registrants}: premise: the Report's bytes"
         );
-        let arena = arena_with(TestPlatform::heap(4096), Some(limits), &EBS, None)
-            .expect("the soak's arena");
+        let arena = arena_with(
+            TestPlatform::heap(4096),
+            Some(limits),
+            EBS.maintenance_pool(DeviceKind::Ebs),
+            &EBS,
+            None,
+        )
+        .expect("the soak's arena");
         let pools = arena.config();
         assert_eq!(
             (
                 pools.pool(PoolKind::Reservation).buffer_len,
                 pools.backing_len()
             ),
-            (buffer, 8_388_608),
+            (buffer, 12_582_912),
             "{registrants} registrants"
         );
-        let registered = registration_tests::registered_within(&env, &arena, 8 << 20)
-            .expect("the arena registers under a memlock limit of 8 MiB");
+        let registered = registration_tests::registered_within(&env, &arena, 12 << 20)
+            .expect("the arena registers under a memlock limit of 12 MiB");
         let _ = registration_tests::undone(registered);
         assert_eq!(release(arena), Ok(()), "{registrants} registrants");
     }
+}
+
+#[test]
+fn a_warm_open_over_the_soak_s_arena_keeps_each_of_its_eight_reads_outstanding_at_once() {
+    use crate::storage::warm_read::{Table, held_open, wide, wide_tenure};
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        None,
+        EBS.maintenance_pool(DeviceKind::Ebs),
+        &EBS,
+        None,
+    )
+    .expect("the soak's arena");
+    let (store, named, suffix, _) = wide_tenure();
+    let storage = wide(|limits| {
+        limits.input_bytes = 16 * 16_384;
+        limits.output_bytes = 24 * limits.input_bytes;
+    });
+    let table = Table {
+        depth: EBS.table_depth,
+        reserving: false,
+        staggered: false,
+    };
+    let open = held_open(storage, (&store, named, suffix), &arena, table);
+    assert_eq!(
+        (open.held, open.peak),
+        (8, 8),
+        "the checkpoint's 11 units take 3 reads and the suffix's 18 blocks 5, each of at most 16,384 bytes, the \
+         device's transfer, and the arena's 16 maintenance buffers hold all 8 at the device at once"
+    );
 }
 
 #[test]
@@ -2005,12 +2815,12 @@ fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_me
         registration_tests::registered_within(&env, &serving, 4 << 20).err(),
         Some(RegistrationStep::Capacity(Capacity::Memlock(Memlock {
             limit: 4 << 20,
-            extent: 8 << 20,
+            extent: 12 << 20,
         }))),
-        "the soak run's arena of 8 MiB is refused under that limit"
+        "the soak run's arena of 12 MiB is refused under that limit"
     );
-    let registered = registration_tests::registered_within(&env, &serving, 8 << 20)
-        .expect("the soak run's arena registers under a memlock limit of 8 MiB");
+    let registered = registration_tests::registered_within(&env, &serving, 12 << 20)
+        .expect("the soak run's arena registers under a memlock limit of 12 MiB");
     let _ = registration_tests::undone(registered);
     assert_eq!(release(serving), Ok(()));
 }
@@ -2649,6 +3459,7 @@ fn serving_arena() -> BufferArena<TestPlatform> {
     arena_with(
         TestPlatform::heap(4096),
         Some(reservation_limits()),
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         None,
     )
@@ -3602,6 +4413,30 @@ pub(super) fn another_instance(state: &Path) -> String {
     )
 }
 
+/// The cause and the remedy lines that a start prints behind a refusal of the host's VFIO posture, written out.
+/// The cause ends on what the command carries: no `KESTRIKE_ALLOW_NO_IOMMU=1` under the policy that allows no
+/// host without an IOMMU, and the word under the policy that allows one.
+fn cause_and_remedy_written(allow_no_iommu: bool) -> String {
+    let carried = if allow_no_iommu {
+        "carries"
+    } else {
+        "carries no"
+    };
+    format!(
+        "\nkestrike-soak: cause: one of these holds: the mount table cannot be read or fails its check; the \
+         IOMMU class /sys/class/iommu or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be \
+         read; the host has no guest IOMMU, and that parameter is not Y or the command gives no \
+         KESTRIKE_ALLOW_NO_IOMMU=1; the host has a guest IOMMU and the parameter reads Y; the vfio-pci driver \
+         is not loaded. The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
+         kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot be read \
+         or fails its check, run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci \
+         where it is not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
+         until every binding of this host is released: on a host with a guest IOMMU whose parameter reads Y, \
+         set it to N; on a host without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 only where the \
+         host stands on the no-IOMMU allowlist, and bind nothing on any other such host"
+    )
+}
+
 #[test]
 fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_acts() {
     use crate::native::{RegistrationError, RegistrationStep};
@@ -3614,23 +4449,13 @@ fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_act
         };
         super::bound::registration_refusal(&error, allowed)
     };
-    for (allowed, carried) in [(false, "carries no"), (true, "carries")] {
+    for allowed in [false, true] {
         assert_eq!(
             refused(RegistrationStep::Mode, allowed),
             format!(
-                "registration: Mode\nkestrike-soak: cause: one of these holds: the IOMMU class \
-                 /sys/class/iommu, the mount table or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
-                 could not be read; the host has no guest IOMMU, and that parameter is not Y or the command \
-                 gives no KESTRIKE_ALLOW_NO_IOMMU=1; the host has a guest IOMMU and the parameter reads Y; the \
-                 vfio-pci driver is not loaded. The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
-                 kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot \
-                 be read, run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci where \
-                 it is not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
-                 until every binding of this host is released: on a host with a guest IOMMU whose parameter \
-                 reads Y, set it to N; on a host without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 \
-                 only where the host stands on the no-IOMMU allowlist, and bind nothing on any other such \
-                 host; where none of those causes holds, DPDK chose an address mode that the host's posture \
-                 does not take: escalate with this output to the owner of the host's bindings"
+                "registration: Mode{}; where none of those causes holds, DPDK chose an address mode that the \
+                 host's posture does not take: escalate with this output to the owner of the host's bindings",
+                cause_and_remedy_written(allowed)
             )
         );
     }
@@ -4800,23 +5625,33 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
         };
         (ahead.to_owned(), behind.to_owned())
     };
-    // Each start asks through the soak's one check, of the reading its caller hands it.
+    // Each start asks through the soak's one check, of the reading its caller hands it, ahead of each call that
+    // builds what a device is given or initializes the environment.
+    let check = "posture_admitted(observed,policy)?;";
     let rows = [
         (
             include_str!("bound.rs"),
             "\npub(super) fn bound_run<",
-            "posture_admitted(observed,policy)?;",
+            "first_build(",
+        ),
+        (
+            include_str!("bound.rs"),
+            "\npub(super) fn bound_run<",
             "Environment::initialize_reserved(",
         ),
         (
             include_str!("acceptance.rs"),
             "\npub(super) fn opened(",
-            "posture_admitted(observed,policy)?;",
             "inspection_arena(",
         ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "Environment::initialize_held(",
+        ),
     ];
-    for (source, head, asked, taken) in rows {
-        let (ahead, behind) = asked_once(source, head, asked);
+    for (source, head, taken) in rows {
+        let (ahead, behind) = asked_once(source, head, check);
         assert!(!ahead.contains(taken), "{head}: {taken} ahead: {ahead}");
         assert!(behind.contains(taken), "{head}: {taken} behind: {behind}");
     }
@@ -4860,6 +5695,16 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
             "{head}: a registration past the look at the native library's files"
         );
     }
+    let (registered, stepped) = asked_once(
+        include_str!("acceptance.rs"),
+        "\npub(super) fn opened(",
+        "step_parks_over(&arena);",
+    );
+    assert!(
+        registered.contains("registered(&env,&arena,policy,files)")
+            && stepped.contains("step::<Spdk>("),
+        "the step's park takes its act behind the look at the native library's files"
+    );
     for (source, head, behind) in [
         (
             include_str!("bound.rs"),
@@ -4879,6 +5724,30 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
             "{head}: the look at the mark between the lock and {behind}: {looked}"
         );
     }
+    // Each start asks behind its claim of the device under the record's mark. On a shared reach the run takes
+    // that claim in this function, so the order decides which refusal an operator reads: the claim's, of a device
+    // that took the recorded address, stands ahead of the posture's. Each row holds the claim as a statement of
+    // the start's own body, with what binds it and what follows it: the rows hold the order of the body's
+    // statements as written, and run no start.
+    let claims = [
+        (
+            include_str!("bound.rs"),
+            "\npub(super) fn bound_run<",
+            ";letclaim=claimed(&Host::system(),&nvme,host.mark,claim)?;letlimits=reserved(reach,reservations);",
+        ),
+        (
+            include_str!("acceptance.rs"),
+            "\npub(super) fn opened(",
+            "{letclaim=matchclaimed(host,provenance,device,out){Ok(claim)=>claim,Err(ended)=>returnended,};",
+        ),
+    ];
+    for (source, head, claim) in claims {
+        let (ahead, _) = asked_once(source, head, check);
+        assert!(
+            ahead.contains(claim),
+            "{head}: {claim} ahead of the check: {ahead}"
+        );
+    }
     // The check asks FRAME-HELD of its one reading, ahead of the rule of the address modes.
     let (ahead, behind) = asked_once(
         include_str!("bound.rs"),
@@ -4893,28 +5762,54 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
         behind.contains("observed.admitted(policy)"),
         "the rule of the address modes behind FRAME-HELD, of the same reading: {behind}"
     );
-    // A start's file calls it once, in the entry the program calls, which hands it the native reading.
+    // A start's file refers to it once outside its definition, in the entry the program calls, which hands it
+    // the native reading: a call, a call that names its types and the function handed on as a value all count.
+    // The handing is held from the opening of the closure that makes it, so no statement stands between that
+    // opening and the reader. The file reads the posture directly twice, through whichever port: the read it
+    // hands to the look at the mark of the boot, which the rows above hold between the owner lock and the
+    // entry's next step, and the read it hands to the start. It names the native port three times: in its
+    // import and in those two reads. The counts cover the direct call sites of the start's own file, and the
+    // count of the reads holds the plain path `DmaObserved::read` alone: a read through a qualified path, as
+    // `<DmaObserved>::read`, a read behind an alias or a helper, or one in another file stands outside them.
     let callers = [
         (
             include_str!("bound.rs"),
             "\npub fn soak_bound(",
             "bound_run",
-            "bound_run(&lock,config,(&bound,||DmaObserved::read(&NativeDma)),",
+            "|guard,receipt|{bound_run(&lock,config,(&bound,||DmaObserved::read(&NativeDma)),",
         ),
         (
             include_str!("acceptance.rs"),
             "\npub fn device_acceptance(",
             "opened",
-            "letobserved=||DmaObserved::read(&NativeDma);\
-             opened(&host,lock,provenance,device,allow_no_iommu.value,observed,out,)",
+            "|lock,provenance,device,out|{letobserved=||DmaObserved::read(&NativeDma);\
+             opened(&host,lock,provenance,device,allow_no_iommu.value,observed,out,)}",
         ),
     ];
     for (source, head, start, handed) in callers {
         let words = tokens(source);
-        let calls = words
+        let references = words
+            .windows(2)
+            .filter(|pair| pair[0] != "fn" && pair[1] == start);
+        assert_eq!(
+            references.count(),
+            1,
+            "{start}: the references to the start in its file"
+        );
+        let reads = words
             .windows(3)
-            .filter(|call| call[0] != "fn" && call[1] == start && call[2] == "(");
-        assert_eq!(calls.count(), 1, "{start}: the calls in the start's file");
+            .filter(|read| **read == ["DmaObserved", "::", "read"]);
+        assert_eq!(
+            reads.count(),
+            2,
+            "{start}: the direct reads of the posture in the start's file, the look's and the start's"
+        );
+        let native = words.iter().filter(|word| **word == "NativeDma");
+        assert_eq!(
+            native.count(),
+            3,
+            "{start}: the native port in the file, its import and the entry's two reads"
+        );
         asked_once(source, head, handed);
     }
 }
@@ -5371,6 +6266,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         let arena = arena_with(
             TestPlatform::heap(4096),
             Some(reservation_limits()),
+            shape.maintenance_pool(self.kind),
             shape,
             None,
         )?;
@@ -5861,8 +6757,14 @@ fn cleanup_refused_between_the_attaches(
     let (platform, log) = logged_platform(storage);
     let storage = soak_storage(&SMALL_BODIES, platform);
     let (platform, _) = logged_platform(arena);
-    let arena =
-        arena_with(platform, Some(reservation_limits()), &EBS, None).expect("the soak's arena");
+    let arena = arena_with(
+        platform,
+        Some(reservation_limits()),
+        EBS.maintenance_pool(DeviceKind::Ebs),
+        &EBS,
+        None,
+    )
+    .expect("the soak's arena");
     let grant = (QUEUE_ENTRIES, 131_072);
     let mut steps = Steps::new(address, &[grant, grant], &log);
     let error = attached_from(&mut steps, (EBS, storage, arena))
@@ -5986,22 +6888,31 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 /// run that went on to its environment would end with that stage's refusal. The run's storage has no stand-in,
 /// so every row's volume has no bytes: the run's admission passes such a volume, and the storage's configuration
 /// refuses it ahead of every mapping. A run that reached its storage ahead of the check would therefore end on
-/// `metadata units: past the volume`, on a host with hugepages and on one with none.
+/// `metadata units: past the volume`, on a host with hugepages and on one with none, where its thread may use
+/// two CPUs.
+///
+/// A premise stands ahead of the rows: the child's thread may use a CPU below the native environment's limit on a
+/// core's number. The run asks for such a CPU ahead of its admission and of its check, and a thread with none
+/// ends there in every row, with no read of the posture, which the case does not take for an end of a row.
 ///
 /// In the third row the run's admission refuses a zero run, over a posture that no policy admits. The run ends on
 /// the admission's line with no read of the posture: a run that held its policy to the posture ahead of its
 /// admission would end on the posture's line, behind one read.
 ///
 /// In the fourth row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
-/// that allows such a host. The run goes on past its check, behind one read, and ends at its storage's
-/// configuration, which refuses the row's volume. The row shows that the run went on past the check and no more:
-/// the stages behind the check have no stand-in.
+/// that allows such a host. The run goes on past its check, behind one read, and ends at the first stage behind
+/// the check that refuses. Where the child's thread may use two CPUs or more, that is the storage's
+/// configuration, which refuses the row's volume. Where it may use one, the run's recovery limits, which stand
+/// between the check and the storage, find no CPU apart from the owner's and name that CPU. The row shows that the
+/// run went on past the check and no more: the stages behind the check have no stand-in.
 ///
 /// In the fifth row the policy allows the posture, and the reading shows a road on which the kernel moves a huge
 /// page. The run ends at its check on the registration's own line for such a host, behind the same one read: the
 /// check holds FRAME-HELD to the seam's reading. A run that read the host itself for that rule would pass it on a
-/// host that shows no such road, and end at its storage's configuration. In the sixth row the policy forbids the
-/// posture over the same reading: the run ends on the posture's line, which names the road in the reading.
+/// host that shows no such road, and end on the posture's line, since the rule of the address modes refuses a
+/// reading that holds a road. In the sixth row the policy forbids the posture over the same reading: the run ends
+/// on the posture's line, which names the reading's two observations and leaves the road out, since closing it
+/// would not admit the host under that policy.
 #[test]
 fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
  {
@@ -6063,6 +6974,20 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 allow_no_iommu: true,
                 ..quick
             };
+            let allowed = CpuSet::current().expect("premise: the child's affinity mask reads");
+            let limit = spdk_sys::RTE_MAX_LCORE as usize;
+            assert!(
+                allowed.cpus().any(|cpu| cpu < limit),
+                "premise: the child's thread may use a CPU below {limit}, the native environment's limit on a \
+                 core's number: the run asks for one ahead of its admission and of its check, and ends there \
+                 without one"
+            );
+            let past_the_check = match (allowed.len(), allowed.cpus().next()) {
+                (1, Some(owner)) => {
+                    format!("recovery CPUs: none apart from the owner's CPU {owner}")
+                }
+                _ => "metadata units: past the volume".to_owned(),
+            };
             let rows = [
                 (
                     BoundConfig {
@@ -6099,7 +7024,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                         ..quick
                     },
                     physical,
-                    "metadata units: past the volume",
+                    past_the_check.as_str(),
                     1,
                 ),
                 (
@@ -6120,16 +7045,22 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     },
                     open,
                     "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
-                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: Some(no IOMMU \
-                     pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: \
-                     131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the \
-                     host) }",
+                     DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }",
                     1,
                 ),
             ];
+            // On a thread that may use one CPU alone, the recovery limits end each row that passes the check,
+            // ahead of the start's files, of its stop guard and of its look at the mark: such a row ends on their
+            // line whatever stands behind them, and no row's guard stands.
+            let one_cpu = allowed.len() == 1;
+            let under_the_mark = if one_cpu {
+                past_the_check.as_str()
+            } else {
+                marked_tests::MARKED
+            };
             let rows = rows.map(|row| (row, false)).into_iter().chain([
-                ((listed, physical, marked_tests::MARKED, 1), true),
-                ((listed, iommu, "metadata units: past the volume", 1), true),
+                ((listed, physical, under_the_mark, 1), true),
+                ((listed, iommu, past_the_check.as_str(), 1), true),
             ]);
             for ((bound, shown, line, read), marked) in rows {
                 let laid = marked.then(|| setup.lock.lay_boot_mark(&recorded.boot).unwrap());
@@ -6162,7 +7093,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     "the run ends with the row's line"
                 );
                 assert_eq!(reads.get(), read, "{line}: the run's reads of the posture");
-                let taken = bound.allow_no_iommu && shown == physical;
+                let taken = bound.allow_no_iommu && shown == physical && !one_cpu;
                 assert_eq!(
                     guard.is_some(),
                     taken,
@@ -6203,59 +7134,89 @@ pub(super) fn refusal_of(line: &str, allow_no_iommu: bool) -> String {
     if !line.starts_with("DMA policy: ") {
         return line.to_owned();
     }
-    let mode = crate::native::RegistrationError {
-        step: RegistrationStep::Mode,
-        code: None,
-        page: None,
-        retained: false,
-    };
-    let registration = super::bound::registration_refusal(&mode, allow_no_iommu);
-    let (worded, _) = registration
-        .split_once("; where none of those causes holds")
-        .expect("the registration's mode refusal ends on its tail");
-    let worded = worded
-        .strip_prefix("registration: Mode")
-        .expect("the registration's mode refusal starts with its step");
-    format!("{line}{worded}")
+    format!("{line}{}", cause_and_remedy_written(allow_no_iommu))
 }
 
 /// A posture for which the registration's rule admits no address mode ends the check of the two starts on its
 /// own line, the policy and the reading, with the cause and the remedy that the registration's mode refusal
-/// gives under the same policy behind it, under each of the two policies.
+/// gives under the same policy behind it, under each of the two policies. Three readings decide that the host
+/// pins nothing: an IOMMU class that cannot be read beside VFIO in IOMMU mode, and a guest IOMMU beside VFIO in
+/// no-IOMMU mode or beside no reading of that mode. The last two hold that the check admits no host for its guest
+/// IOMMU alone, and that the line prints the guest IOMMU it was shown. The three others leave the pin undecided, a
+/// reading that would decide it being missing: the environment's initialization would refuse each of them behind
+/// what a start builds, so a check that left them to that stage would pass them here.
 #[test]
 fn the_starts_check_refuses_with_the_cause_and_the_remedy_of_the_registration_s_mode_refusal() {
     use super::bound::posture_admitted;
     use crate::native::{DmaObserved, DmaPolicy};
-    let unreadable = DmaObserved {
-        guest_iommu: None,
-        vfio_no_iommu: Some(false),
+    let reading = |guest_iommu, vfio_no_iommu| DmaObserved {
+        guest_iommu,
+        vfio_no_iommu,
         movable: None,
     };
-    for (allow_no_iommu, carried) in [(false, "carries no"), (true, "carries")] {
-        let refused = posture_admitted(|| unreadable, DmaPolicy { allow_no_iommu }).unwrap_err();
-        let line = format!(
-            "DMA policy: DmaPolicy {{ allow_no_iommu: {allow_no_iommu} }} admits no address mode for \
-             DmaObserved {{ guest_iommu: None, vfio_no_iommu: Some(false), movable: None }}"
-        );
+    let readings = [
+        (
+            reading(None, Some(false)),
+            Some(false),
+            "DmaObserved { guest_iommu: None, vfio_no_iommu: Some(false), movable: None }",
+        ),
+        (
+            reading(None, Some(true)),
+            None,
+            "DmaObserved { guest_iommu: None, vfio_no_iommu: Some(true), movable: None }",
+        ),
+        (
+            reading(None, None),
+            None,
+            "DmaObserved { guest_iommu: None, vfio_no_iommu: None, movable: None }",
+        ),
+        (
+            reading(Some(false), None),
+            None,
+            "DmaObserved { guest_iommu: Some(false), vfio_no_iommu: None, movable: None }",
+        ),
+        (
+            reading(Some(true), Some(true)),
+            Some(false),
+            "DmaObserved { guest_iommu: Some(true), vfio_no_iommu: Some(true), movable: None }",
+        ),
+        (
+            reading(Some(true), None),
+            Some(false),
+            "DmaObserved { guest_iommu: Some(true), vfio_no_iommu: None, movable: None }",
+        ),
+    ];
+    for (observed, pin, shown) in readings {
         assert_eq!(
-            refused,
-            refusal_of(&line, allow_no_iommu),
-            "the posture's line, then the registration's cause and remedy"
+            observed.frames(),
+            pin,
+            "premise: {shown}: the pin's decision"
         );
-        let lines: Vec<&str> = refused.lines().collect();
-        let [_, cause, remedy] = lines[..] else {
-            panic!("the refusal is the posture's line, a cause and a remedy: {refused}");
-        };
-        assert!(
-            cause.starts_with("kestrike-soak: cause: ")
-                && cause.ends_with(&format!("The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1")),
-            "the cause says what the command carries: {cause}"
-        );
-        assert!(
-            remedy.starts_with("kestrike-soak: remedy: ")
-                && remedy.ends_with("any other such host"),
-            "the remedy ends ahead of the registration's tail: {remedy}"
-        );
+        for (allow_no_iommu, carried) in [(false, "carries no"), (true, "carries")] {
+            let refused = posture_admitted(|| observed, DmaPolicy { allow_no_iommu }).unwrap_err();
+            let line = format!(
+                "DMA policy: DmaPolicy {{ allow_no_iommu: {allow_no_iommu} }} admits no address mode for {shown}"
+            );
+            assert_eq!(
+                refused,
+                refusal_of(&line, allow_no_iommu),
+                "the posture's line, then the registration's cause and remedy"
+            );
+            let lines: Vec<&str> = refused.lines().collect();
+            let [_, cause, remedy] = lines[..] else {
+                panic!("the refusal is the posture's line, a cause and a remedy: {refused}");
+            };
+            assert!(
+                cause.starts_with("kestrike-soak: cause: ")
+                    && cause.ends_with(&format!("The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1")),
+                "the cause says what the command carries: {cause}"
+            );
+            assert!(
+                remedy.starts_with("kestrike-soak: remedy: ")
+                    && remedy.ends_with("any other such host"),
+                "the remedy ends ahead of the registration's tail: {remedy}"
+            );
+        }
     }
 }
 
@@ -7098,6 +8059,53 @@ impl<'l> Attaching<'l, TestPlatform, crate::storage::device::Scripted> for Singl
     }
 }
 
+/// A 200 ms run under `config` of the shipped attach over the scripted controller that `setup` recorded at `bdf`, a
+/// device of reach `single`: the run's outcome where its stop succeeded, and its receipt.
+fn on_single_reach(
+    setup: &mut crate::bind::authority_tests::Setup,
+    bdf: &'static str,
+    single: crate::failover::records::Reach,
+    config: SoakConfig,
+) -> (Result<Result<Option<SoakFailure>, String>, String>, String) {
+    let host = setup.host().clone();
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (nvme, reach, prepared, claim) =
+        super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
+    assert_eq!(reach, single, "premise: a store of single reach");
+    let claim = claim.expect("premise: the open of a single-reach store takes the claim");
+    let mut steps = SingleReach {
+        shipped: shipped_under(setup, &nvme, (None, claim)),
+        built: Steps {
+            kind: nvme.kind,
+            ..Steps::new(bdf, &[], &Log::default())
+        },
+    };
+    let built = super::bound::first_build(&mut steps).expect("the first build");
+    let (mut client, mut written) = (None, Vec::new());
+    let env = Environment::detached();
+    let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
+    let bound = BoundConfig {
+        run: Duration::from_millis(200),
+        ..QUICK_BOUND
+    };
+    let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
+    let outcome = super::bound::attach_and_bump(
+        &env,
+        built,
+        &mut steps,
+        config,
+        (wide, prepared, &mut client, line),
+        &bound,
+        &mut written,
+    )
+    .map(|(outcome, _watchdog, arena)| {
+        assert_eq!(release(arena), Ok(()));
+        outcome
+    });
+    let written = String::from_utf8(written).expect("a receipt of text");
+    (outcome, written)
+}
+
 #[test]
 fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_record_read_opens_the_medium()
  {
@@ -7114,39 +8122,7 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
             ];
             for (row, bdf, single) in rows {
                 let mut setup = recorded_attach(row, Live::Recorded, bdf);
-                let host = setup.host().clone();
-                let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
-                let (nvme, reach, prepared, claim) =
-                    super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
-                assert_eq!(reach, single, "premise: a store of single reach");
-                let claim =
-                    claim.expect("premise: the open of a single-reach store takes the claim");
-                let mut steps = SingleReach {
-                    shipped: shipped_under(&setup, &nvme, (None, claim)),
-                    built: Steps::new(bdf, &[], &Log::default()),
-                };
-                let built = super::bound::first_build(&mut steps).expect("the first build");
-                let (mut client, mut written) = (None, Vec::new());
-                let env = Environment::detached();
-                let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
-                let bound = BoundConfig {
-                    run: Duration::from_millis(200),
-                    ..QUICK_BOUND
-                };
-                let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
-                let outcome = super::bound::attach_and_bump(
-                    &env,
-                    built,
-                    &mut steps,
-                    PATIENT,
-                    (wide, prepared, &mut client, line),
-                    &bound,
-                    &mut written,
-                )
-                .map(|(outcome, _watchdog, arena)| {
-                    assert_eq!(release(arena), Ok(()));
-                    outcome
-                });
+                let (outcome, written) = on_single_reach(&mut setup, bdf, single, PATIENT);
                 assert_eq!(
                     outcome,
                     Ok(Ok(Some(SoakFailure::NeverServing))),
@@ -7158,7 +8134,6 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
                     (1, 1),
                     "{single:?}: the persisted bump"
                 );
-                let written = String::from_utf8(written).expect("a receipt of text");
                 assert_eq!(
                     written.lines().next(),
                     Some("{\"tenure_session\": 4294967298}"),
@@ -7181,6 +8156,53 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
                 );
                 assert!(!scripted_attached(bdf), "{single:?}: the driver detached");
             }
+        },
+    );
+}
+
+#[test]
+fn a_clean_run_on_single_reach_and_a_run_that_failed_leave_a_park_no_word_on_a_registration() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_clean_run_on_single_reach_and_a_run_that_failed_leave_a_park_no_word_on_a_registration",
+        Duration::from_secs(120),
+        || {
+            use crate::failover::records::Reach;
+            use crate::storage::device::connect::ahead_of_a_park;
+            use crate::storage::device::{Live, recorded_attach, scripted_medium};
+            let small = SoakConfig {
+                patience: PATIENT.patience,
+                ..SMALL_BODIES
+            };
+            for (row, bdf, single) in [
+                (1, "0000:5d:12.2", Reach::Instance),
+                (3, "0000:5d:12.3", Reach::Attached),
+            ] {
+                let mut setup = recorded_attach(row, Live::Recorded, bdf);
+                scripted_medium();
+                let (outcome, written) = on_single_reach(&mut setup, bdf, single, small);
+                assert_eq!(
+                    (outcome, ahead_of_a_park(None)),
+                    (
+                        Ok(Ok(None)),
+                        Some(format!(
+                            "kestrike-soak: the soak recorded no failure ahead of this park\n{PARK_ACT}"
+                        ))
+                    ),
+                    "{single:?}: (the outcome, the lines ahead of the stop): {written}"
+                );
+            }
+            assert_eq!(
+                (silent_gate_outcome(PATIENT), ahead_of_a_park(None)),
+                (
+                    Ok(Some(SoakFailure::NeverServing)),
+                    Some(format!(
+                        "kestrike-soak: NeverServing\n\
+                         kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
+                         {PARK_ACT}"
+                    ))
+                ),
+                "a run that failed on a shared reach"
+            );
         },
     );
 }

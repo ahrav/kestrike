@@ -63,8 +63,8 @@ pub enum Refusal {
     ForeignArena,
     /// The range ends past the device's usable capacity.
     OutOfCapacity,
-    /// A read exceeds the geometry's maximum transfer, or a write exceeds both that maximum and the driver's
-    /// `long_write()`.
+    /// A read exceeds both the geometry's maximum transfer and the driver's `long_read()`, or a write exceeds both
+    /// that maximum and the driver's `long_write()`.
     TooLong,
     /// The range is longer than the buffer.
     SpanTooLong,
@@ -125,6 +125,16 @@ impl<'a> ReadDone<'a> {
             self.len = len;
         }
         fits
+    }
+
+    pub(crate) fn join(&mut self, tail: &[u8]) -> bool {
+        let start = self.len as usize;
+        let behind = (self.buffer.bytes_mut()).get_mut(start..start + tail.len());
+        behind.is_some_and(|behind| {
+            behind.copy_from_slice(tail);
+            self.len += tail.len() as u32;
+            true
+        })
     }
 
     /// The buffer, no longer presented as a read result.
@@ -356,12 +366,21 @@ struct ReservationSlot<'a> {
     report: Option<Snapshot>,
 }
 
-/// What [`CommandTable::planned`] read of a driver and took of the arena for one table: the validated geometry,
-/// the reservation share and report size the driver states, and the share's buffers, which
-/// [`CommandTable::assembled`] puts into the table.
+/// What [`CommandTable::planned`] read of a driver, took of the arena and allocated for one table: every part
+/// of the table that is read, taken or allocated. It holds the arena's pools and the table's hold of its arena
+/// borrow, the validated geometry, the bounds of a long write and a long read, the records, the free list and the completion
+/// scratch, and the reservation share and report size the driver states with the share's buffers.
+/// [`CommandTable::assembled`] moves these into the table beside the driver and sets the table's other fields
+/// to their starting values. A plan that drops unassembled returns its reservation buffers to the arena.
 pub(crate) struct Planned<'a> {
+    pools: &'a Pools,
+    arena_use: BorrowUntilDrop<'a>,
     geometry: ValidDeviceGeometry,
     long_write: u32,
+    long_read: u32,
+    records: Box<[Record<'a>]>,
+    free: Vec<u16>,
+    scratch: Vec<Completion>,
     reservation_share: u32,
     reservation_bytes: u32,
     reservation_buffers: Vec<ReservationSlot<'a>>,
@@ -551,6 +570,8 @@ pub struct CommandTable<'a, D: Disk> {
     geometry: ValidDeviceGeometry,
     /// `long_write` is the larger of the driver's `long_write()` and the geometry's largest transfer, in bytes.
     long_write: u32,
+    /// `long_read` is the larger of the driver's `long_read()` and the geometry's largest transfer, in bytes.
+    long_read: u32,
     records: Box<[Record<'a>]>,
     free: Vec<u16>,
     scratch: Vec<Completion>,
@@ -709,11 +730,6 @@ impl<'a> ListRun<'a> {
         (self.bytes, self.front) = (0, 0);
         self.holds.clear();
     }
-
-    /// `fronts` returns `true` if the pending header length is zero or the first reference accepts a header of that length ([`NicHold::fronts`]).
-    pub fn fronts(&self) -> bool {
-        self.front == 0 || (self.holds.first()).is_some_and(|first| first.fronts(self.front))
-    }
 }
 
 /// [`Listing`] caches whether the run's recorded pools are compatible with the table's pools across calls to [`list`](Self::list) and [`list_padded`](Self::list_padded).
@@ -746,11 +762,6 @@ impl<'r, 'a> Listing<'r, 'a> {
     #[inline]
     pub(crate) fn list_padded(&mut self, hold: NicHold<'a>) -> Result<(), (NicHold<'a>, Refusal)> {
         self.add(hold, true)
-    }
-
-    pub(crate) fn drain(self) -> std::vec::Drain<'r, NicHold<'a>> {
-        (*self.words.0, *self.words.1) = (0, 0);
-        self.holds.drain(..)
     }
 
     #[inline(always)]
@@ -859,6 +870,82 @@ pub(crate) fn check_reserve(
     Ok(())
 }
 
+/// The body of [`CommandTable::poll`] and [`CommandTable::poll_arrived`], which differ in the driver's pick and
+/// in their result: the report for the first, and the report with the pick's count for the second.
+///
+/// `$pick` names the pick of [`Disk`] the poll makes. `$none` stands for that pick's answer where the poll makes no
+/// pick: where the table's admission no longer reaches the driver, so the poll hands over the stopped table's
+/// terminals and asks the driver nothing, and where `out` has no spare slot or the table no record, so the limit
+/// is 0. `$answer` is the poll's result, an expression over the report, bound to `$report`, and the pick's answer,
+/// bound to `$taken`.
+///
+/// The body is a macro and no function generic over the pick, so each of the two polls expands its own body,
+/// with no generic call between the poll and that body.
+macro_rules! poll_through {
+    ($table:ident, $out:ident, $pick:ident, $none:expr, |$report:ident, $taken:ident| $answer:expr) => {{
+        if !custody::reaches_driver($table.admission) {
+            let delivered = $table.deliver_stopped($out);
+            let ($report, $taken) = (
+                PollReport {
+                    delivered,
+                    stale: 0,
+                    limit: 0,
+                    drained: false,
+                },
+                $none,
+            );
+            return $answer;
+        }
+        let spare = $out.capacity() - $out.len();
+        let limit = spare.min($table.records.len());
+        if limit == 0 {
+            let ($report, $taken) = (
+                PollReport {
+                    delivered: 0,
+                    stale: 0,
+                    limit: 0,
+                    drained: false,
+                },
+                $none,
+            );
+            return $answer;
+        }
+        // The sink holds entries only after a pick that found completions, so a poll after an empty one reads the sink's length and leaves it as it is.
+        if !$table.scratch.is_empty() {
+            $table.scratch.clear();
+        }
+        let recorded = $table.recorded_loss();
+        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let taken = $table
+                .disk
+                .$pick(&mut CompletionSink::new(&mut $table.scratch, limit));
+            let drained = $table.disk.drained();
+            // The poll's one query of the driver's loss runs inside the pick's unwind boundary. A table that recorded its loss answers from the record.
+            (drained, !recorded && $table.disk.lost(), taken)
+        }));
+        // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick, its `drained` read or the loss query unwinds.
+        let (drained, lost, $taken) = match picked {
+            Ok(answered) => answered,
+            Err(payload) => $table.unwound_pick($out, payload),
+        };
+        if lost {
+            $table.record_loss();
+        }
+        let (delivered, stale) = if $table.scratch.is_empty() {
+            (0, 0)
+        } else {
+            $table.deliver($out)
+        };
+        let $report = PollReport {
+            delivered,
+            stale,
+            limit,
+            drained,
+        };
+        $answer
+    }};
+}
+
 impl<'a, D: Disk> CommandTable<'a, D> {
     /// Combine this per-slot charge with [`reservation_metadata_bytes`](Self::reservation_metadata_bytes) when budgeting a table.
     pub fn metadata_bytes(depth: u16) -> usize {
@@ -882,15 +969,20 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         budget: &mut EngineBudget,
     ) -> Result<Self, (TableError, D)> {
         match Self::planned(&disk, arena, depth, budget) {
-            Ok(planned) => Ok(Self::assembled(disk, arena, depth, planned)),
+            Ok(planned) => Ok(Self::assembled(disk, planned)),
             Err(error) => Err((error, disk)),
         }
     }
 
-    /// Everything [`new`](Self::new) reads of the driver and takes of the arena, through a borrow of the driver:
-    /// its checks, the charge to `budget` and the reservation buffers, in the order `new` states. A caller that
-    /// must keep its hold of the driver until none of its methods is left to call runs this first and hands the
-    /// driver to [`assembled`](Self::assembled), which calls none.
+    /// Everything [`new`](Self::new) reads of the driver, takes of the arena and allocates, through a borrow of
+    /// the driver: its checks, the charge to `budget`, the reservation buffers and the table's own vectors, in
+    /// the order `new` states. Every call of the driver and every call that can unwind stands here, so a caller
+    /// that must keep its hold of the driver until nothing is left to call runs this first and hands the driver
+    /// to [`assembled`](Self::assembled), which calls nothing.
+    ///
+    /// Where a call here unwinds, the driver is still the caller's. A charge made ahead of the unwind stays on
+    /// `budget`, which nothing refunds, and the reservation buffers acquired ahead of it return to the arena as
+    /// the unwind drops them.
     ///
     /// # Errors
     ///
@@ -927,38 +1019,14 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let reservation_bytes = disk
             .reservation_limits()
             .map_or(0, |limits| limits.report_bytes());
+        let long_write = disk.long_write().max(geometry.max_transfer());
+        let long_read = disk.long_read().max(geometry.max_transfer());
         Ok(Planned {
-            geometry,
-            long_write: disk.long_write().max(geometry.max_transfer()),
-            reservation_share,
-            reservation_bytes,
-            reservation_buffers,
-        })
-    }
-
-    /// The table over `disk` from what [`planned`](Self::planned) read of it and took of `arena` at `depth`. It
-    /// calls no method of the driver, so a caller that moved the driver out of its own state for this call meets
-    /// no unwind of the driver before the table holds it: the driver is stopped through the table or through the
-    /// caller, and is dropped in no frame between them.
-    pub(crate) fn assembled<P: Platform>(
-        disk: D,
-        arena: &'a BufferArena<P>,
-        depth: u16,
-        planned: Planned<'a>,
-    ) -> Self {
-        let Planned {
-            geometry,
-            long_write,
-            reservation_share,
-            reservation_bytes,
-            reservation_buffers,
-        } = planned;
-        Self {
-            disk,
             pools: arena.pools(),
-            _arena_use: BorrowUntilDrop::new(),
+            arena_use: BorrowUntilDrop::new(),
             geometry,
             long_write,
+            long_read,
             records: (0..depth)
                 .map(|slot| Record {
                     token: token_of(slot, 0),
@@ -967,6 +1035,42 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 .collect(),
             free: (0..depth).rev().collect(),
             scratch: Vec::with_capacity(usize::from(depth)),
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        })
+    }
+
+    /// The table over `disk` from the plan [`planned`](Self::planned) made for it: the plan's parts and the
+    /// driver, moved into the table. `disk` is the driver `planned` read for this plan: the plan's geometry and
+    /// reservation sizes are that driver's. It calls nothing, neither a method of the driver nor an allocation,
+    /// so a caller that moved the driver out of its own state for this call meets no unwind before the table
+    /// holds it: the driver is stopped through the table or through the caller, and is dropped in no frame
+    /// between them.
+    pub(crate) fn assembled(disk: D, planned: Planned<'a>) -> Self {
+        let Planned {
+            pools,
+            arena_use,
+            geometry,
+            long_write,
+            long_read,
+            records,
+            free,
+            scratch,
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        } = planned;
+        Self {
+            disk,
+            pools,
+            _arena_use: arena_use,
+            geometry,
+            long_write,
+            long_read,
+            records,
+            free,
+            scratch,
             admission: Admission::Open,
             gone: false,
             abandoned: 0,
@@ -1007,7 +1111,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
 
     /// Forwards a gate pass, the volume's or the fresh fencer's, to the driver while the table still reaches it; see
     /// [`Disk::admit_medium`]. A stopped table forwards nothing.
-    pub(crate) fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
+    pub(crate) fn admit_medium(&mut self, gate: &super::Fenced) {
         if custody::reaches_driver(self.admission) {
             self.disk.admit_medium(gate);
         }
@@ -1273,7 +1377,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let Ok(probe) = DeviceRange::new(device.start(), unit) else {
             return Err(Refusal::Unaligned);
         };
-        self.check(buffer, probe, false)?;
+        self.check(buffer, probe, self.geometry.max_transfer())?;
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
@@ -1520,7 +1624,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         true
     }
 
-    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange, long: bool) -> Result<(), Refusal> {
+    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange, most: u32) -> Result<(), Refusal> {
         if !custody::admits_submit(self.admission) {
             return Err(match self.admission {
                 Admission::Closed => Refusal::Closed,
@@ -1539,10 +1643,6 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
-        let most = match long {
-            true => self.long_write,
-            false => self.geometry.max_transfer(),
-        };
         if device.byte_len() > most {
             return Err(Refusal::TooLong);
         }
@@ -1593,8 +1693,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         } else {
             device
         };
-        let long = !reservation && op == Operation::Write;
-        if let Err(refusal) = self.check(&buffer, check_range, long) {
+        let most = match op {
+            _ if reservation => self.geometry.max_transfer(),
+            Operation::Write => self.long_write,
+            Operation::Read => self.long_read,
+        };
+        if let Err(refusal) = self.check(&buffer, check_range, most) {
             return Err(Rejected { buffer, refusal });
         }
         let full = if reservation {
@@ -1801,6 +1905,18 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
     }
 
+    /// A stopped table returns `false` regardless of [`Disk::service_waits`].
+    pub(crate) fn service_waits(&self) -> bool {
+        custody::reaches_driver(self.admission) && self.disk.service_waits()
+    }
+
+    pub(crate) fn statistics_handle(&self) -> Option<super::StatisticsHandle> {
+        match custody::reaches_driver(self.admission) {
+            true => self.disk.statistics_handle(),
+            false => None,
+        }
+    }
+
     pub fn ring_disk(&mut self) -> u32 {
         match custody::reaches_driver(self.admission) {
             true => self.disk.ring(),
@@ -1810,56 +1926,14 @@ impl<'a, D: Disk> CommandTable<'a, D> {
 
     /// Delivers finished commands into `out`, within its spare capacity; see the module documentation.
     pub fn poll(&mut self, out: &mut Vec<Terminal<'a>>) -> PollReport {
-        if !custody::reaches_driver(self.admission) {
-            let delivered = self.deliver_stopped(out);
-            return PollReport {
-                delivered,
-                stale: 0,
-                limit: 0,
-                drained: false,
-            };
-        }
-        let spare = out.capacity() - out.len();
-        let limit = spare.min(self.records.len());
-        if limit == 0 {
-            return PollReport {
-                delivered: 0,
-                stale: 0,
-                limit: 0,
-                drained: false,
-            };
-        }
-        // The sink holds entries only after a pick that found completions, so a poll after an empty one reads the sink's length and leaves it as it is.
-        if !self.scratch.is_empty() {
-            self.scratch.clear();
-        }
-        let recorded = self.recorded_loss();
-        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.disk
-                .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
-            let drained = self.disk.drained();
-            // The poll's one query of the driver's loss runs inside the pick's unwind boundary. A table that recorded its loss answers from the record.
-            (drained, !recorded && self.disk.lost())
-        }));
-        // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick, its `drained` read or the loss query unwinds.
-        let (drained, lost) = match picked {
-            Ok(answered) => answered,
-            Err(payload) => self.unwound_pick(out, payload),
-        };
-        if lost {
-            self.record_loss();
-        }
-        let (delivered, stale) = if self.scratch.is_empty() {
-            (0, 0)
-        } else {
-            self.deliver(out)
-        };
-        PollReport {
-            delivered,
-            stale,
-            limit,
-            drained,
-        }
+        poll_through!(self, out, pick_completions, (), |report, _taken| report)
+    }
+
+    /// [`poll`](Self::poll) through the driver's [`pick_arrived`](Disk::pick_arrived), which releases no
+    /// submission: custody, the stale count, the loss record and an unwound pick are `poll`'s. Returns the poll's
+    /// report and how many completions the driver's pick took from the device, 0 where the table made no pick.
+    pub(crate) fn poll_arrived(&mut self, out: &mut Vec<Terminal<'a>>) -> (PollReport, usize) {
+        poll_through!(self, out, pick_arrived, 0, |report, taken| (report, taken))
     }
 
     /// `unwound_pick` runs when the pick, its `drained` read or its loss query unwinds. It records the loss, passes the completions the pick pushed to [`deliver`](Self::deliver) and resumes the unwind into the caller of `poll`.

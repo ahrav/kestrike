@@ -8,6 +8,7 @@ use super::*;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::fresh::resume::Hold;
 use crate::failover::records::Namespace;
+use crate::failover::sim::on_threads;
 use crate::storage::store::{Item, Outcome, Store, Unavailable, Write};
 
 const BUMP: usize = 5;
@@ -162,6 +163,10 @@ impl Store for Seam<Shared> {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -549,21 +554,25 @@ fn name_of(end: &End) -> &'static str {
 type Pairs = std::collections::BTreeSet<(&'static str, &'static str)>;
 
 fn every_race(paused: Paused, pauses: std::ops::RangeInclusive<usize>) -> Pairs {
-    let mut seen = Pairs::new();
+    let mut races = Vec::new();
     for at in pauses {
         let paused = Paused { at, ..paused };
         let acts = undisturbed(paused).acts.get();
         for wakes in (0..=acts).flat_map(|one| (one..=acts).map(move |two| [one, two])) {
             for rests_at in at..=paused.road.last() + 1 {
-                let ran = raced(paused, wakes, rests_at);
-                let name = format!("{at} {wakes:?} {rests_at}: {:?}", ran.ends);
-                let (first, later) = &ran.ends;
-                seen.insert((name_of(first), name_of(later)));
-                one_owner(&ran, &name);
+                races.push((paused, wakes, rests_at));
             }
         }
     }
-    seen
+    let seen = on_threads(races.len(), |index| {
+        let (paused, wakes, rests_at) = races[index];
+        let ran = raced(paused, wakes, rests_at);
+        let name = format!("{} {wakes:?} {rests_at}: {:?}", paused.at, ran.ends);
+        one_owner(&ran, &name);
+        let (first, later) = &ran.ends;
+        (name_of(first), name_of(later))
+    });
+    seen.into_iter().collect()
 }
 
 fn one_owner(ran: &Raced, name: &str) {
@@ -820,22 +829,25 @@ fn a_restart_or_a_resume_that_wakes_ahead_of_a_later_resume_s_bump_keeps_the_sha
 
 #[test]
 fn a_restart_or_a_resume_closes_where_the_first_start_fences_ahead_of_it_and_behind_its_bump() {
-    for road in [Road::Restart, Road::Resume] {
-        for at in road.pages()..=road.close() {
-            let paused = Paused {
-                road,
-                at,
-                ..CLEARED
-            };
-            let acts = undisturbed(paused).acts.get();
-            for (first, wakes) in (0..=acts).flat_map(|one| (0..=acts).map(move |two| (one, two))) {
-                for at in PAGES..=FENCE {
-                    let ahead = Some(Ahead { at, wakes: first });
-                    wakes_whole(Paused { ahead, ..paused }, wakes);
-                }
+    let roads = [Road::Restart, Road::Resume];
+    let pauses: Vec<_> = (roads.into_iter())
+        .flat_map(|road| (road.pages()..=road.close()).map(move |at| (road, at)))
+        .collect();
+    on_threads(pauses.len(), |pause| {
+        let (road, at) = pauses[pause];
+        let paused = Paused {
+            road,
+            at,
+            ..CLEARED
+        };
+        let acts = undisturbed(paused).acts.get();
+        for (first, wakes) in (0..=acts).flat_map(|one| (0..=acts).map(move |two| (one, two))) {
+            for at in PAGES..=FENCE {
+                let ahead = Some(Ahead { at, wakes: first });
+                wakes_whole(Paused { ahead, ..paused }, wakes);
             }
         }
-    }
+    });
 }
 
 #[test]

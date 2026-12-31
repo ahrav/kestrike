@@ -53,11 +53,20 @@ impl Chain {
     }
 }
 
+fn run_in(pairs: &[(u16, u16)], page: u16) -> Range<usize> {
+    let from = pairs.partition_point(|&(on, _)| on < page);
+    let len = pairs[from..].partition_point(|&(on, _)| on == page);
+    from..from + len
+}
+
 /// Each held INVALIDATE pair occupies one place until the owner releases it.
 pub(super) struct HeldPairs {
     pairs: Vec<Pair>,
     free: Chain,
+    /// `on_pages` stores `(page, place)` pairs in two regions: a writable prefix and a suffix of `unremoved` pairs that
+    /// await their removal. Each region groups pairs by page in held order.
     on_pages: Vec<(u16, u16)>,
+    unremoved: usize,
     /// `(page, count)` of each page write in flight, which carries the first `count` pairs of its page.
     flights: Vec<(u16, u16)>,
     carried: Vec<Entry>,
@@ -75,6 +84,7 @@ impl HeldPairs {
             pairs: Vec::with_capacity(INVALIDATIONS),
             free: Chain::EMPTY,
             on_pages: Vec::with_capacity(INVALIDATIONS),
+            unremoved: 0,
             flights: Vec::with_capacity(INVALIDATIONS),
             carried: Vec::with_capacity(INVALIDATIONS),
             keys: Vec::with_capacity(INVALIDATIONS),
@@ -97,7 +107,7 @@ impl HeldPairs {
     }
 
     pub(super) fn waiting(&self) -> usize {
-        self.on_pages.len()
+        self.writable().len()
     }
 
     pub(super) fn len(&self) -> usize {
@@ -106,17 +116,31 @@ impl HeldPairs {
 
     #[inline]
     pub(super) fn covers(&self) -> bool {
-        !self.on_pages.is_empty() || !self.flights.is_empty()
+        !self.writable().is_empty() || !self.flights.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn unremoved(&self) -> usize {
+        self.unremoved
+    }
+
+    fn writable(&self) -> &[(u16, u16)] {
+        &self.on_pages[..self.on_pages.len() - self.unremoved]
     }
 
     fn run(&self, page: u16) -> Range<usize> {
-        let from = self.on_pages.partition_point(|&(on, _)| on < page);
-        let len = self.on_pages[from..].partition_point(|&(on, _)| on == page);
-        from..from + len
+        run_in(self.writable(), page)
+    }
+
+    fn unremoved_run(&self, page: u16) -> Range<usize> {
+        let from = self.writable().len();
+        let run = run_in(&self.on_pages[from..], page);
+        from + run.start..from + run.end
     }
 
     pub(super) fn find(&self, page: u16, matches: impl Fn(&Pair) -> bool) -> Option<usize> {
-        self.run(page)
+        (self.run(page))
+            .chain(self.unremoved_run(page))
             .find(|&at| matches(&self.pairs[usize::from(self.on_pages[at].1)]))
     }
 
@@ -130,17 +154,48 @@ impl HeldPairs {
         entry: Entry,
         asker: Option<Asker>,
         twin: Option<usize>,
+        removed: bool,
     ) {
         let place = self.place(entry, asker, twin.is_some());
-        let run = self.run(page);
+        let removed = twin.map_or(removed, |twin| twin < self.writable().len());
+        let run = match removed {
+            true => self.run(page),
+            false => self.unremoved_run(page),
+        };
         let at = twin.map_or(run.end, |twin| twin + 1);
         if let Some(twin) = twin
+            && removed
             && let Some(flight) = self.flight_of(page)
             && twin - run.start < usize::from(self.flights[flight].1)
         {
             self.flights[flight].1 += 1;
         }
         self.on_pages.insert(at, (page, place));
+        self.unremoved += usize::from(!removed);
+    }
+
+    /// `unremoved_at` returns the entry of the unremoved pair at `at` and the length of its group: that pair and the
+    /// repeats behind it.
+    pub(super) fn unremoved_at(&self, at: usize) -> Option<(Entry, usize)> {
+        let pair = |&(_, place): &(u16, u16)| &self.pairs[usize::from(place)];
+        let (first, behind) = self.on_pages[self.writable().len() + at..].split_first()?;
+        let repeats = behind.iter().take_while(|on| pair(on).repeats).count();
+        Some((pair(first).entry, 1 + repeats))
+    }
+
+    /// `end_unremoved` moves the group of `count` unremoved pairs at `at` to the writable prefix when `removed` is
+    /// `true`, and frees their places otherwise.
+    pub(super) fn end_unremoved(&mut self, (at, count): (usize, usize), removed: bool) {
+        let from = self.writable().len() + at;
+        if removed {
+            let to = self.run(self.on_pages[from].0).end;
+            self.on_pages[to..from + count].rotate_right(count);
+        } else {
+            for (_, place) in self.on_pages.drain(from..from + count) {
+                self.free.push(&mut self.pairs, place);
+            }
+        }
+        self.unremoved -= count;
     }
 
     fn place(&mut self, entry: Entry, asker: Option<Asker>, repeats: bool) -> u16 {
@@ -168,15 +223,14 @@ impl HeldPairs {
     }
 
     pub(super) fn next_page(&self, after: Option<u16>, waiting: &[u16]) -> Option<u16> {
-        let mut from = after.map_or(0, |after| {
-            self.on_pages.partition_point(|&(on, _)| on <= after)
-        });
+        let pairs = self.writable();
+        let mut from = after.map_or(0, |after| pairs.partition_point(|&(on, _)| on <= after));
         loop {
-            let &(page, _) = self.on_pages.get(from)?;
+            let &(page, _) = pairs.get(from)?;
             if !self.flying(page) && !waiting.contains(&page) {
                 return Some(page);
             }
-            from += self.on_pages[from..].partition_point(|&(on, _)| on == page);
+            from += pairs[from..].partition_point(|&(on, _)| on == page);
         }
     }
 
@@ -246,6 +300,7 @@ impl HeldPairs {
         (self.ended).extend(self.on_pages.drain(run.start..end).map(|(_, place)| place));
     }
 
+    #[cfg(test)]
     pub(super) fn owes(&self) -> bool {
         !self.ended.is_empty()
     }
@@ -318,6 +373,7 @@ impl HeldPairs {
     }
 
     pub(super) fn drop_waiting(&mut self) {
+        self.unremoved = 0;
         for (_, place) in self.on_pages.drain(..) {
             self.free.push(&mut self.pairs, place);
         }

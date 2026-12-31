@@ -275,6 +275,7 @@ fn serve<'w>(
     (tenure, label): (Tenure, &str),
     tap: &Rc<RefCell<Tap>>,
 ) -> Served {
+    stage.patience = 1_000 * crate::host::serve::loop_tests::ROUND_US;
     let mut duties = duties_over(&stage, tenure, identity, link);
     let storage = stage.storage;
     let (store, media) = (stage.store.clone(), stage.media.clone());
@@ -899,7 +900,9 @@ fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill
         }
         told
     };
-    let told = under(0);
+    let joins = [0, 16_384];
+    let read = crate::storage::warm_sim::on_case_threads(joins.len(), |at| under(joins[at]));
+    let told = &read[0];
     assert!(
         told.commands > 0 && told.most <= 1,
         "a FILL takes the unit and the tenure holds it after its failed command: {} {}",
@@ -914,7 +917,7 @@ fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill
         told.members, told.writes,
         "each write command carries one member at write_join 0"
     );
-    let told = under(16_384);
+    let told = &read[1];
     assert!(
         told.commands > 0 && told.most <= 1,
         "a joined command takes the unit once a tenure: {} {}",

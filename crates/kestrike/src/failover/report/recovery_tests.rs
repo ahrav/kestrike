@@ -738,6 +738,10 @@ fn restart_checks(
             None,
         ),
         (
+            restart::Check::Coverage(FenceRefused::Fence(Withdraw::Placement { page: 0 })),
+            None,
+        ),
+        (
             restart::Check::Coverage(FenceRefused::Fencing(FencingRefusal::Shard)),
             None,
         ),
@@ -861,6 +865,7 @@ fn fresh_checks(
         (fresh::Check::Fence(Withdraw::Store(fence)), Some(fenced)),
         (fresh::Check::Fence(Withdraw::NoPage { page: 0 }), None),
         (fresh::Check::Fence(Withdraw::Malformed { page: 0 }), None),
+        (fresh::Check::Fence(Withdraw::Placement { page: 0 }), None),
         (fresh::Check::Fence(Withdraw::Unpaired), None),
         (fresh::Check::UnresolvedPage { page: 0 }, None),
         (
@@ -1347,4 +1352,20 @@ fn a_later_recorded_drop_replaces_the_cold_fallback_record_and_its_refusing_tenu
         None,
         "its own acknowledgment retires it"
     );
+}
+
+#[test]
+fn a_connect_s_wait_stands_on_the_attempt_that_ran_at_its_answer_until_the_next_start() {
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.connected(7);
+    assert_eq!(status.connect_us(), None, "no attempt runs");
+    status.start(RecoveryKind::Restart, 10);
+    assert_eq!(status.connect_us(), None);
+    status.connected(118_000);
+    assert_eq!(status.connect_us(), Some(118_000));
+    status.complete();
+    status.connected(9);
+    assert_eq!(status.connect_us(), Some(118_000), "an ended attempt");
+    status.start(RecoveryKind::Fresh, 20);
+    assert_eq!(status.connect_us(), None, "the next start");
 }

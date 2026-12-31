@@ -48,15 +48,22 @@ const INTAKE: &str = "verification/intake";
 const CONTROL_LESS: &str = "verification/control-less.json";
 const SAVED_JOIN_ONLY: &str = "saved-join-only";
 
+/// `QUINT_UPLOAD` matches the upload step of the Quint join's evidence from the line `with:`
+/// ahead of the key of its artifact's name, and captures the leading run of lines behind
+/// `path: |` that open with an expression, of which [`block`] keeps what stands in the list.
+/// The name opens with `evidence-quint-` directly behind `name:`, on the key's line or folded on
+/// the line behind `>-`, with blanks, tabs or a comment behind that mark or none. A name that only ends
+/// in those words, behind a blank or behind any other character, is another step's, and so is a
+/// `name:` in another mapping than a `with:`.
 static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
+        r"\n[ ]+with:\n[ ]+name:(?:[ ]+>-(?:[ \t]+(?:#[^\n]*)?)?\n)?[ ]+evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
     ))
 });
 
-/// `Checkout` holds the committed inputs every command but `gate` reads: the catalog, the declared
-/// inventory, and the qualified lanes of the committed inventory split into those without a
-/// target, the fuzz lanes, and those with one.
+/// `Checkout` holds the committed inputs every command but `gate` reads: the catalog, the inventory
+/// as it is committed and as the selector declares it, and the qualified lanes of the committed
+/// inventory split into those without a target, the fuzz lanes, and those with one.
 pub(super) struct Checkout<'a> {
     pub top: &'a Path,
     /// The Quint runner's cases, started from the image this process runs.
@@ -64,6 +71,8 @@ pub(super) struct Checkout<'a> {
     /// The Quint declaration's parse, which the catalog's lookup and [`saved_join_only`] share.
     pub declaration: QuintDeclaration<'a>,
     pub catalog: Value,
+    /// The committed inventory, which the census's classifier declares for itself.
+    pub committed: Value,
     pub inventory: Value,
     pub fuzz: Vec<Text>,
     pub qualified: Vec<Text>,
@@ -77,7 +86,7 @@ fn path(top: &Path, relative: &str) -> PathBuf {
 ///
 /// `read_text` returns the fault of [`evidence::read_committed`], and a `UnicodeDecodeError` fault for
 /// bytes outside UTF-8.
-fn read_text(path: &Path) -> Result<String, Fault> {
+pub(super) fn read_text(path: &Path) -> Result<String, Fault> {
     let bytes = evidence::read_committed(path, READ_LIMIT)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))?;
@@ -90,7 +99,7 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 /// strict JSON parsing error of the file `relative` under `top`, and for a parse that finds no
 /// room, whose reason is the refused reservation. A parse that finds no room, and a fault of
 /// `reader` that is one of [`Fault::found_no_room`], is a crash of [`Crash::no_room`].
-fn read_strict(
+pub(super) fn read_strict(
     top: &Path,
     relative: &str,
     reader: impl FnOnce(&Path) -> Result<String, Fault>,
@@ -112,7 +121,7 @@ fn read_strict(
     }
 }
 
-fn limited(file: &Path) -> Result<String, Fault> {
+pub(super) fn limited(file: &Path) -> Result<String, Fault> {
     read_text(file)
 }
 
@@ -209,6 +218,7 @@ impl<'a> Checkout<'a> {
             quint: Runner::new(Starts::own(top)),
             declaration: QuintDeclaration::new(top),
             catalog,
+            committed: committed.inventory,
             inventory,
             fuzz,
             qualified,
@@ -238,7 +248,7 @@ impl<'a> Checkout<'a> {
         let jobs = self.jobs()?;
         let mut refusals = self.catalog().refusals(&self.catalog, &jobs)?;
         let (census, reported) =
-            census_judgment(self.top, root, &self.catalog, &self.inventory, &self.fuzz)?;
+            census_judgment(self.top, root, &self.catalog, &self.committed, &self.fuzz)?;
         refusals.extend(census);
         Ok((refusals, reported))
     }

@@ -30,7 +30,8 @@ pub(crate) enum End {
     /// not read among them; at the mappings, the assignment, the store's client or the incarnation's inputs;
     /// or at a bring-up that was refused with nothing in reach.
     Failed = 1,
-    /// The command line, the configuration, the key file or a value the start is planned from is refused.
+    /// The command line, the configuration, the key file or a value the start is planned from is refused, or the build
+    /// names another host as its builder.
     Refused = 2,
     /// The incarnation ended for a cause the next one resolves from the records, or left its park so.
     Rerun = 3,
@@ -73,12 +74,13 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Failed,
         End::Failed.status(),
         "the start ended short behind an accepted configuration and key file: the run's line says where, and \
-         says that the start's files and the mark of the boot stay where a device was left in reach of memory",
+         says what the next start does where a device was left in reach of memory",
     ),
     (
         End::Refused,
         End::Refused.status(),
-        "the command line, the configuration, the key file or a value the start is planned from is refused",
+        "the command line, the configuration, the key file or a value the start is planned from is refused, or \
+         another host built this program",
     ),
     (
         End::Rerun,
@@ -141,8 +143,8 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Left,
         End::Left.status(),
         "a stop of a device was not proven on a host that may run without an IOMMU, inside the \
-         incarnation's stop, at a deadline or behind an unwind: the start's files and the mark of the boot \
-         stay, and the next start proves the devices quiet or asks for a reboot of the host",
+         incarnation's stop, at a deadline or behind an unwind: a next start that finds the mark of the boot \
+         proves the devices quiet or asks for a reboot of the host, and one that finds none goes on",
     ),
 ];
 

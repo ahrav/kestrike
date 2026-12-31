@@ -201,15 +201,23 @@
 //!   its step, which raises the refusal, and that step names no host, so it charges no host's tally and the
 //!   deploy phase reads no designation from it; `ZoneLoop::replace` takes the attaching host of a recorded attach
 //!   from the replacement's record. A listing that failed or holds no row of the volume refuses nothing, and
-//!   that receipt keeps its unit. Any other created replacement's host is the one its record's attach event names,
+//!   that receipt keeps its unit. Any other created replacement's host is the host of its record's first retained
+//!   event, whatever that event's kind (`attacher`),
 //!   else the live owner with attachment and recovery headroom, else the active, live, reporting host of fewest roles
 //!   below `host_roles_max` with that headroom, a standby role a shard record names with no census entry counted, and
 //!   one role and one attachment charged to the same tally for each earlier `Reserve` of the plan and for each
-//!   host the plan chose for an earlier shard's replacement that holds no attach event. A replacement with no attach
+//!   host the plan chose for an earlier shard's replacement that holds no retained event. A replacement with no such
 //!   event whose shard record names another spare keeps its host and charges that tally nothing: its step raises
-//!   `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`). The host named in a pending
-//!   replacement's attach event owes one attachment slot (ATTACH-DEBT) and holds a role until the flip makes that
-//!   host the owner.
+//!   `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`). The host of the first retained
+//!   event of a pending replacement's record, whatever that event's kind, holds a role, while that record reads
+//!   short of retired and the host does not own
+//!   the shard, and owes one attachment slot where ATTACH-DEBT sets the volume's debt on it.
+//!   The step sends the replacement's attach request for that host, names the replacement spare under that host and
+//!   flips to the replacement only where the event is the replacement's attach and `reconcile::unused` admits the
+//!   record under that host. The flip then names that host the shard's owner. Over any other record short of
+//!   retired that retains an event, a step that holds that host raises `Conflict` at its check of the record,
+//!   ahead of those three effects (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The step reaches that check
+//!   only after admitting the loss and finding the replacement listed as `Health::Available`.
 //!   A created replacement whose surveyed record reads `Retired` or `Deleted` (`retired`) keeps its step and its
 //!   host, and the step attaches, names and flips nothing. It raises `Foreign` where it reaches its read of that
 //!   record (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Ahead of that read it goes to the abandon where the
@@ -219,8 +227,9 @@
 //!   each count a replacement only while its record reads short of retired.
 //!   A step whose receipt's layout the create step refuses ahead of its spend (CREATE-AFTER-ISSUE in
 //!   `zone_loop::replace`) raises its alarm with no write and no call.
-//! - ATTACH-DEBT: a created replacement owes its attach host one attachment slot when its record holds the attach
-//!   event or when this loop's attach record write for that host may have committed. The loop keeps each debt in
+//! - ATTACH-DEBT: a created replacement of a shard at reach `Shared` owes one attachment slot to the host of its
+//!   record's attach event, once a survey has read that record as `reconcile::unused` admits it, or to the host
+//!   of this loop's attach record write, where that write may have committed. The loop keeps each debt in
 //!   memory under the replacement's volume (`Debts`), so the loop charges each host once per volume.
 //!   A debt starts on the write's host at the write's time when the attach record write of
 //!   `ZoneLoop::record_replacement` returns `Ok` or an error that `may_hold` in `zone_loop::replace` accepts
@@ -250,17 +259,26 @@
 //!   the volume, in any role. A host seals an attached volume's entry in the report that carries its gauges, and
 //!   takes the gauge of each seal after the boot's previous seal (`report::headroom`), so the second report's
 //!   gauge counts the attachment the first one listed. A report of another boot starts the pair again. A debt
-//!   ends when the listings of two surveys `detach_settle_us` or more apart both omit the host's instance on the
-//!   volume: rows of the volume that `ZoneView::listing` reads, without the instance, or a whole listing with no
-//!   row of the volume. The surveys stand apart by the loop time each is given (`now_us`), which its caller
-//!   samples ahead of the survey's reads: the two listing reads stand closer than that where the first survey
-//!   ran long ahead of its volume read. A listing that shows the
-//!   instance starts that pair again, and so does a sighting of a refused listing that holds
-//!   the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in `zone_loop::reclaim`). The replacement
-//!   step starts the pair again by the volume alone (`Debts::sighted`), with no read of the debt's host: where
-//!   its read of the volume's attachments shows the instance of the host in the attach event of the volume
-//!   record it read, and where its attach request is answered
-//!   `Accepted`, `AlreadyListed` or `Unknown`. A refused listing
+//!   ends when two listings that surveys read both omit the host's instance on the volume and stand
+//!   `detach_settle_us` or more apart: rows of the volume that `ZoneView::listing` reads, without the instance,
+//!   or a whole listing with no row of the volume. The first of them leaves an absence with no time. The next
+//!   survey gives that absence its own loop time (`now_us`) at its start, whatever its listing then shows
+//!   (`Debts::date`), as a release's kept listing takes its time (RELEASE-SETTLED in `zone_loop::reclaim`). The
+//!   debt ends at a survey whose listing omits the instance and whose loop time is `detach_settle_us` or more
+//!   behind that time. The caller reads a survey's loop time at the survey's entry, ahead of its reads
+//!   (REQUEST-RETURNED in `zone_loop::actuate`), so the first absence's time follows the first listing's read
+//!   and the last survey's time precedes its own: the two reads stand the settle time apart, and the debt ends
+//!   no earlier than the settle time behind the survey that followed its first omitting listing. A listing that
+//!   shows the instance starts that pair again, with or without its time, and so does a sighting of a refused
+//!   listing that holds the instance on the volume (`ZoneView::sighted`; SIGHTING-RESETS in
+//!   `zone_loop::reclaim`). The replacement
+//!   step's read of the volume's attachments starts the pair again where it holds the instance of the host the
+//!   debt charges, as the survey's view lists that host (`Debts::shown`). A read that holds another host's
+//!   instance alone changes nothing, the instance of the attacher in the volume record the step read among
+//!   them, and neither does a view with no entry of the debt's host. The step's attach request starts the pair
+//!   again by the volume alone (`Debts::sighted`), with no read of the debt's host, where it is answered
+//!   `Accepted`, `AlreadyListed` or `Unknown`: it can only hold a slot longer, up to the debt's bound, and never
+//!   ends a debt early. A refused listing
 //!   counts for neither of the two. By a listing the text means one that a survey read: no reply that a survey
 //!   read between the two may show the volume on the instance, and the listing and the sightings of a view that
 //!   `ZoneLoop::observe` returns to another caller reach no debt. A report that such a call accepted stays in the
@@ -442,10 +460,14 @@ pub enum Step {
         host: Host,
     },
     /// One effect of the replacement of the shard's lost active volume at `target`. `host` is `None` until the
-    /// receipt records a created volume; from then on it is the host that volume's attach event names, else the
+    /// receipt records a created volume; from then on it is the host of that volume's record's first retained
+    /// event, whatever that event's kind (`attacher`), else the
     /// host the plan chose to attach it, else `None` when no host qualifies. It is `None` as well for a created
     /// receipt whose volume's row of the listing refuses its layout (`listed_layout`), with or without an attach
     /// event; a failed listing and one with no row of the volume refuse nothing and leave the host as above.
+    /// For a `host` taken from the first retained event, the step sends the replacement's attach request, names the
+    /// replacement spare under `host` and flips to the replacement only where that event is an attach and
+    /// `reconcile::unused` admits the record under `host`.
     /// For a shard of `Instance` or `Attached` reach, `host` is the picked disk's host at `Open` and `Issued` and the
     /// created disk's host at `Created`, and `None` for a claim and for a receipt that waits.
     Replace {
@@ -932,8 +954,8 @@ fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
 }
 
 /// Classifies a reported entry for the reservation rules DEVICE-HOLD and DEVICE-HOLD-GUARD: true for a
-/// [`device_hold`] entry whose process can hold a device command. A held restart's refusal at `Bump` or `Coverage`
-/// returns false because both checks are store steps.
+/// [`device_hold`] entry whose process can hold a device command. A held restart's refusal at `Bump`, `Coverage` or
+/// `Confirm` returns false because each of these checks is a store step.
 fn holds_at_device(entry: &VolumeEntry) -> bool {
     let store_step = || {
         let check = entry.recovery.check;
@@ -3683,20 +3705,21 @@ impl<'a> Zone<'a> {
         })
     }
 
-    /// The host that attaches `records`' replacement volume: the one its record's attach event names, else the shard
+    /// The host the plan gives the step of `records`' created replacement: the host of its record's first
+    /// retained event, whatever that event's kind (`attacher`), else the shard
     /// record's owner while it reads live, is active in the directory, stands under no move outside the deploy gate
     /// (MOVE-EXCLUDED), reports an era of `MIN_ERA` or later, holds no device-failure hold of the shard and shows
     /// attachment and recovery headroom, else the host of fewest roles that meets the same conditions and that
     /// `fits_owner` admits, lowest first among equals. A host the census or a shard record names standby holds that
     /// role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose for earlier replacements and the
-    /// hosts of its reservations; a chosen host that has no attach event yet joins it, unless the shard record names
+    /// hosts of its reservations; a host chosen with no retained event joins `picked`, unless the shard record names
     /// a spare other than the created volume under that host (`names_other_spare`). The step of such a replacement
     /// raises `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`), so its choice takes no
     /// attachment and no role of the host from a later shard of this plan.
     /// A host's attachment headroom counts the debts of the other volumes alone (`Zone::owing_beside`): the
     /// debt of the replacement's own attach record write counts the attachment the plan places.
     /// `Zone::owing_beside` counts debts marked `Debt::retried`.
-    /// A retired replacement record makes the chosen host `inert`.
+    /// A retired replacement record makes the chosen host `inert`, and an `inert` choice leaves `picked` unchanged.
     fn replacement_host(
         &self,
         records: &ShardRecords,
@@ -4330,9 +4353,10 @@ pub(crate) fn attempt_serves(records: &ShardRecords) -> bool {
     ended && detaches && !resumes(records)
 }
 
-/// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or
-/// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role
-/// while that record reads short of retired (`retired`).
+/// The host of the first retained event of the volume `records`' pending receipt records as created, as its
+/// replacement or spare record shows it, whatever that event's kind: no kind is asked of it. The plan counts
+/// that host as holding a role while that record reads short of retired (`retired`); where the event is the
+/// volume's attach, the flip names that host the shard's owner.
 pub(crate) fn attacher(records: &ShardRecords) -> Option<Host> {
     let volume = created(records, made(records)?)?;
     volume.events.first().map(|event| event.host)
@@ -4365,8 +4389,8 @@ pub(crate) fn inert(records: &ShardRecords, host: Host) -> bool {
 }
 
 /// The created volume and the attaching host of a shard whose surveyed records start a debt (ATTACH-DEBT): the
-/// pending receipt names the volume as created and `reconcile::unused` admits its record under the host of its
-/// one attach event.
+/// pending receipt of a shard at reach `Shared` names the volume as created and `reconcile::unused` admits its
+/// record under the host of its one attach event.
 fn recorded(held: &ShardView) -> Option<(VolumeId, Host)> {
     let read = held.records.as_ref().ok()?.as_ref()?;
     let made = created(read, flips(read)?.phase.volume()?)?;
@@ -4393,8 +4417,25 @@ fn lists_attached(view: &ZoneView, volume: VolumeId, instance: InstanceId) -> Op
     view.listing(volume).map(|_| false)
 }
 
-/// One replacement volume's attachment debt (ATTACH-DEBT): the shard its receipt serves, the host its attach
-/// event names and the time it started, with the evidence the loop holds of the attachment.
+/// The first of a debt's two omitting listings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Absence {
+    /// A survey's listing omitted the host's instance, and no survey has started since.
+    Undated,
+    /// The loop time of the first survey that started behind that listing. The caller reads it behind that
+    /// listing's read, so a settle time counted from it stands between the two listings' reads.
+    Dated(u64),
+}
+
+/// One replacement volume's attachment debt (ATTACH-DEBT): the shard the loop attributes the debt to, the host
+/// it charges and the time it started, with the evidence the loop holds of the attachment. The shard has two
+/// sources. Where the loop's own attach record write or a read of a shard's records starts the debt
+/// (`Debts::wrote`, `recorded`), it is the shard whose pending receipt names the volume as created. Where the
+/// restart pass names the volume (`Debts::name`), it is the shard the volume's record names: the pass names a
+/// volume that the shard's pending receipt names as created, and one whose shard's records or receipt
+/// failed to read, so such a debt can stand with no receipt read for it. The host is that of the loop's own
+/// attach record write (`Debts::wrote`), or of the attach event of a record that `debtor` admits, as a survey
+/// (`recorded`) or the restart read took it. The volume's record can name another host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Debt {
     shard: Shard,
@@ -4405,8 +4446,9 @@ pub(crate) struct Debt {
     /// The boot and sequence of the first report of the host's latest boot that listed the volume under a known
     /// attachment gauge.
     listed: Option<([u8; 16], u64)>,
-    /// The loop time of the survey whose listing first omitted the host's instance.
-    absent_us: Option<u64>,
+    /// The first of the debt's two omitting listings (`Absence`), `None` while no listing behind the last
+    /// sighting omitted the host's instance.
+    absent: Option<Absence>,
     /// The evidence ended the debt. The entry stays in the memory while the attach record that started it can
     /// start it again, so one attach record starts one debt.
     ended: bool,
@@ -4424,7 +4466,7 @@ impl Debt {
             host,
             started_us,
             listed: None,
-            absent_us: None,
+            absent: None,
             ended: false,
             named: false,
             retried: false,
@@ -4459,17 +4501,28 @@ impl Debt {
         }
     }
 
-    /// True at the second of two surveys whose listings omit the host's instance on `volume`, where `now_us`,
-    /// the survey's loop time, is `settle_us` or more after the first survey's. A listing that shows the
-    /// instance, or a refused listing's sighting of it, starts the pair again.
-    fn absent(&mut self, view: &ZoneView, volume: VolumeId, now_us: u64, settle_us: u64) -> bool {
+    /// The instance `view` lists for the debt's host, `None` where the view holds no entry of that host.
+    fn instance(&self, view: &ZoneView) -> Option<InstanceId> {
         let seen = view.hosts.iter().find(|seen| seen.entry.host == self.host);
-        let attached = seen.and_then(|seen| lists_attached(view, volume, seen.entry.instance));
-        match (attached, self.absent_us) {
-            (Some(true), _) => self.absent_us = None,
-            (Some(false), None) => self.absent_us = Some(now_us),
-            (Some(false), Some(first_us)) => return now_us.saturating_sub(first_us) >= settle_us,
-            (None, _) => {}
+        seen.map(|seen| seen.entry.instance)
+    }
+
+    /// True at a survey whose listing omits the host's instance on `volume` and whose loop time, `now_us`, is
+    /// `settle_us` or more behind the time of the debt's first absence. The first omitting listing leaves an
+    /// absence with no time, which the next survey's start dates (`Debts::date`); an absence with no time ends
+    /// nothing. A listing that shows the instance, or a refused listing's sighting of it, starts the pair again.
+    fn absent(&mut self, view: &ZoneView, volume: VolumeId, now_us: u64, settle_us: u64) -> bool {
+        let instance = self.instance(view);
+        let attached = instance.and_then(|instance| lists_attached(view, volume, instance));
+        match (attached, self.absent) {
+            (Some(true), _) => self.absent = None,
+            (Some(false), None) => self.absent = Some(Absence::Undated),
+            (Some(false), Some(Absence::Dated(first_us))) => {
+                return now_us.saturating_sub(first_us) >= settle_us;
+            }
+            // A survey's start dates the absence ahead of this reading, so no survey reaches this arm with an
+            // absence that has no time; an absence with no time ends nothing.
+            (Some(false), Some(Absence::Undated)) | (None, _) => {}
         }
         false
     }
@@ -4524,9 +4577,36 @@ impl Debts {
         }
     }
 
+    /// An attach request for `volume` that can land starts the debt's pair of omitting listings again by the
+    /// volume alone, with no read of the debt's host: it can only hold a slot longer, up to the debt's bound.
     pub(super) fn sighted(&mut self, volume: VolumeId) {
         if let Some(debt) = self.held.get_mut(&volume) {
-            debt.absent_us = None;
+            debt.absent = None;
+        }
+    }
+
+    /// The replacement step's read of `volume`'s attachments, `listed`: where it holds the instance of the host
+    /// that the volume's debt charges, as `view` lists that host, the debt's pair of omitting listings starts
+    /// again. A read without that instance changes nothing, whatever else it holds, and neither does a view with
+    /// no entry of the host, as a survey's listing changes nothing there (`Debt::absent`).
+    pub(super) fn shown(&mut self, view: &ZoneView, volume: VolumeId, listed: &[String]) {
+        let Some(debt) = self.held.get_mut(&volume) else {
+            return;
+        };
+        let instance = debt.instance(view);
+        if instance.is_some_and(|instance| listed.iter().any(|id| id == instance.as_str())) {
+            debt.absent = None;
+        }
+    }
+
+    /// A survey's start at `now_us` gives each first absence that stands with no time that survey's loop time,
+    /// whatever the survey's own listing then shows. The caller reads `now_us` behind the listing that omitted
+    /// the instance, so the settle time `Debt::absent` counts from it stands between the two listings' reads.
+    pub(super) fn date(&mut self, now_us: u64) {
+        for debt in self.held.values_mut() {
+            if debt.absent == Some(Absence::Undated) {
+                debt.absent = Some(Absence::Dated(now_us));
+            }
         }
     }
 
@@ -4674,7 +4754,7 @@ pub(crate) fn end_hold_due(bounds: &ZoneBounds, records: &ShardRecords, kept: bo
 }
 
 /// Whether the shard's enrollment serves a fresh need, which goes first among the in-flight steps and among the
-/// slots that ask for a unit (ORDER, UNITS).
+/// slots that ask for a unit (UNITS).
 fn fresh_need(plan: &ShardPlan) -> bool {
     let need = Need::Fresh;
     matches!(plan.state, ShardState::Enrolling { need: held, .. } if held == need)
@@ -4706,6 +4786,9 @@ pub(super) fn peers<'h>(hosts: impl Iterator<Item = &'h HostEntry>) -> Vec<Peer>
     hosts.map(peer).collect()
 }
 
+/// `relists` returns true where the plan may end `host`'s attach of `record`'s active volume, [`relist_ready`] names
+/// the instance of that attach as gone, and the active volume's listing shows the instance. A late or absent listing
+/// counts as one that shows the instance.
 pub(super) fn relists(
     view: &ZoneView,
     (peers, stated): (&[Peer], &[Peer]),
@@ -5504,6 +5587,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Survey {
         self.returned(now_us);
+        self.survey.debts.date(now_us);
         let mut observation = self.observe(directory, sources, now_us);
         let listed = observation.complete.instances;
         if let Ok(view) = &mut observation.zone {
@@ -5728,6 +5812,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             verdicts,
             complete: observation.complete,
             unnamed: (observation.zone.as_ref().ok()).and_then(|zone| zone.unnamed),
+            unjudged: (observation.zone.as_ref().ok()).map_or(0, |zone| zone.unjudged),
             gate: super::deploy::status(self.deploy.as_mut(), &observation, now_us),
             owed: self.owed.len(),
             tick: memory.tick,

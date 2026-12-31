@@ -313,8 +313,11 @@ fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_
 #[test]
 fn a_restart_over_foreign_bytes_where_a_killed_owner_was_writing_is_warm_and_returns_none_of_them()
 {
-    let _alone = super::alone_at_a_gigabyte();
-    let config = lab();
+    let _memory = super::holding_mib(330);
+    let config = Config {
+        volume_bytes: 1 << 26,
+        ..lab()
+    };
     let plan = planned(&config).expect("the lab configuration plans");
     let bytes = config.volume_bytes;
     let layout = plan.layout();
@@ -329,49 +332,52 @@ fn a_restart_over_foreign_bytes_where_a_killed_owner_was_writing_is_warm_and_ret
         };
         units.rev().find(written).expect("the owner wrote there")
     };
-    for (page, foreign) in crate::storage::foreign_images::host_pages() {
-        for len in [IO_UNIT, IO_UNIT / 2] {
-            for place in 0..7 {
-                let fresh = Volume::fresh(&plan, bytes);
-                let blank = fresh.media.borrow().clone();
-                let owner = (Role::Fresh, &fresh);
-                let killed = filled(&plan, bytes, owner, (FIRST, 0), (&keys, false));
-                let named = killed.shard().checkpoint.expect("a named checkpoint").slot;
-                let slot = layout.prefix_unit(1 - named, 0).expect("a second slot");
-                let filled_unit = last(&killed, &blank, prefix..blank.len() / IO_UNIT);
-                let (name, unit) = [
-                    ("root slot A", 0),
-                    ("root slot B", 1),
-                    ("the activation unit", ACTIVATION_UNIT as usize),
-                    ("the slot no record names", slot as usize),
-                    (
-                        "the suffix's next block",
-                        last(&killed, &blank, journal..prefix) + 1,
-                    ),
-                    ("a payload unit no entry names", filled_unit + 1),
-                    ("a filled payload unit", filled_unit),
-                ][place];
-                let at = unit * IO_UNIT;
-                killed.media.borrow_mut()[at..at + len].copy_from_slice(&foreign[..len]);
-                let case = format!("{page}, {len} bytes at {name}");
-                let served = read_back(&plan, bytes, &killed, &keys);
-                assert_eq!(served.len(), keys.len(), "{case}");
-                let whole = |key: u8, (outcome, bytes): &(Fetched, Vec<u8>)| {
-                    *outcome == Fetched::Complete && *bytes == body(FIRST, key, 0)
-                };
-                let lost: Vec<_> = (keys.iter().zip(&served))
-                    .filter(|(key, served)| !whole(**key, served))
-                    .map(|(_, served)| served.clone())
-                    .collect();
-                let refused = (Fetched::Failed(Status::IntegrityError), Vec::new());
-                let expected = match unit == filled_unit {
-                    true => vec![refused],
-                    false => Vec::new(),
-                };
-                assert_eq!(lost, expected, "{case}");
+    super::on_threads(
+        crate::storage::foreign_images::host_pages(),
+        |(page, foreign)| {
+            for len in [IO_UNIT, IO_UNIT / 2] {
+                for place in 0..7 {
+                    let fresh = Volume::fresh(&plan, bytes);
+                    let blank = fresh.media.borrow().clone();
+                    let owner = (Role::Fresh, &fresh);
+                    let killed = filled(&plan, bytes, owner, (FIRST, 0), (&keys, false));
+                    let named = killed.shard().checkpoint.expect("a named checkpoint").slot;
+                    let slot = layout.prefix_unit(1 - named, 0).expect("a second slot");
+                    let filled_unit = last(&killed, &blank, prefix..blank.len() / IO_UNIT);
+                    let (name, unit) = [
+                        ("root slot A", 0),
+                        ("root slot B", 1),
+                        ("the activation unit", ACTIVATION_UNIT as usize),
+                        ("the slot no record names", slot as usize),
+                        (
+                            "the suffix's next block",
+                            last(&killed, &blank, journal..prefix) + 1,
+                        ),
+                        ("a payload unit no entry names", filled_unit + 1),
+                        ("a filled payload unit", filled_unit),
+                    ][place];
+                    let at = unit * IO_UNIT;
+                    killed.media.borrow_mut()[at..at + len].copy_from_slice(&foreign[..len]);
+                    let case = format!("{page}, {len} bytes at {name}");
+                    let served = read_back(&plan, bytes, &killed, &keys);
+                    assert_eq!(served.len(), keys.len(), "{case}");
+                    let whole = |key: u8, (outcome, bytes): &(Fetched, Vec<u8>)| {
+                        *outcome == Fetched::Complete && *bytes == body(FIRST, key, 0)
+                    };
+                    let lost: Vec<_> = (keys.iter().zip(&served))
+                        .filter(|(key, served)| !whole(**key, served))
+                        .map(|(_, served)| served.clone())
+                        .collect();
+                    let refused = (Fetched::Failed(Status::IntegrityError), Vec::new());
+                    let expected = match unit == filled_unit {
+                        true => vec![refused],
+                        false => Vec::new(),
+                    };
+                    assert_eq!(lost, expected, "{case}");
+                }
             }
-        }
-    }
+        },
+    );
 }
 
 #[path = "outside_first_format_guard_tests.rs"]

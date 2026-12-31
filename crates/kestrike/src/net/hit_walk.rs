@@ -26,10 +26,10 @@ impl Hashed {
 pub(super) const FRAGMENTS: usize = 32;
 const SESSION: u64 = 1 << 63;
 const CRCS: usize = 2;
-const DIGESTS: usize = CRCS + FRAGMENTS / 2;
 
-const _: () = assert!(DIGESTS + 2 * FRAGMENTS == crate::storage::RESULT_WORDS);
+const _: () = assert!(crate::storage::result_words(FRAGMENTS) == crate::storage::RESULT_WORDS);
 const _: () = assert!(DATA_DIGEST_LEN == 16 && crate::storage::NOTE_WORDS == 6);
+const _: () = assert!(crate::storage::CUT_EDGE == super::geometry::FRAGMENT_LEN as u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Named {
@@ -72,6 +72,11 @@ impl Named {
     }
 }
 
+/// Where the digests of a result of `count` fragments begin, behind two checksums a word.
+const fn digests_at(count: usize) -> usize {
+    crate::storage::result_words(count) - 2 * count
+}
+
 fn write(result: &mut HitResult, epoch: u32, whole: u64, crcs: &[u32], digests: &[[u8; 16]]) {
     let count = crcs.len().min(FRAGMENTS);
     result[0] = count as u64 | u64::from(epoch) << 32;
@@ -80,8 +85,9 @@ fn write(result: &mut HitResult, epoch: u32, whole: u64, crcs: &[u32], digests: 
         let high = pair.get(1).copied().unwrap_or(0);
         result[CRCS + at] = u64::from(pair[0]) | u64::from(high) << 32;
     }
+    let first = digests_at(count);
     for (at, digest) in digests.iter().take(count).enumerate() {
-        [result[DIGESTS + 2 * at], result[DIGESTS + 2 * at + 1]] = words(*digest);
+        [result[first + 2 * at], result[first + 2 * at + 1]] = words(*digest);
     }
 }
 
@@ -90,7 +96,7 @@ pub(super) struct Made<'r>(pub(super) &'r HitResult);
 
 impl Made<'_> {
     pub(super) fn count(&self) -> usize {
-        (self.0[0] as u8 as usize).min(FRAGMENTS)
+        usize::from(self.0[0] as u8)
     }
 
     pub(super) fn epoch(&self) -> u32 {
@@ -106,7 +112,31 @@ impl Made<'_> {
     }
 
     pub(super) fn digest(&self, at: usize) -> [u8; DATA_DIGEST_LEN] {
-        bytes([self.0[DIGESTS + 2 * at], self.0[DIGESTS + 2 * at + 1]])
+        let first = digests_at(self.count()) + 2 * at;
+        bytes([self.0[first], self.0[first + 1]])
+    }
+
+    pub(super) fn joined(&self, rest: Made<'_>) -> HitResult {
+        let (first, later) = (self.count(), rest.count());
+        let count = first + later;
+        let mut joined = [0; crate::storage::RESULT_WORDS];
+        let made = first > 0 && later > 0 && self.epoch() == rest.epoch();
+        if !made || count > FRAGMENTS {
+            return joined;
+        }
+        joined[0] = count as u64 | u64::from(self.epoch()) << 32;
+        joined[1] = self.whole() | rest.whole() << first;
+        let digests = digests_at(count);
+        for to in 0..count {
+            let (from, at) = if to < first {
+                (*self, to)
+            } else {
+                (rest, to - first)
+            };
+            joined[CRCS + to / 2] |= u64::from(from.crc(at)) << (32 * (to % 2));
+            joined[digests + 2 * to..][..2].copy_from_slice(&words(from.digest(at)));
+        }
+        joined
     }
 }
 
@@ -244,6 +274,13 @@ impl DataKeys for BodyKeys {
 pub(crate) struct Hits {
     taker: HitTaker,
     walk: ThreadWalk,
+    #[cfg(test)]
+    left: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LEAVES_HITS: std::cell::RefCell<Option<Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Hits {
@@ -251,6 +288,8 @@ impl Hits {
         Self {
             taker,
             walk: ThreadWalk::new(crc),
+            #[cfg(test)]
+            left: LEAVES_HITS.with_borrow(Clone::clone),
         }
     }
 
@@ -261,6 +300,11 @@ impl Hits {
 
 impl Source for Hits {
     fn take_one(&mut self, keys: &BodyKeys) -> bool {
+        #[cfg(test)]
+        if let Some(left) = &self.left {
+            left.fetch_or(self.taker.waits(), std::sync::atomic::Ordering::AcqRel);
+            return false;
+        }
         let walk = &mut self.walk;
         self.taker.take_one_with(&mut Keyed { walk, keys })
     }

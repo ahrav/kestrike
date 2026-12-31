@@ -563,7 +563,7 @@ impl<'t> ExtentAllocator<'t> {
     ///
     /// # Panics
     ///
-    /// On an address-ordered volume or one of several parts, and for a `count` that [`part_count`](parts::part_count) of the payload does not return for `count`, which holds for 1 and, on a payload whose eighth holds three periods, for 8. Both checks precede any change.
+    /// On an address-ordered volume or one of several parts, and for a `count` that [`part_count`](parts::part_count) of the payload does not return for `count`: it returns 1, and 2, 4 and 8 where that share of the payload holds three periods. Both checks precede any change.
     pub(crate) fn place_in_parts(&mut self, count: u64) {
         assert!(
             self.root.places == 0 && self.root.parts == 1,
@@ -900,6 +900,50 @@ impl<'t> ExtentAllocator<'t> {
             taken,
             tail: tail.map(|(m, _)| ExtentLocator::from_bits(pack(start + full, m))),
         })
+    }
+
+    /// `reserve_unit_below` reserves one unit whose start lies below `bound`, or returns `NoFit`.
+    pub(crate) fn reserve_unit_below(
+        &mut self,
+        bound: u64,
+        limit: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<ExtentLocator, ExtentRefusal> {
+        if bound >= self.root.payload_units {
+            return self.reserve(1, 0, limit, budget);
+        }
+        budget.preflight(limit)?;
+        self.work = 0;
+        let placed = self.place_below(bound);
+        budget
+            .debit_n(WorkKind::Visit, plan::charged(self.work, limit))
+            .expect("the preflight covered the work limit");
+        placed
+    }
+
+    fn place_below(&mut self, bound: u64) -> Result<ExtentLocator, ExtentRefusal> {
+        let below = |start: &u64| *start < bound;
+        let ahead = match self.root.places {
+            0 => None,
+            _ => self.fit_from(self.root.cursor, 1).filter(below),
+        };
+        let lowest = match (ahead, self.longest_run()) {
+            (Some(start), _) => Some(start),
+            (None, 0) => None,
+            (None, _) => self.first_fit(1).filter(below),
+        };
+        let start = lowest.ok_or(ExtentRefusal::NoFit { units: 1 })?;
+        let ledger = self.root.ledger.reserve(IO_UNIT, 0)?;
+        let top = start + self.free_after(start);
+        let high = top.min(self.part_of(start).1);
+        self.unindex(start, high - start);
+        if ahead.is_some() {
+            self.root.cursor = start + 1;
+        }
+        self.take_low(start, 1, high, (start, top));
+        self.root.ledger = ledger;
+        self.debug_check_placeable();
+        Ok(ExtentLocator::from_bits(pack(start, 1)))
     }
 
     /// The placement of `n` units, leaving the tables unchanged: the smallest indexed key at least `(n, 0)`, else first fit, which then finds the maximal run around its start.

@@ -1373,6 +1373,7 @@ fn the_laid_assignment_names_the_binding_the_zone_and_incarnation_1_and_states_a
     let rows = [
         (DeviceKind::Nvme, Reach::Instance, None),
         (DeviceKind::Hdd, Reach::Attached, Some(false)),
+        (DeviceKind::Ebs, Reach::Shared, Some(false)),
     ];
     for (kind, reach, kept) in rows {
         let mut setup = wiped_for(kind);
@@ -1497,15 +1498,8 @@ fn the_single_host_command_reads_the_zone_ahead_of_its_lock_and_prints_what_it_s
         assert_eq!(exit, 1, "{reach:?}: a second run");
         assert_eq!((read(&cycle), &out), (stood, &printed), "{reach:?}");
     }
-    for (zone, reach) in [
-        ("us-east-1a", Reach::Shared),
-        ("US-EAST-1A", Reach::Instance),
-    ] {
-        assert_eq!(
-            Assigned::new(zone.to_owned(), reach),
-            None,
-            "{zone} {reach:?}"
-        );
+    for reach in [Reach::Shared, Reach::Instance] {
+        assert_eq!(Assigned::new("US-EAST-1A".to_owned(), reach), None);
     }
     let (single, shared) = (inputs_for(true), inputs());
     let zone = Reader::name(ZONE);

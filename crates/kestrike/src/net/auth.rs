@@ -1,4 +1,4 @@
-//! Principal keys, frame tags and boot entropy. Session and request processing require whole-frame authentication for frame kinds other than PUT DATA. For PUT DATA, the owner verifies the header tag before processing the header and the frame tag before acknowledging, serving, or publishing the body.
+//! Principal keys, frame tags and boot entropy. Session and request processing require whole-frame authentication for frame kinds other than PUT DATA. For PUT DATA, the owner verifies the header tag before the header changes session or request state, and the frame tag before acknowledging, serving, or publishing the body.
 //!
 //! Invariants owned by this module:
 //!
@@ -219,7 +219,6 @@ impl PeerKey {
         self.derive(endpoint, nonces, body)
     }
 
-    /// The digest matches [`digest`](Self::digest) of `[body, &[]]`. When the kept key names `endpoint` and `nonces`, the second result is the crc32c that [`DataHash::digest_with_crc`] returns, if any. Deriving a data key returns `None` there.
     fn digest_with_crc(
         &self,
         endpoint: u32,
@@ -231,7 +230,10 @@ impl PeerKey {
             && (data.endpoint, data.nonces) == (endpoint, nonces)
         {
             let (bytes, crc) = match to {
-                Some(to) => data.hash.digest_with_crc_into(body, to),
+                Some(to) => {
+                    let (bytes, crc) = data.hash.digest_with_crc_into(body, to);
+                    (bytes, Some(crc))
+                }
                 None => data.hash.digest_with_crc(body),
             };
             let digest = BodyDigest {
@@ -240,7 +242,12 @@ impl PeerKey {
             };
             return (digest, crc);
         }
-        (self.derive(endpoint, nonces, [body, &[]]), None)
+        let Some(to) = to else {
+            return (self.derive(endpoint, nonces, [body, &[]]), None);
+        };
+        to.copy_from_slice(body);
+        let crc = crate::storage::Crc32c::detect().checksum(to);
+        (self.derive(endpoint, nonces, [to, &[]]), Some(crc))
     }
 
     /// [`digest`](Self::digest) under a data key derived for the session, taken when no key is kept or the kept key names another endpoint or session; out of line so the kept-key path stays small.
@@ -373,8 +380,8 @@ pub struct KeyRing {
     principals: Box<[u32]>,
     /// An open-addressing table of [`table_len`] peer indices, placed by principal.
     index: Box<[u16]>,
-    /// One word per peer and a key table of [`table_len`] words, for checking a replacement without allocating; after a successful check, word `p` is peer `p`'s entry index.
-    scratch: Box<[u16]>,
+    /// One word per peer and a key table of [`table_len`] words, for checking a replacement without allocating; after a successful check, word `p` is peer `p`'s entry index. The words hold nothing between two calls of the ring, so [`replaceable`](Self::replaceable) works in them behind a shared borrow of the ring.
+    scratch: RefCell<Box<[u16]>>,
     keyed: Box<[PeerKey]>,
     epoch: u32,
     lanes: Lanes,
@@ -562,7 +569,7 @@ impl KeyRing {
         Ok(Self {
             principals: peers.into(),
             index,
-            scratch,
+            scratch: RefCell::new(scratch),
             keyed,
             epoch,
             lanes: Lanes::detect(),
@@ -589,7 +596,7 @@ impl KeyRing {
 
     /// The 16-byte POLYVAL of `body` under the data key of the session whose boot nonces are `nonces`, owner then client, between owner `endpoint` and `peer`: the covered body of that session's DATA frames. `peer`'s key keeps the data key for the session's next frame. `None` for a peer outside the ring.
     #[inline]
-    pub(super) fn data_digest(
+    pub(crate) fn data_digest(
         &self,
         peer: PeerId,
         endpoint: u32,
@@ -616,7 +623,7 @@ impl KeyRing {
 
     /// When [`digest_direction`] returns `None` for the frame kind, this method returns [`mac_input_for`]'s result. When [`digest_direction`] returns `Some(travels)`, the method returns `None` if `direction != travels`, `peer` is outside the ring, or the combined payload length differs from the header's datagram body length. On success, the method writes the header session's [`data_digest`](Self::data_digest) of `payload` to `digest` and returns an input that holds `encoded[..176]` with `digest` as its covered body.
     #[inline]
-    pub(super) fn mac_input<'s>(
+    pub(crate) fn mac_input<'s>(
         &self,
         peer: PeerId,
         encoded: &'s [u8; HEADER_LEN],
@@ -642,7 +649,7 @@ impl KeyRing {
 
     /// Returns the same input as [`mac_input`](Self::mac_input) using the supplied body digest. The caller must compute `digest` with [`data_digest`](Self::data_digest) over the same payload bytes under the session named by the header, which also confirmed the peer is in the ring. Returns `None` when [`digest_direction`] returns a value other than `Some(direction)` for the frame kind, or `payload_len` differs from the header's datagram body length.
     #[inline]
-    pub(super) fn mac_input_digested<'s>(
+    pub(crate) fn mac_input_digested<'s>(
         &self,
         encoded: &'s [u8; HEADER_LEN],
         payload_len: usize,
@@ -713,7 +720,7 @@ impl KeyRing {
             frame.raw_body(),
             to,
         );
-        (digest, crc, lent && crc.is_some())
+        (digest, crc, lent)
     }
 
     /// `result`, after `peer`'s key stores the data key `digest` derived when `result` is `Ok`; a frame that fails authentication leaves the kept key in place.
@@ -1116,7 +1123,7 @@ impl KeyRing {
         }
         let body = frame.raw_body();
         let named = checked.peer == peer
-            && std::ptr::eq(frame.encoded(), verdict.header())
+            && checked.header == frame.encoded().as_ptr().addr()
             && (checked.body, checked.len) == (body.as_ptr().addr(), body.len());
         if !(checked.passed && named) {
             return Err(AuthError::Tag);
@@ -1303,17 +1310,31 @@ impl KeyRing {
         Ok(())
     }
 
+    /// Whether [`replace`](Self::replace) would take `entries` at `epoch`, with no key and no epoch changed: `replace` makes this check first, so its refusals and their order are this function's. The check works in the ring's scratch words alone and allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// `SameEpoch` when `epoch` is the ring's, then the per-entry, `Missing` and `Shared` refusals of [`load`](Self::load).
+    pub(super) fn replaceable(&self, entries: &[KeyEntry<'_>], epoch: u32) -> Result<(), KeyError> {
+        if epoch == self.epoch {
+            return Err(KeyError::SameEpoch { epoch });
+        }
+        assign(
+            &self.principals,
+            &self.index,
+            entries,
+            &mut self.scratch.borrow_mut(),
+        )
+    }
+
     /// Replaces every key and moves to key `epoch` in place, keeping the ring's charged arrays; the configured principals stay.
     ///
     /// # Errors
     ///
-    /// `SameEpoch` when `epoch` is the ring's, then the per-entry, `Missing` and `Shared` refusals of [`load`](Self::load); a refusal leaves the ring unchanged, and success allocates nothing.
+    /// As [`replaceable`](Self::replaceable) refuses; a refusal leaves the ring unchanged, and success allocates nothing.
     pub(super) fn replace(&mut self, entries: &[KeyEntry<'_>], epoch: u32) -> Result<(), KeyError> {
-        if epoch == self.epoch {
-            return Err(KeyError::SameEpoch { epoch });
-        }
-        assign(&self.principals, &self.index, entries, &mut self.scratch)?;
-        for (slot, &at) in self.keyed.iter_mut().zip(self.scratch.iter()) {
+        self.replaceable(entries, epoch)?;
+        for (slot, &at) in self.keyed.iter_mut().zip(self.scratch.get_mut().iter()) {
             slot.rekey(keyed(entries[usize::from(at)].key));
         }
         self.epoch = epoch;
@@ -1340,9 +1361,10 @@ pub(crate) struct BodyKeys {
     crc: Crc32c,
 }
 
-/// `BodyChecked` identifies the checked body by address and length and records the peer for which it was checked.
+/// `BodyChecked` identifies the checked header by address and the body by address and length, and records the peer for which they were checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BodyChecked {
+    header: usize,
     body: usize,
     len: usize,
     peer: PeerId,
@@ -1398,6 +1420,7 @@ impl BodyKeys {
         body: &[u8],
     ) -> BodyChecked {
         let found = |tagged: bool, passed: bool, checksum: u32| BodyChecked {
+            header: header.as_ptr().addr(),
             body: body.as_ptr().addr(),
             len: body.len(),
             peer,
@@ -1690,8 +1713,8 @@ fn laned<'b, const N: usize>(
 }
 
 fn header_tag_of(key: &PeerKey, input: &HeaderTagInput<'_>) -> [u8; TAG_LEN] {
-    let (first, suffix) = input.blocks();
-    let mut inner = header_first_state(key, &first);
+    let mut inner = header_first_state(key, input);
+    let (_, suffix) = input.blocks();
     ended(key, &mut inner, &[], &header_last(&suffix))
 }
 
@@ -1705,8 +1728,8 @@ fn header_tags_of<const N: usize>(
     let mut states: [State; N] = [[0; 8]; N];
     let mut lasts: [Block; N] = [[0; BLOCK_LEN]; N];
     for at in 0..N {
-        let (first, suffix) = inputs[at].blocks();
-        states[at] = header_first_state(keys[at], &first);
+        states[at] = header_first_state(keys[at], inputs[at]);
+        let (_, suffix) = inputs[at].blocks();
         lasts[at] = header_last(&suffix);
     }
     #[cfg(target_arch = "aarch64")]
@@ -1737,13 +1760,18 @@ fn header_last(suffix: &[u8; HEADER_SUFFIX_LEN]) -> Block {
 }
 
 #[inline(always)]
-fn header_first_state(key: &PeerKey, first: &Block) -> State {
-    if let Some(memo) = key.header_first.get().filter(|memo| memo.block == *first) {
+fn header_first_state(key: &PeerKey, input: &HeaderTagInput<'_>) -> State {
+    if let Some(memo) = key
+        .header_first
+        .get()
+        .filter(|memo| input.starts_as(&memo.block))
+    {
         return memo.state;
     }
+    let (first, _) = input.blocks();
     #[cfg(test)]
     FRESH_FIRST_BLOCKS.with(|count| count.set(count.get() + 1));
-    let fresh = Midstate::of(&key.keyed, *first);
+    let fresh = Midstate::of(&key.keyed, first);
     key.header_first.set(Some(fresh));
     fresh.state
 }

@@ -23,6 +23,14 @@
 //!    built from the slot and the word's incarnation, and the hand rests on
 //!    its head-side neighbour.
 //!
+//! The oldest member first. A storage keeps the [horizon](super::horizon), the step below which a hit is rare, and
+//! reads it where the hits suffice to keep it. Where
+//! the domain's tail lies beyond it and is a candidate, or would be one with a clear bit, the selection takes it ahead
+//! of the visits above, and the hand keeps its place unless it stood on that member. A tail that stays, for a right on
+//! it or for a commit that refused it, leaves the selection to the hand, which then takes a read member beyond the
+//! horizon where it would clear the bit, outside the members [`Newest::keeps`] names. A commit that ended `Contended`
+//! or `History` is tried again at the next step. An ordered volume, which reads no visited bit, reads no horizon.
+//!
 //! Retained members keep their visited bit and their place. A word with a
 //! reserved bit set panics under the gate and poisons it.
 //! After the passes the call reports `blocked_by_readers_or_io`, as it does
@@ -87,9 +95,10 @@
 //!
 //! Gate topology: selection releases the pool gate before the commit takes
 //! the shard gate, and the commit makes one nonblocking pool-gate try under
-//! the shard gate only when an in-flight pass needs the member's entry or a
-//! required suffix its identity, a failed try refusing the commit; every
-//! acquisition is one nonblocking try, and nothing waits under the pool gate.
+//! the shard gate only when an in-flight pass needs the member's entry, a
+//! failed try refusing the commit; the selection's hold copies the identity
+//! that a required suffix records. Every acquisition is one nonblocking try,
+//! and nothing waits under the pool gate.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -103,6 +112,7 @@ use super::owner::{Pool, Storage};
 use super::policy::{Domain, MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
 use super::prefetch::{hint, hint_read};
 use super::probe::{self, Event, Primitive};
+use super::recovery::delta::Identity;
 use super::recovery::{epoch_of, reusable};
 use super::remove::RemoveError;
 use super::slot::Record;
@@ -128,6 +138,11 @@ pub(crate) const SELECT_PER_VISIT: usize = VISIT_VISITS + VISIT_VALIDATIONS + VI
 
 /// The empty value of the word that names the member a busy pool gate kept the hand from.
 pub(super) const NO_HAND_BACK: u64 = u64::MAX;
+
+/// `victim`'s slot in the high half and its incarnation in the low half, which is never [`NO_HAND_BACK`].
+fn victim_word(victim: AllocationId) -> u64 {
+    (victim.slot().0 as u64) << 32 | u64::from(victim.incarnation())
+}
 
 fn count_one(total: &AtomicU64) {
     let count = total.load(Ordering::Relaxed);
@@ -245,6 +260,8 @@ pub(crate) struct EvictReport {
     /// ended so under a room no smaller and no member joined since. `commit`
     /// is `None`.
     pub beyond_allowance: bool,
+    /// The chosen candidate is the domain's oldest member, taken for its age while the hand kept its place.
+    pub oldest: bool,
     /// Candidates whose charge exceeded the room the retired allowance
     /// leaves in this step. Each keeps its place in the queue and its clear
     /// visited bit, and costs the step one visit.
@@ -361,6 +378,7 @@ impl<P: Platform> Storage<P> {
         let mut ahead = POLICY_NONE;
         let mut behind_refused = None;
         let mut plain = None;
+        let mut oldest = None;
         let mut ordered = false;
         let mut counted = false;
         let mut row = usize::MAX;
@@ -418,7 +436,14 @@ impl<P: Platform> Storage<P> {
             let round = &self.maintain.allowance;
             let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
             let kept = tables.domain.bound_since.clamp(1, limit.max(1));
-            let newest = Newest::of(live, tables.domain, kept, &self.maintain.sweep);
+            let clock = live.insert_step.load(Ordering::Relaxed);
+            let aged = match ordered {
+                true => 0,
+                false => self.maintain.horizon.names(clock, tables.domain.members),
+            };
+            let refused = self.maintain.oldest_refused.load(Ordering::Relaxed);
+            let newest =
+                Newest::of(live, tables.domain, kept, &self.maintain.sweep).within(aged, refused);
             let chosen = select_within_allowance(
                 tables,
                 live,
@@ -448,7 +473,9 @@ impl<P: Platform> Storage<P> {
             pay_visits(budget, report.visited);
             let priced = budget.debit_n(WorkKind::Comparison, PRICE * report.priced);
             debug_assert!(priced.is_ok(), "the pass's visits left a comparison each");
-            if report.passed_over > 0 {
+            if report.oldest {
+                oldest = chosen.map(|victim| victim.id);
+            } else if report.passed_over > 0 {
                 behind_refused = chosen.map(|victim| victim.id);
             } else {
                 plain = chosen.map(|victim| victim.id);
@@ -469,6 +496,15 @@ impl<P: Platform> Storage<P> {
             self.maintain.allowance.end();
         }
         let tried_again = matches!(framed.commit, Some(Commit::History | Commit::Contended));
+        if let Some(victim) = oldest
+            && !tried_again
+            && !matches!(framed.commit, Some(Commit::Evicted { .. }))
+        {
+            let refused = victim_word(victim);
+            self.maintain
+                .oldest_refused
+                .store(refused, Ordering::Relaxed);
+        }
         if let Some(victim) = behind_refused
             && !tried_again
             && !matches!(framed.commit, Some(Commit::Evicted { .. }))
@@ -490,8 +526,9 @@ impl<P: Platform> Storage<P> {
                 Ok(false) => {}
                 Err(error) => {
                     report.hand_gate = Some(error);
-                    let word = (victim.slot().0 as u64) << 32 | u64::from(victim.incarnation());
-                    self.maintain.hand_back.store(word, Ordering::Relaxed);
+                    self.maintain
+                        .hand_back
+                        .store(victim_word(victim), Ordering::Relaxed);
                 }
             }
         }
@@ -558,16 +595,18 @@ impl<P: Platform> Storage<P> {
         let mut tables = access.tables();
         framed.stale_marks += usize::from(apply_mark(&mut tables, live));
         let candidate = choose(&mut tables, budget);
-        if let Some(victim) = &candidate {
+        let granted = tables.state.ledger.filling as u64;
+        let candidate = candidate.map(|victim| {
             // The commit's walk reads the victim's base bucket first, after
             // the shard gate's exchange; hinted here, from the fingerprint
             // the selection copied, the bucket's lines are in flight across
             // the gate release, the route derivation and the shard gate
             // tries.
             self.prefetch_bucket(victim.fingerprint, true);
-        }
+            (victim, live.capture_identity(&tables, victim.id))
+        });
         access.release();
-        if let Some(victim) = candidate {
+        if let Some((victim, identity)) = candidate {
             #[cfg(test)]
             if let Some(observe) = OBSERVE_COMMIT.with(std::cell::Cell::get) {
                 observe(victim.id, None);
@@ -576,7 +615,8 @@ impl<P: Platform> Storage<P> {
             if let Some(interpose) = INTERPOSE_BEFORE_COMMIT.with(std::cell::Cell::take) {
                 interpose();
             }
-            let commit = self.commit(live, &victim, (refuse_replacing, at), budget);
+            let step = (refuse_replacing, at, Some(&identity), granted);
+            let commit = self.commit(live, &victim, step, budget);
             #[cfg(test)]
             if let Some(observe) = OBSERVE_COMMIT.with(std::cell::Cell::get) {
                 observe(victim.id, Some(commit));
@@ -694,14 +734,14 @@ impl<P: Platform> Storage<P> {
         &self,
         live: &Pool,
         victim: &Victim,
-        (refuse_replacing, at): (bool, Option<u64>),
+        step: (bool, Option<u64>, Option<&Identity>, u64),
         budget: &mut WorkBudget,
     ) -> Commit {
         let Victim {
             id: victim,
             fingerprint,
         } = *victim;
-        let step = (refuse_replacing, at);
+        let (refuse_replacing, ..) = step;
         match self.remove_exact(fingerprint, victim, step, COMMIT_TRIES, budget) {
             Ok(retirement) => {
                 // `expire_step` passes `false` for `refuse_replacing`, and its commit records `Departure::Expired`.
@@ -845,6 +885,24 @@ fn select(
     if tables.domain.hand == POLICY_NONE {
         newest.restart(&mut tables.queue());
     }
+    let oldest = tables.domain.tail;
+    let aged = oldest != POLICY_NONE && newest.beyond(oldest);
+    if aged && visits != 0 {
+        let slot = oldest as usize;
+        let current = live.records()[slot].ident.load(Ordering::Relaxed);
+        let victim = AllocationId::new(SlotIndex(slot), word::incarnation(current));
+        if (candidate(current) || clearable(current)) && victim_word(victim) != newest.refused {
+            let newer = live.records()[slot].prev();
+            if tables.domain.hand == oldest {
+                tables.queue().set_hand(newer);
+            }
+            *ahead = newer;
+            prefetch_after_selection(tables, live, slot, newer);
+            report.visited += 1;
+            report.oldest = true;
+            return Some(Victim::read(live, slot, victim.incarnation()));
+        }
+    }
     let at = tables.queue().start();
     let (carried, read) = newest.sweep.resume(at);
     let ordered = tables.places() != 0;
@@ -855,7 +913,7 @@ fn select(
         let current = record.ident.load(Ordering::Relaxed) & read_bits(ordered);
         let newer = record.prev();
         // The last read resident of a row goes itself, so the step passes it to no other member.
-        let others = tables.queue().members_len() >= 2 && read + 1 < row;
+        let others = tables.queue().members_len() >= 2 && read + 1 < row && !aged;
         if candidate(current) && !newest.turns(tables.domain, at) {
             let victim = Victim::read(live, slot, word::incarnation(current));
             *ahead = newer;
@@ -892,7 +950,7 @@ fn select(
         live.records(),
         (visits, ordered, bounded),
         (newest, carried),
-        (read, row),
+        (read, row, aged),
     );
     let kept = walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     report.visited += walked.visited;
@@ -959,7 +1017,12 @@ fn select_within_allowance(
             report.units = units as usize;
             return Some(chosen);
         }
-        let first = chosen.id.slot().0 as u32;
+        // The hand returns to a candidate it chose. One taken for its age it never left its place for.
+        let by_age = std::mem::take(&mut report.oldest);
+        let first = match by_age {
+            true => hand,
+            false => chosen.id.slot().0 as u32,
+        };
         report.passed_over = 1;
         let in_flight = tables.domain.in_flight_units;
         let returned = room_beside(limit, retired.saturating_sub(in_flight));
@@ -977,7 +1040,7 @@ fn select_within_allowance(
             Some(rooms) => (Some(first), 0, priced(steps), rooms),
             None => {
                 tables.domain.covered = tables.domain.head;
-                let others = tables.queue().members_len() - 1;
+                let others = tables.queue().members_len() - usize::from(!by_age);
                 (Some(first), others, priced(steps), (room, room))
             }
         }
@@ -1262,6 +1325,10 @@ struct Newest<'a> {
     kept: u64,
     spared: u64,
     clock: u64,
+    /// The members beyond the horizon were inserted at the publications ahead of this one; none at zero.
+    aged: u64,
+    /// The oldest member that a commit refused, or [`NO_HAND_BACK`].
+    refused: u64,
 }
 
 impl<'a> Newest<'a> {
@@ -1275,7 +1342,25 @@ impl<'a> Newest<'a> {
             kept: clock.saturating_sub(u64::from(kept)),
             spared: clock.saturating_sub(u64::from(spared)).max(loaded),
             clock,
+            aged: 0,
+            refused: NO_HAND_BACK,
         }
+    }
+
+    /// `self` with the members of a step below `aged` beyond the horizon and the oldest member that a commit
+    /// `refused`.
+    fn within(self, aged: u64, refused: u64) -> Self {
+        Self {
+            aged,
+            refused,
+            ..self
+        }
+    }
+
+    /// Whether `member` lies beyond the horizon. A member outside the membership has a step of zero and does not.
+    #[inline(always)]
+    fn beyond(self, member: u32) -> bool {
+        (1..self.aged).contains(&self.step(member))
     }
 
     #[inline(always)]
@@ -1404,6 +1489,12 @@ impl SweepWords {
 }
 
 impl<P: Platform> Storage<P> {
+    /// Leaves the selection to the hand, as a start does, until enough hits come again.
+    #[cfg(test)]
+    pub(crate) fn forget_hits(&self) {
+        self.maintain.horizon.forget();
+    }
+
     pub(crate) fn sweep(&self) -> Sweep {
         self.maintain.sweep.read()
     }
@@ -1412,7 +1503,10 @@ impl<P: Platform> Storage<P> {
         self.maintain.sweep.write(sweep);
     }
 
-    pub(crate) fn sweep_behind_load(&self, clock: u64) {
+    /// The hand and the horizon begin behind a warm load that ended with the insertion clock at `clock` and restored
+    /// `members`.
+    pub(crate) fn sweep_behind_load(&self, clock: u64, members: u64) {
+        self.maintain.horizon.load(clock - members, clock);
         self.maintain.sweep.loaded.store(clock, Ordering::Relaxed);
         self.resume_sweep(Sweep {
             start: clock,
@@ -1505,7 +1599,7 @@ fn walk(
     records: &[Record],
     (visits, ordered, bounded): (usize, bool, bool),
     (newest, carried): (Newest<'_>, Option<(bool, usize, bool)>),
-    (mut read, row): (usize, usize),
+    (mut read, row, aged): (usize, usize, bool),
 ) -> Walked {
     let mut at = queue.start();
     let mut walked = Walked::default();
@@ -1560,7 +1654,8 @@ fn walk(
             Visit::Clear => {
                 record.ident.fetch_and(!VISITED, Ordering::Relaxed);
                 read += 1;
-                if read >= row && !newest.keeps(queue.domain(), at) {
+                let old = aged && newest.beyond(at);
+                if (old || read >= row) && !newest.keeps(queue.domain(), at) {
                     queue.set_hand(newer);
                     walked.found = Some((slot, word::incarnation(current), newer));
                     walked.read = true;
@@ -1569,7 +1664,7 @@ fn walk(
                 }
                 moved = true;
                 at = newer;
-                while at != POLICY_NONE && visited < visits && read + 1 < row {
+                while !aged && at != POLICY_NONE && visited < visits && read + 1 < row {
                     let record = &records[at as usize];
                     let current = record.ident.load(Ordering::Relaxed);
                     if !clearable(current) {
@@ -1608,12 +1703,13 @@ fn walk(
     walked
 }
 
-/// The prefetches prepare cache lines for work after the selection hold: `victim`'s record for its retirement stamp, its retired-bitmap word, metadata hinted by [`Pool::prefetch_retirement`], and, when `victim` has a tail-side neighbour, that neighbour's record for the unlink's `prev` update. When `next != POLICY_NONE`, they also prepare `next`'s record for the next selection and its policy `next` link, which the unlink updates when `next` is `victim`'s head-side neighbour. Reading `tables.policy_next[victim]` under the selection hold identifies the tail-side neighbour; the remaining prefetches only form addresses.
+/// The prefetches prepare cache lines for work after the selection hold: `victim`'s record for its retirement stamp, its words of the retired and waiting sets, metadata hinted by [`Pool::prefetch_retirement`], and, when `victim` has a tail-side neighbour, that neighbour's record for the unlink's `prev` update. When `next != POLICY_NONE`, they also prepare `next`'s record for the next selection and its policy `next` link, which the unlink updates when `next` is `victim`'s head-side neighbour. Reading `tables.policy_next[victim]` under the selection hold identifies the tail-side neighbour; the remaining prefetches only form addresses.
 ///
 /// The hints sit between two gate exchanges. On a core whose locked instructions wait for older software prefetches, such as AMD Zen 4, the shard gate's exchange waits for them. Each line would otherwise miss after that exchange, behind a later locked instruction of the commit, the retirement, the slot's return or the next selection; requested here, the one wait covers them together with the bucket the commit's walk reads first.
 #[inline(always)]
 fn prefetch_after_selection(tables: &Tables<'_>, live: &Pool, victim: usize, next: u32) {
     prefetch_retirement_lines(tables, live, victim);
+    hint(std::ptr::from_ref(&tables.waiting[victim / 64]).cast());
     live.prefetch_retirement(victim);
     let older = tables.policy_next[victim];
     if older != POLICY_NONE {
@@ -1706,7 +1802,8 @@ impl<P: Platform> Storage<P> {
     /// the hand names, which the next selection reads when it passes `ahead`,
     /// as it does when `ahead` keeps a hit; and for the base bucket of
     /// `ahead` itself, which the next commit walks first when `ahead` is the
-    /// next victim.
+    /// next victim, beside the lines its retirement touches: the hold that
+    /// chooses it copies its key, session and version from three of them.
     ///
     /// `ahead`'s record was hinted under the selection hold, so by the end of
     /// the step its line is usually cached. Its `prev` link and its
@@ -1724,6 +1821,7 @@ impl<P: Platform> Storage<P> {
                 hint_read(records.as_ptr().wrapping_add(after as usize).cast());
             }
             self.prefetch_bucket(record.fingerprint_hint(), false);
+            live.prefetch_retirement(ahead as usize);
         }
     }
 }

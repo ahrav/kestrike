@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_int;
 use std::num::NonZeroU32;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,7 +29,7 @@ use super::registration::ArenaRegistration;
 use super::registration_tests::{Fake, Recorder, new_arena, ready, register, undone, watchdog};
 use super::watchdog::{Supervisor, Watchdog};
 use crate::bind::Host;
-use crate::storage::PoolKind;
+use crate::storage::{Bomb, Dropped, PoolKind};
 
 const IOMMU: DmaPolicy = DmaPolicy {
     allow_no_iommu: false,
@@ -67,6 +68,174 @@ fn only_a_started_port_stops_on_drop() {
         std::sync::Arc::new(Quiet),
     ));
     assert_eq!(started.command(), COMMAND & !0x0004, "bus mastering off");
+}
+
+/// What the body of a drop case panics with.
+const BODY: &str = "the body's check fails";
+
+/// What [`Panics`] panics with under `None`.
+const NOT_CONTAINED: &str = "the supervisor contained nothing";
+
+/// What the driver's stop of a drop case panics with.
+const DRIVER: &str = "the driver's stop panics";
+
+/// A supervisor that counts each request to contain and then panics: with [`NOT_CONTAINED`], or, where it holds a record of drops, with a [`Bomb`] over that record, a payload that panics in its own drop.
+struct Panics(Recorder, Option<Dropped>);
+
+impl Supervisor for Panics {
+    fn contain(&self) {
+        self.0.contain();
+        match &self.1 {
+            Some(dropped) => std::panic::panic_any(Bomb(Arc::clone(dropped))),
+            None => std::panic::panic_any(NOT_CONTAINED),
+        }
+    }
+}
+
+/// What a drop case's port left: the words of the panic that left the body, `None` where the body returned or its panic carried another payload; the supervisor's count of requests; whether the port's registration refused its undo; the function's command register; and the port's [`Hold`] on its function.
+type Left = (Option<&'static str>, u32, bool, u16, Hold);
+
+/// What a dropped port keeps of its function: whether the port's address stayed claimed, and what a further attach at that address answers, `None` where the port's environment names no lost port and the attach was not asked.
+type Hold = (bool, Option<Result<(), PortError>>);
+
+/// What a drop case's port stands over: its function's command register and capability list, as [`Dir::new`] takes them, and its driver's stop, which returns its result or panics.
+type Stands = (u16, Option<bool>, fn() -> c_int);
+
+/// Drops a leased port that holds a receive pool, the claim of `address` and its environment's registrations, over `stands` and under `supervisor`: in a body that then panics with [`BODY`] where `unwinds`, and in one that returns otherwise.
+fn dropped_unproven(
+    (command, capabilities, stop): Stands,
+    address: &'static str,
+    supervisor: &Arc<Panics>,
+    unwinds: bool,
+) -> Left {
+    let dir = Dir::new(command, capabilities);
+    let (env, arena) = (Environment::detached(), new_arena());
+    let mut registration = ready(&env, &arena);
+    let lease = registration.device_attached();
+    let port = EnaPort::detached(
+        Function::file_backed(&dir.0).unwrap(),
+        Some(ptr::NonNull::dangling()),
+        registration.id(),
+        false,
+        supervisor.clone(),
+    )
+    .leased(lease)
+    .driver_stop(move |_| stop())
+    .claiming(address)
+    .sharing(env.registrations());
+    let ended = catch_unwind(AssertUnwindSafe(move || {
+        let _port = port;
+        if unwinds {
+            std::panic::panic_any(BODY);
+        }
+    }));
+    let words = ended
+        .err()
+        .and_then(|panic| panic.downcast_ref::<&str>().copied());
+    let claimed = PortClaim::take(address).is_none();
+    // The attach is asked only where a lost port refuses it ahead of the driver's port lookup.
+    let further = env.registrations().lost_port().map(|_| {
+        let config = EnaConfig {
+            mac: [0; 6],
+            rx_buffers: 0,
+        };
+        let mut read = PortReading::Failed;
+        let (host, supervisor) = (Host::system(), supervisor.clone());
+        EnaPort::attach(
+            &env,
+            &mut registration,
+            &host,
+            address,
+            config,
+            supervisor,
+            &mut read,
+        )
+        .map(drop)
+    });
+    let held = registration.unregister(&watchdog()).is_err();
+    let hold = (claimed, further);
+    (words, supervisor.0.requests(), held, dir.command(), hold)
+}
+
+/// A started port dropped on a thread that already unwinds ends each panic of its own stop in its drop, whatever its supervisor and its driver do: the body's panic reaches the body's caller with its own payload, the supervisor was asked once, by the stop where the stop reached its request and by the drop where it did not, the port's lease keeps the registration from its undo, the command register reads as the stop left it, the port's address stays claimed, and a further attach at that address is refused by the lost port's name. Four rows: a function whose command register reads all zeroes, so the clear is refused and the register stays as it read; a function whose clear reads back, `0x0402` behind `0x0406`, and whose driver's stop then fails; the first function under a supervisor whose panic's payload panics in its own drop, a drop that runs once; and the second function under a driver's stop that panics, so the stop ends ahead of its request and the drop asks the supervisor in its place. The rows run in a child of the test executable, which writes each row's name to standard error ahead of the row: a panic that leaves the port's drop on a thread that unwinds aborts the process, and that line then tells which row it was.
+///
+/// The case rejects a drop that lets its supervisor's panic out on a thread that unwinds, which aborts the child at the first row. The third row rejects a catch that drops the caught payload outside itself, which aborts the child there. The fourth row rejects a catch around the supervisor's request alone, which lets the driver's panic out of the drop and aborts the child there. The counts of requests and the second row's register reject a drop that skips its stop on a thread that unwinds. The fourth row's one request rejects a catch that asks nobody behind a stop that panicked ahead of its request, and the fourth row as a whole rejects a request the drop makes outside a catch, which lets the supervisor's panic out and aborts the child there. The one request of each of the first three rows rejects a drop that asks again behind a stop that asked. The fourth row's hold rejects a catch that leaves the port as the driver's panic left it, with no mark of a loss: that drop returns the address, and the environment names no lost port to refuse a further attach.
+#[test]
+fn a_supervisor_that_panics_behind_a_body_s_unwind_leaves_the_body_s_panic_to_its_caller() {
+    crate::exact_child::run(
+        "native::ena_tests::a_supervisor_that_panics_behind_a_body_s_unwind_leaves_the_body_s_panic_to_its_caller",
+        Duration::from_secs(60),
+        || {
+            let refused: Stands = (0, None, || 0);
+            let rows: [(&str, &str, Stands, bool, u32, u16); 4] = [
+                (
+                    "a clear the function refuses",
+                    "0000:6a:00.0",
+                    refused,
+                    false,
+                    1,
+                    0,
+                ),
+                (
+                    "a driver's stop that fails behind a clear that read back",
+                    "0000:6a:00.1",
+                    (0x0406, Some(false), || -libc::EIO),
+                    false,
+                    1,
+                    0x0402,
+                ),
+                (
+                    "a clear the function refuses, under a payload that panics in its drop",
+                    "0000:6a:00.2",
+                    refused,
+                    true,
+                    1,
+                    0,
+                ),
+                (
+                    "a driver's stop that panics behind a clear that read back",
+                    "0000:6a:00.3",
+                    (0x0406, Some(false), || std::panic::panic_any(DRIVER)),
+                    false,
+                    1,
+                    0x0402,
+                ),
+            ];
+            let left = rows.map(|(row, address, stands, bomb, ..)| {
+                eprintln!("row: {row}");
+                let dropped = Dropped::default();
+                let record = bomb.then(|| Arc::clone(&dropped));
+                let supervisor = Arc::new(Panics(Recorder::new(), record));
+                let left = dropped_unproven(stands, address, &supervisor, true);
+                let drops = dropped.lock().unwrap().clone();
+                (row, left, drops)
+            });
+            let expected = rows.map(|(row, address, _, bomb, requests, register)| {
+                let drops = if bomb { vec!["bomb"] } else { Vec::new() };
+                let hold = (true, Some(Err(PortError::LostPort(address))));
+                (row, (Some(BODY), requests, true, register, hold), drops)
+            });
+            assert_eq!(
+                left, expected,
+                "each row's panic, its requests to contain, its held registration, its command \
+                 register, its hold on its function and the drops of its supervisor's payload"
+            );
+        },
+    );
+}
+
+/// The control of the case above, on a thread that does not unwind: the same port's drop lets its supervisor's panic out to the drop's caller with the supervisor's own payload, behind one request, and the lost port's lease keeps the registration from its undo.
+///
+/// The case rejects a drop that catches its stop on every thread, which hides a request to contain that failed: the drop then returns.
+#[test]
+fn a_supervisor_that_panics_outside_an_unwind_leaves_its_own_panic_to_the_drop_s_caller() {
+    let supervisor = Arc::new(Panics(Recorder::new(), None));
+    let (words, requests, held, register, _) =
+        dropped_unproven((0, None, || 0), "0000:6a:00.4", &supervisor, false);
+    assert_eq!(
+        (words, requests, held, register),
+        (Some(NOT_CONTAINED), 1, true, 0)
+    );
 }
 
 /// A stopped port closes only on the undo proof of the registration that leased it; another registration's proof hands the port back.
@@ -469,17 +638,15 @@ fn the_public_stop_of_a_stopped_port_gives_its_proof_and_writes_no_register() {
     }
 }
 
-/// The placement comes from the probe's one low-latency report and its entry size, the push prefix two descriptors shorter; a regular placement, a missing size, two probes or a descriptor fallback prove nothing.
+/// When every probe report specifies low-latency placement and the same entry size, `llq` sets `push` to `entry` minus two descriptors (32 bytes). A descriptor fallback changes the prefix, so `llq` returns `None`.
 #[test]
-fn llq_placement_is_read_from_one_probe_report() {
+fn llq_placement_is_read_from_probe_reports_that_agree() {
     let probe = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n";
-    assert_eq!(
-        llq(probe),
-        Some(Llq {
-            entry: 128,
-            push: 96
-        })
-    );
+    let attached = Some(Llq {
+        entry: 128,
+        push: 96,
+    });
+    assert_eq!(llq(probe), attached);
     let large = probe.replace("128B", "256B");
     assert_eq!(
         llq(&large),
@@ -490,7 +657,13 @@ fn llq_placement_is_read_from_one_probe_report() {
     );
     assert_eq!(llq("Placement policy: Regular\n"), None);
     assert_eq!(llq("Placement policy: Low latency\n"), None);
-    assert_eq!(llq(&format!("{probe}{probe}")), None);
+    assert_eq!(llq(&format!("{probe}{probe}")), attached, "two functions");
+    assert_eq!(llq(&format!("{probe}{probe}{probe}")), attached);
+    assert_eq!(llq(&format!("{probe}{large}")), None, "two sizes");
+    let regular = probe.replace("Low latency", "Regular");
+    assert_eq!(llq(&format!("{probe}{regular}")), None);
+    let bare = format!("{probe}Placement policy: Low latency\n");
+    assert_eq!(llq(&bare), None, "a report with no entry size");
     assert_eq!(llq(""), None);
     let fallback = format!(
         "[ENA_COM: ena_com_config_llq_info]Default llq num descs before header is not supported, performing fallback, default: 0x2, supported: 0x1, used: 0x1\n{probe}"
@@ -693,7 +866,7 @@ fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
 }
 
-/// Over a linked ENA driver without the statistics mark a start's line names the mark, what the driver predates and the install script's build. The line is a notice and speaks of no counter: the port reads its allowance counters over every driver the build links. Over a driver with the mark there is no line. A line that said the port reads no allowance counter, or stood over a driver that defines the mark, fails here. That the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_exceeded`, ask no mark is held by reading them: a port with no device reads none whatever they ask.
+/// Over a linked ENA driver without the statistics mark a start's line names the mark, what the driver predates and the install script's build. The line is a notice and speaks of no counter: the port reads its allowance counters over every driver the build links. Over a driver with the mark there is no line. A line that said the port reads no allowance counter, or stood over a driver that defines the mark, fails here. That the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_read`, ask no mark is held by reading them: a port with no device reads none whatever they ask.
 #[test]
 fn a_start_s_line_names_the_statistics_mark_only_over_a_driver_without_it() {
     assert_eq!(
@@ -723,7 +896,7 @@ fn a_start_s_line_names_the_start_s_mark_only_over_a_driver_without_it() {
     assert_eq!(
         unkept(false, "the_mark").as_deref(),
         Some(
-            "the linked ENA driver lacks the_mark: it predates the repair of its start, which on a failure may free queue memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+            "the linked ENA driver lacks the_mark: it predates the repair of its start and its stop, which may free queue memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
         )
     );
     assert_eq!(unkept(true, "the_mark"), None);
@@ -1079,6 +1252,34 @@ fn a_failed_function_reset_refuses_the_attach_time_start() {
     assert_eq!(dir.command(), 0x0402, "bus mastering stays off");
     assert!(Port::stop(&mut port).is_ok());
     assert_eq!(supervisor.requests(), 0);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+fn a_lost_port_of_the_environment_refuses_the_attach_time_start_of_another() {
+    let env = Environment::detached();
+    let arena = super::mock::arena();
+    let mut registration = ready(&env, arena);
+    let dir = Dir::new(0x0402, Some(true));
+    let mut port = restartable(&dir, &mut registration, false, Arc::new(Recorder::new()))
+        .sharing(env.registrations());
+    let device = port.device_lease().unwrap().device();
+    let receive = super::mock::mempool(arena, PoolKind::PacketReceive, device);
+    assert_eq!(
+        port.start(&receive, &registration),
+        Err(PortError::NotReady),
+        "control: a configured port, on a thread with no lcore"
+    );
+    env.registrations().lose("0000:7b:00.0");
+    env.registrations().lose("0000:7a:00.0");
+    assert_eq!(
+        port.start(&receive, &registration),
+        Err(PortError::LostPort("0000:7b:00.0")),
+        "the first lost port is the one named"
+    );
 }
 
 /// A driver re-initialization that fails leaves the reset port needing a fresh stop proof, so the attach-time start refuses it `State` as it refuses the reset port before the re-initialization ran: it would otherwise start a driver whose re-initialization failed, or ran with a placement the low-latency check refused.

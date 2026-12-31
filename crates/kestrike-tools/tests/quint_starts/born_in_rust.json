@@ -2,11 +2,14 @@
   "families": [
     {"family": "starting", "cases": 34, "models": ["starting.qnt"]},
     {"family": "endbind", "cases": 69, "models": ["endbind.qnt"]},
-    {"family": "siblings", "cases": 26, "models": ["siblings.qnt"]},
+    {"family": "siblings", "cases": 28, "models": ["siblings.qnt"]},
     {"family": "reopen", "cases": 12, "models": ["reopen.qnt"]},
-    {"family": "payload", "cases": 112, "models": ["payload.qnt"]},
-    {"family": "rewrite", "cases": 74, "models": ["rewrite.qnt"]},
-    {"family": "tail", "cases": 75, "models": ["tail.qnt"]},
-    {"family": "displaced", "cases": 104, "models": ["displaced.qnt"]}
+    {"family": "payload", "cases": 121, "models": ["payload.qnt"]},
+    {"family": "rewrite", "cases": 114, "models": ["rewrite.qnt"]},
+    {"family": "tail", "cases": 118, "models": ["tail.qnt"]},
+    {"family": "displaced", "cases": 104, "models": ["displaced.qnt"]},
+    {"family": "shell", "cases": 19, "models": ["shell.qnt"]},
+    {"family": "following", "cases": 37, "models": ["following.qnt"]},
+    {"family": "tails", "cases": 17, "models": ["tails.qnt"]}
   ]
 }

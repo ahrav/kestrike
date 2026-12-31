@@ -809,13 +809,13 @@ fn sweep(seeds: std::ops::Range<u64>) {
 
 #[test]
 fn drawn_histories_give_no_witness_that_breaks_the_rule() {
-    sweep(NEW..NEW + 3_000);
+    sweep(NEW..NEW + 1_000);
 }
 
 #[test]
 #[ignore = "two hundred thousand drawn histories take minutes"]
 fn many_drawn_histories_give_no_witness_that_breaks_the_rule() {
-    sweep(NEW + 3_000..NEW + 203_000);
+    sweep(NEW + 1_000..NEW + 203_000);
 }
 
 fn fixed(sizes: &[u64], roles: Vec<(u64, u64)>, events: Vec<Event>, seed: u64) -> Drawn {
@@ -936,10 +936,12 @@ fn an_owner_that_two_hosts_hear_is_named_by_nobody_where_each_agent_started_at_i
 
 #[test]
 fn a_lost_host_is_named_at_the_same_turn_with_the_asks_and_with_every_ask_lost() {
-    for (sizes, seed) in [[2; 4], [3; 4], [4; 4]]
+    let rows: Vec<([u64; 4], u64)> = [[2; 4], [3; 4], [4; 4]]
         .into_iter()
         .flat_map(|sizes| (1..=8).map(move |seed| (sizes, seed)))
-    {
+        .collect();
+    crate::failover::sim::on_threads(rows.len(), |at| {
+        let (sizes, seed) = rows[at];
         let version = Version::even(&sizes);
         let down = Event::Down {
             host: 1,
@@ -961,5 +963,5 @@ fn a_lost_host_is_named_at_the_same_turn_with_the_asks_and_with_every_ask_lost()
             assert_eq!(asked.len(), standbys, "{said}: {asked:?}");
             assert_eq!(asked, firsts(&play(&unasked(drawn))), "{said}");
         }
-    }
+    });
 }

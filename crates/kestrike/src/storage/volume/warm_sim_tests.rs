@@ -46,7 +46,8 @@ pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{first_publish, live, replayed, units};
 pub(crate) use super::{
-    COLLIDED, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, REFUSE_ABSENT, RETAIN_ABSENT, SPAWN_REFUSED,
+    COLLIDED, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, ONE_THREAD, REFUSE_ABSENT, RETAIN_ABSENT,
+    SPAWN_REFUSED,
 };
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
@@ -240,6 +241,25 @@ pub(crate) fn storage_changed(
     storage_sized(65, change)
 }
 
+pub(crate) fn rows_held(storage: &Storage<TestPlatform>) -> usize {
+    let pool = storage.pool();
+    let slots = 0..pool.records().len();
+    slots
+        .filter(|&slot| pool.tail_places().get(slot).is_some())
+        .count()
+}
+
+pub(crate) fn permit_tails(storage: &Storage<TestPlatform>) {
+    storage.pool().tail_units().permit();
+}
+
+/// `storage` as over a volume whose named checkpoint is of the form that states places.
+pub(crate) fn formed(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    permit_tails(&storage);
+    storage.pool().tail_units().formed();
+    storage
+}
+
 pub(crate) fn storage_sized(
     payload_units: usize,
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),
@@ -334,6 +354,8 @@ fn storage_shaped(
 
 thread_local! {
     static CALLER_NEVER_MAINTAINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set on a thread of [`on_case_threads`], which has the setting of its case's own thread in [`CALLER_NEVER_MAINTAINS`].
+    static RUNS_FOR_A_CASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The guard of [`caller_never_maintains`]; its drop restores the thread's earlier setting.
@@ -356,12 +378,11 @@ pub(crate) fn caller_never_maintains(why: &'static str) -> CallerNeverMaintains 
     )
 }
 
-/// The predicate treats `main` and names containing the test-path separator `::` as case-thread names.
+/// `never_maintained` uses this predicate to check the calling thread before reading `CALLER_NEVER_MAINTAINS`.
 fn on_a_case_thread() -> bool {
     let thread = std::thread::current();
-    thread
-        .name()
-        .is_some_and(|name| name == "main" || name.contains("::"))
+    let named = |name: &str| name == "main" || name.contains("::") || name.starts_with("owner-");
+    RUNS_FOR_A_CASE.get() || thread.name().is_some_and(named)
 }
 
 /// The composed fixture must read `CALLER_NEVER_MAINTAINS` on the case thread that holds its guard.
@@ -371,6 +392,18 @@ pub(crate) fn never_maintained() -> bool {
         "the composed fixture is built on a case's own thread, where its guard stands"
     );
     CALLER_NEVER_MAINTAINS.get()
+}
+
+/// `each` of every index below `count`, in the order of the indexes, on the threads of
+/// [`on_threads`](crate::failover::sim::on_threads). Each thread takes the setting of [`caller_never_maintains`] that the case's
+/// own thread holds, so a composed fixture that `each` builds reads the guard of its case.
+pub(crate) fn on_case_threads<R: Send>(count: usize, each: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let setting = never_maintained();
+    crate::failover::sim::on_threads(count, |at| {
+        CALLER_NEVER_MAINTAINS.set(setting);
+        RUNS_FOR_A_CASE.set(true);
+        each(at)
+    })
 }
 
 /// Each case that holds [`caller_never_maintains`], by its file under `src/` and its name.
@@ -761,12 +794,23 @@ pub(crate) fn tenure_replacing(
     )
 }
 
-pub(super) fn checkpointed(
+/// Captures `storage`'s members in one pass and writes their checkpoint through `volume`, stepping `control` until each
+/// unit's write ends: the pass, the captured entries and the checkpoint's name, with no read-back and no commit to a
+/// store. `known` is the checkpoint that the tenure's record names, whose slot the write leaves. The checkpoint
+/// carries the number `capture`, or its own pass's for `None`. The pass stays in flight, so a later one needs its
+/// finish first. A read event that a step delivers is dropped.
+///
+/// # Panics
+///
+/// Where the pass, the stage, the encode or a unit's write is refused or fails, or a unit's write stays unfinished for
+/// 1000 device steps.
+pub(crate) fn checkpointed(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::super::volume_fixture::TestVolume<'_, '_>,
     control: &SimControl,
     shard: crate::net::ownership::Shard,
     known: Option<NamedCheckpoint>,
+    capture: Option<u32>,
 ) -> (u32, Vec<CaptureEntry>, NamedCheckpoint) {
     let pass = storage.start_capture(1024, true, 1024).unwrap();
     let entries = drain(storage);
@@ -775,7 +819,7 @@ pub(super) fn checkpointed(
     let checkpoint = Checkpoint {
         shard,
         session,
-        capture: 9,
+        capture: capture.unwrap_or(pass),
     };
     let mut cut = super::super::super::checkpoint::Cut::new();
     for entry in &entries {
@@ -811,6 +855,7 @@ pub(super) fn checkpointed(
         let done = (0..1000)
             .find_map(|_| {
                 super::super::super::volume_fixture::step(volume, control, &mut out);
+                out.clear();
                 volume.take_unit()
             })
             .expect("the unit write ends");
@@ -843,9 +888,7 @@ enum Lent {
     Owed,
     /// Both, and the fill is refuted.
     Refuted,
-    /// The record's one command, which carries its header and its whole payload, with every piece owed.
     Whole,
-    /// The same command, and the fill is refuted.
     WholeRefuted,
 }
 
@@ -858,7 +901,6 @@ thread_local! {
 const LENT: u8 = 0xC7;
 /// The payload bytes of that fill: two commands of the fixture's write length, in three pieces.
 const LENT_LEN: usize = BUFFER as usize + 6000;
-/// The payload bytes of a lent fill of one command, in two pieces.
 const WHOLE_LEN: usize = 14_000;
 
 impl Lent {
@@ -1001,7 +1043,8 @@ fn tenure_on(
         readings.queue(&[Reading::untrusted(Untrusted::Stale)]);
         publish_object(&storage, &mut dev, n, &content(n));
     }
-    let (pass, entries, named) = checkpointed(&storage, &mut dev.volume, &dev.control, shard, None);
+    let (volume, control) = (&mut dev.volume, &dev.control);
+    let (pass, entries, named) = checkpointed(&storage, volume, control, shard, None, Some(9));
     assert_eq!(entries.len(), usize::from(count));
     assert_eq!(dev.volume.authority.session().get(), wrote);
     let writer = units(&storage);
@@ -1182,7 +1225,10 @@ pub(crate) fn restaged(
     };
     let budget = EngineBudget::unlimited();
     let stage = StagedCheckpoint::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         &mut possible,
         (checkpoint, entries),
         &budget,
@@ -1213,7 +1259,7 @@ pub(crate) fn append_suffix(
 ) -> Appended {
     append_suffix_as(
         store,
-        (start, crate::storage::device::BlockWrite::Atomic),
+        (start, crate::storage::volume_fixture::block_write()),
         records,
         certify,
     )
@@ -1585,6 +1631,7 @@ pub(crate) fn checkpoint_entries(
         n_max: descriptor.slot_count,
         record_chunk_len: storage.record.chunk_len(),
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     };
     let checkpoint = Checkpoint {
         shard,
@@ -1592,7 +1639,10 @@ pub(crate) fn checkpoint_entries(
         capture: named.capture,
     };
     let mut decode = SlotDecode::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         checkpoint,
         named.units,
         named.session,
@@ -1670,10 +1720,10 @@ pub(crate) fn stating(mut record: VolumeRecord) -> VolumeRecord {
 
 /// A restarting standby reports `storage`'s limits at enrollment.
 pub(crate) fn stated(storage: &Storage<TestPlatform>) -> crate::failover::records::StatedLimits {
-    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let form = crate::storage::volume_fixture::block_write();
     crate::failover::records::StatedLimits {
         admitted: true,
-        ..storage.stated_limits(atomic).expect("a live storage")
+        ..storage.stated_limits(form).expect("a live storage")
     }
 }
 
@@ -2523,7 +2573,7 @@ pub(crate) fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalCl
 /// checkpoint unit, and the unit is the simulated device's, where a unit never written reads as zero bytes. A warm
 /// load from the record therefore reports one failed unit, which fails its header's magic, and restores from the
 /// suffix alone.
-pub(super) fn named() -> NamedCheckpoint {
+pub(in crate::storage::volume) fn named() -> NamedCheckpoint {
     NamedCheckpoint {
         slot: 0,
         session: predecessor_session().get(),
@@ -2723,20 +2773,56 @@ fn restarted<R>(
 pub(super) fn restarted_over<R>(
     records: &Shared,
     device: (SimDisk, SimControl),
+    clock: (Box<dyn PhysicalClock>, u64),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> Result<R, MetadataOutcome> {
+    opened_on(Opening::Restart, storage(1), records, device, clock, body)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::storage::volume) enum Opening {
+    Restart,
+    Takeover,
+}
+
+pub(in crate::storage::volume) fn opened_on<R>(
+    opening: Opening,
+    storage: Storage<TestPlatform>,
+    records: &Shared,
+    device: (SimDisk, SimControl),
     (clock, mono): (Box<dyn PhysicalClock>, u64),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> Result<R, MetadataOutcome> {
-    let mut card = restart_tests::Card::new();
-    let taken = restart_tests::restart()
-        .run(&mut client(records), &restart_tests::sample(), &mut card)
-        .unwrap_or_else(|refused| panic!("the restart: {:?}", refused.check));
-    assert!(taken.warm().is_some(), "the record names the checkpoint");
-    let own = taken.fenced().own();
+    let named = restart_tests::shard_now(records).checkpoint.is_some();
     let bounds = gate_fixture::bounds_of(gate_fixture::limits());
-    let (authority, fencing) =
-        crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
+    let (warm, own, (authority, fencing)) = match opening {
+        Opening::Restart => {
+            let mut card = restart_tests::Card::new();
+            let taken = restart_tests::restart()
+                .run(&mut client(records), &restart_tests::sample(), &mut card)
+                .unwrap_or_else(|refused| panic!("the restart: {:?}", refused.check));
+            let (warm, own) = (taken.warm().is_some(), taken.fenced().own());
+            let restarted =
+                crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
+            (warm, own, restarted)
+        }
+        Opening::Takeover => {
+            let mut card = Card::new(c_pair(), &a_holds_c_registered());
+            fence_owner(records);
+            let taken = takeover_of(records, c_host())
+                .run(&mut client(records), &stored_c(), &mut card)
+                .expect("the takeover");
+            let (warm, own) = (taken.warm().is_some(), taken.fenced().own());
+            let restarted =
+                crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
+            (warm, own, restarted)
+        }
+    };
+    assert_eq!(
+        warm, named,
+        "the load is warm where the record names a checkpoint"
+    );
     assert!(fencing.coverage().is_some(), "every page is fenced");
-    let storage = storage(1);
     storage.platform.ticks(&[Some(mono)]);
     let buffers = gate_fixture::arena_with(4, 9);
     let (mut volume, control, _) =
@@ -2745,7 +2831,13 @@ pub(super) fn restarted_over<R>(
     load(&mut volume, &control);
     let result = match volume.metadata_outcome() {
         MetadataOutcome::Open => {
-            replayed(&storage, &mut volume);
+            match named {
+                true => replayed(&storage, &mut volume),
+                false => assert_eq!(
+                    volume.begin_replay(storage.feed_contract(), 0),
+                    Ok(crate::storage::Readiness::Live)
+                ),
+            }
             Ok(body(&storage, &mut volume, &control))
         }
         other => Err(other),

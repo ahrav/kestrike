@@ -13,7 +13,7 @@ use crate::failover::detect::probe;
 use crate::failover::detect::tests::planted;
 use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::Phase;
-use crate::failover::sim::host;
+use crate::failover::sim::{host, on_threads};
 use crate::failover::withhold::{W_US, Withhold};
 use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -48,6 +48,7 @@ pub(crate) fn watch_bounds() -> WatchBounds {
         shards: 16,
         per_tick: 4,
         self_suspect: crate::host::agent::SELF_SUSPECT,
+        sync: None,
     }
 }
 
@@ -433,6 +434,7 @@ impl Hosts {
         let inputs = Inputs {
             statuses: &statuses,
             other_version_statuses: 0,
+            unstarted_owners: None,
             heartbeats: &beats,
             probes: &probes,
             sync,
@@ -442,6 +444,8 @@ impl Hosts {
             },
             wall_us: now,
             host: HostSample::UNAVAILABLE,
+            unread: &[],
+            attempts: &[],
         };
         let out = node.agent.turn(now, inputs);
         let view = node.agent.watch().placement();
@@ -788,14 +792,17 @@ const HISTORIES: u64 = 300;
 #[test]
 fn no_agent_dates_a_peer_read_later_than_the_last_read_of_a_host_whose_heartbeat_reached_it() {
     let late = |seed: u64| history(seed, Stop::Never).0.reads_dated_late.len();
-    let histories: Vec<u64> = (0..HISTORIES).filter(|&seed| late(seed) > 0).collect();
+    let read = on_threads(HISTORIES as usize, |at| {
+        let seed = at as u64;
+        let read = || late(seed) > 0;
+        (read(), planted("read-by-last-sent", read))
+    });
+    let histories: Vec<usize> = (0..read.len()).filter(|&seed| read[seed].0).collect();
     assert_eq!(
-        histories, [0u64; 0],
+        histories, [0usize; 0],
         "histories with a peer read dated late"
     );
-    let planted = planted("read-by-last-sent", || {
-        (0..HISTORIES).filter(|&seed| late(seed) > 0).count()
-    });
+    let planted = read.iter().filter(|(_, planted)| *planted).count();
     assert!(
         planted > 0,
         "a read dated by the last sent heartbeat is late in no history"
@@ -1022,8 +1029,12 @@ fn no_witness_names_an_owner_the_standby_heard_in_the_last_window_inside_its_ret
         let heard = |witness: &&Witness| witness.owner_heard_in_last_window;
         hosts.witnesses.iter().filter(heard).count()
     };
-    let with: Vec<(u64, usize)> = (0..HISTORIES)
-        .map(|seed| (seed, heard(seed)))
+    let read = on_threads(HISTORIES as usize, |at| {
+        let read = || heard(at as u64);
+        (read(), planted("returning-reads-dead", read))
+    });
+    let with: Vec<(usize, usize)> = (read.iter().enumerate())
+        .map(|(seed, (heard, _))| (seed, *heard))
         .filter(|(_, heard)| *heard > 0)
         .collect();
     let total: usize = with.iter().map(|(_, heard)| heard).sum();
@@ -1031,9 +1042,7 @@ fn no_witness_names_an_owner_the_standby_heard_in_the_last_window_inside_its_ret
         total <= WITNESSES_OF_OWNERS_HEARD_PAST_THEIR_RETURN_SPAN,
         "(history, witnesses): {with:?}"
     );
-    let without = planted("returning-reads-dead", || {
-        (0..HISTORIES).map(heard).sum::<usize>()
-    });
+    let without: usize = read.iter().map(|(_, planted)| planted).sum();
     assert!(without > 100, "{without}");
 }
 
@@ -1043,12 +1052,13 @@ fn first_witness_behind_the_stop(seed: u64, stop: Stop) -> Option<u64> {
 }
 
 fn first_witnesses_with_the_rule_and_without_it(stop: Stop) -> Vec<(u64, Option<u64>, u64)> {
-    let rows = (0..HISTORIES).filter_map(|seed| {
+    let rows = on_threads(HISTORIES as usize, |at| {
+        let seed = at as u64;
         let first = || first_witness_behind_the_stop(seed, stop);
         let (with, without) = (first(), planted("returning-reads-dead", first));
         without.map(|without| (seed, with, without))
     });
-    let rows: Vec<_> = rows.collect();
+    let rows: Vec<_> = rows.into_iter().flatten().collect();
     assert!(
         rows.len() as u64 > HISTORIES / 2,
         "{} stopped owners took a witness without the rule",

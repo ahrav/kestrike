@@ -4,14 +4,19 @@ use std::net::UdpSocket;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use super::super::super::cell::binding::granted;
 use super::super::super::cell::ops::{Class, Op, Outcome, Request, content};
+use super::super::super::cell::shape::{Record, Values};
 use super::super::super::cell::tools::sha256_of;
 use super::super::ops::{Stage, limits};
+use super::super::relay::Sampled;
 use super::super::sizing::CUT_BOUNDS;
 use super::judge::{Cut, Evidence, Judged, Verdict, judge, most_lost};
 use super::load::{Ended, FORM, Line, Profile, Sent, read_as};
 use super::ring::{At, ENTRIES, Held, Kind, LEN, Named, Ring, Stated, UNSET};
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
+use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
 use crate::host::plan::SUFFIX;
 use crate::net::owner_tests::packet_arena;
 use crate::net::{
@@ -19,7 +24,11 @@ use crate::net::{
     Received, Status,
 };
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
-use crate::storage::{CommandToken, Completion, DeviceStatus, PoolKind};
+use crate::storage::device::sim::{Mode, SCRIPT, SimConfig, StatusForm, sim};
+use crate::storage::{
+    CommandToken, Completion, DeviceStatus, Disk, LineagePreempt, PoolKind, ReservationCommand,
+    ReservationLimits, gate_fixture,
+};
 
 const DONE: DeviceStatus = DeviceStatus::Nvme(0);
 const PREEMPTED: DeviceStatus = DeviceStatus::Nvme(0x4000 | (0x1b << 1));
@@ -47,11 +56,11 @@ fn ring(full: Held, tell: Option<At>, end: Option<At>) -> (Ring, std::path::Path
     (ring, path, setup)
 }
 
-fn counting(fulls: u64) -> (At, Rc<Cell<u32>>) {
+fn counting(due: u64) -> (At, Rc<Cell<u32>>) {
     let calls = Rc::new(Cell::new(0));
     let counted = Rc::clone(&calls);
     let hook = Box::new(move || counted.set(counted.get() + 1));
-    (At { fulls, hook }, calls)
+    (At { due, hook }, calls)
 }
 
 fn ended(token: u64, status: DeviceStatus) -> Completion {
@@ -87,10 +96,10 @@ fn a_ring_states_the_open_commands_of_each_poll_by_kind() {
     assert_eq!((stated.shut, stated.end, stated.told), (None, None, None));
 }
 
-/// Only full polls count toward the hook thresholds: the first triggers tell and the second triggers end.
+/// The first full poll begins a stretch of 0 ns, which is due for tell, and the second full poll triggers end.
 #[test]
 fn an_armed_end_fires_at_its_full_poll_and_states_that_poll() {
-    let ((tell, told), (end, ends)) = (counting(1), counting(2));
+    let ((tell, told), (end, ends)) = (counting(0), counting(2));
     let (ring, path, _setup) = ring(full(), Some(tell), Some(end));
     ring.submitted(1, Kind::Read);
     ring.submitted(2, Kind::Write);
@@ -123,7 +132,7 @@ fn an_armed_end_fires_at_its_full_poll_and_states_that_poll() {
 /// were open ahead of it. A ring that ran its hooks in that poll would count 1 call each.
 #[test]
 fn the_first_deposing_completion_stops_the_ring_at_its_entry_and_fires_no_hook() {
-    let ((tell, told), (end, ends)) = (counting(1), counting(1));
+    let ((tell, told), (end, ends)) = (counting(0), counting(1));
     let (ring, path, _setup) = ring(full(), Some(tell), Some(end));
     ring.looked(5, &[], false);
     for token in 1..=3 {
@@ -172,12 +181,51 @@ fn a_ring_file_of_another_length_or_form_or_with_partial_words_is_refused() {
     assert!(set(8, 0).contains("the word's words are partial"));
 }
 
+/// The word is due 300 us into a stretch, and a poll below the full load ends a stretch only where no full poll
+/// follows within 80 us of the first such poll. The stretch from 1,000 goes on over the 80,000 ns behind 2,000 and
+/// ends over the 80,001 behind 160,000, whose second poll stands 10,001 ns ahead of the next full one. The stretch
+/// from 240,001 goes on over the gap behind 300,000 and is due at 540,001.
+#[test]
+fn the_word_goes_out_at_a_full_poll_behind_a_stretch_whose_gaps_are_short() {
+    let (tell, told) = counting(300_000);
+    let (ring, path, _setup) = ring(full(), Some(tell), None);
+    ring.submitted(1, Kind::Read);
+    ring.submitted(2, Kind::Read);
+    let mut token = 2;
+    let polls = [
+        (1_000, true),
+        (2_000, false),
+        (82_000, true),
+        (160_000, false),
+        (230_000, false),
+        (240_001, true),
+        (300_000, false),
+        (370_000, true),
+        (540_000, true),
+    ];
+    for (at_ns, holds) in polls {
+        let ends = [ended(token, DONE)];
+        let picked: &[Completion] = if holds { &[] } else { &ends };
+        if holds {
+            token += 1;
+            ring.submitted(token, Kind::Write);
+        }
+        ring.looked(at_ns, picked, false);
+        assert_eq!(told.get(), 0, "told at {at_ns}");
+    }
+    ring.looked(540_001, &[], false);
+    assert_eq!(told.get(), 1);
+    let (index, at_ns, held) = stated(&path).told.expect("the word's words");
+    assert_eq!((index, at_ns), (9, 540_001));
+    assert!(held.holds(full()));
+}
+
 /// The writer keeps the last `ENTRIES` polls. Behind `ENTRIES + 4` polls the first kept index is 4, the
 /// word's entry 1 is overwritten, and the judge reads the word from the header: a judge that read the word's
 /// time at its entry would take the time of entry 4,097.
 #[test]
 fn a_wrapped_ring_keeps_its_last_polls_and_is_judged_by_their_indices() {
-    let (tell, _told) = counting(2);
+    let (tell, _told) = counting(1);
     let (ring, path, _setup) = ring(full(), Some(tell), None);
     for token in 1..=3 {
         ring.submitted(
@@ -226,6 +274,35 @@ fn the_cut_s_shape_is_the_plan_s_rule_under_the_granted_queue() {
     assert_eq!(table(192, 16_000), (96, (70, 70), 23, 1));
     for (operations, open) in [(16_000, 11), (64_000, 12)] {
         assert_eq!(table(48, operations), (48, (34, 34), open, 1));
+    }
+}
+
+/// A record that leaves out `hold_full` gives an owner whose newest joined write stays in memory beside two writes at
+/// the device, so the driver never holds the derived open writes and no poll reads the full load.
+#[test]
+fn the_cut_s_record_holds_every_member_of_the_plan_s_ebs_shape() {
+    let setup = owner_setup();
+    let limits = ReservationLimits::new(2, 2, 100_000, 100_000).unwrap();
+    for operations in [16_000, 64_000] {
+        let text = format!(
+            r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{{"queue":192,"operations":{operations},"bytes":4194304000,"gets":2,"puts":2}}}}"#
+        );
+        std::fs::write(setup.state.join(super::ARMING), text).unwrap();
+        let shape = super::super::owner_tests::shape();
+        let record = super::shaped(&setup.state, shape).unwrap().0.record;
+        let rated = granted("ebs", Some((operations, 4_194_304_000)), limits).unwrap();
+        let plan = Record::selected("ebs", rated.as_ref()).unwrap().unwrap();
+        let plan = Values {
+            read_buffers: None,
+            write_buffers: None,
+            read_buffer_bytes: None,
+            kept_tails: false,
+            shared_tails: false,
+            kept_bytes: crate::storage::KeptBytes::NONE,
+            ..plan.values()
+        };
+        assert!(plan.best_fit && plan.hold_full, "{plan:?}");
+        assert_eq!(record.expect("a record").values(), plan);
     }
 }
 
@@ -894,6 +971,65 @@ fn a_hold_writes_the_went_record_that_the_judge_reads() {
     assert_eq!(read, Ok((named(), "signal".to_owned())));
 }
 
+/// A successor held behind its Register stands in the former owner's next Report, which retires that owner ahead of
+/// its full table. The Report that a takeover takes first is held by nothing.
+#[test]
+fn a_hold_parks_at_the_register_and_a_preempt_behind_it_parks_no_second_time() {
+    let setup = owner_setup();
+    let teller = UdpSocket::bind("127.0.0.1:0").unwrap();
+    teller.set_nonblocking(true).unwrap();
+    let tell = teller.local_addr().unwrap();
+    let text = format!(
+        r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{RATED},"hold":{{"bind":"127.0.0.1:0","tell":"{tell}","wait_ms":1}}}}"#
+    );
+    std::fs::write(setup.state.join(super::ARMING), text).unwrap();
+    let _armed = super::armed_in(&setup.state, 1, &named()).unwrap();
+    let arena = gate_fixture::arena();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = buffer.range(4096).unwrap();
+    let config = SimConfig {
+        seed: 7,
+        capacity: 1 << 18,
+        queue_depth: 4,
+        max_transfer: 4096,
+        form: StatusForm::Kernel,
+        mode: Mode::Direct,
+        script: SCRIPT,
+    };
+    let mut disk = Sampled::new(sim(config).0);
+    let mut held = |command| {
+        // SAFETY: The simulated driver takes no reservation command, so it keeps neither `memory` nor the token.
+        let submitted =
+            unsafe { disk.submit_reservation(CommandToken::from_raw(1), command, memory) };
+        assert!(submitted.is_err(), "{submitted:?}");
+        let mut taken = [0; 16];
+        let heard = teller.recv_from(&mut taken).ok();
+        heard.map(|(len, _)| taken[..len].to_vec())
+    };
+    let own = gate_fixture::own();
+    let former = Pair {
+        exhid: Exhid::new([2; 16]).unwrap(),
+        key: Key::new(Epoch::new(1).unwrap(), Incarnation::new(2).unwrap()),
+    };
+    let entries = [(1, true, former), (2, false, own)].map(|(cntlid, holder, pair)| Registrant {
+        cntlid,
+        holder,
+        pair,
+    });
+    let report = Report {
+        submitted_at: 0,
+        rtype: ReservationType::ExclusiveAccess,
+        regctl: 2,
+        entries: &entries,
+    };
+    let bounds = gate_fixture::bounds_of(gate_fixture::limits());
+    let preempt = LineagePreempt::resolve(&report, &[former], &[former], own, &bounds).unwrap();
+    assert_eq!(held(ReservationCommand::Report { not_before: 0 }), None);
+    let register = ReservationCommand::Register { new: own.key };
+    assert_eq!(held(register), Some(b"held r 3".to_vec()));
+    assert_eq!(held(ReservationCommand::PreemptLineage(preempt)), None);
+}
+
 /// `cut_check` over the files of one kill: 0 for a pass, 1 for a failure, 3 for a void record and 2 for an
 /// input it lacks. A refused successor needs no open record and no verification and fails under point 2.
 #[test]
@@ -972,7 +1108,8 @@ fn client_read(fragment: &[u8], fetched: Fetched) -> (Outcome, u64, (u64, String
         class: 0,
     };
     let shape = (&classes[..], limits(&classes));
-    let mut stage = Stage::of(request, shape, 1, 0).expect("a GET's stage");
+    let late = super::super::instants::given_late();
+    let mut stage = Stage::of(request, shape, 1, 0, late).expect("a GET's stage");
     let Stage::Get(getting) = &mut stage else {
         panic!("a GET's stage");
     };

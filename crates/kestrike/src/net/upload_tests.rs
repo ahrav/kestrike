@@ -1934,6 +1934,72 @@ fn a_data_frame_past_the_send_sequence_counts_as_dropped() {
 }
 
 #[test]
+fn a_supply_copies_sums_and_digests_a_fragment_in_one_pass_and_the_first_seal_reads_no_byte_of_it()
+{
+    use crate::isa_witness::{Kernel, detected, runs};
+    let passes = || {
+        [
+            Kernel::PolyvalCopy,
+            Kernel::PolyvalCrc,
+            Kernel::PolyvalPmull,
+        ]
+        .map(runs)
+    };
+    let since = |before: [usize; 3]| {
+        let now = passes();
+        [0, 1, 2].map(|at| now[at] - before[at])
+    };
+    let one_pass =
+        cfg!(target_endian = "little") && detected!(aarch64: "neon", "aes", "sha3", "crc").present;
+    for len in [8192, 5_000] {
+        scene(&PRINCIPALS, |mut scene| {
+            let object = payload(len, 43);
+            let id = upload(&mut scene, 6, &object, 30_000_000);
+            drive(&mut scene, 4);
+            let before = passes();
+            assert_eq!(scene.clients[0].supply(id, 0, &object), Ok(len));
+            let supplied = since(before);
+            let before = passes();
+            assert_eq!(scene.clients[0].poll(scene.turn * 100).sent, 1, "{len}");
+            let sealed = since(before);
+            if one_pass {
+                assert_eq!(supplied[0], 1, "{len}: {supplied:?}");
+                assert_eq!(sealed, [0; 3], "{len}");
+            }
+            drive(&mut scene, 40);
+            assert_eq!(
+                scene.clients[0].put_outcome(id),
+                Some(UploadOutcome::Published)
+            );
+            assert!(scene.clients[0].retire(id));
+            assert_eq!(scene.fetch(6), object);
+        });
+    }
+}
+
+#[test]
+fn a_byte_changed_in_a_source_slot_behind_its_supply_ends_the_upload_and_publishes_nothing() {
+    for at in [0, 4_000, 8_191] {
+        scene(&PRINCIPALS, |mut scene| {
+            let object = payload(8192, 47);
+            let id = upload(&mut scene, 6, &object, 30_000_000);
+            assert_eq!(scene.clients[0].supply(id, 0, &object), Ok(8192));
+            let mut slots = scene.clients[0].sources().iter();
+            let slot = slots.position(|slot| slot.piece().is_some());
+            scene.clients[0].change_source(slot.expect("the fragment's slot"), at);
+            drive(&mut scene, 400);
+            assert_eq!(
+                scene.clients[0].put_outcome(id),
+                Some(UploadOutcome::Failed(Status::IntegrityError)),
+                "byte {at}: {:?}",
+                scene.owner.report().dropped_by
+            );
+            assert!(!scene.visible(6), "byte {at}");
+        });
+    }
+}
+
+#[test]
 fn an_upload_streams_its_fragments_and_publishes_the_exact_bytes() {
     for len in [8192, 3 * 8192 - 100, 6 * 8192] {
         scene(&PRINCIPALS, |mut scene| {
@@ -3620,7 +3686,15 @@ fn sourced_core<'a>(
     arena: &'a crate::storage::BufferArena<crate::storage::owner_fixture::TestPlatform>,
     requests: &mut ClientRequests<'a>,
 ) -> UploadCore<'a> {
-    let slots = sources(arena, 8, &mut EngineBudget::new(1 << 20)).unwrap();
+    core_of(arena, requests, 8)
+}
+
+fn core_of<'a>(
+    arena: &'a crate::storage::BufferArena<crate::storage::owner_fixture::TestPlatform>,
+    requests: &mut ClientRequests<'a>,
+    slots: u32,
+) -> UploadCore<'a> {
+    let slots = sources(arena, slots, &mut EngineBudget::new(1 << 20)).unwrap();
     let config = UploadConfig {
         retry_us: 1_000,
         attempts: 3,
@@ -3634,6 +3708,15 @@ fn ready(
     name: u8,
     grant: u32,
 ) -> RequestId {
+    ready_with(core, requests, name, (3, grant))
+}
+
+fn ready_with(
+    core: &mut UploadCore<'_>,
+    requests: &mut ClientRequests<'_>,
+    name: u8,
+    (fragments, grant): (u32, u32),
+) -> RequestId {
     let id = core
         .put(requests, SESSION, key(name), CacheVersion(0), 0, 1_000_000)
         .unwrap();
@@ -3644,12 +3727,13 @@ fn ready(
         ..header(Kind::PutAuthority, wire, key(name))
     };
     assert!(core.receive(requests, SESSION, &authority, 0));
-    core.prepare(requests, id, 0, 3 * 8192, TTL_MS).unwrap();
+    core.prepare(requests, id, 0, fragments * 8192, TTL_MS)
+        .unwrap();
     sent(core, requests, 0);
     let ready = Header {
         allocation: 5,
         grant,
-        ..manifest_reply(Kind::PutReady, wire, key(name), 3 * 8192)
+        ..manifest_reply(Kind::PutReady, wire, key(name), fragments * 8192)
     };
     assert!(core.receive(requests, SESSION, &ready, 0));
     id
@@ -3683,7 +3767,7 @@ fn staged(
 }
 
 #[test]
-fn data_rotates_across_uploads_and_a_masked_ack_resends_only_its_holes() {
+fn data_rotates_across_uploads() {
     let shared = arena(8);
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut requests = ClientRequests::new(
@@ -3713,21 +3797,68 @@ fn data_rotates_across_uploads_and_a_masked_ack_resends_only_its_holes() {
     assert_eq!(wires, [wa, wb].into(), "one fragment from each upload");
     assert_eq!(staged(&mut core, &mut requests, 8).len(), 4);
     assert!(!core.wake(&requests).0);
+}
+
+/// The mask bits of a receipt at `base` that names `fragments`.
+fn naming(base: u32, fragments: &[u32]) -> u64 {
+    fragments.iter().map(|at| 1 << (at - base - 1)).sum()
+}
+
+const TWELVE: u32 = 12 * 8192;
+
+/// An upload of twelve fragments, each sent once.
+fn twelve_sent<'a>(
+    shared: &'a crate::storage::BufferArena<crate::storage::owner_fixture::TestPlatform>,
+    requests: &mut ClientRequests<'a>,
+) -> (UploadCore<'a>, RequestId, u64) {
+    let mut core = core_of(shared, requests, 12);
+    let id = ready_with(&mut core, requests, 6, (12, 12));
+    let fragment = payload(8192, 90);
+    for index in 0..12 {
+        core.supply(requests, id, index, &fragment).unwrap();
+    }
+    let wire = requests.upload(id).unwrap().wire();
+    assert_eq!(staged(&mut core, requests, 16).len(), 12);
+    (core, id, wire)
+}
+
+/// Fragments 0 and 1 are eight below fragments 8 and 9, which the receipt names. Holes 3 to 7 have no named fragment of their own flow, so they go again alone 500 us behind the first receipt that shows them missing. A silence of one retry interval sends every fragment from the base on.
+#[test]
+fn a_hole_is_resent_at_once_where_its_own_flow_moved_on_and_behind_the_gap_wait_elsewhere() {
+    let shared = arena(12);
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = ClientRequests::new(
+        RequestTable::new(4, 1, 4),
+        &releases,
+        &mut EngineBudget::new(1 << 20),
+    )
+    .unwrap();
+    let (mut core, _, wire) = twelve_sent(&shared, &mut requests);
     let ack = Header {
         allocation: 5,
-        index: 0,
-        offset: 0b11,
-        grant: 3,
-        ..manifest_reply(Kind::PutAck, wa, key(6), 3 * 8192)
+        grant: 12,
+        offset: naming(0, &[2, 8, 9]),
+        ..manifest_reply(Kind::PutAck, wire, key(6), TWELVE)
     };
     assert!(core.receive(&mut requests, SESSION, &ack, 10));
-    assert_eq!(staged(&mut core, &mut requests, 8), [(wa, 0)]);
-    let gap = Header {
-        offset: 0b10,
+    assert_eq!(staged(&mut core, &mut requests, 16), [(wire, 0), (wire, 1)]);
+    let filled = Header {
+        index: 3,
+        offset: naming(3, &[8, 9]),
         ..ack
     };
-    assert!(core.receive(&mut requests, SESSION, &gap, 2_000));
-    assert_eq!(staged(&mut core, &mut requests, 8), [(wa, 0), (wa, 1)]);
+    assert!(core.receive(&mut requests, SESSION, &filled, 20));
+    assert_eq!(staged(&mut core, &mut requests, 16), []);
+    core.tick(&mut requests, 509, &0);
+    assert_eq!(staged(&mut core, &mut requests, 16), []);
+    core.tick(&mut requests, 510, &0);
+    let frames = |indexes: std::ops::Range<u32>| indexes.map(|at| (wire, at)).collect::<Vec<_>>();
+    assert_eq!(staged(&mut core, &mut requests, 16), frames(3..8));
+    assert_eq!(sent(&mut core, &mut requests, 510), []);
+    core.tick(&mut requests, 1_019, &0);
+    assert_eq!(staged(&mut core, &mut requests, 16), []);
+    core.tick(&mut requests, 1_020, &0);
+    assert_eq!(staged(&mut core, &mut requests, 16), frames(3..12));
 }
 
 #[test]
@@ -3776,7 +3907,7 @@ fn data_passes_skip_idle_uploads_and_resume_after_the_last_staged() {
 /// Mask bits are relative to the ACK's own base, so the client applies a mask only from an ACK at or above the upload's base; a reordered ACK below it leaves the resend set as it was.
 #[test]
 fn a_reordered_ack_below_the_base_resends_nothing() {
-    let shared = arena(8);
+    let shared = arena(12);
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut requests = ClientRequests::new(
         RequestTable::new(4, 1, 4),
@@ -3784,28 +3915,19 @@ fn a_reordered_ack_below_the_base_resends_nothing() {
         &mut EngineBudget::new(1 << 20),
     )
     .unwrap();
-    let mut core = sourced_core(&shared, &mut requests);
-    let id = ready(&mut core, &mut requests, 6, 3);
-    let object = payload(3 * 8192, 99);
-    for index in 0..3u32 {
-        let start = index as usize * 8192;
-        core.supply(&mut requests, id, index, &object[start..start + 8192])
-            .unwrap();
-    }
-    let wire = requests.upload(id).unwrap().wire();
-    assert_eq!(staged(&mut core, &mut requests, 8).len(), 3);
+    let (mut core, _, wire) = twelve_sent(&shared, &mut requests);
     let newer = Header {
         allocation: 5,
         index: 1,
-        offset: 0b1,
-        grant: 3,
-        ..manifest_reply(Kind::PutAck, wire, key(6), 3 * 8192)
+        offset: naming(1, &[2, 9]),
+        grant: 12,
+        ..manifest_reply(Kind::PutAck, wire, key(6), TWELVE)
     };
     assert!(core.receive(&mut requests, SESSION, &newer, 10));
     assert_eq!(staged(&mut core, &mut requests, 8), [(wire, 1)]);
     let older = Header {
         index: 0,
-        offset: 0b10,
+        offset: naming(0, &[2, 8, 9]),
         ..newer
     };
     assert!(core.receive(&mut requests, SESSION, &older, 20));
@@ -3815,7 +3937,7 @@ fn a_reordered_ack_below_the_base_resends_nothing() {
 /// The same two ACKs in the order the owner sent them. The ACK at base 0 arrives at the upload's base, so its mask is applied: fragments 0 and 1, its holes, are resent and fragment 2, which it names, is not. The ACK at base 1 then names fragment 2, and fragment 1 was marked due within the last retry interval, so nothing is due.
 #[test]
 fn an_ack_at_the_base_applies_its_mask() {
-    let shared = arena(8);
+    let shared = arena(12);
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut requests = ClientRequests::new(
         RequestTable::new(4, 1, 4),
@@ -3823,28 +3945,19 @@ fn an_ack_at_the_base_applies_its_mask() {
         &mut EngineBudget::new(1 << 20),
     )
     .unwrap();
-    let mut core = sourced_core(&shared, &mut requests);
-    let id = ready(&mut core, &mut requests, 6, 3);
-    let object = payload(3 * 8192, 99);
-    for index in 0..3u32 {
-        let start = index as usize * 8192;
-        core.supply(&mut requests, id, index, &object[start..start + 8192])
-            .unwrap();
-    }
-    let wire = requests.upload(id).unwrap().wire();
-    assert_eq!(staged(&mut core, &mut requests, 8).len(), 3);
+    let (mut core, _, wire) = twelve_sent(&shared, &mut requests);
     let older = Header {
         allocation: 5,
         index: 0,
-        offset: 0b10,
-        grant: 3,
-        ..manifest_reply(Kind::PutAck, wire, key(6), 3 * 8192)
+        offset: naming(0, &[2, 8, 9]),
+        grant: 12,
+        ..manifest_reply(Kind::PutAck, wire, key(6), TWELVE)
     };
     assert!(core.receive(&mut requests, SESSION, &older, 10));
     assert_eq!(staged(&mut core, &mut requests, 8), [(wire, 0), (wire, 1)]);
     let newer = Header {
         index: 1,
-        offset: 0b1,
+        offset: naming(1, &[2, 9]),
         ..older
     };
     assert!(core.receive(&mut requests, SESSION, &newer, 20));
@@ -3914,7 +4027,7 @@ fn due_fragments_across_mark_words_send_lowest_first() {
     let ack = Header {
         allocation: 5,
         index: 65,
-        offset: 0b10,
+        offset: naming(65, &[67, 73, 74]),
         grant: SLOTS,
         ..manifest_reply(Kind::PutAck, wire, key(6), SLOTS * 8192)
     };
@@ -4423,7 +4536,9 @@ fn random_turns_keep_slot_custody_with_the_model() {
                 }
                 _ => {
                     let next = (base[upload] + rng.below(3) as u32).min(grant[upload]);
-                    let mask = rng.below(1 << 6);
+                    let mask = rng.below(1 << 16);
+                    // Half a microsecond a turn ends the test inside the gap wait.
+                    let now = turn / 2;
                     let ack = Header {
                         allocation: 5,
                         index: next,
@@ -4433,7 +4548,7 @@ fn random_turns_keep_slot_custody_with_the_model() {
                     };
                     let taken = next <= unbroken(&counted[upload]);
                     assert_eq!(
-                        core.receive(&mut requests, SESSION, &ack, turn),
+                        core.receive(&mut requests, SESSION, &ack, now),
                         taken,
                         "seed {seed} turn {turn}: a receipt is taken at or below the fragments sent with no gap"
                     );
@@ -4446,14 +4561,16 @@ fn random_turns_keep_slot_custody_with_the_model() {
                     if taken && named > 0 {
                         for &index in held[upload].range(next..=next + named) {
                             let rel = index - next;
-                            let hole = rel == 0 || mask & 1 << (rel - 1) == 0;
-                            if hole && guarded[upload].insert(index) {
+                            let named = |at: u32| at <= 64 && mask & 1 << (at - 1) != 0;
+                            let lost = [8, 16, 24].iter().any(|on| named(rel + on));
+                            let hole = rel == 0 || !named(rel);
+                            if hole && lost && guarded[upload].insert(index) {
                                 due[upload].insert(index);
                             }
                         }
                     }
                     if rng.below(2) == 0 {
-                        core.tick(&mut requests, turn, &0);
+                        core.tick(&mut requests, now, &0);
                     }
                 }
             }

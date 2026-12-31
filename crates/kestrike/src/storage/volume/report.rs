@@ -9,10 +9,12 @@ use super::super::device::Disk;
 use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
+use super::super::record::HeaderMismatch;
 use super::super::recovery::LoadCause;
 use super::super::recovery::checkpoint::{ReadEnd, UnitDamage};
 use super::super::recovery::delta::BlockHole;
 use super::attach::Volume;
+use crate::failover::records::MAX_CHAIN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -94,6 +96,7 @@ pub struct WarmReport {
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
+    pub suffix_ends: SuffixEnds,
     /// `suffix_closed` counts suffixes whose first hole is classified as closed.
     pub suffix_closed: u32,
     pub suffix_behind: u64,
@@ -126,6 +129,8 @@ pub struct WarmReport {
     /// Entries the conversion omitted with an absent pair, with a covered `(key, version)`, or at version 0 with a
     /// key the coverage touches.
     pub omitted: u64,
+    pub omitted_places: u64,
+    pub tails_short: Option<u64>,
     /// The conversion counts each entry it skips for permanent expiry.
     pub expired: u64,
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
@@ -168,6 +173,48 @@ impl fmt::Display for FailedReads {
             None => return f.write_str("-"),
         }
         named.try_for_each(|unit| write!(f, ",{unit}"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SuffixEnd {
+    #[default]
+    None,
+    /// The block's record magic read zero.
+    Blank,
+    Header,
+    Chunk,
+    Content,
+    Unread,
+}
+
+impl SuffixEnd {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::None => "-",
+            Self::Blank => "blank",
+            Self::Header => "header",
+            Self::Chunk => "chunk",
+            Self::Content => "content",
+            Self::Unread => "unread",
+        }
+    }
+}
+
+/// `ends` records up to `MAX_CHAIN` tail-hole classifications in `tails` order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SuffixEnds {
+    pub ends: [SuffixEnd; MAX_CHAIN],
+}
+
+impl fmt::Display for SuffixEnds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut ends = self.ends.iter().filter(|end| **end != SuffixEnd::None);
+        match ends.next() {
+            Some(end) => f.write_str(end.word())?,
+            None => return f.write_str(SuffixEnd::None.word()),
+        }
+        ends.try_for_each(|end| write!(f, ",{}", end.word()))
     }
 }
 
@@ -240,6 +287,7 @@ struct Record {
     cause: Option<LoadCause>,
     reason: Option<ClockReason>,
     cold_root: bool,
+    suffix_ends: SuffixEnds,
     warm: WarmRecord,
 }
 
@@ -269,6 +317,8 @@ struct WarmRecord {
     slot_withheld: u64,
     slot_version: Option<u32>,
     omitted: u64,
+    omitted_places: u64,
+    tails_short: Option<u64>,
     expired: u64,
     installed: u64,
 }
@@ -349,9 +399,22 @@ impl Recorder {
         let closed = tails.filter(|hole| hole.cause == BlockHole::Closed);
         warm.suffix_closed = closed.count() as u32;
         warm.suffix_tails = load.suffix.tails.len() as u32 - warm.suffix_closed;
+        let ended = |hole: &super::super::recovery::delta_replay::Hole| match hole.cause {
+            BlockHole::Closed => None,
+            BlockHole::Header(HeaderMismatch::Magic { found: 0 }) => Some(SuffixEnd::Blank),
+            BlockHole::Header(_) => Some(SuffixEnd::Header),
+            BlockHole::Chunk => Some(SuffixEnd::Chunk),
+            BlockHole::Content => Some(SuffixEnd::Content),
+            BlockHole::Unread => Some(SuffixEnd::Unread),
+        };
+        let ends = load.suffix.tails.iter().filter_map(ended);
+        let mut named = SuffixEnds::default();
+        for (place, end) in named.ends.iter_mut().zip(ends) {
+            *place = end;
+        }
         let behind = load.suffix.behind.iter();
         warm.suffix_behind = behind.fold(0, |sum, (_, count)| sum.saturating_add(*count));
-        warm.suffix_dropped = load.suffix.dropped.len() as u64;
+        warm.suffix_dropped = load.suffix.dropped;
         warm.suffix_unread = load.suffix.unread.len() as u64;
         warm.suffix_wide = load.suffix.wide;
         warm.first_unread_lsn = load.suffix.first_missed;
@@ -364,6 +427,7 @@ impl Recorder {
         warm.slot_version = load.version;
         self.report.suffix_missed = load.suffix.missed;
         self.report.suffix_overlong = load.suffix.overlong;
+        self.report.suffix_ends = named;
     }
 
     pub(super) fn warm_failed_reads(&mut self, failed: bool, alone: &[u32]) {
@@ -390,10 +454,19 @@ impl Recorder {
         (self.report.warm.omitted, self.report.warm.expired) = (omitted, expired);
     }
 
+    pub(super) fn warm_omits_places(&mut self, members: u32) {
+        let count = &mut self.report.warm.omitted_places;
+        *count = count.saturating_add(u64::from(members));
+    }
+
     /// A commit decides the warm load even when it installs zero entries.
     pub(super) fn warm_installed(&mut self, installed: u64) {
         self.report.warm.installed = installed;
         self.warm_decided = true;
+    }
+
+    pub(super) fn warm_short_of_tails(&mut self, bytes: u64) {
+        self.report.warm.tails_short = Some(bytes);
     }
 
     pub(super) fn warm_unfit(&mut self) {
@@ -427,6 +500,7 @@ impl Recorder {
             cause,
             reason,
             cold_root,
+            suffix_ends,
             warm,
         } = self.report;
         RecoveryReport {
@@ -446,6 +520,7 @@ impl Recorder {
                 first_damage: warm.first_damage,
                 suffix_damage: warm.suffix_damage,
                 suffix_tails: warm.suffix_tails,
+                suffix_ends,
                 suffix_closed: warm.suffix_closed,
                 suffix_behind: warm.suffix_behind,
                 suffix_dropped: warm.suffix_dropped,
@@ -464,6 +539,8 @@ impl Recorder {
                 slot_withheld: warm.slot_withheld,
                 slot_version: warm.slot_version,
                 omitted: warm.omitted,
+                omitted_places: warm.omitted_places,
+                tails_short: warm.tails_short,
                 expired: warm.expired,
                 installed: warm.installed,
                 cause,
@@ -569,6 +646,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             super::super::MetadataOutcome::Unloadable(refusal) => {
                 let report = self.recovery.report().warm;
                 let unread = super::open::Unread::of(&report);
+                if refusal == super::super::LoadRefusal::Memory
+                    && let Some(lacks_bytes) = report.tails_short
+                {
+                    return super::OpenReason::SharedPages { lacks_bytes };
+                }
                 super::OpenReason::refused(refusal, report.cause, report.reason, unread)
             }
             outcome => {

@@ -40,8 +40,9 @@ pub(crate) struct Pattern {
 }
 
 impl Pattern {
-    /// `refilling` adds a stream's `refills` to the tenure's fills, so the layout and the storage hold them as
-    /// they hold the pattern's own. `None` where the count passes `u64`.
+    /// `refilling` adds the tenure's `refills` to its fills, a stream's or one round of `reuse` behind `late`,
+    /// so the layout and the storage hold them as they hold the pattern's own. `None` where the count passes
+    /// `u64`.
     pub(crate) fn refilling(self, refills: u64) -> Option<Self> {
         let fills = self.fills.checked_add(refills)?;
         Some(Self { fills, ..self })
@@ -226,6 +227,40 @@ pub(crate) fn put_cap(shape: &Wide<'_>) -> u32 {
     (shape.width).max(crate::net::owner_tests::OWNER.put.puts)
 }
 
+/// A selected kind with a bound PUT count supplies the host plan for [`planned_puts`]. Otherwise, [`planned_puts`] applies the standard test owner's minimum to `width`.
+///
+/// # Errors
+///
+/// A host plan below the standard test owner's PUT cap causes an error.
+pub(crate) fn puts_in_flight(width: u32) -> Result<u32, String> {
+    let planned = match selected() {
+        Some(kind) => {
+            let word = kind.to_string();
+            super::super::cell::binding::puts(&word, None)?.map(|puts| (word, puts))
+        }
+        None => None,
+    };
+    let planned = planned.as_ref().map(|(kind, puts)| (kind.as_str(), *puts));
+    planned_puts(width, planned)
+}
+
+/// When `planned` is `None`, `planned_puts` returns the greater of `width` and the standard test owner's PUT cap. When the planned PUT count meets or exceeds the cap, `planned_puts` clamps `width` between the cap and the planned count.
+///
+/// # Errors
+///
+/// The refusal names the kind and both counts when the planned PUTs are below the standard test owner's PUT cap.
+pub(crate) fn planned_puts(width: u32, planned: Option<(&str, u32)>) -> Result<u32, String> {
+    let least = crate::net::owner_tests::OWNER.put.puts;
+    let asked = width.max(least);
+    match planned {
+        None => Ok(asked),
+        Some((kind, puts)) if puts < least => Err(format!(
+            "puts: the host's plan admits {puts} PUTs in flight on the kind {kind}, below the {least} that a gated owner's endpoint holds at the least"
+        )),
+        Some((_, puts)) => Ok(asked.min(puts)),
+    }
+}
+
 pub(crate) fn object_slots(shape: &Wide<'_>) -> Result<u64, String> {
     let (puts, retired) = (u64::from(put_cap(shape)), retired_slots(shape)?);
     (shape.keys.checked_add(puts))
@@ -260,7 +295,6 @@ pub(crate) fn storage(
     volume.read_ahead = values.read_ahead;
     volume.metadata_commands = values.metadata_commands;
     super::super::cell::binding::joined(&mut volume, values.write_join)?;
-    volume.write_cut = values.read_buffer_bytes.unwrap_or(0);
     (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;

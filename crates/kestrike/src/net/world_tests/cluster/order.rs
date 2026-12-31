@@ -1,11 +1,16 @@
 //! The ordering plants of three cluster controls. Each selects at most one
-//! read according to session-event order.
+//! read according to the order of three events: one at a client's driver
+//! and two collections by the cluster's turns.
 //!
 //! A plant watches the first upload, version 0, of the run's hot key and
-//! the GETs of that key, through three session events. I(c) is client c's
-//! session accepting a GET of the key, which numbers the GET. R(c) is
-//! client c's session returning the outcome of a GET of the key. P is the
-//! first publication report for version 0 of the hot key.
+//! the GETs of that key, through three events. I(c) is client c's driver
+//! taking a GET of the key, which numbers the GET whether or not an engine
+//! has admitted it yet. R(c) is the collection of the terminal of a GET of
+//! the key by client c: the READ turn of the GET's partition takes it from
+//! the clients, behind the turn of the driver that wrote it, and a read is
+//! decided, in this module's words, at that collection. P is the first
+//! collection of an upload outcome that reports version 0 of the hot key
+//! published.
 //! [`Order::decided`] selects a complete read of version 0 whose GET
 //! satisfies all d ordering constraints of a depth-d plant:
 //!
@@ -33,7 +38,7 @@
 
 use super::Plant;
 
-/// The session events an ordering plant has seen for version 0 of the hot
+/// The events an ordering plant has seen for version 0 of the hot
 /// key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Order {

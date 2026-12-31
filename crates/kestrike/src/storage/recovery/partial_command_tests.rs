@@ -9,7 +9,8 @@
 
 use super::capture::CaptureEntry;
 use super::delta::{Cause, Record, UNIT_LEN, identity_of};
-use super::delta_replay::{Hole, PLANT, Plant, SuffixLoad, replay};
+use super::delta_replay::{Fate, Fold, Hole, PLANT, Plant};
+use super::delta_replay_oracle::{SuffixLoad, replay};
 use super::delta_replay_tests::limits;
 use super::delta_tests::{SESSION, remove, shard, wide};
 use super::durable::LSN_SHIFT;
@@ -19,7 +20,7 @@ use super::suffix_tests::{layout, take_run};
 use super::{HostShare, IoClass, IoShare};
 use crate::bind::DeviceKind::Ebs;
 use crate::failover::records::Suffix;
-use crate::storage::device::AttachShape;
+use crate::storage::device::{AttachShape, BlockWrite};
 use crate::storage::record::Crc32c;
 use crate::storage::seeded::SplitMix64;
 
@@ -69,6 +70,8 @@ fn held<'c>(
             Record::Insert(entry) => entries.push(entry.clone()),
             Record::Remove { identity, .. } => entries.retain(|own| identity_of(own) != *identity),
             Record::Replace { .. } => panic!("the cases of this file write no REPLACE"),
+            Record::Move(_) => panic!("the cases of this file write no MOVE"),
+            Record::Short { .. } => panic!("the cases of this file write no short removal"),
         }
     }
     entries
@@ -214,6 +217,93 @@ fn each_of_the_65_536_sets_of_landed_blocks_of_a_command_of_16_reads_as_the_rule
         (65_536 + 1 + 2_048, 65_535 + 63_488),
         "every set alone is a tail, only the whole command is one under a later block, and the sets that hold \
          the five certified blocks are 2 to the 11th"
+    );
+}
+
+type Folded = (Vec<CaptureEntry>, Vec<u64>, Vec<u64>);
+
+fn folded(base: &[CaptureEntry], suffix: Suffix, bytes: &[u8], edge: usize) -> Folded {
+    let limits = LoadLimits {
+        slot_count: 1 << 12,
+        ..limits()
+    };
+    let mechanism = (Crc32c::detect(), BlockWrite::Atomic);
+    let bounds = (&layout(REGION), &limits);
+    let from = (suffix.start, &[suffix][..]);
+    let fold = Fold::new(mechanism, (shard(), SESSION + 2), bounds, from);
+    let mut fold = fold.expect("the limits");
+    let (ahead, behind) = bytes.split_at(edge * UNIT_LEN);
+    let mut at = suffix.start;
+    for window in [ahead, behind] {
+        let count = (window.len() / UNIT_LEN) as u64;
+        fold.take(at, count, &mut window.to_vec());
+        at += count;
+    }
+    let (live, report, patch, _) = fold.finish();
+    let kept = base
+        .iter()
+        .filter(|entry| patch.fate_of(entry) == Fate::Kept);
+    let live = live.iter().map(|member| member.entry());
+    let lsns = |holes: &[Hole]| holes.iter().map(|hole| hole.lsn).collect();
+    let (damage, tails) = (lsns(&report.damage), lsns(&report.tails));
+    (kept.cloned().chain(live).collect(), damage, tails)
+}
+
+fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<u32> {
+    let base = base();
+    let changes = changes(&base, RUN + 1);
+    let own = sent(&mut log_of(SESSION, REGION, RUN), &changes);
+    let misreads = |landed: &u32| {
+        let followed = landed.count_ones().is_multiple_of(3);
+        let whole = |n: usize| {
+            if n == RUN {
+                followed
+            } else {
+                landed >> n & 1 == 1
+            }
+        };
+        let mut bytes = vec![0; (RUN + 2) * UNIT_LEN];
+        let mut blocks = [At::Hole; RUN + 2];
+        for (n, (start, unit)) in own.iter().enumerate().filter(|(n, _)| whole(*n)) {
+            bytes[n * UNIT_LEN..][..UNIT_LEN].copy_from_slice(&unit[..]);
+            blocks[n] = At::Landed { start: *start };
+        }
+        let suffix = suffix_of(SESSION, REGION, REGION, REGION + blocks.len() as u64);
+        let (entries, damage, tails) = folded(&base, suffix, &bytes, edge(*landed));
+        match by_the_rule(REGION, REGION, &blocks) {
+            Verdict::Tail(hole) => {
+                let ahead = &changes[..(hole - REGION) as usize];
+                (damage, tails) != (vec![], vec![hole]) || entries != held(&base, ahead)
+            }
+            Verdict::Damage(hole) => (damage, tails) != (vec![hole], vec![]),
+            Verdict::Held(unread) => panic!("the device read each block: {unread:?}"),
+        }
+    };
+    sets.filter(misreads).collect()
+}
+
+fn inside(landed: u32) -> usize {
+    1 + landed as usize % (RUN - 1)
+}
+
+#[test]
+fn each_set_of_landed_blocks_of_a_command_that_straddles_two_windows_reads_as_the_rule_s_words_give()
+ {
+    let none: Vec<u32> = Vec::new();
+    assert_eq!(misread(0..1 << RUN, inside), none);
+}
+
+#[test]
+fn control_a_fold_that_forgets_a_hole_at_a_window_s_start_misreads_straddling_commands_alone() {
+    PLANT.set(Some(Plant::ForgetHole));
+    let [one, two] = [|_| 0, inside].map(|edge: fn(u32) -> usize| misread(0..1 << 12, edge));
+    PLANT.set(None);
+    assert!(
+        one.is_empty() && two.len() > 1 << 10,
+        "control: a fold that forgets a hole at a window's start misreads commands that straddle two windows and none \
+         that one window holds: {} and {}",
+        two.len(),
+        one.len()
     );
 }
 

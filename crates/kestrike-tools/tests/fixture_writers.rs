@@ -74,7 +74,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 31] = [
+const WRITERS: [Writer; 32] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -323,12 +323,13 @@ const WRITERS: [Writer; 31] = [
     Writer {
         tool: "settle_fixtures",
         style: Style::FormatRecord,
-        count: 8,
+        count: 9,
         recipes: &[
             "refused_order",
             "free_slot",
             "pressure",
             "replaced",
+            "superseded",
             "step_5e771e",
             "step_a11ce",
             "step_ddba11",
@@ -408,7 +409,7 @@ const WRITERS: [Writer; 31] = [
     Writer {
         tool: "put_fixtures",
         style: Style::Record,
-        count: 17,
+        count: 19,
         recipes: &[
             "published",
             "out_of_order",
@@ -424,6 +425,8 @@ const WRITERS: [Writer; 31] = [
             "revoked_at_completion",
             "revoked_behind_base",
             "revoked_behind_base_failed",
+            "revoked_ahead",
+            "revoked_ahead_successor",
         ],
         model: "put",
         fixtures: "crates/kestrike/src/net/put_replay_fixtures",
@@ -781,7 +784,7 @@ const WRITERS: [Writer; 31] = [
     Writer {
         tool: "prefix_fixtures",
         style: Style::Record,
-        count: 8,
+        count: 11,
         recipes: &[
             "slotsExhausted",
             "entriesAboveCap",
@@ -791,6 +794,9 @@ const WRITERS: [Writer; 31] = [
             "ceWarm",
             "ceE4",
             "unknownLands",
+            "reusedBehindSuccess",
+            "strayedKeepsTheQuarantine",
+            "successUnderAStage",
         ],
         model: "prefix",
         fixtures: "crates/kestrike/src/storage/prefix_replay_fixtures",
@@ -897,7 +903,7 @@ const WRITERS: [Writer; 31] = [
     Writer {
         tool: "coverage_fixtures",
         style: Style::Record,
-        count: 15,
+        count: 17,
         recipes: &[
             "successorRefusesAckedFill",
             "successorRefusesAckedFillsOnBothPages",
@@ -914,6 +920,8 @@ const WRITERS: [Writer; 31] = [
             "successorRefusesFillOfAckedResident",
             "successorAdmitsUncoveredKey",
             "fencedBeforeFirstFill",
+            "heldEntriesShareOneWrite",
+            "heldBesideAWriteLeavesWithTheNext",
         ],
         model: "coverage",
         fixtures: "crates/kestrike/src/storage/coverage_replay_fixtures",
@@ -955,6 +963,33 @@ const WRITERS: [Writer; 31] = [
                 "module preserveCase {\n  import preserve(BOUND = 5).* from \"./preserve\"\n",
                 "  action recipe = any {\n    all { Set(0).contains(turn), fill(0) },\n",
                 "    all { Set(1, 2, 3, 4).contains(turn), capture },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "siblings_fixtures",
+        style: Style::Record,
+        count: 5,
+        recipes: &[
+            "restart_beside_sibling",
+            "undrained_ends_process",
+            "kill_then_two_tenures",
+            "loss_stops_both",
+            "stuck_owner_kept",
+        ],
+        model: "siblings",
+        fixtures: "crates/kestrike/src/storage/device/spdk/drive_tests/siblings_replay_fixtures",
+        directed: (
+            "loss_stops_both",
+            concat!(
+                "module siblingsCase {\n  import siblings(BOUND = 6).* from \"./siblings\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), start(0) },\n",
+                "    all { Set(1).contains(turn), start(1) },\n    all { Set(2).contains(turn), lose },\n",
+                "    all { Set(3).contains(turn), hit(1) },\n    all { Set(4).contains(turn), poll(0) },\n",
+                "    all { Set(5).contains(turn), poll(1) },\n  }\n}\n",
             ),
         ),
         seeded: None,

@@ -62,8 +62,10 @@
 //!   replaces a successor's untaken one in the cell, and the agent drops a predecessor's status it takes after a
 //!   successor's (INCARNATION-ORDER in [`agent`]). The agent's held-restart latch
 //!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status when the exit label is absent or differs
-//!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`: the
-//!   latch persists until the grace expires or a later volume status or sync clears the latch, so a report
+//!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`
+//!   or a notice of a later incarnation whose statuses its caller does not read (`Inputs::unread` in
+//!   [`agent`]): the latch persists until the grace expires, a later volume status or sync clears the
+//!   latch, or the agent's caller says that the volume's store was erased (`Agent::erased`), so a report
 //!   can carry the earlier latch past the new incarnation's bump.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the
 //!   process running with no device while it rereads its role, and the process leaves the park through
@@ -120,6 +122,8 @@ macro_rules! unit_test {
 }
 
 pub mod agent;
+#[cfg(any(test, kestrike_lab))]
+mod built_here;
 pub mod cause;
 pub mod config;
 pub mod cycle;
@@ -130,6 +134,7 @@ pub mod fallback;
 mod fallback_kani;
 pub mod fencer;
 pub mod gate;
+pub mod gone;
 pub mod incarnation;
 pub mod inputs;
 pub mod keys;
@@ -137,23 +142,34 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod owner_body;
+pub mod owners;
+pub mod owners_fit;
 pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
+pub mod range_process;
+pub mod range_serves;
+pub mod range_tenure;
 pub mod ranges;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
+pub mod several;
+pub mod several_start;
 pub mod supervise;
 #[cfg(kani)]
 mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
 pub mod time_namespace;
+pub mod turns;
 
 pub use crate::net::serving::StopWord;
 pub use agent::Agent;
+#[cfg(kestrike_lab)]
+pub use built_here::{BuiltElsewhere, BuiltHere};
 pub use duties::Duties;
 pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;

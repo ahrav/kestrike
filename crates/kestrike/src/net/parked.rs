@@ -1,5 +1,13 @@
 //! Parked GETs: requests whose lookup proved the key missing and that joined
-//! the key's fill in progress, waiting for its producer's terminal.
+//! a joinable fill of the key: a fill in progress, whose producer's terminal
+//! they wait for, or one that departed with its own publication, which the
+//! visit that the join owes them tries to acquire for a read. A read that
+//! the acquisition binds reads that publication. A GET that finds no read
+//! seat there gives the publication's right back and then waits for a seat
+//! or ends with its refusal's status; what its read finds when a seat comes
+//! is decided where the owner starts a waiting read, `Owner::seat_waiting`
+//! in `net/owner.rs`. The acquisition itself can end the GET too, as
+//! `Missing` where it finds no publication to read.
 //!
 //! Invariants owned by this module:
 //!
@@ -76,7 +84,13 @@
 //!   answer alike change neither the request, its deadline nor its
 //!   follower. A
 //!   request's wake or end empties its queued answer, so no stale answer
-//!   spends a pacing token ahead of its START or ERROR. Each GET frame the
+//!   spends a pacing token ahead of its first DATA frame or ERROR. A woken
+//!   GET waits for a read seat in the owner's seat lists where it finds
+//!   none, and then on its read; a repeat of it meanwhile draws a new
+//!   answer by the rule of a waiting read, once 100 ms stand behind its
+//!   progress and its last answer, so a PARKED frame of it can leave
+//!   behind its wake. Each GET
+//!   frame the
 //!   owner takes for a request it holds parked ahead of its deadline counts
 //!   once: in [`ParkedReport::answers`] when it queued an answer, in
 //!   [`answers_shared`](ParkedReport::answers_shared) when it found one
@@ -121,9 +135,10 @@
 //!   alone. The drain:
 //!   answers leave under the peer's pacer, behind the replies queued ahead
 //!   of them in its ring, and ahead of the peer's request frames in a poll
-//!   that stages replies first. A poll that the one before it left with
+//!   that stages replies first, except where an answer stands aside for a
+//!   request frame as stated below. A poll that the one before it left with
 //!   requests waiting stages requests first
-//!   ([`ServeCore::poll`](super::ServeCore::poll)), and a ready START or
+//!   ([`ServeCore::poll`](super::ServeCore::poll)), and a ready DATA frame or
 //!   ERROR of the peer then takes the peer's pacing token ahead of a queued
 //!   answer. With `p` GETs of one peer
 //!   parked and `d` of the peer's replies leaving in a resend round, an
@@ -135,22 +150,93 @@
 //!   reply that the transport leaves goes back to its ring with its pacing
 //!   token refunded. The answers a
 //!   ring queues at one time take one pacing token each, at most one for
-//!   each parked GET and each GET that waits on its read. A pacer
+//!   each parked GET and each GET that waits on its read. An answer and
+//!   the peer's request frames share the
+//!   peer's pacing tokens by a turn, whose rule the module text of
+//!   [`ServeCore`](super::ServeCore)'s file states in full: a DATA frame
+//!   or an ERROR of the peer's GETs that finds no token
+//!   behind an answer is owed the peer's next one. The answer that reaches
+//!   that token first stands aside, and the poll's reply rounds end where
+//!   they come back to it: each other peer's ring stages one reply at most
+//!   behind it in that poll, and a request frame that the poll's request
+//!   round reaches behind it takes the token. The answer stands aside once
+//!   for each owed turn: where the poll's request round reaches no frame
+//!   of the peer behind it, with none ready or with the batch or the
+//!   shaper ending the round first, the answer or a request frame takes
+//!   the token in a later poll, whichever that poll stages first, and the
+//!   frame is owed again only where a later request round reaches it with
+//!   no token behind an answer. A frame that the round does not reach in
+//!   the polls in which an answer stands aside can therefore get no token
+//!   while the answers take them, and its GET then ends by its reader's
+//!   wait on a healthy owner. The turn goes back with a frame that the
+//!   owner's send does not count as taken: an answer among them earns no
+//!   request frame a turn, and a request frame among them that staged
+//!   behind the token of an answer that left, or on an owed turn, is owed
+//!   the next token,
+//!   and the next poll stages requests first and comes to it behind at most
+//!   one visit of each ready request ahead of its slot and, on a shaped
+//!   core, at most `SHORT_AHEAD` frames of short reads behind each frame of
+//!   a longer one. A frame that the
+//!   send counts as taken counts
+//!   as sent, also where it never reached the link. A request frame that
+//!   finds no token behind another request frame is owed nothing, so in
+//!   the polls that stage replies first a transfer that its pacer limits
+//!   holds no answer of its peer back for its length. An answer has no
+//!   turn of its
+//!   own: a poll that stages requests first gives the peer's token to a
+//!   request frame ahead of a queued answer, as stated above, and a
+//!   transfer whose refills fall in such polls holds the peer's answers
+//!   back. A pacer
 //!   that frees no more of the peer's frames in a capped retry wait than
 //!   its parked GETs draw answers there, by its rate or by a burst that
-//!   caps what one poll can spend, leaves no token for the peer's other
-//!   frames in the polls that stage replies first, and a START or an ERROR
-//!   of the same peer then waits behind the answers there; the retries
-//!   ahead of the capped wait draw answers faster
-//!   than one in each capped wait.
+//!   caps what one poll can spend, therefore leaves a ready DATA frame or
+//!   ERROR of the same peer each second token and the answers the others, where
+//!   each poll finds one token of the peer, the request round reaches that
+//!   frame in the poll in which the answer stands aside, and the send
+//!   takes it; the
+//!   retries ahead of the capped wait draw answers faster than one in each
+//!   capped wait. Where a poll finds several tokens of the peer, the
+//!   answers of its ring or the frames of one request visit can take
+//!   several of them before the other kind is reached. Beyond these, the
+//!   bound that remains is the pacer's own. Where it
+//!   frees fewer tokens inside a reader's ladder than the peer's ready
+//!   request frames and its parked GETs' answers both need there, one of
+//!   them ends by its reader's wait on a healthy owner. A reply of another
+//!   kind takes no part in the turn: it takes its token in its ring's
+//!   order, ahead of an answer queued behind it, a frame that was owed
+//!   the token stays owed the next, and a frame that finds no token behind
+//!   such a reply is owed the next one where the last of the peer's
+//!   answers and request frames to take a token was an answer. Start
+//!   refuses no
+//!   pacer for this: the bound rests
+//!   on the readers' ladders and on the frames their requests draw, and
+//!   the owner's configuration holds neither.
 //!
 //! What a parked GET holds, and how it ends:
 //!
 //! - A GET parks when its lookup proves its key missing and the join that
 //!   follows finds a joinable fill of the key. While it is parked it holds
-//!   one place in each of the three follower counts, which a wake that
-//!   acquires its read or a visit that detaches its ended request's
-//!   follower releases. Its request-table entry and one request of its
+//!   one place in each of the three follower counts. Two visits release all
+//!   three, since both drop the follower: one that detaches its ended
+//!   request's follower, and one that ends the request where it stands,
+//!   with the owner's admission status, its deadline or the observation's
+//!   refusal. A wake's visit takes the follower of an ended fill out of the
+//!   table for the acquisition, which lowers the owner's and the peer's
+//!   counts and not yet the fill's count of observers. The acquisition
+//!   binds a read of the published version, leaves the GET to wait for a
+//!   read seat, or ends the request with the producer's recorded failure,
+//!   with `Missing` where the fill left neither, or with a lasting refusal
+//!   of its own. The fill's count falls once the acquisition has counted
+//!   its right on the version, or with the follower's drop where the
+//!   acquisition ends the request. An acquisition that a busy gate or a
+//!   short budget turns back parks the same follower again, which raises
+//!   the owner's and the peer's counts once more, with its place in the
+//!   fill's count held throughout. Its wire slot's binding has a release of
+//!   its own, which can come ahead of the end of its drain: the send of the
+//!   ERROR it ends with unbinds the slot; so do the request's own CANCEL,
+//!   one that names its session and its key, and its peer's retirement,
+//!   neither of which sends an ERROR; and so does a GET, a CANCEL or a PUT
+//!   BEGIN of a later generation on that slot. Its request-table entry and one request of its
 //!   peer's share last until the request
 //!   drains, so a peer whose parked GETs fill its share has its next GET or
 //!   PUT refused `RequestPressure` until one of them has ended and drained.
@@ -160,6 +246,32 @@
 //! - At the fill's end the GET reads the version the producer published, or
 //!   ends with the producer's recorded failure under its status, or ends
 //!   `Missing` when the fill left neither.
+//! - A GET whose read of that version finds no read seat, on an owner that
+//!   counts its GETs by bytes, leaves the parked table and waits for a seat
+//!   in the owner's seat lists under its deadline. It holds no right on the
+//!   version while it waits, and its place in the list carries the
+//!   version's identity, the allocation's slot and incarnation. When a seat
+//!   comes free the owner looks the key up, joins no fill, and starts the
+//!   read only where the object the lookup finds is that allocation: the
+//!   GET then reads the version it joined. The lookup goes by the key's
+//!   fingerprint and compares no full key, so what it finds is that
+//!   version, a later upload's object of the key, or another key's object
+//!   under the same fingerprint. Where it finds no live object, behind an
+//!   eviction, an invalidation or the object's expiry, the GET ends with
+//!   the lookup's status, `Missing` or `Expired`. Where it finds another
+//!   object than that version, the read is declined at its comparison of
+//!   the allocation and the GET ends `RequestPressure`, the status of a
+//!   declined read; the lookup's limits and the read's own checks of the
+//!   object found (the holder's rights, the response buffer, the operation
+//!   record) stand ahead of that comparison, and one that refuses ends the
+//!   GET with its own status, whichever object was found. Under a pressure
+//!   status a client's GET ends with no byte, and its caller may submit a
+//!   fresh GET, which the owner looks up by its key as it does any GET. In
+//!   each case the GET reads the version it joined or ends with a status,
+//!   no byte of another object is read for it, and it follows no later
+//!   fill. An owner that does not count its GETs by bytes keeps no seat
+//!   list: a joined read that finds no seat there ends at the fill's end
+//!   with its refusal's status, as the entry on refusals below states.
 //! - The owner ends it `TimedOut` at its deadline: the lesser of the wait
 //!   its GET named and the owner's `max_wait_us`, counted from admission.
 //!   The wire carries the wait as a count of milliseconds in 32 bits, about
@@ -168,15 +280,41 @@
 //!   unwound, once the volume is lost or under a denial of the serving
 //!   authority other than a withheld read, and `Missing` while the serving
 //!   authority withholds reads.
+//! - A turn that unwinds inside a wake's acquisition drops the GET's
+//!   follower with the unwind, behind its take out of the table: the owner
+//!   holds the GET parked no longer, and it has bound no read to it. The
+//!   owner's next wake counts the GET once among those a wake ended and,
+//!   unless a CANCEL, its deadline or its session's retirement ended it
+//!   first, ends it with the status of its read admission,
+//!   `OwnerUnavailable` behind an unwound turn, as it ends the GETs that
+//!   still stand parked; each of those endings empties the answer the
+//!   reply ring still queues for it, so no PARKED frame of the GET leaves
+//!   behind that wake. Ahead of it one can: a turn that published a fill
+//!   can send queued replies ahead of its receive, its tick and its wake,
+//!   where a PUT result is queued and no GET stands in the batch it
+//!   received, and an answer that stood queued leaves there. Where the
+//!   unwind came in the first device submit of the read that the
+//!   acquisition had admitted, the volume keeps that read's custody, and
+//!   the GET's release waits for no read, since the owner bound none to it.
 //! - A pending fill, a busy gate or a short work budget at the fill's
 //!   observation or at the acquisition leaves the GET parked for a later
 //!   visit. Every other refusal there, and a refusal of the joined read,
 //!   ends it with the refusal's status, pressure among them
 //!   (`ObjectPressure` at the object's rights, the read's own pressure
-//!   after the acquisition); a corrupt joined read ends it
-//!   `OwnerUnavailable`.
+//!   after the acquisition). A fill record or a row that no longer
+//!   describes the joined fill, `Corrupt` at the observation or the
+//!   acquisition, ends it `OwnerUnavailable` and counts as an owner defect;
+//!   an integrity failure of the read itself ends it with the read's own
+//!   status, `IntegrityError` for a chunk that fails its checksum, as it
+//!   ends any read.
 //! - Each of those endings but the read of the published version leaves
-//!   the owner as one ERROR. Where that ERROR reaches the reader ahead of
+//!   the owner as one ERROR, in a send that the serving authority admits.
+//!   A send that the authority denies, at the round's start or ahead of one
+//!   of its transport calls, hands the transport nothing from there on, and
+//!   an ERROR that the round handed to no transport call stays due for a
+//!   later poll, unless a CANCEL of the request, a later generation on its
+//!   wire slot or its peer's retirement clears it first. Where that ERROR reaches the
+//!   reader ahead of
 //!   an ending of its own, the reader records the owner as its decider
 //!   ([`Decider::Owner`](super::Decider::Owner)), an answering owner's own
 //!   `OwnerUnavailable` included.
@@ -185,15 +323,33 @@
 //!   ends it by an ending of its own.
 //! - The reader's own endings name another decider: its deadline
 //!   (`TimedOut`, with a CANCEL), its caller's cancel (`Cancelled`, with a
-//!   CANCEL), its session's end (`SessionMismatch`, with none), and a spent
+//!   CANCEL), its session's end, which a shard's route that no longer
+//!   admits the session's tenure brings as well (`SessionMismatch`, with
+//!   none), and a spent
 //!   ladder (with a CANCEL). The ladder is spent
-//!   once `attempts` retries of its GET in a row fell due with no PARKED
-//!   answer and the wait behind the last of them passed: the GET then ends
+//!   once `attempts` retries of its GET in a row fell due with no answer
+//!   that the reader accepts and the wait behind the last of them passed:
+//!   the GET then ends
 //!   `OwnerUnavailable` by the reader's wait
-//!   ([`Decider::Wait`](super::Decider::Wait)). An owner that answers keeps
-//!   the ladder open, so the reader's own `OwnerUnavailable` means an owner
-//!   whose answers did not arrive, and its decider tells it from the status
-//!   of an owner that answered.
+//!   ([`Decider::Wait`](super::Decider::Wait)). The reader accepts a PARKED
+//!   frame as an answer where its session and its shard's route admit the
+//!   frame and it names the undecided GET by its session, its wire request
+//!   and its key; any other PARKED frame counts as none. A frame that the
+//!   shard's route refuses counts as none too, and the poll that refuses it
+//!   ends the undecided GETs of the session that the route withholds, that
+//!   GET among them, as the session's end ends them: `SessionMismatch`,
+//!   with no CANCEL, ahead of the poll's retries. Under a count of
+//!   `attempts` above zero, an owner whose answers the reader accepts
+//!   ahead of each spent count keeps the ladder open; at a count of zero
+//!   the first retry that falls due ends the GET, whatever PARKED frames
+//!   the reader accepted. The reader's own
+//!   `OwnerUnavailable` therefore means that the count was spent: that many
+//!   retries in a row fell due with no accepted answer between them. An
+//!   owner's answers lost on the way or refused at the reader's session
+//!   are among its causes, and so are resends that the transport refused
+//!   or the link lost, which gave the owner no frame to answer: the status
+//!   says nothing of which end failed, and its decider tells it from the
+//!   status of an owner that answered.
 
 use crate::index::ShardIndex;
 use crate::storage::{FillFailure, FillFollower, JoinedReadError, Platform};
@@ -274,12 +430,17 @@ impl FollowConfig {
 pub struct ParkedReport {
     /// GETs that joined a fill and parked.
     pub joined: u64,
-    /// Parked GETs that acquired the published version and started a read.
+    /// Parked GETs that acquired the published version and left the parked
+    /// table for its read: the read started or, on an owner that counts its
+    /// GETs by bytes, found no read seat and went to wait for one in the
+    /// owner's seat list.
     pub woke: u64,
     /// Parked GETs a wake visit ended: by the producer's terminal, the
     /// observation's or the acquisition's refusal, the read's refusal
     /// (`ForeignLease` before the acquisition or the read's own after it),
-    /// or the wake-time admission and deadline checks.
+    /// or the wake-time admission and deadline checks; and GETs whose
+    /// acquisition a turn unwound in, each counted at the owner's next wake,
+    /// which ends the request unless it ended in between.
     pub ended: u64,
     /// Followers detached because their own request ended first.
     pub detached: u64,
@@ -306,6 +467,15 @@ pub struct ParkedReport {
     pub answers_shared: u64,
     /// PARKED answers a full reply ring dropped.
     pub answers_dropped: u64,
+}
+
+impl ParkedReport {
+    /// Each GET refused with `RequestPressure` at a follower cap contributes to exactly one count: owner-wide, per-peer, or per-fill.
+    pub fn refused(&self) -> u64 {
+        (self.total_saturated)
+            .saturating_add(self.peer_saturated)
+            .saturating_add(self.fill_saturated)
+    }
 }
 
 /// Which cap a join met.
@@ -794,7 +964,7 @@ impl<'s, P: Platform> Parked<'s, P> {
         self.end(id, End::Woke);
     }
 
-    /// Counts a visit that ended request `id` with `status`.
+    /// Counts a visit that ended request `id` with `status`, or the wake behind a turn that unwound inside `id`'s acquisition.
     #[cfg_attr(not(test), expect(unused_variables))]
     pub(super) fn ended(&mut self, id: RequestId, status: Status) {
         self.report.ended += 1;
@@ -1025,7 +1195,12 @@ pub(super) enum Plant {
     StartedUncounted,
     AnswerUnspaced,
     RingUnchecked,
+    /// The PARKED answer of a parked request takes no part in its peer's
+    /// pacing turn: it never stands aside for a request frame, and a request
+    /// frame that finds no token behind it is owed none.
+    AnswerUnturned,
     MaintenanceUnchecked,
+    CommonKept,
 }
 
 #[cfg(test)]

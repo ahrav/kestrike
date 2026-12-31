@@ -1059,7 +1059,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             .map(|(slot, _)| Member {
                 identity: pool.gate_state(slot),
                 entry: (pool.capture_entry(&mut tables, slot))
-                    .expect("premise: a member's entry is copied"),
+                    .expect("premise: a member's entry is copied")
+                    .0,
             })
             .collect();
         access.release();

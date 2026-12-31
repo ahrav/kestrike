@@ -488,7 +488,7 @@ fn lock_held(target: &Path) -> bool {
 
 /// `build` is the line a build adds to `builds.txt`: the leg, the build's words, whether the probe
 /// found the build lock `held`, what the build's standard input holds, the session of the runner that
-/// started it, and the build directories and the count of codegen units its environment names.
+/// started it, and the build directories, the count of codegen units and the LTO setting its environment names.
 fn build(leg: &Leg, words: &[String], held: bool) -> Value {
     let variable = |name: &str| {
         std::env::var_os(name).map_or(Value::Null, |value| Value::String(Text::from_os(&value)))
@@ -515,6 +515,7 @@ fn build(leg: &Leg, words: &[String], held: bool) -> Value {
         ("target_dir", variable("CARGO_TARGET_DIR")),
         ("build_dir", variable("CARGO_BUILD_BUILD_DIR")),
         ("units", variable("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")),
+        ("lto", variable("CARGO_PROFILE_RELEASE_LTO")),
     ])
 }
 

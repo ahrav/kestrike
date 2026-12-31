@@ -364,7 +364,6 @@ const ROWS: &[(&str, &str)] = &[
     ("AttachError::VolumeExceedsDevice", "attach_refuses_a_volume_larger_than_the_device"),
     ("AttachError::Envelope", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::WriteJoin", "attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason"),
-    ("AttachError::WriteCut", "attach_refuses_a_write_cut_off_the_unit_or_above_write_max"),
     ("AttachError::AlreadyAttached", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::RecoveryLimits", "a_zero_recovery_limit_refuses_at_attach"),
     ("AttachError::NamedSlot", "attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold"),
@@ -470,6 +469,10 @@ const ROWS: &[(&str, &str)] = &[
         "OpenReason::Unfit",
         "open_reason_unfit_is_the_code_of_memory_with_limit_and_of_no_other_refused_load",
     ),
+    (
+        "OpenReason::SharedPages",
+        "a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them",
+    ),
     ("opened warm", "open_reason_opened_warm"),
     ("opened cold", "open_reason_opened_cold"),
     ("opened fresh", "open_reason_opened_fresh"),
@@ -507,6 +510,7 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
         OpenReason::Unfit => vec!["OpenReason::Unfit".to_owned()],
+        OpenReason::SharedPages { .. } => vec!["OpenReason::SharedPages".to_owned()],
         OpenReason::Caused(..)
         | OpenReason::Clocked(..)
         | OpenReason::Unread(..)
@@ -517,7 +521,7 @@ fn domain(reason: &OpenReason) -> Vec<String> {
     }
 }
 
-fn samples() -> [OpenReason; 22] {
+fn samples() -> [OpenReason; 23] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -540,6 +544,7 @@ fn samples() -> [OpenReason; 22] {
             None,
         ),
         OpenReason::Unfit,
+        OpenReason::SharedPages { lacks_bytes: 1 },
         OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
         OpenReason::Stopped(
             MetadataOutcome::Bootstrapping,
@@ -799,7 +804,6 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         attach(AttachError::VolumeExceedsDevice { raw_bytes: 8192, capacity: 4096 }, "AttachError::VolumeExceedsDevice raw_bytes=8192 capacity=4096"),
         attach(AttachError::Envelope(budget), "AttachError::Envelope error=EngineBudgetExceeded { limit: 1, used: 2, requested: 3 }"),
         attach(AttachError::WriteJoin { write_join: 6144, write_max: 16384 }, "AttachError::WriteJoin write_join=6144 write_max=16384"),
-        attach(AttachError::WriteCut { write_cut: 6144, write_max: 16384 }, "AttachError::WriteCut write_cut=6144 write_max=16384"),
         attach(AttachError::RecoveryLimits { unit: 0 }, "AttachError::RecoveryLimits unit=0"),
         attach(AttachError::NamedSlot { units: 5, metadata_units: 16 }, "AttachError::NamedSlot units=5 metadata_units=16"),
         (OpenReason::Area(AreaRefusal::Unqualified { block: 3 }), "AreaRefusal::Unqualified block=3"),
@@ -842,6 +846,10 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         single(Check::Hold(AdmissionError::UNWRITTEN), "SingleReachCheck::Hold error=DurableWrite(authority: write: Input/output error (os error 5))"),
         single(Check::Release(AdmissionError::UNWRITTEN), "SingleReachCheck::Release error=DurableWrite(authority: write: Input/output error (os error 5))"),
         (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
+        (
+            OpenReason::SharedPages { lacks_bytes: 4_097 },
+            "OpenReason::SharedPages lacks_bytes=4097 engine_bytes has no room for the tables of the shared tail pages that hold objects of this volume; the checkpoint is kept; start under the file of the start before",
+        ),
     ];
     printed
 }
@@ -869,15 +877,16 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
     ];
     let variants = listed.iter().map(|(count, _)| count).sum::<usize>();
     assert_eq!(
-        variants + 5,
+        variants + 6,
         codes().len(),
-        "the listed enums, the owner lock, the unfit plan and the three acceptances are every code"
+        "the listed enums, the owner lock, the unfit plan, the shared pages and the three acceptances are every code"
     );
     let mut carrying = listed
         .into_iter()
         .flat_map(|(_, names)| names)
         .collect::<Vec<_>>();
     carrying.push("OpenReason::OwnerLock".to_owned());
+    carrying.push("OpenReason::SharedPages".to_owned());
     let sampled = printed
         .iter()
         .map(|(_, text)| text.split(' ').next().unwrap_or_default().to_owned())
