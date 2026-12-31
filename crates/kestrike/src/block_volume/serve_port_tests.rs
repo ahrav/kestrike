@@ -1,5 +1,6 @@
 //! Hand-framed requests and replies at the local caller boundary.
 
+use std::io::ErrorKind::{Interrupted, WouldBlock};
 use std::io::{self, Read};
 
 use super::{CallId, Code, Descriptor, Export, Op, PortError, Reply, Requests};
@@ -204,20 +205,39 @@ fn a_short_write_body_is_not_a_call() {
     );
 }
 
+/// A stream whose every read ends with this error.
+struct Refuses(io::ErrorKind);
+impl Read for Refuses {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(self.0.into())
+    }
+}
+
 #[test]
 fn an_interrupted_read_is_neither_progress_nor_an_end() {
-    struct Signal;
-    impl Read for Signal {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::ErrorKind::Interrupted.into())
-        }
-    }
     let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
     assert!(requests.next(&mut &WRITE[..12]).unwrap().is_none());
-    assert!(requests.next(&mut Signal).unwrap().is_none());
+    assert!(requests.next(&mut Refuses(Interrupted)).unwrap().is_none());
     assert!(requests.next(&mut &WRITE[12..]).unwrap().is_none());
-    assert!(requests.next(&mut Signal).unwrap().is_none());
+    assert!(requests.next(&mut Refuses(Interrupted)).unwrap().is_none());
     assert_eq!(requests.next(&mut &STAMP[..]).unwrap().unwrap().body, STAMP);
+}
+
+#[test]
+fn a_read_that_would_block_keeps_the_held_prefix() {
+    let waits = |requests: &mut Requests| match requests.next(&mut Refuses(WouldBlock)) {
+        Err(PortError::Stream(e)) => e.kind() == WouldBlock,
+        _ => false,
+    };
+    let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+    assert!(requests.next(&mut &WRITE[..12]).unwrap().is_none());
+    assert!(waits(&mut requests), "within a header");
+    assert!(requests.next(&mut &WRITE[12..]).unwrap().is_none());
+    assert!(requests.next(&mut &STAMP[..2813]).unwrap().is_none());
+    assert!(waits(&mut requests), "within a body");
+    let call = requests.next(&mut &STAMP[2813..]).unwrap().unwrap();
+    assert_eq!((call.request.id(), call.request.lba()), (HELD, 1));
+    assert_eq!(call.body, STAMP);
 }
 
 #[test]
