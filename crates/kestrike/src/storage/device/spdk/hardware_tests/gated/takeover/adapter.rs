@@ -26,7 +26,7 @@ use crate::storage::{BufferArena, DeviceGeometry, Disk, ReservationLimits, conta
 
 /// The cause of a tenure's end whose disk could not confirm a record.
 const UNCONFIRMED: &str = "takeover-record";
-/// The cause of a tenure's end whose driver unwound in a pick of the hand-back.
+/// The cause of a tenure's end whose driver unwound in a call of the hand-back.
 const UNWOUND: &str = "takeover-pick";
 
 /// The text of an unwind's payload, which is dropped here: a drop that unwinds in its turn is contained, so the driver
@@ -160,13 +160,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
 /// state directory for the disk. What a driver that was never handed back left on the desk is published behind the
 /// tenure. The exchange is closed behind that and the worker joined, also where the tenure unwinds, so the worker is
 /// gone ahead of the owner lock that holds the directory. One that did not start or that unwound counts as a record that
-/// was not confirmed. What the disk left in [`Kept`] returns to its pool here, behind a stop the rig proved. The
-/// simulated rig's stop leaves the device's queue as it stands, so a fixture that runs an armed tenure with the disk's
-/// writes ends that queue in its watch, where the rig calls the watch with no control, as `killable` of
-/// `gated/crash_tests.rs` does. A tenure whose driver unwound in a pick of the hand-back ends with the cause
-/// `takeover-pick`, and the owner tells what the pick said. One whose disk could not confirm a record ends with
+/// was not confirmed. What the disk left in [`Kept`] returns to its pool here, behind a stop the rig proved: the
+/// simulated rig ends its driver's queue ahead of that answer, so no copy of its control runs one of those commands. A
+/// tenure whose driver unwound in a pick of the hand-back, or in a submit or a loss query of the late commands there, ends
+/// with the cause `takeover-pick`, and the owner tells what it said. One whose disk could not confirm a record ends with
 /// `takeover-record`. So neither owner publishes a clean end. A tenure that ended with another cause keeps that cause,
-/// which denies a clean end by itself, and the owner tells of the pick or the record.
+/// which denies a clean end by itself, and the owner tells of the unwind or the record.
 pub(crate) fn tenured<'a, R, W, T>(
     rig: &mut R,
     inside: W,
@@ -217,7 +216,7 @@ where
     };
     if let Some(words) = desk.borrow_mut().unwound.take() {
         told(format_args!("{UNWOUND}: {words}"));
-        fails(UNWOUND, "its driver unwound in a pick of the hand-back");
+        fails(UNWOUND, "its driver unwound in a call of the hand-back");
     }
     if desk.borrow().unconfirmed {
         fails(UNCONFIRMED, "its disk could not confirm a record");

@@ -627,7 +627,7 @@ pub use held_directory::{HeldDirectory, reaches_held};
 pub(crate) use held_memory::ScratchStart;
 pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
 #[cfg(test)]
-pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, step as removal_step};
+pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, UNRECORDED, step as removal_step};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -735,7 +735,11 @@ fn supervised_agent(
     ),
 ) -> Result<crate::host::agent::Agent, crate::host::agent::Unbuilt> {
     #[cfg(kestrike_lab)]
-    let gate = crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment));
+    let gate = {
+        // The supervisor opens no device: its child asks the host for itself ahead of its own.
+        let here = crate::host::BuiltHere::no_device();
+        crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment, here))
+    };
     #[cfg(not(kestrike_lab))]
     let gate = {
         let _ = assignment;

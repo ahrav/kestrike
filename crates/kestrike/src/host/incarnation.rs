@@ -196,7 +196,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause::Cause;
-use super::duties::{CaptureRefusal, Duties, Linked, Periods, Records, STATUS_US};
+use super::duties::{CaptureRefusal, Duties, Linked, PassEnd, Periods, Records, STATUS_US};
 use super::exit::{Exit, Refusal, Rerun};
 use super::fallback::{Fallback, KeepDrop, fall_back};
 use super::fencer::{Admit, Connect, Fencer, Release};
@@ -1717,6 +1717,9 @@ pub struct Ending<S, L, Z, T> {
     /// The counters of a tenure's volume and of its PUTs, read by its owner's shutdown, behind the last publication and
     /// the last RESULT. `None` where no owner served and where one did not shut down.
     pub counted: Option<(VolumeReport, crate::net::PutReport)>,
+    /// The checkpoint passes that ended last, and behind them the one that the tenure's end cut off, as the tenure's
+    /// last turn read them.
+    pub passes: Vec<PassEnd>,
     /// The class of the sequence's own refusal, as the volume's recovery status took it ([`Ended::refusal`]);
     /// `None` for an end no sequence's refusal made.
     pub refusal: Option<RecoveryRefusal>,
@@ -2038,7 +2041,7 @@ where
     // restart, and the request to retire of a restart whose own sequence ends on one (RETIRE-HANDED).
     let observed = Cell::new(None);
     let mut retiring = None;
-    let mut counted = None;
+    let (mut counted, mut passes) = (None, Vec::new());
     // The client stands here for the lane's start, which takes it once its lane stands: a start that fails or
     // unwinds ahead of that leaves the client here, for the result. A client that a start left here beside the
     // lane it returned drops as the incarnation returns.
@@ -2465,6 +2468,9 @@ where
             if ends {
                 duties.end_turn(owner, now);
             }
+            if built || ends {
+                passes = duties.last_passes(owner, now);
+            }
             stops.store(stop, Ordering::Release);
             duty.or(hooked)
         };
@@ -2574,6 +2580,7 @@ where
         left,
         open,
         counted,
+        passes,
         refusal,
         fallback,
         unpublished,

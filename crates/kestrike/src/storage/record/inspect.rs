@@ -24,6 +24,10 @@
 //!   chunk length of a record. Its candidate is checked under one I/O unit
 //!   and fails: at the chunk parameters, which name the stated length, or at
 //!   an earlier check.
+//! - For a record that shares a tail page, the scan computes the last chunk's
+//!   crc32c over the chunk bytes in the record's own units followed by the
+//!   bytes in its row. The first such record starts a pass over the window
+//!   that lists the rows of its tail pages.
 //! - A finding is an observation of bytes. A record that verifies is
 //!   reported valid with the identity it names; whether it is live or
 //!   recoverable needs the recovery owner's separate authority.
@@ -34,10 +38,12 @@ use std::os::unix::fs::FileExt;
 use super::super::geometry::extent_span;
 use super::super::layout::IO_UNIT;
 use super::super::recovery::{ROOT_AREA, Roots, checkpoint, delta, roots};
+use super::super::tail_page::{names_page, shares_tail, stated_rows};
 use super::crc32c::Crc32c;
-use super::header::{CHUNK_LEN, EXTENT_INDEX, OFFSET};
+use super::header::{ALLOCATION, CHUNK_LEN, EXTENT_INDEX, KEY, OFFSET, VERSION};
 use super::header::{
-    HEADER_MAGIC, HEADER_VERSION, HeaderMismatch, RecordIdentity, claim_header, claimed_lengths,
+    COMPACT_VERSION, HEADER_MAGIC, HEADER_VERSION, HeaderMismatch, RecordIdentity, claim_header,
+    claimed_lengths,
 };
 use super::layout::{CHUNK_TABLE, RecordConfig, ValidRecordConfig};
 use crate::bind::RELEASE_SCOPE;
@@ -120,6 +126,19 @@ pub enum Verdict {
         end: u64,
         stored: u32,
         computed: u32,
+    },
+    /// The scan found zero tail-page rows in the window that complete chunk `index`.
+    Tail {
+        index: u32,
+        /// The image offset of the chunk's first byte.
+        start: u64,
+        /// The image offset one past the last byte in the record's own units.
+        end: u64,
+        /// The length of the row in bytes.
+        tail: u8,
+        stored: u32,
+        /// The number of rows with the record's allocation, session and `tail` length.
+        rows: u32,
     },
 }
 
@@ -207,6 +226,7 @@ pub fn inspect<I: Image + ?Sized>(
     let Some(mut offset) = window.start.checked_next_multiple_of(UNIT) else {
         return Ok(report);
     };
+    let mut pages = Pages(None);
     while offset < window.end {
         report.units += 1;
         let room = window.end - offset;
@@ -219,9 +239,9 @@ pub fn inspect<I: Image + ?Sized>(
             offset = next;
             continue;
         }
-        let finding = candidate(image, offset, room, fixed, crc)?;
-        let advance = match (finding.verdict, finding.record_len) {
-            (Verdict::Valid, Some(len)) => len.div_ceil(UNIT) * UNIT,
+        let (finding, units) = candidate(image, window, offset, fixed, crc, &mut pages)?;
+        let advance = match finding.verdict {
+            Verdict::Valid => units * UNIT,
             _ => UNIT,
         };
         report.candidates += 1;
@@ -243,8 +263,75 @@ pub fn inspect<I: Image + ?Sized>(
 /// The chunk length the fixed fields at the start of `fixed` state, or `None`
 /// when `fixed` ends before the fixed fields.
 fn stated_chunk_len(fixed: &[u8]) -> Option<u32> {
-    let field = fixed.get(..CHUNK_TABLE)?[CHUNK_LEN..].first_chunk::<4>()?;
+    let fixed = fixed.get(..CHUNK_TABLE)?;
+    if let Some(word) = compact_word(fixed) {
+        return Some((word >> 16) * IO_UNIT as u32);
+    }
+    let field = fixed[CHUNK_LEN..].first_chunk::<4>()?;
     Some(u32::from_le_bytes(*field))
+}
+
+fn compact_word(fixed: &[u8]) -> Option<u32> {
+    let word = u32::from_le_bytes(*fixed.get(VERSION..)?.first_chunk()?);
+    (word & 0xFFFF == COMPACT_VERSION).then_some(word)
+}
+
+type Row = (u64, u64, u64);
+
+/// Each row is `(allocation, session, page offset)`, in ascending order.
+struct Pages(Option<Vec<Row>>);
+
+impl Pages {
+    fn of<I: Image + ?Sized>(
+        &mut self,
+        image: &I,
+        window: Window,
+        crc: Crc32c,
+        named: (u64, u64),
+    ) -> io::Result<&[Row]> {
+        if self.0.is_none() {
+            self.0 = Some(listed(image, window, crc)?);
+        }
+        let rows = self.0.as_deref().unwrap_or_default();
+        let from = rows.partition_point(|row| (row.0, row.1) < named);
+        let to = rows.partition_point(|row| (row.0, row.1) <= named);
+        Ok(&rows[from..to])
+    }
+}
+
+fn listed<I: Image + ?Sized>(image: &I, window: Window, crc: Crc32c) -> io::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    let mut next = window.start.checked_next_multiple_of(UNIT);
+    while let Some(offset) = next.filter(|&at| at < window.end && window.end - at >= UNIT) {
+        next = offset.checked_add(UNIT);
+        let mut fixed = [0; ALLOCATION];
+        image.read_into(&mut fixed, offset)?;
+        if fixed.starts_with(&HEADER_MAGIC.to_le_bytes()) && names_page(&fixed[KEY..]) {
+            page_at(image, offset, crc, |session, allocation, _| {
+                rows.push((allocation, session, offset));
+            })?;
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    Ok(rows)
+}
+
+fn page_at<I: Image + ?Sized>(
+    image: &I,
+    offset: u64,
+    crc: Crc32c,
+    mut each: impl FnMut(u64, u64, &[u8]),
+) -> io::Result<()> {
+    let mut page = [0; IO_UNIT];
+    image.read_into(&mut page, offset)?;
+    if let Ok(claimed) = claim_header(crc, &stated_config(None), &page) {
+        let session = claimed.identity.session;
+        let _ = stated_rows(crc, &page, &claimed.identity, |allocation, tail| {
+            each(session, allocation, tail);
+        });
+    }
+    Ok(())
 }
 
 /// The configuration a candidate that states `stated` verifies under: the
@@ -258,15 +345,17 @@ fn stated_config(stated: Option<u32>) -> ValidRecordConfig {
         .expect("one I/O unit is a chunk length of a record")
 }
 
-/// Verifies the candidate at `offset`, whose first bytes `header` holds and
-/// after which the window has `room` bytes.
+/// Verifies the candidate at `offset`, whose first bytes `header` holds, and
+/// returns its finding with the number of units it occupies.
 fn candidate<I: Image + ?Sized>(
     image: &I,
+    window: Window,
     offset: u64,
-    room: u64,
     mut header: Vec<u8>,
     crc: Crc32c,
-) -> io::Result<Finding> {
+    pages: &mut Pages,
+) -> io::Result<(Finding, u64)> {
+    let room = window.end - offset;
     let lengths = claimed_lengths(&header);
     let chunk_len = stated_chunk_len(&header);
     let config = &stated_config(chunk_len);
@@ -294,22 +383,30 @@ fn candidate<I: Image + ?Sized>(
         Ok(claimed) => claimed,
         Err(mismatch) => {
             finding.verdict = Verdict::Header(mismatch);
-            return Ok(finding);
+            return Ok((finding, 1));
         }
     };
     let layout = claimed.layout;
     finding.identity = Some(claimed.identity);
     finding.header_crc = Some(claimed.header_crc);
     finding.record_len = Some(layout.record_len());
-    if let Some(mismatch) = misplaced(&header) {
+    let compact = compact_word(&header);
+    let member = shares_tail(config, (layout.metadata_len(), layout.body_len()));
+    let (own, mismatch) = match (compact, member) {
+        (Some(_), Some((_, units))) => (u64::from(units) * UNIT, None),
+        (Some(found), None) => (UNIT, Some(HeaderMismatch::Version { found })),
+        (None, _) => (layout.record_len(), misplaced(&header)),
+    };
+    let units = own.div_ceil(UNIT);
+    if let Some(mismatch) = mismatch {
         finding.verdict = Verdict::Header(mismatch);
-        return Ok(finding);
+        return Ok((finding, units));
     }
-    if layout.record_len() > room {
+    if own > room {
         finding.verdict = Verdict::Truncated {
-            end: offset.saturating_add(layout.record_len()),
+            end: offset.saturating_add(own),
         };
-        return Ok(finding);
+        return Ok((finding, units));
     }
     let payload = offset + layout.header_bytes() as u64;
     // A claimed layout's payload is one extent's coverage, at most
@@ -318,21 +415,53 @@ fn candidate<I: Image + ?Sized>(
     for index in 0..layout.chunk_count() {
         let range = layout.chunks(index, index + 1);
         let chunk = &mut buf[..(range.end - range.start) as usize];
-        image.read_into(chunk, payload + range.start)?;
-        let (stored, computed) = (claimed.verified.chunk_crc(index), crc.checksum(chunk));
+        let stored = claimed.verified.chunk_crc(index);
         finding.chunk_crcs.push(stored);
+        let (start, end) = (payload + range.start, offset + own);
+        if payload + range.end > end {
+            let (held, tail) = chunk.split_at_mut((end - start) as usize);
+            if !held.is_empty() {
+                image.read_into(held, start)?;
+            }
+            let named = (claimed.identity.allocation, claimed.identity.session);
+            let (mut rows, mut whole) = (0, false);
+            for &(_, _, page) in pages.of(image, window, crc, named)? {
+                page_at(image, page, crc, |session, allocation, row| {
+                    if (allocation, session) == named && row.len() == tail.len() {
+                        rows += 1;
+                        let mut sum = crc.start();
+                        sum.update(held);
+                        sum.update(row);
+                        whole |= sum.finish() == stored;
+                    }
+                })?;
+            }
+            if !whole {
+                finding.verdict = Verdict::Tail {
+                    index,
+                    start,
+                    end,
+                    tail: tail.len() as u8,
+                    stored,
+                    rows,
+                };
+            }
+            return Ok((finding, units));
+        }
+        image.read_into(chunk, start)?;
+        let computed = crc.checksum(chunk);
         if stored != computed {
             finding.verdict = Verdict::Chunk {
                 index,
-                start: payload + range.start,
+                start,
                 end: payload + range.end,
                 stored,
                 computed,
             };
-            return Ok(finding);
+            return Ok((finding, units));
         }
     }
-    Ok(finding)
+    Ok((finding, units))
 }
 
 /// `misplaced` returns `Offset` when the stored payload offset differs from the `extent_span` start for the
@@ -402,6 +531,19 @@ impl std::fmt::Display for Verdict {
                 return write!(
                     f,
                     "failed chunk {index} bytes [{start}, {end}) stored-crc {stored:08x} computed-crc {computed:08x}"
+                );
+            }
+            Self::Tail {
+                index,
+                start,
+                end,
+                tail,
+                stored,
+                rows,
+            } => {
+                return write!(
+                    f,
+                    "failed chunk {index} bytes [{start}, {end}) and {tail} in a tail page stored-crc {stored:08x} rows-in-window {rows} none-matches"
                 );
             }
             Self::Header(mismatch) => mismatch,

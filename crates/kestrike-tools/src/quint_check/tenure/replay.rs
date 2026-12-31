@@ -3,7 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use super::handoff::{ISSUED, TRANSFERRED, acts};
+use super::handoff::{HANDOFF_FB, ISSUED, REFUSED, TRANSFERRED, UNKNOWN_UNCOMMITTED, acts};
+use super::reclaim::position;
 use super::{RECLAIM_INIT, arm, r_cas, r_takeover};
 use crate::fixtures::{self, case};
 use crate::json::{Integer, Object, Value};
@@ -13,7 +14,7 @@ use crate::quint_check::{Declaration, Refusal, Trace};
 const DIRECTORY: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 const HANDOFF_DIRECTORY: &str = "crates/kestrike/src/host/handoff_replay_fixtures";
 const SEED: u64 = 0x7e00;
-const ACTIONS: [&str; 27] = [
+const ACTIONS: [&str; 31] = [
     "start",
     "decideAny",
     "decideOf",
@@ -41,6 +42,10 @@ const ACTIONS: [&str; 27] = [
     "nameStandby",
     "fenceEnd",
     "fenceMark",
+    "planDrain",
+    "transferStart",
+    "transferReply",
+    "transferTimeout",
 ];
 
 fn words<'a>(name: &str, recipe: &[&'a str]) -> Result<BTreeSet<&'a str>, Refusal> {
@@ -194,6 +199,12 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
               "restartReport2(2)"];
     let race = [r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)"];
     let racing = [r#"takeoverStart("h2")"#, "restartBump(2)"];
+    let handed: Vec<_> = HANDOFF_FB.iter().map(String::as_str).collect();
+    let unknown: Vec<_> = UNKNOWN_UNCOMMITTED.iter().map(String::as_str).collect();
+    let refused: Vec<_> = REFUSED.iter().map(String::as_str).collect();
+    let target_ends = [r#"nameStandby("h3")"#, r#"fenceEnd("h2")"#];
+    let reread = position("handoff_target_reread_refused", &HANDOFF_FB, "restartReread(2)");
+    let report2 = position("handoff_target_report2_refused", &HANDOFF_FB, "restartReport2(2)");
     let rows = [
         recipe("fresh_activates", "fresh", &[&fresh, &["command(1)", r#"observe(1, "newerFence")"#]]),
         recipe("fresh_reply_lost", "fresh", &[&[fresh[0], "decideAny", "timeout(1)"]]),
@@ -218,6 +229,13 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
         recipe("restart_refuses_behind_the_fence", "serving", &[&withdrawn, &own2[..2], &[owner[0], "restartReport1(2)", owner[1]], &third, &cas[..1], &["decideAny", "reply(3)"], &win3]),
         recipe("restart_wins_the_race", "serving", &[&withdrawn, &own2[..5], &fence, &own2[5..], &pass2, &[cas[0], "decideAny", "reply(3)"], &win3]),
         recipe("takeover_wins_the_race", "serving", &[&withdrawn, &race, &fence, &racing, &["decideOf(3)", "decideOf(2)", "reply(2)", "reply(3)"], &win3]),
+        recipe("handoff_target_reaches_fb", "serving", &[&handed]),
+        recipe("handoff_target_commands", "serving", &[&handed, &["command(2)"]]),
+        recipe("handoff_unknown_then_restart", "serving", &[&unknown]),
+        recipe("handoff_refused_then_restart", "serving", &[&refused]),
+        recipe("handoff_refused_restart_commands", "serving", &[&refused, &["command(2)"]]),
+        recipe("handoff_target_reread_refused", "serving", &[&handed[..reread], &target_ends, &handed[reread..=reread]]),
+        recipe("handoff_target_report2_refused", "serving", &[&handed[..report2], &target_ends, &handed[report2..=report2]]),
     ];
     rows.into_iter().map(|row| make(row?)).collect()
 }
