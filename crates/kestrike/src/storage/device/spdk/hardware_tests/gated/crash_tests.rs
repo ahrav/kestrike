@@ -647,6 +647,98 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
     }
 }
 
+/// The coverage rule holds on the carried path. Start 1 holds at `payload-write-outstanding` with one range
+/// recorded and is killed. The reuse of start 2 reads a miss of the first filled key, covers the range
+/// behind its refill of another key, and start 2 stops clean with no `check`. The check of start 3 judges
+/// the recorded miss at the recovery that read it: the ledger holds the refill's row under the session of
+/// start 2, so that recovery's coverage stands and the cycle has a verdict. The same record with its exact
+/// hit named at a key that holds no fill under that session states a coverage that no row backs: the
+/// recovery's own check were no result, so the miss is judged by no later check.
+#[test]
+fn a_carried_miss_is_no_result_where_no_fill_under_its_recovery_s_session_backs_the_recorded_coverage()
+ {
+    let instant = Instant::PayloadWrite;
+    let given = Given {
+        instant: Some(instant),
+        ..Given::default()
+    };
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, ((exit, out), _), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        driven(exercise, &given, kill)
+    });
+    assert_eq!(exit, 0, "the fill held and was killed: {out}");
+    let missed = first_filled(exercise);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(Changing {
+                call,
+                miss: Some(missed),
+                other: None,
+                sent: None,
+            })
+        };
+        reusing(exercise, own_euid(), missing, &mut clock_us)
+    });
+    assert_eq!(second.stopped, Stopped::Clean, "{second:?}");
+    cycle.ended(2);
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        (
+            reused,
+            &tally.missed,
+            tally.ranges,
+            tally.covered,
+            tally.exact
+        ),
+        (0, &vec![missed], 1, 1, 1),
+        "premise: the reuse read the miss and covered the one range behind one refill: {tally:?}"
+    );
+    // A filled key that the pass did not read: it holds no fill under the session of start 2.
+    let ledger = cycle.ledger();
+    let unread = filled(&ledger)
+        .into_iter()
+        .map(|(key, _)| key)
+        .find(|key| !tally.keys.contains(key))
+        .expect("premise: a filled key that the pass did not read");
+    let mut forged = tally.clone();
+    *forged.keys.last_mut().unwrap() = unread;
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let plain = Given::default();
+    let (third, (judged, unbacked), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (3, &plain), |_| {
+            let judged = check_with(exercise, None, 3);
+            let name = record_name("reuse", 2);
+            state::publish(dir, &name, line(&forged).as_bytes()).unwrap();
+            (judged, check_with(exercise, None, 3))
+        });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let (exit, result, report) = judged;
+    assert_eq!(
+        (exit, result.is_object()),
+        (0, true),
+        "the refill's row backs the coverage of start 2, and the recorded miss is judged: {report}"
+    );
+    let (exit, result, report) = unbacked;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result, result_of(&report)),
+        (1, &Value::Null, &Value::Null),
+        "no fill under the session of start 2 backs the coverage that its record states: {report}"
+    );
+    assert!(
+        told.contains("cell-reuse.2") && told.contains("the reuse covers 0 of the 1 ranges"),
+        "{report}"
+    );
+}
+
 #[test]
 fn a_range_in_the_answer_of_an_armed_watch_that_ended_ahead_of_its_hold_is_none_for_the_reuse_to_cover()
  {
@@ -9226,9 +9318,8 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
 /// under start 2's session, it is no result. A tally of two exact hits that states both ranges covered needs
 /// the row of each, and with one row reads as not covered; the same tally with one range covered is of a
 /// pass that ended on its second refill, and keeps that range behind one row. A tally that counts its
-/// acknowledged refills needs the rows of those keys alone. A row counts only at the key's version, a key
-/// with two such rows under the session counts for no pass, and a row that the standing check can have
-/// appended, the last fill of a key that its first read missed, is left out. A hit with other bytes stands
+/// acknowledged refills needs the rows of those keys alone. A row counts only at the key's version, and a
+/// key with two such rows under the session counts for no pass. A hit with other bytes stands
 /// ahead of the rule. The report's `covered` is the count that the
 /// rule reads.
 #[test]
@@ -9237,8 +9328,7 @@ fn a_reuse_record_s_coverage_counts_only_behind_the_fills_of_its_exact_hits_unde
     let (payload, recovery) = ("payload-write-outstanding", SESSION + (1 << 32));
     let two = [[4096, 8192], [12288, 16384]];
     let pattern = [0, 3, 4, 5].map(|key| (Op::Fill, key, 1, SESSION));
-    // `missed` holds the keys whose first read by the standing check missed.
-    let rule_missing = |reused: &Reused, refills: &[(Op, u64, u64, u64)], missed: &[u64]| {
+    let rule = |reused: &Reused, refills: &[(Op, u64, u64, u64)]| {
         let rows: Vec<_> = pattern.iter().chain(refills).copied().collect();
         // The hold counts each row of its session, so the rows of each ledger are placed against it.
         let mut hold = held_record(payload, (1, 0), &two);
@@ -9251,7 +9341,7 @@ fn a_reuse_record_s_coverage_counts_only_behind_the_fills_of_its_exact_hits_unde
             settled: None,
         }];
         let result = json!({"ok": true, "reason_code": "opened warm"});
-        let report = json!({"missed_fills": missed.len(), "result": result});
+        let report = json!({"missed_fills": 0, "result": result});
         let whole = Stream {
             acts: 4,
             refilled: 1,
@@ -9261,14 +9351,12 @@ fn a_reuse_record_s_coverage_counts_only_behind_the_fills_of_its_exact_hits_unde
             (&interrupted, &[(1, SESSION), (2, recovery)]),
             Some(reused),
             (&rows_of(&rows), whole, None),
-            &missed.iter().copied().collect(),
+            &BTreeSet::new(),
             (result, report),
         );
         let verdict = verdict.map(|result| result["reason_code"].clone());
         (verdict, report["covered"].clone())
     };
-    let rule =
-        |reused: &Reused, refills: &[(Op, u64, u64, u64)]| rule_missing(reused, refills, &[]);
     let passes = (Ok(json!("opened warm")), json!(2));
     let uncovered = |(verdict, covered): (Result<Value, String>, Value), covers: u64, row: &str| {
         let why = match verdict {
@@ -9297,13 +9385,6 @@ fn a_reuse_record_s_coverage_counts_only_behind_the_fills_of_its_exact_hits_unde
         "two refills of the credited key under the session of start 2, which two passes wrote";
     let both = [refill(0, recovery), refill(0, recovery)];
     uncovered(rule(&once, &both), 0, doubled);
-    let standing =
-        "the one refill of the credited key is the last row, and the standing check missed the key";
-    uncovered(
-        rule_missing(&once, &[refill(0, recovery)], &[0]),
-        0,
-        standing,
-    );
     // A pass that ended at a hit with other bytes behind one refill: the hit stands ahead of the rule.
     let mut met = reuse_record(2, 1);
     (met.read, met.keys, met.other) = (2, vec![0, 3], vec![3]);

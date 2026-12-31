@@ -13,8 +13,8 @@ there states each command.
 **The crash check.** A reuse record's coverage counts only behind the refill
 of a key that the record credits: a ledger fill of the key at the version of
 its fill ahead of it, under the session of the record's own start. A key with
-two such rows counts for no pass. A row that the standing check can have
-appended, the last fill of a key that its first read missed, is left out. With
+two such rows counts for no pass. The rows that the standing check's own
+refills appended are left out. With
 no such row the coverage counts as 0. A record that states every range covered
 needs the row of each credited key, and a part of the ranges stands behind one
 row. The credited keys are the exact hits whose refill the record counts as
@@ -65,7 +65,9 @@ for that.
 
 **The late judge.** A key that the last start's reuse record credits and that
 the standing check's first read missed fails the cycle with
-`check:missed-fill`, and the report names it under `missed_refilled`. The rule
+`check:missed-fill`, and the report names it under `missed_refilled`, only
+where the ledger holds the row of its refill. With no such row the miss charges
+nobody. The rule
 rests on the tenure's size, as the rule on an owed fill does. The cycle is no
 result where the last `reuse` counts more refills acknowledged than the ledger
 holds fills of its credited keys under the judged start's session. A record

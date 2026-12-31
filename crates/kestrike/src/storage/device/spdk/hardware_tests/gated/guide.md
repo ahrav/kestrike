@@ -2030,8 +2030,8 @@ row keeps a part of the ranges, and a record that states every range covered nee
 key. The credited keys are the exact hits whose refill the record counts as acknowledged, and each exact hit
 for a record that counts none; a key that the record names as left with no acknowledgment needs no row. A
 key with two such rows under that session counts for no pass, since two passes of one session are not told
-apart, and neither does a row that the standing check can have appended: the last fill of a key that its
-first read missed. `reuse` appends a refill's row behind its acknowledgment and asks for the coverage only
+apart, and neither does a row that the standing check's own refill appended. `reuse` appends a refill's
+row behind its acknowledgment and asks for the coverage only
 behind that row, so a coverage beside no such row is one that no pass obtained. Its cycle is no result where
 no failure stands ahead: a hit with other bytes and a standing `check:1` or `check:2` fail the cycle first.
 `check` is started behind `reuse`. Two cases are named `check`.
