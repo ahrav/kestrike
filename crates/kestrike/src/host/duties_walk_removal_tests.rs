@@ -173,12 +173,12 @@ pub(in super::super) fn pass_at(left: &Left) -> Option<AtCut> {
     let own = |asked: &&Asked| (asked.to.session, asked.to.capture) == stood.of;
     let reading = match (stood.slot, stood.unit) {
         (Some(slot), Some(Unit::Reading(at, end))) => {
-            let unit = layout()
-                .prefix_unit(slot, at)
-                .expect("a unit of the pass's slot");
+            // The slot's place is worked here and not by `Layout::prefix_unit`, which the pass takes its own from.
+            let slot_units = u64::from(layout().slot_units);
+            let first = crate::failover::records::FIRST_SLOT_UNIT + u64::from(slot) * slot_units;
             let bytes = |units: u64| units * IO_UNIT as u64;
-            left.reads
-                .contains(&(bytes(unit), bytes(u64::from(end - at))))
+            let range = (bytes(first + u64::from(at)), bytes(u64::from(end - at)));
+            left.reads.contains(&range)
         }
         _ => false,
     };
@@ -630,7 +630,8 @@ fn control_a_replay_that_excludes_nothing_serves_a_key_removed_inside_the_walk_o
     for seed in seeds() {
         at_each_witness(seed, |witness| {
             let (name, n) = (&witness.name, object_of(&witness.row));
-            assert_eq!(witness.restarted().1, Got::Missing, "{name}");
+            let (_, clean, unmarked) = witness.restarted();
+            assert_eq!((clean, unmarked), (Got::Missing, Vec::new()), "{name}");
             let plant = Planted::Replay(ReplayPlant::NoExclusion);
             let (_, got, marks) = planted(plant, || replaying(|| witness.restarted()));
             let held = state_after(&warm_objects(), &witness.left.acked, witness.at);
@@ -640,7 +641,7 @@ fn control_a_replay_that_excludes_nothing_serves_a_key_removed_inside_the_walk_o
                 "control: {name}: a replay that excludes nothing serves the bytes held ahead of the INVALIDATE"
             );
             println!("control: {name}: {marks:?}");
-            let marked = |of| marks.iter().any(|mark| mark.starts_with(of));
+            let marked = |of| marked_with_answers(&marks, of);
             let prefix = marked("PREFIX: the served set equals no prefix");
             assert!(
                 prefix || marked("DURABLE: the served prefix"),
@@ -959,9 +960,8 @@ fn control_a_replay_that_excludes_nothing_serves_no_prefix_behind_a_cut_at_each_
     }
 }
 
-/// The lost block is the last durable one and lies above the record's certified end. The restart takes the loss for the
-/// end of the log where the write that waits did not land either. Where it landed, the loss is a hole ahead of a whole
-/// block, and the restart refuses to load.
+/// The lost block is the last durable one and lies above the record's certified end. The control takes the cuts at which a
+/// write waits and changed no sector, so the restart takes the loss for the end of the log.
 #[test]
 fn control_a_lost_durable_block_serves_a_prefix_below_the_floor_of_a_cut_ahead_of_the_publish() {
     let (judged, told) = (Cell::new(0), Cell::new(0));
@@ -973,6 +973,12 @@ fn control_a_lost_durable_block_serves_a_prefix_below_the_floor_of_a_cut_ahead_o
         let (_, (_, unmarked)) = restarted(name, left);
         assert_eq!(unmarked, Vec::<String>::new(), "control: {name}: no plant");
         let (_, durable) = left.own.expect("the tenure's durable end");
+        let suffix = own_suffix(&left.record, PASS.1.0).expect("the tenure's suffix at the cut");
+        assert!(
+            suffix.certified < durable,
+            "premise: control: {name}: the block to lose lies above the certified end {} and is the last below {durable}",
+            suffix.certified
+        );
         let block = unit_at(&left.media, durable - 1);
         planted(Planted::DurableBlock, || damage(left));
         assert_ne!(

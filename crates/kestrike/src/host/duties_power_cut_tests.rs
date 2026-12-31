@@ -551,7 +551,8 @@ fn last_request_took(store: &Shared) -> bool {
     writers.any(|serial| serial == store.received())
 }
 
-/// The shard record that stands in `store` and the one that `write` puts in its place, where it writes that record.
+/// The shard record that stands in `store` and the one that `write` puts in its place, where it writes that record and
+/// not another shard's.
 fn rewrites(
     store: &Shared,
     key: &Key,
@@ -559,11 +560,13 @@ fn rewrites(
 ) -> Option<(ShardRecord, ShardRecord)> {
     use crate::failover::records::Record;
     use crate::storage::store::Write;
-    let (Key::Shard(_), Write::Exact { value, .. }) = (key, write) else {
+    let Write::Exact { value, .. } = write else {
         return None;
     };
-    let next = ShardRecord::decode(value).expect("a written shard record decodes");
-    Some((stored_record(store), next))
+    (*key == Key::Shard(shard())).then(|| {
+        let next = ShardRecord::decode(value).expect("a written shard record decodes");
+        (stored_record(store), next)
+    })
 }
 
 /// Whether `next` keeps the record's last suffix and its checkpoint and moves that suffix's certified or reserved end.
@@ -1274,9 +1277,15 @@ fn tenure_or_cut(
                             log.queued().1 == 0
                         });
                         // A tenure that ends, or a store fault, can have closed the log.
-                        let closed = exit.is_some() || shape.faults.is_some();
-                        if sealed != Ok(true) && !(closed && sealed.is_err()) {
-                            failure.replace(Some(format!("the log did not seal its open block: {sealed:?}")));
+                        match sealed {
+                            Ok(true) => {}
+                            Err(crate::storage::CaptureError::Closed)
+                                if exit.is_some() || shape.faults.is_some() => {}
+                            _ => {
+                                failure.replace(Some(format!(
+                                    "the log did not seal its open block: {sealed:?}"
+                                )));
+                            }
                         }
                     }
                     queued.set(owner.held_invalidations());
