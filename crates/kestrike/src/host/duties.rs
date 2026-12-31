@@ -1941,7 +1941,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 return false;
             }
             let held = log.recorded();
-            // `extend` clears the log's `asked`, so an end that stands is not extended again.
+            // An end that stands takes no call: `extend` raises the reserved end and drops an ask of the log
+            // that the raised end covers, and a try that raises nothing leaves an ask to the step that serves it.
             if held.end < reserved {
                 log.extend(reserved);
             }

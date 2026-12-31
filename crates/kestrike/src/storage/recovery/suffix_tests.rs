@@ -2578,6 +2578,50 @@ fn a_put_short_of_the_reserved_end_makes_a_step_due_ahead_of_the_margin_where_on
     }
 }
 
+/// An extension that leaves an ask short keeps it. Twelve PUTs ask for 61 blocks at the head 4 under the reserved
+/// end 64, so the ask ends at block 65 and a step from that head records 68. Four more blocks are sealed while the
+/// step's write is under way, so the apply of 68 finds the head at 8, where the ask ends at block 69: the raised
+/// end does not cover it, the ask stands, and the next sample makes a step due that records 72, the head plus the
+/// step. That end covers the ask from the head, and its apply drops it. A log whose `extend` drops the ask
+/// whatever the raised end covers reads no step due behind the apply of 68, and the twelve PUTs wait a block short
+/// until one of them asks again.
+#[test]
+fn an_extension_that_leaves_an_ask_short_from_the_present_head_keeps_the_ask_for_the_next_step() {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 64,
+        rest_ns: 50_000_000,
+    };
+    let (step, margin) = (64, 32);
+    let mut log = opened((limits, 1_027), (0, 64), 0);
+    for lsn in 0..4 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    assert!(!log.admits_puts(12), "premise: 61 blocks asked of 60");
+    assert_eq!(
+        log.extension(step, margin),
+        Some(68),
+        "premise: the ask ends at block 65 and a step from the head 4 holds it"
+    );
+    for lsn in 4..8 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    log.extend(68);
+    assert_eq!(
+        (log.head(), log.reserved(), log.extension(step, margin)),
+        (8, 68, Some(72)),
+        "from the head 8 the ask ends at block 69, past the raised end 68, so it stands and a step is due"
+    );
+    log.extend(72);
+    assert_eq!(
+        (log.reserved(), log.extension(step, margin)),
+        (72, None),
+        "the end 72 covers the ask from the head, and its apply drops it"
+    );
+}
+
 /// Appends one INSERT to `log` as block `lsn`, seals it and writes every sealed block.
 fn one_block(log: &mut SuffixLog, lsn: u64) -> Result<u64, SuffixRefusal> {
     let appended = log.append(0, &insert(lsn as usize, 8 * lsn));

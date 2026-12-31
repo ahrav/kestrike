@@ -263,7 +263,8 @@ pub struct SuffixLog {
     /// The end the store records as certified for this tenure's suffix.
     certified: u64,
     /// `asked` holds the most blocks past the head that an [`admits_puts`](Self::admits_puts) call found short
-    /// since the last [`extend`](Self::extend), which clears it.
+    /// and that no [`extend`](Self::extend) since has covered from the head; an `extend` whose raised end covers
+    /// the ask drops it.
     asked: u32,
     ring: Ring,
     pace: (u64, u64),
@@ -459,10 +460,15 @@ impl SuffixLog {
         }
     }
 
-    /// Raises the reserved end to `end`, bounded by the capacity, after the store recorded it.
+    /// Raises the reserved end to `end`, bounded by the capacity, after the store recorded it, and drops the ask
+    /// of an [`admits_puts`](Self::admits_puts) call where the raised end covers it from the present head. An ask
+    /// that the raised end leaves short stands: the head moved while the store recorded the end, and the next
+    /// step's sample extends for it ([`extension_at`](Self::extension_at)).
     pub fn extend(&mut self, end: u64) {
         self.reserved = self.reserved.max(end.min(self.capacity));
-        self.asked = 0;
+        if self.reserved >= self.head.saturating_add(u64::from(self.asked)) {
+            self.asked = 0;
+        }
     }
 
     /// The LSN of the open block: the next block sealed takes it.

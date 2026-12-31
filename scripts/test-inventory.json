@@ -9715,6 +9715,7 @@
             "storage::recovery::suffix_tests::a_successor_of_an_exhausted_predecessor_admits_mutations_after_its_first_settled_publish",
             "storage::recovery::suffix_tests::a_used_log_refuses_to_reopen_and_keeps_its_blocks",
             "storage::recovery::suffix_tests::an_append_whose_extents_need_the_overlap_sort_allocates_nothing_once_the_span_buffer_is_sized",
+            "storage::recovery::suffix_tests::an_extension_that_leaves_an_ask_short_from_the_present_head_keeps_the_ask_for_the_next_step",
             "storage::recovery::suffix_tests::an_open_log_is_empty_from_its_head_while_its_open_block_holds_no_record",
             "storage::recovery::suffix_tests::handoff_is_due_within_margin_of_start_plus_j",
             "storage::recovery::suffix_tests::limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_leave_the_log_closed",
