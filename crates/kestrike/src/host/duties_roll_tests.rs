@@ -1407,7 +1407,7 @@ fn block_of_the_late_changes(rolled: &RolledLate, (store, media): &(Shared, Medi
     );
     let fill = |record: &SuffixRecord| match record {
         SuffixRecord::Insert(new) | SuffixRecord::Replace { new, .. } => new.key == filled,
-        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) => false,
+        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) | SuffixRecord::Short { .. } => false,
     };
     let both = |(_, records): &&(u64, Vec<SuffixRecord>)| {
         records.iter().any(fill) && records.contains(&removal)

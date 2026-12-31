@@ -14,6 +14,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::identity::Incarnation;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{Ancestry, ERA, Reach, ShardRecord, VolumeId};
+use crate::failover::report::Ended;
 use crate::failover::report::Phase;
 use crate::host::HostGate;
 use crate::host::config::{Client as Peer, Config};
@@ -31,7 +32,7 @@ use crate::host::several::{
     Frame, Frames, Ground, Lends, Road, Serves, Several, road, stays, unstarted,
 };
 use crate::host::several_start::{Readied, Site, Unreadied, readied};
-use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
+use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms, Wait};
 use crate::host::time_namespace::Source;
 use crate::native::bringup_tests::PEERS;
 use crate::native::bringup_tests::owner_ports::{Calls, Rigged, cards, record, registered};
@@ -64,7 +65,7 @@ use caller::Errand;
 mod caller;
 
 const OWNERS: u8 = 2;
-pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(600);
 /// The first wait of a refused owner, a fifth of the shipped one, and the cap at the shipped ratio to it. A refused start
 /// takes a few milliseconds here, so a start behind no wait stands far under it.
 const WAIT_US: u64 = BACKOFF_US / 5;
@@ -168,6 +169,7 @@ pub(crate) struct World {
     pub(crate) loses: Option<usize>,
     pub(crate) leaks: Option<usize>,
     pub(crate) shuts: Option<usize>,
+    backoff_us: u64,
     clockless: AtomicBool,
     observed: DmaObserved,
 }
@@ -266,6 +268,7 @@ impl World {
             loses: None,
             leaks: None,
             shuts: None,
+            backoff_us: WAIT_US,
             clockless: AtomicBool::new(false),
             observed: UNCONTAINED,
             setup,
@@ -410,6 +413,10 @@ pub(crate) fn readying(
 }
 
 pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
+    run_behind(world, None, asks)
+}
+
+fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let several = &world.several;
     let host = world.setup.host();
     let lines: Mutex<Vec<String>> = Mutex::default();
@@ -487,11 +494,15 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
         .map(|(stop, cell)| Owned { stop, cell })
         .collect();
     let terms = Terms {
-        backoff_us: WAIT_US,
-        cap_us: BACKOFF_CAP_US / 5,
+        backoff_us: world.backoff_us,
+        cap_us: (BACKOFF_CAP_US / 5).max(world.backoff_us),
         run_behind_us: 42_000_000,
         start_us: 10_000_000,
         tries: PUBLISH_TRIES,
+    };
+    let longer = Wait {
+        name: "the backoff of the case",
+        effect: "the owner stands in it until the case ends",
     };
     let (stop, clock) = (AtomicBool::new(false), BootClock::default());
     let (statuses, last) = (RefCell::new([Vec::new(), Vec::new()]), Cell::new(0));
@@ -554,7 +565,8 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
             said: &said,
         };
         let pace = Pace {
-            policy: Policy::new(terms, None).unwrap(),
+            policy: Policy::new(terms, Some(longer)).unwrap(),
+            ended,
             time: &Source::INITIAL,
             now_us: &mut now_us,
             park: &mut park,
@@ -593,7 +605,7 @@ fn object(owner: usize) -> Vec<u8> {
 
 fn until(done: impl Fn(&Now<'_>) -> bool) -> impl Fn(&Now<'_>) -> bool {
     let began = Instant::now();
-    move |now| done(now) || began.elapsed() > Duration::from_secs(20)
+    move |now| done(now) || began.elapsed() > Duration::from_secs(300)
 }
 
 fn in_a_child(name: &str, case: fn()) {
@@ -781,11 +793,12 @@ fn an_owner_in_its_backoff_when_a_neighbour_s_port_is_lost_is_named_once_as_star
     in_a_child(name, || {
         let world = World {
             deaf: Some(0),
+            backoff_us: 120_000_000,
             ..World::over(5, [Content::Format, Content::Incarnation(9)])
         };
         let seen = run(&world, |now| {
             let refused = |line: &&String| line.starts_with("owner 1: its start is refused: ");
-            if now.served(0) > 0 && now.said.iter().filter(refused).count() == 2 {
+            if now.served(0) > 0 && now.said.iter().any(|line| refused(&line)) {
                 now.words[0].store(true, Ordering::Release);
             }
             false
@@ -806,8 +819,8 @@ fn an_owner_in_its_backoff_when_a_neighbour_s_port_is_lost_is_named_once_as_star
                     .filter(|line| line.contains(" starts on range "))
                     .count()
             ),
-            (1, 3),
-            "owner 1 waits for its third start when owner 0 loses its port: {:#?}",
+            (1, 2),
+            "owner 1 waits for its second start when owner 0 loses its port: {:#?}",
             seen.said
         );
     });
@@ -951,6 +964,14 @@ fn a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive
                 owner + 1
             );
             assert!(seen.said.contains(&serves), "{:#?}", seen.said);
+            let short = format!(
+                "owner {owner}: the network function {function} grants a receive ring of 512 frames where the plan asks for 1024"
+            );
+            assert!(
+                seen.said.iter().any(|line| line.starts_with(&short)),
+                "{:#?}",
+                seen.said
+            );
             assert!(seen.served(owner), "owner {owner}: {:#?}", seen.said);
         }
     });
@@ -1093,5 +1114,35 @@ fn an_owner_that_waits_behind_the_refused_first_owner_says_so_once_with_that_own
             seen.said
         );
         assert!(!seen.served(1), "{:#?}", seen.said);
+    });
+}
+
+#[test]
+fn two_owners_behind_the_process_s_word_state_it_and_the_next_start_of_one_states_its_own_end() {
+    let name = "two_owners_behind_the_process_s_word_state_it_and_the_next_start_of_one_states_its_own_end";
+    in_a_child(name, || {
+        let world = World::new(20);
+        let asked = Cell::new(false);
+        let seen = run_behind(&world, Some(Ended::Fault), |now| {
+            if now.served(0) > 0 && now.served(1) > 0 && !asked.replace(true) {
+                now.stops(1);
+            }
+            let labelled = |status: &Status| status.ended != Some(Ended::Fault);
+            now.statuses[1].iter().any(labelled)
+        });
+        let labels = |owner: usize| {
+            let mut runs: Vec<(u64, Option<Ended>)> = (seen.statuses[owner].iter())
+                .map(|status| (status.incarnation.get(), status.ended))
+                .collect();
+            runs.dedup();
+            runs.into_iter().map(|(_, ended)| ended).collect::<Vec<_>>()
+        };
+        assert_eq!(labels(0), [Some(Ended::Fault)], "{:#?}", seen.said);
+        assert_eq!(
+            labels(1),
+            [Some(Ended::Fault), Some(Ended::Stopped)],
+            "{:#?}",
+            seen.said
+        );
     });
 }

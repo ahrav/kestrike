@@ -238,7 +238,9 @@ configuration, and no command ends by that signal.
   until the file's bytes are others. Where a `status.json` stands and the
   run could not read it, the run prints the cause in one line that ends in
   `this run keeps no refusal of the directory file from the run before it`,
-  and admits its first directory with no comparison. A file of other bytes is then its first
+  and admits its first directory with no comparison. The document has a key
+  file's rule of owner and mode, and that cause then stands in a key file's
+  words. A file of other bytes is then its first
   directory. The run names each directory it admits on standard error. Its
   first reads
   `directory file <path>: admitted version 7 as this run's first directory, compared with no earlier directory`,
@@ -450,7 +452,10 @@ configuration, and no command ends by that signal.
   directory lists is the one fact of a host that they read. A host that is retired while it owns a
   shard of single reach leaves that shard with no owner that can act: its
   row of the status document takes the blocker `OwnerRetired`, unless an
-  earlier rule names another, and no alarm fires for it, so read the shard
+  earlier rule names another. No alarm fires for it while that host goes on
+  reporting that its owner serves, and `shard-unserved` pages once its default
+  bound of 1,083 s has passed behind the end of those reports, which is the
+  109th status at a `tick_us` of 10 s. So read the shard
   records that name the host owner ahead of the retirement, as
   [RB-host-replacement](../runbooks/failover/RB-host-replacement.md) step 4
   does.
@@ -836,24 +841,24 @@ configuration, and no command ends by that signal.
 - `report` validates the same files, reads the directory file once more
   for its report keys, which a loaded configuration does not keep, and
   reads the host report file at the absolute path it is given: an input
-  file as the configuration file is, of at most 78,562 bytes, the longest
+  file as the configuration file is, of at most 93,163 bytes, the longest
   report. It hands the bytes to the report reader under the report key
   that the directory file holds for the host in the report's header, and
   prints the report on standard output as JSON in the form of the cases of
   `crates/kestrike/src/failover/report/contract.json`: the header
-  (`schema`, `writer`, `sequence`, `sealed_at_us`), the host part and,
-  under `entries`, each entry, under the contract's field names and
-  labels. An unavailable gauge reads `"unavailable"` there, where the zone
-  part reads `null`. It prints no key. It opens no state directory, takes
-  no file lock, writes nothing and sends no request. Run it as the service's
-  user, since the loader reads the directory file. It exits 0 for a report
-  it accepted and printed. An exit 1 is one of two ends, as for `sealed`.
+  (`schema`, `writer`, `sequence`, `sealed_at_us`), the host part, each
+  entry under `entries` and each second owner under `second_owners`, by
+  the contract's field names and labels. An unavailable gauge reads
+  `"unavailable"` there, where the zone part reads `null`. It prints no key.
+  It opens no state directory, takes no file lock, writes nothing and
+  sends no request. Run it as the service's user, since the loader reads
+  the directory file. It exits 0 for a report it accepted and printed. An exit 1 is one of two ends, as for `sealed`.
   In the first the word refused the report file and wrote nothing to
   standard output: its one line on standard error reads
   `report file <path>: <cause>`, where the cause is
   the read's own for a file that is absent or refused as an input
   (`No such file or directory (os error 2)`, `the path is not absolute`,
-  `larger than 78562 bytes`), and
+  `larger than 93163 bytes`), and
   `does not verify as a report of a host the directory lists (<refusal>)`
   for bytes the reader refuses, with `Writer` for a host the directory
   file holds no report key for, `Tag` for bytes that do not verify under
@@ -1119,7 +1124,7 @@ how it meets each:
 
   | The zone's store reads | 48 hosts, 3 groups | 4,096 hosts, 256 groups |
   | --- | --- | --- |
-  | 1,000 shards at 7 ms a call, 1.33 s | 2.88 s | 33 ms |
+  | 1,000 shards at 7 ms a call, 1.33 s | 2.89 s | 33 ms |
   | 4,096 shards at 7 ms a call, 5.38 s | 1.53 s | 18 ms |
 
   At 7 ms a group the 256 groups of 4,096 hosts take 1.79 s of each tick,
@@ -2307,11 +2312,24 @@ stays under it. The tree holds no measurement of a deployed table at
 these rates.
 A table that throttles answers the reads behind its capacity with an error
 code, which the loop sends once ([above](#store-reads)): those shards read
-`Unobserved` on that tick. Each tick starts its reads at the first shard
-that the tick before it left unread, so the shards those reads reach move
-through the list: where the table answers the reads of `k` of the zone's
-`n` shards a tick, a shard stays `Unobserved` for fewer than `n / k` ticks
-in a row, rounded up, and its row's `ticks` counts them. A table that
+`Unobserved` on that tick. Under such a table the page for a lost volume
+comes late: in runs of this service against a stand-in table that gave
+fewer reads a second than the survey asks, `volume-lost` came 81 s behind
+the loss in a zone of 1,000 shards and 450 s behind it in a zone of 100,
+where a table that answered every read gave 11 s. A zone's table is sized
+so that this does not stand, by the rule above and the store table of
+[Sizing a zone](../sizing.md#a-worked-example). Each tick starts its reads
+at the first shard that the tick before it left unread, so the shards
+those reads reach move through the list. A table whose capacity refills
+while the survey runs answers the tick's first groups whole and then a few
+reads of each later call, and those go to the same two or three shards of
+each group on every tick. The start moves on by the shards read in a row
+from it alone, so a shard waits more ticks than `n / k` gives for the `k`
+shards that the document counts as read: at 1,000 shards and 300 reads a
+second, with one second of them kept, a tick read 224 shards, 112 of them
+in a row, and a shard stayed `Unobserved` for 8 ticks in a row; at 100
+shards and 34 reads a second a tick read 4 and a shard stayed `Unobserved`
+for 91. Its row's `ticks` counts them. A table that
 answers fewer reads of a tick than the first shard of a group needs, 34
 for a full group with no spare ([above](#store-reads)), leaves every
 shard `Unobserved` on every tick. The way out is the table's read
@@ -2341,7 +2359,7 @@ writes and, on a shard of single reach, one for each run of failed views
 (both below): 60 at a `view_us` of 50,000 microseconds and
 1.2 at 2,500,000. Each of these reads is one strongly consistent `GetItem`
 of an item below 4 KB, which DynamoDB counts as one read capacity unit: a
-volume record encodes to at most 951 bytes and a shard record to at most
+volume record encodes to at most 1,231 bytes and a shard record to at most
 313. At the
 default `tick_us` this service reads 0.3 times a second for each shard, so
 one owner at a `view_us` of 50,000 asks 133 times this service's rate for
@@ -2384,7 +2402,13 @@ only once it wrote the key's coverage page, whole, with the other invalidates
 it then holds for that page, and no view period bounds those writes
 (`Job::Page` in `crates/kestrike/src/host/duties.rs`). A page grows to the
 shard's `page_cap`, and DynamoDB counts a write by the item's size, so such a
-write takes many times the capacity of a shard record's. A change is a
+write takes many times the capacity of a shard record's. So the cap is the
+price of a purge: a write of a full page of 65,536 bytes takes 64 units, and
+one of 16,384 bytes takes 16. By count, a page of 65,536 bytes that takes one
+new key a write until it is full writes 44.7 MB for its 65 KB of entries, and
+four pages of 16,384 write 11.2 MB for the same keys. So for a shard whose
+keys are purged one by one, create more pages of a smaller cap; the bytes that
+a start writes and the room for keys stay the same. A change is a
 publication, an invalidation, an eviction or an expiry
 (`crates/kestrike/src/host/plan.rs`): a workload's changes a second are its
 puts, its purges, a save's and a delete's among them, and, once the volume
@@ -2767,8 +2791,8 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`. The ticket `volume-unjudged` fires at the thirty-sixth such status in a row, and it names no volume and no cause. Under such a listing no host of the zone reads `live` and none is confirmed lost, so the loop takes over no lost host: a shard whose owner died stays without an owner until a start under the right name. No other row of the alarm catalog fires for the name itself, and behind a lost host `shard-unserved` is the next that does. So read the printed name against the zone in which the directory file's instances run, at `init`, at each start and in the first line of a `verdict`. |
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
-| `report_period_us` | The host report producers' sealing period. The loop reads each host's newest report once a survey, and a report that the next one replaces ahead of that read is read by nobody: the alarm rows that fire on the rise of a count then take the report behind it as their first reading. At a `tick_us` equal to the period and a read whose place in the tick moves by one second from tick to tick, that is one report in 60 with no failed read, in virtual time over the loop's own reads; at half the period it is none, and one in 100 where one tick in 100 takes 15 s. This service's report source answers `Unreachable` for every host, so the figures are for the source that takes its place. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. The check stands ahead of the check of `Tick`, so such a file reads this line also where it states no `tick_us`, whose default of 10 s is above the period. A period that an earlier build admitted can be refused so: change it here before the new executable starts, by the repair that [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) gives for this refusal. On a zone that holds a shard of shared reach, the loop names a standby one step a shard a survey, behind a report of the candidate that advanced at or behind the first survey of that tenure, and each step carries the shard record's `(g, owner, E)` and refuses `Stale` at another: at one `E`, one tick to read the tenure, a report period and a tick to reserve, and a tick to designate, three ticks and one report period in all. A rise of `E` between two surveys, as a roll or a restart of the owner makes, delays that by no tick while the in-flight limit leaves the shard a unit and `writes_per_tick` covers every step of the tick's plan with the shard's step added: the plan then reserves a standby need's census slot again at the record's `E` and holds the step its host is due behind that reservation (`Start::next` in `crates/kestrike/src/failover/zone_loop/plan.rs`; the entry of 2026-12-29 on a reservation at a later attempt in `docs/DECISIONS.md`), so the reservation, the attach record and the attach request each take the tick they take at one `E`. On a tick whose plan holds `writes_per_tick` steps or more the reservation stands alone, behind the other steps, and the shard's step waits for a tick that covers it. The designation waits, as at one `E`, for a report of the candidate that advanced at or behind the first survey of the record's tenure (`Zone::undated`): beside an owner whose `E` rises ahead of each survey that is a survey on which the candidate's report advances, one report period later at the most. A rise between a survey and its actuation refuses that tick's reservation `Stale`, the step behind it waits, and the next survey goes on. A fresh need's slot, and a slot of another generation or owner, take the reservation alone and their next step on the survey behind it. A zone of single-reach shards, which take no standby, runs at any period the other checks admit. |
-| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. The service holds `window` to `detach_settle_us`, both read as microseconds, the unit of an owner's `window_us`: `window` times 1226000 stays below `detach_settle_us` times 774000, which takes the window on a clock 226,000 parts per million slow and the settle time on a clock 226,000 parts per million fast (`CLOCK_RATE_PPM` in `crates/kestrike/src/failover/single_reach.rs`; WINDOW-BELOW-SETTLE at the field `detach_settle_us` of `ZoneConfig` states what a window that reaches the settle time leaves open). The default `detach_settle_us` of 300 s admits a `window` up to 189396411, and a file with a `window` of 189396412 is refused with `zone configuration refused: WindowSettle { window: 189396412, detach_settle_us: 300000000 }`: raise `detach_settle_us`, or lower `window_us` at each owner and `window` with it. A file that an earlier build admitted can be refused so. The service reads `window` as this file states it and opens no owner's file, so it stays with the operator to keep `window` at the longest `window_us` of the zone's owners: an owner whose own file states a longer window serves under it, and no check of the service reads that. The owner's own loader refuses a `window_us` of 75758565 or more and a `registrant_max` below 3, whatever this file states, so a window below that and above `window` is what is left for the operator to compare. |
+| `report_period_us` | The host report producers' sealing period. The loop reads each host's newest report once a survey, and a report that the next one replaces ahead of that read is read by nobody: the alarm rows that fire on the rise of a count then take the report behind it as their first reading. At a `tick_us` equal to the period and a read whose place in the tick moves by up to one second from tick to tick, that is one report in 60 in the mean with no failed read, 0.7 to 1.8 in 100 by the hosts' clocks and phases, in virtual time over the loop's own reads; at half the period it is none, and one in 100 where one tick in 100 takes 15 s. This service's report source answers `Unreachable` for every host, so the figures are for the source that takes its place. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. The check stands ahead of the check of `Tick`, so such a file reads this line also where it states no `tick_us`, whose default of 10 s is above the period. A period that an earlier build admitted can be refused so: change it here before the new executable starts, by the repair that [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) gives for this refusal. On a zone that holds a shard of shared reach, the loop names a standby one step a shard a survey, behind a report of the candidate that advanced at or behind the first survey of that tenure, and each step carries the shard record's `(g, owner, E)` and refuses `Stale` at another: at one `E`, one tick to read the tenure, a report period and a tick to reserve, and a tick to designate, three ticks and one report period in all. A rise of `E` between two surveys, as a roll or a restart of the owner makes, delays that by no tick while the in-flight limit leaves the shard a unit and `writes_per_tick` covers every step of the tick's plan with the shard's step added: the plan then reserves a standby need's census slot again at the record's `E` and holds the step its host is due behind that reservation (`Start::next` in `crates/kestrike/src/failover/zone_loop/plan.rs`; the entry of 2026-12-29 on a reservation at a later attempt in `docs/DECISIONS.md`), so the reservation, the attach record and the attach request each take the tick they take at one `E`. On a tick whose plan holds `writes_per_tick` steps or more the reservation stands alone, behind the other steps, and the shard's step waits for a tick that covers it. The designation waits, as at one `E`, for a report of the candidate that advanced at or behind the first survey of the record's tenure (`Zone::undated`): beside an owner whose `E` rises ahead of each survey that is a survey on which the candidate's report advances, one report period later at the most. A rise between a survey and its actuation refuses that tick's reservation `Stale`, the step behind it waits, and the next survey goes on. A fresh need's slot, and a slot of another generation or owner, take the reservation alone and their next step on the survey behind it. A zone of single-reach shards, which take no standby, runs at any period the other checks admit. |
+| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. The loop reads `report_period` for that check and prints it; no other rule acts on it. Each owner's own loader refuses a `report_period_us` below 10000 (`DEVICE_REPORT_PERIOD_FLOOR_US` in `crates/kestrike/src/host/config.rs`), so state here what the owners' files state. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. The service holds `window` to `detach_settle_us`, both read as microseconds, the unit of an owner's `window_us`: `window` times 1226000 stays below `detach_settle_us` times 774000, which takes the window on a clock 226,000 parts per million slow and the settle time on a clock 226,000 parts per million fast (`CLOCK_RATE_PPM` in `crates/kestrike/src/failover/single_reach.rs`; WINDOW-BELOW-SETTLE at the field `detach_settle_us` of `ZoneConfig` states what a window that reaches the settle time leaves open). The default `detach_settle_us` of 300 s admits a `window` up to 189396411, and a file with a `window` of 189396412 is refused with `zone configuration refused: WindowSettle { window: 189396412, detach_settle_us: 300000000 }`: raise `detach_settle_us`, or lower `window_us` at each owner and `window` with it. A file that an earlier build admitted can be refused so. The service reads `window` as this file states it and opens no owner's file, so it stays with the operator to keep `window` at the longest `window_us` of the zone's owners: an owner whose own file states a longer window serves under it, and no check of the service reads that. The owner's own loader refuses a `window_us` of 75758565 or more and a `registrant_max` below 3, whatever this file states, so a window below that and above `window` is what is left for the operator to compare. |
 
 A whole file follows, this guide's one example of it, with the paths of
 [Deployment](#deployment). It states the twelve fields that every file
@@ -6334,10 +6358,16 @@ of the former file printed, the escalation owner that step names rules
 whether the kept file goes back, since the new line can name a true
 hazard; the kept file goes back only where `sha256sum` of it, read again
 at that time, prints the digest of its running-file record, which covers
-it under the status reader entry. It goes back by the same acts, also
-where the unit is stopped: `install -m 0755` from the kept path, the kept
-unit file, the reload, the restart and the running-file record of the
-run behind it. The unit file that goes back holds `LimitCORE=1` in its
+it under the status reader entry. It goes back by the same acts and in the
+order that the status reader entry states, also where the unit is stopped:
+under the unit's lock, `install -m 0755` writes the kept copy under the
+staged name, and the second name of the replaced file, the rename and the
+reads at the path follow. The kept unit file, the reload, the restart and
+the running-file record of the run behind it come next. Behind a
+new run that ended ahead of its `status_schema=` line, the entry's
+put-back takes the place of that order. Each second block below is the one
+other order: it installs over a unit that it stopped under the same lock.
+The unit file that goes back holds `LimitCORE=1` in its
 `[Service]` section, whichever build it starts: a kept unit file that
 lacks the line, as that of a build that sets no core limit for itself,
 takes the line ahead of its `install`, here and in the second block of

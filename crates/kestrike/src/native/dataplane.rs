@@ -79,6 +79,19 @@ pub struct StartupReport {
     pub configuration: Option<crate::net::envelope::Arithmetic>,
 }
 
+impl StartupReport {
+    pub fn short_ring(&self) -> Option<String> {
+        let (granted, wanted) = (self.port.rx_ring, self.port.rx_wanted);
+        (granted < wanted).then(|| {
+            format!(
+                "the network function {} grants a receive ring of {granted} frames where the plan asks for \
+                 {wanted}: frames that arrive behind a full ring are lost, and their senders send them again",
+                self.bdf
+            )
+        })
+    }
+}
+
 impl fmt::Display for StartupReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (d, p) = (&self.dma, &self.port);

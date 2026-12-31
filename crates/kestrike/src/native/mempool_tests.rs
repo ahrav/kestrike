@@ -598,6 +598,10 @@ fn a_header_pool_refused_for_a_live_view_leaves_the_view_its_kind() {
     }
     assert_eq!(view.report().free, mock::COUNT);
     drop(view);
+    assert!(
+        arena.pools().pool(KIND).claim_served(),
+        "no refused attempt left the kind served"
+    );
     registration.device_stopped(lease.stopped()).unwrap();
 }
 
