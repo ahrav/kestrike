@@ -36,7 +36,7 @@
    "region": [{"step": "3", "field": "Action"}],
    "in": [
     "(the unit restarts by itself after 75 s)",
-    "The unit restarts by itself after 75 s; when it is stopped, start it once, by the start rule above.",
+    "The unit restarts by itself after 75 s, unless a stop ended the run; when it is stopped, start it once, by the start rule above.",
     "this step's Deviation judges the two runs, with both runs' journal lines."
    ]
   },
@@ -257,6 +257,36 @@
    ]
   },
   {
+   "case": "the_reconciler_unit_counts_a_start_as_made_once_its_program_was_executed",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": ["\nType=exec\n"]
+  },
+  {
+   "case": "the_reconciler_unit_counts_a_start_as_made_once_its_program_was_executed",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
+   "in": [
+    "The unit is `Type=exec`: the service manager counts a start as made once the process's `execve` of the program has succeeded, and reads the unit `activating` until then (`systemd.service(5)`)."
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_counts_a_start_as_made_once_its_program_was_executed",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": [
+    "The unit is `Type=exec`: the service manager counts a start as made, writes its `Started` record and reads the unit `active` only once the program was executed, and it reads the unit `activating` until then."
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_counts_a_start_as_made_once_its_program_was_executed",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "The unit is `Type=exec`: the service manager counts a start as made once the program was executed and reads the unit `activating` until then, so a start command that exits above 0 shows a start that it did not count."
+   ]
+  },
+  {
    "case": "a_restart_of_the_loop_starts_each_fence_in_flight_again_and_the_runbook_holds_each_bound_to_its_constant",
    "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
    "region": [],
@@ -321,7 +351,7 @@
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "108"
+   "equals": "113"
   },
   {
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
