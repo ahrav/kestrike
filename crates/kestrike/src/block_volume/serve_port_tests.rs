@@ -89,7 +89,7 @@ fn bad_request_headers_refuse_before_body() {
         (24, &[8, 1][..], "33 blocks"),
         (24, &[0][..], "empty write"),
         (28, &[9][..], "unaligned start"),
-        (28, &[0, 1][..], "start at export end"),
+        (28, &[0, 2][..], "start at export end"),
         (
             28,
             &[248, 255, 255, 255, 255, 255, 255, 255][..],
@@ -98,7 +98,8 @@ fn bad_request_headers_refuse_before_body() {
     ] {
         let mut head = WRITE;
         head[offset..offset + bytes.len()].copy_from_slice(bytes);
-        let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+        // The export has room for 33 blocks, so their number alone refuses them.
+        let mut requests = Requests::open(Export::new(17, 64).unwrap(), bank(131_072)).unwrap();
         assert!(
             matches!(requests.next(&mut &head[..]), Err(PortError::Shape(id)) if id.tag == 7),
             "{reason}"
