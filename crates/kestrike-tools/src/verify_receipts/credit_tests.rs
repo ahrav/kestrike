@@ -878,8 +878,8 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
     let digest = format!(r#""{}""#, python::hexdigest(b"{}"));
     set("results.json", Some("{}"));
     set("quint-shards.json", Some("{}"));
-    let shards = ["shards/quint-0", "shards/quint-1"];
-    for shard in shards {
+    let shards = [0, 1, 2, 3, 4, 5, 6, 7].map(|index| format!("shards/quint-{index}"));
+    for shard in &shards {
         fs::create_dir_all(world.evidence().join(shard)).unwrap();
     }
     let ends = |job: &str, module: Option<&str>, edits: Edits<'_>| {
@@ -972,7 +972,7 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
         ));
         for end in [Some("0\n"), None] {
             set("exit.txt", end);
-            assert_eq!(ends("quint", None, join), [], "both shards ended");
+            assert_eq!(ends("quint", None, join), [], "every shard ended");
             set(&below, Some("143\n"));
             assert_eq!(ends("quint", None, join), stopped, "{below}");
             set(&below, None);

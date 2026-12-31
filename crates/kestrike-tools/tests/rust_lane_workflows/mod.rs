@@ -966,7 +966,7 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let (shard, join) = (jobs.get(runner("quint")), jobs.get("quint"));
     // The matrix runs the shards whose runs the Quint judge asks under `shards/` and no other
-    // leg, and one shard's failure leaves the other's cases running.
+    // leg, and one shard's failure leaves the others' cases running.
     let keys = workflow::job_keys(shard).expect("the shard job's keys read");
     let strategy = members(keys.get("strategy"), 6);
     assert_eq!(strategy.get("fail-fast"), "false");

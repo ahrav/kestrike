@@ -85,14 +85,21 @@ pub(super) fn shards_directory(scratch: &Path) {
     make(&scratch.join("evidence/shards"));
 }
 
-/// A join of two shards under `run` with empty `quint` directories; `change` edits shard 0.
+/// Writes shards 1 to 7 of a join under `run`, each with an empty `quint` directory.
+fn later_shards(scratch: &Path, run: Variables) {
+    for index in 1..8 {
+        Run::shard(scratch, index, run).write();
+    }
+}
+
+/// A join of eight shards under `run` with empty `quint` directories; `change` edits shard 0.
 fn joined(run: Variables, change: impl Fn(&mut Run) + Send + Sync + 'static) -> Lay {
     Box::new(move |scratch| {
         shards_directory(scratch);
         let mut first = Run::shard(scratch, 0, run);
         change(&mut first);
         first.write();
-        Run::shard(scratch, 1, run).write();
+        later_shards(scratch, run);
     })
 }
 
@@ -553,9 +560,12 @@ const FOREIGN: &str = "Quint shard 0 has a foreign output or Quint executable";
 const LATER: Variables = &[("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "4")];
 
 fn needs(attempt: u8) -> String {
+    let names: Vec<String> = (0..8)
+        .map(|index| format!("'quint-shard-{index}-42-{attempt}'"))
+        .collect();
     format!(
-        "Quint needs precisely this attempt's shard artifacts: ['quint-shard-0-42-{attempt}', \
-         'quint-shard-1-42-{attempt}']"
+        "Quint needs precisely this attempt's shard artifacts: [{}]",
+        names.join(", ")
     )
 }
 
@@ -657,7 +667,7 @@ pub(super) fn joins() -> Vec<Scenario> {
                 shards_directory(scratch);
                 let shards = scratch.join("evidence/shards");
                 put(&shards.join(shard_name(0, &GITHUB)), "made\n");
-                Run::shard(scratch, 1, &GITHUB).write();
+                later_shards(scratch, &GITHUB);
             }),
         )
         .under(&GITHUB),
@@ -671,7 +681,7 @@ pub(super) fn joins() -> Vec<Scenario> {
                 first.text = None;
                 first.write();
                 symlink("quint.exit", first.directory.join("quint.txt")).expect("the link is made");
-                Run::shard(scratch, 1, &GITHUB).write();
+                later_shards(scratch, &GITHUB);
             }),
         )
         .under(&GITHUB),
@@ -709,7 +719,7 @@ pub(super) fn shards() -> Vec<Scenario> {
             OTHER_SHARD,
             Box::new(|scratch| {
                 shards_directory(scratch);
-                for index in 0..2 {
+                for index in 0..8 {
                     let mut shard = Run::shard(scratch, index, &GITHUB);
                     shard.directory = scratch
                         .join("evidence/shards")

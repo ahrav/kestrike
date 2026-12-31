@@ -92,10 +92,11 @@ pub(super) fn declared(tool: &str, key: &str) -> String {
     text(member(object(member(&runner().registry, tool), tool), key))
 }
 
-/// A case's shard is the parity of the last byte of its name's SHA-256.
+/// A case's shard is the last byte of its name's SHA-256 modulo eight.
 pub(crate) fn shard_of(name: &str) -> usize {
-    let odd = ['1', '3', '5', '7', '9', 'b', 'd', 'f'];
-    usize::from(hexdigest(name.as_bytes()).ends_with(odd))
+    let digest = hexdigest(name.as_bytes());
+    let last = u8::from_str_radix(&digest[digest.len() - 2..], 16).expect("two hex digits");
+    usize::from(last % 8)
 }
 
 fn count(value: &Integer) -> usize {
