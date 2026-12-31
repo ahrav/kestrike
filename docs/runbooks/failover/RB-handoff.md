@@ -1097,7 +1097,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   the transfer write committed. While the former owner's host is live,
   proof 3 of RB-wave step 7 is the one that can hold for this action, with no stop of that host: a shard-record read
   names another host owner at a tenure later than the action's, and that owner's entry at the record's tenure reads
-  `entries.recovery.outcome` `completed` and passes [the serving check](README.md#the-serving-check) on fresh reports. Where it does not
+  `entries.recovery.outcome` `completed` and passes [the serving check](README.md#the-serving-check). Where it does not
   hold, none of that step's proofs holds: escalate to `{escalation_owner}`. The action's id in the target proof of
   that `Abandon` reads `TBD - BLOCKS EXECUTION`.
 

@@ -2061,7 +2061,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
      differs is no proof: the restart's own run raises it (`grade` in `failover/rollout/grade.rs`). For an
      unreleased handoff, the read names another host owner at a tenure later than the action's `(g, E)`, and that
      owner's entry at the record's tenure reads `entries.recovery.outcome` `completed` and passes
-     [the serving check](README.md#the-serving-check) on fresh reports. This proof needs no stop of the former owner's instance, and its record read is the
+     [the serving check](README.md#the-serving-check). This proof needs no stop of the former owner's instance, and its record read is the
      transfer write's read below.
   4. For a retry under a `resumed-twice` halt, the owner's report
      ([reading a host report](README.md#reading-a-host-report)) names the retry's operation id in
@@ -2071,7 +2071,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
      ([reading a store record](README.md#reading-a-store-record)) names the restart's own host as owner at the
      restart's generation and a higher attempt counter than the restart's. Then that owner passes
      [the serving check](README.md#the-serving-check) at the record's tenure, `(g, 2E)` for
-     the record's `(g, E)`, on two fresh reports issued after that read. The check dates no seal, so show their issue
+     the record's `(g, E)`, on two reports issued after that read. The check dates no seal, so show their issue
      apart from it. The tenure that the
      request named is over, so no copy of it withdraws an owner (`Planned::refusal` in
      `failover/planned/machine.rs`). The counter alone shows a start that committed, not one that serves. Where one of

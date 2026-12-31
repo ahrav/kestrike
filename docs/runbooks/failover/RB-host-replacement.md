@@ -162,7 +162,7 @@
   old host owner. Keep the instance running, since it serves each shard it still owns, and read proof 3 of
   [RB-wave](RB-wave.md) step 7 for the action, which needs no stop: the shard's record names another host owner at a
   tenure later than the action's, and that owner's entry at the record's tenure reads `entries.recovery.outcome`
-  `completed` and passes [the serving check](README.md#the-serving-check) on fresh reports. Where it holds, the action ends by that step's
+  `completed` and passes [the serving check](README.md#the-serving-check). Where it holds, the action ends by that step's
   `Abandon`, and a halt that stands takes RB-wave steps 5 and 6. Where it does not hold, escalate to
   `{escalation_owner}` with the action's id, the shard records and the list of the shards the host still owns.
 - **Retry or reconcile:** as that runbook.
@@ -380,8 +380,8 @@
   that the gate holds no unreleased action. On another reading wait `{wave_progress_us}` for the release. Behind
   that wait the stop goes ahead only where the gate's action list, or the controller's action log where `gate` reads
   `null`, shows no unreleased handoff whose target is the old host, as the Precondition asks: a count above zero
-  does not show that. Where a handoff's action stays unreleased, proof 3 of [RB-wave](RB-wave.md) step 7 holds for
-  it on the first read above with no stop, and proof 1 only behind a stop of the instance, not of its supervisor
+  does not show that. Where a handoff's action stays unreleased, proof 3 of [RB-wave](RB-wave.md) step 7, taken whole,
+  can hold for it with no stop, and proof 1 only behind a stop of the instance, not of its supervisor
   alone. Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
   become an owner role in the wait: where a record names the old host owner, make no stop and go back to step 2.
   The stop ends new nominations of the old host. The loop

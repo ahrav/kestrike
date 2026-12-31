@@ -3862,6 +3862,9 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
      report holds that entry, as beside an owner that ends at each start, one read of the host shows it: the owner's
      supervisor has no child. The phase that the word `status` of the owner's program prints for a child that runs is
      the last one recorded, of unknown age, and no proof by itself. A missing or mismatched entry is no proof either.
+     A report's entry names no process. Where the supervisor has a child, read the word `status` ahead of the two reports
+     and once more at the act: both reports issued behind the first read, and one `incarnation=` in both, tie the park to
+     that child, and without them the owner is unproven.
      With none of these make no change. What is read proves it for the volume, the `g`, the `E` and the child that it
      names, and for the moment of the act alone: where the record or the supervisor shows another by then, the owner is
      unproven again. The hold on the record's format that proof 3 asks blocks this step on this tree all the same.

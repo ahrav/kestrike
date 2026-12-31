@@ -998,6 +998,12 @@ A step that asks whether the owner of a shard serves asks it by this check:
 4. Read the shard record again. It names the same owner, active volume, `g` and `E`. Where it names others,
    begin again at 2 with the new record, inside the step's own time: a pair read ahead of the record that
    selects a tenure says nothing of that tenure.
+5. Both reports are fresh: a bound on the time from each seal to its read, the delivery in it, lies inside
+   the age that the deployment admits. A recent read and the rise of `sequence` give no such bound. The
+   stamp `sealed_at_us` is a best-effort reading of the writer's wall clock, and gives one only with a stated
+   bound on the error between that clock and the reader's. This tree specifies neither the age nor a read that
+   bounds the time, so a reader leaves the check unproven. On a lab build's own host the two clocks are one,
+   and there the reader records the age that he took.
 
 The `sequence` orders the seals and dates none of them. Where a step needs a report issued behind an
 event, show that order apart, or leave the check unproven.
