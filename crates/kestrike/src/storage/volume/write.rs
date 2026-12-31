@@ -839,12 +839,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    pub(crate) fn joins_whole(&self, units: u32) -> bool {
+        let cut = self.cut();
+        joins(self.write_join, self.pages_out, units)
+            && !cut.lists(units)
+            && units * IO_UNIT as u32 <= cut.max
+    }
+
     /// `joins_open` tests whether a record of `units` units at payload unit `start` fits in one segment and can follow the last byte of an open run.
     pub(crate) fn joins_open(&self, start: u64, units: u32) -> bool {
-        let (len, cut) = (units * IO_UNIT as u32, self.cut());
-        if !joins(self.write_join, self.pages_out, units) || cut.lists(units) || len > cut.max {
+        if !self.joins_whole(units) {
             return false;
         }
+        let len = units * IO_UNIT as u32;
         let small = PutClass::of(u64::from(len)) == PutClass::Small;
         let range = self.descriptor.device_range(start, 0, len);
         let wider = self.table.pools().unclaimed_len(PoolKind::ReceiveWrite);

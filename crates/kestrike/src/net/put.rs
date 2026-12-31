@@ -3995,7 +3995,10 @@ impl<'m> PutCore<'m> {
                 let Some((table, put)) = requests.live_put(u32::from(slot)) else {
                     break;
                 };
-                let Some((_, units)) = put.whole_place().filter(|place| place.0 == at) else {
+                let joins = |&(start, units): &(u64, u32)| {
+                    start == at && units <= left && volume.joins_whole(units)
+                };
+                let Some((_, units)) = put.whole_place().filter(joins) else {
                     break;
                 };
                 let priming = matches!(put.stage, Some(Stage::Filling(Filling::Priming, _)));

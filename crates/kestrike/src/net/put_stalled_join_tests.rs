@@ -141,3 +141,31 @@ fn an_open_write_takes_no_more_waiting_uploads_in_a_turn_than_the_turn_grants() 
     GRANTS_AT.set(None);
     assert_eq!(polls, [(0, 0), (0, 0), (1, 3)]);
 }
+
+/// Three uploads fill three of an open write's four blocks. The one that waits behind them has two, so it does not fit,
+/// and the owner grants it nothing while no command is free.
+#[test]
+fn a_waiting_upload_that_does_not_fit_behind_an_open_write_gets_no_grant() {
+    behind_two_writes(&[(PEER, 0, 6), (OTHER, 0, 7), (PEER, 1, 9)], |scene| {
+        let two = payload(5_000, 4_610);
+        let (begin, lengths, data, body) = set_of(scene, (OTHER, 10), request(1, 1), &two);
+        for header in [&begin, &lengths] {
+            scene.inject(OTHER, header);
+        }
+        scene.inject_edited(OTHER, &data, &body, |_| {});
+        assert_eq!(sent(scene), (0, 0), "premise: no command is free");
+        let waited = |scene: &Scene<'_, '_>| scene.owner.put_report().begin_to_ready_us;
+        let before = waited(scene);
+        scene.owner.bound_open_writes(3);
+        let polls = [(); 12].map(|()| sent(scene));
+        let open = polls.iter().filter(|&&sent| sent != (0, 0));
+        assert_eq!(
+            open.collect::<Vec<_>>(),
+            [&(1, 3)],
+            "one command takes the three"
+        );
+        assert_eq!(waited(scene), before, "no upload was granted");
+        scene.turns(20);
+        assert!(scene.visible(10));
+    });
+}
