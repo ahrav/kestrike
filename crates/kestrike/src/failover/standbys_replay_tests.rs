@@ -2192,7 +2192,7 @@ fn negative_control_a_standbys_model_whose_step_holds_one_more_choice_is_refused
 }
 
 /// A text of the model that keeps the lines under an action of `step` in a comment or in another action alone, or
-/// holds them twice, is refused.
+/// holds them twice in that action, is refused.
 #[test]
 fn negative_control_a_standbys_model_whose_wrapped_choice_is_a_comment_is_refused() {
     replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);

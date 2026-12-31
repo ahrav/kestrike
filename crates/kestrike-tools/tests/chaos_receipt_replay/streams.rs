@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
@@ -43,6 +44,8 @@ fn pipe_of(wanted: usize) -> (OwnedFd, OwnedFd, usize) {
     pipe_with(wanted, 0)
 }
 
+/// A new pipe and the capacity that the kernel gave it, which is less than `wanted` where the user's
+/// quota of pipe pages (`/proc/sys/fs/pipe-user-pages-soft`) is spent.
 fn pipe_with(wanted: usize, flags: libc::c_int) -> (OwnedFd, OwnedFd, usize) {
     let mut fds = [0; 2];
     // SAFETY: `pipe2` writes two new descriptors into the two slots of `fds`.
@@ -53,12 +56,13 @@ fn pipe_with(wanted: usize, flags: libc::c_int) -> (OwnedFd, OwnedFd, usize) {
     // SAFETY: `pipe2` gives the caller exclusive ownership of both descriptors, which `from_raw_fd`
     // transfers to the two `OwnedFd` values.
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    let wanted = libc::c_int::try_from(wanted).expect("the size fits an int");
-    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and an integer, and with
-    // `F_GETPIPE_SZ` the descriptor alone.
+    let wanted = libc::c_ulong::try_from(wanted).expect("the size fits a word");
+    let unused: libc::c_ulong = 0;
+    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and a size, and with
+    // `F_GETPIPE_SZ` the descriptor alone. A C library reads one word behind either command.
     let capacity = unsafe {
         libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, wanted);
-        libc::fcntl(write.as_raw_fd(), libc::F_GETPIPE_SZ)
+        libc::fcntl(write.as_raw_fd(), libc::F_GETPIPE_SZ, unused)
     };
     let capacity = usize::try_from(capacity).expect("the pipe's capacity reads");
     (read, write, capacity)
@@ -94,7 +98,7 @@ fn catches(pid: u32, signal: libc::c_int) -> bool {
 
 /// `reopened` returns true when at least two descriptor links for `pid` have the same target as
 /// `/proc/{pid}/fd/{stream}`.
-fn reopened(pid: u32, stream: u32) -> bool {
+pub(crate) fn reopened(pid: u32, stream: u32) -> bool {
     let Ok(pipe) = fs::read_link(format!("/proc/{pid}/fd/{stream}")) else {
         return false;
     };
@@ -153,6 +157,86 @@ pub(crate) fn polling(pid: u32, polls: &[libc::c_long]) -> std::io::Result<bool>
     )
 }
 
+/// The descriptor on which a tool sleeps while the pipe that a caller gave it is full, and the call it
+/// sleeps in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asleep {
+    /// `write` on the descriptor that the caller gave it, which no signal record ends.
+    InWrite,
+    /// `poll` on that descriptor.
+    OnGiven,
+    /// `poll` on another descriptor of the same pipe that holds `O_NONBLOCK`, where the given one
+    /// holds none.
+    OnSecond,
+}
+
+/// `asleep` reads where the first thread of the process `pid` sleeps on the pipe that its descriptor
+/// `given` names: its system call from `/proc/<pid>/syscall`, the descriptor of a `poll` from its
+/// memory, and the pipe and the status flags of the two descriptors from `/proc/<pid>`. It returns
+/// `None` for a thread that runs or sleeps elsewhere.
+///
+/// # Errors
+///
+/// The read of the system call fails: `PermissionDenied` where the host's ptrace setting refuses it.
+pub(crate) fn asleep(pid: u32, given: libc::c_int) -> std::io::Result<Option<Asleep>> {
+    let call = fs::read_to_string(format!("/proc/{pid}/syscall"))?;
+    let mut words = call.split_whitespace();
+    let number = words
+        .next()
+        .and_then(|number| number.parse::<libc::c_long>().ok());
+    let mut word = || u64::from_str_radix(words.next()?.strip_prefix("0x")?, 16).ok();
+    let (Some(number), Some(first), Some(second)) = (number, word(), word()) else {
+        return Ok(None);
+    };
+    if number == libc::SYS_write {
+        return Ok((libc::c_int::try_from(first) == Ok(given)).then_some(Asleep::InWrite));
+    }
+    if second != 1 || !POLLS.is_some_and(|polls| polls.contains(&number)) {
+        return Ok(None);
+    }
+    let polled = || {
+        let mut descriptor = [0; size_of::<libc::c_int>()];
+        let memory = File::open(format!("/proc/{pid}/mem")).ok()?;
+        memory.read_exact_at(&mut descriptor, first).ok()?;
+        Some(libc::c_int::from_ne_bytes(descriptor))
+    };
+    let pipe = |descriptor| fs::read_link(format!("/proc/{pid}/fd/{descriptor}")).ok();
+    let waits = |descriptor| {
+        let info = fs::read_to_string(format!("/proc/{pid}/fdinfo/{descriptor}")).ok()?;
+        let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+        let flags = libc::c_int::from_str_radix(flags.trim(), 8).ok()?;
+        Some(flags & libc::O_NONBLOCK == 0)
+    };
+    Ok(polled().and_then(|polled| {
+        if polled == given {
+            return Some(Asleep::OnGiven);
+        }
+        let same = pipe(polled).is_some() && pipe(polled) == pipe(given);
+        let second = (waits(polled), waits(given)) == (Some(false), Some(true));
+        (same && second).then_some(Asleep::OnSecond)
+    }))
+}
+
+/// Holds the process `pid`, whose descriptor `given` names a full pipe that nobody reads, to its wait
+/// for room: a `poll` on a second open of that pipe, which a pipe that another writer fills behind the
+/// `poll` does not hold in a `write`. A host that refuses the look at the process is passed over
+/// behind one line.
+pub(crate) fn waits_on_a_second_open(pid: u32, given: libc::c_int) {
+    if let Err(reason) = watchable(pid) {
+        eprintln!("the look at the tool's system call is passed over: {reason}");
+        return;
+    }
+    let mut seen = Ok(None);
+    let held = waited(|| {
+        seen = asleep(pid, given);
+        matches!(seen, Ok(Some(Asleep::OnSecond)))
+    });
+    assert!(
+        held,
+        "the tool polls a second open of its pipe that does not block: {seen:?}"
+    );
+}
+
 /// `watchable` returns an error reason when `POLLS` is `None` or `polling` returns `PermissionDenied`.
 /// For every other `polling` result, including other read errors, `watchable` returns the target's
 /// poll calls.
@@ -166,7 +250,7 @@ pub(crate) fn watchable(pid: u32) -> Result<&'static [libc::c_long], String> {
     }
 }
 
-fn status_flags(end: &OwnedFd) -> libc::c_int {
+pub(crate) fn status_flags(end: &impl AsRawFd) -> libc::c_int {
     // SAFETY: `fcntl` with `F_GETFL` takes the descriptor by value.
     unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) }
 }
@@ -341,16 +425,18 @@ fn a_packet_mode_pipe_takes_the_tool_s_text_in_packets_of_a_page_where_the_reade
     let tree = Tree::new(COPY);
     let page = page();
     let (read, write, capacity) = pipe_with(4 * page, libc::O_DIRECT);
-    assert_eq!(capacity, 4 * page, "the pipe holds four packets");
+    let full = capacity / page - 1;
+    assert!(full > 0, "the pipe holds two packets: {capacity}");
     let line = 102 + 6;
-    let count = (3 * page + page / 2) / line;
-    let bytes = count * line;
+    let count = (full * page + page / 2) / line;
+    let mut lengths = vec![page; full];
+    lengths.push(count * line - full * page);
     named_runs(&tree, count, 6);
     let (run, packets) = packets_after_the_exit(&tree, read, write);
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
     assert_eq!(
         packets.iter().map(Vec::len).collect::<Vec<_>>(),
-        [page, page, page, bytes - 3 * page],
+        lengths,
         "the kernel cuts one write into packets of a page"
     );
     assert_eq!(packets.concat(), named_refusals(count, 6).into_bytes());

@@ -4,7 +4,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use super::push::{BINARY, Fixture, Run, Tool, ZERO, finished};
@@ -15,43 +15,6 @@ pub(crate) const SYSCALL_STOP: libc::c_int = libc::SIGTRAP | 0x80;
 /// and at each stop through the stop it returns. A blocked `spawn` can outlast the deadline. The
 /// traced children lead process groups of their own, apart from the group a terminal signals.
 const TRACED: Duration = Duration::from_secs(60);
-
-/// `untraceable` starts a child whose hook between `fork` and `execve` asks to be traced by this
-/// process. If the request succeeds, the hook returns `ECANCELED` before `execve`. `untraceable`
-/// returns the error of a request the kernel refused with `EPERM`, `EACCES` or `ENOSYS`, as under a
-/// tracer of this process's children, the Yama scope 3, a security module's policy or a system call
-/// filter, and `None` where the request passed. The probe uses anonymous pipes for all three
-/// standard streams.
-///
-/// # Panics
-///
-/// The child's start fails with another error.
-fn untraceable() -> Option<io::Error> {
-    let mut probe = Command::new("/bin/sh");
-    probe
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
-    // async-signal-safe, and builds its error from an error number.
-    unsafe {
-        probe.pre_exec(|| {
-            crate::restart::try_trace_me()?;
-            Err(io::Error::from_raw_os_error(libc::ECANCELED))
-        });
-    }
-    let error = probe
-        .spawn()
-        .map(|child| Traced(Some(child)))
-        .err()
-        .expect("the probe's hook fails its start");
-    match error.raw_os_error() {
-        Some(libc::ECANCELED) => None,
-        Some(libc::EPERM | libc::EACCES | libc::ENOSYS) => Some(error),
-        _ => panic!("the probe of the trace request: {error}"),
-    }
-}
 
 fn validating(fx: &Fixture, input: &str) -> (Traced, u64) {
     let lines = fx.temp.join("lines");
@@ -266,11 +229,11 @@ fn system_call(pid: libc::pid_t) -> libc::ptrace_syscall_info {
 
 #[test]
 fn a_signal_while_the_ref_lines_are_checked_ends_the_push_before_git_starts_or_a_line_is_refused() {
-    if let Some(refusal) = untraceable() {
-        println!(
-            "skipped: this host refuses a child's request to be traced by its parent ({refusal}), \
-             and the case stops the tool by that trace"
-        );
+    if let Some(refusal) = crate::restart::untraceable() {
+        crate::restart::not_run(&format!(
+            "this host refuses a child's request to be traced by its parent ({refusal}), and the case \
+             stops the tool by that trace"
+        ));
         return;
     }
     let fx = Fixture::new();

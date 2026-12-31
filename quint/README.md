@@ -8886,7 +8886,10 @@ watermark, binding, row and refused generation, each record's draining
 state and the census with the model's state, and it counts admissions
 itself. Together the traces reach `init`, every choice of `step` and every
 outcome an action records, among them a lower generation settled after a
-higher one under a held binding. A driver that drops a settle while a
+higher one under a held binding. The test requires the model's text to hold the
+`step` declaration whose choices the replay drives, as whole lines outside
+comments and once there, so a text whose `step` has one more choice is refused,
+also beside the committed declaration in a comment. A driver that drops a settle while a
 request holds the binding fails the refused-generation comparison at that
 settle, and a trace with one recorded field changed fails at that state.
 The replay covers these traces of single namespace calls on one thread; it
@@ -9324,8 +9327,9 @@ and of `post`, and every outcome of `ret` and `view`; the test asserts that
 set. It requires the model's text to hold the `step` declaration that the set
 is written for, as whole lines outside comments and once there,
 so a text whose `step` has one more choice is refused, also beside the
-committed declaration in a comment. The choices under `some` have to stand
-in that action outside comments, as its last lines and once there. The replay refuses a trace in which an
+committed declaration in a comment. The choices under `some` and the call of
+`someRet` have to stand in those actions outside comments, as their last lines
+and once there, with draws alone ahead of them. The replay refuses a trace in which an
 object names a member twice, a
 trace whose recorded `model_sha256` differs from the SHA-256 of `pool.qnt`,
 one whose `states`
@@ -9539,7 +9543,9 @@ set, and it requires the model's text to hold the `step` line that list is
 written for, through a function of that text: the examples with one more
 choice are refused. That line must stand outside comments, with
 another declaration or the end of its module behind it, and the text outside
-comments must hold the words `action step` exactly once. Each
+comments must hold the words `action step` exactly once. The calls of `somePin`,
+`someObserve` and `someUnpin` have to stand in their actions outside comments,
+each as the last line and once there. Each
 trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
@@ -10044,7 +10050,9 @@ and it requires the model's text to hold the `step` line that list is
 written for, through a function of that text: the examples with one more
 choice are refused. That line must stand outside comments, with
 another declaration or the end of its module behind it, and the text outside
-comments must hold the words `action step` exactly once. Each
+comments must hold the words `action step` exactly once. The calls of
+`someEnter` and `someExit` have to stand in their actions outside comments,
+each as the last line and once there. Each
 trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
@@ -10198,7 +10206,9 @@ allocator's refusal with the recorded outcome. The model's `held` set and
 requires the model's text to hold the `step` declaration that the set is
 written for, as whole lines outside comments and once there, so
 a text whose `step` has one more choice is refused, also beside the committed
-declaration in a comment. The
+declaration in a comment. The calls of `someReserve` and `someRelease` have to
+stand in their actions outside comments, each as the last line and once there.
+The
 replay refuses a trace in which an object names a member twice, a trace
 whose recorded `model_sha256` differs from the SHA-256 of `extent.qnt`, one
 whose `states` or
@@ -12499,7 +12509,9 @@ and every choice of `step` with each outcome; the test asserts that set. It
 requires the model's text to hold the `step` line that the set is written for,
 as a whole line outside comments and once there, so a text whose
 `step` has one more choice is refused, also beside the committed line in a
-comment.
+comment. The calls of the five actions that `step` names and that draw a key or
+an object have to stand in those actions outside comments, each as the last line
+and once there.
 Each trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose state
 count differs from its recorded steps plus one, and it fails a trace whose
@@ -12608,7 +12620,11 @@ one extent early (`CompleteAtLast`). These are finite checks at the stated
 bounds. The replay against the Rust code is
 `storage::builder_tests::escrow_replay`, which replays committed traces
 that `bash scripts/tool.sh escrow_fixtures --quint QUINT --output DIR`
-([`DIR` and `QUINT`](#writing-replay-traces)) regenerates.
+([`DIR` and `QUINT`](#writing-replay-traces)) regenerates. Together they reach
+`init` and every choice of `step`. The test requires the model's text to hold
+the `step` declaration whose choices the replay drives, as whole lines outside
+comments and once there, so a text whose `step` has one more choice is refused,
+also beside the committed declaration in a comment.
 
 ## Allowance model
 
@@ -14647,7 +14663,9 @@ reach `init` and every choice of `step` with each outcome, and the test
 asserts that set. It requires the model's text to hold the two lines of the
 `step` declaration that the set is written for, as whole lines outside comments
 and once there, so a text whose `step` has one more choice is
-refused, also beside the committed lines in a comment.
+refused, also beside the committed lines in a comment. The calls of the five
+actions that `step` names and that draw a record have to stand in those actions
+outside comments, each as the last line and once there.
 Each trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose state
 count differs from its recorded steps plus one, and it fails a trace whose
@@ -14774,7 +14792,10 @@ in the store to equal the model's `store`; after a `read` and a `crash` it
 tells an in-place raise from a whole replacement by the file's inode. The crash images are the ones the
 model's abstraction allows; the replay writes no torn slot. Together the
 traces reach `init` and every choice of `step` with each way the log
-records. The replay covers these traces; it is evidence for them and for no
+records. The test requires the model's text to hold the `step` declaration whose
+choices the replay drives, as whole lines outside comments and once there, so a
+text whose `step` has one more choice is refused, also beside the committed
+declaration in a comment. The replay covers these traces; it is evidence for them and for no
 other schedule.
 
 ## Former-owner overlap model
