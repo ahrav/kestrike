@@ -3803,7 +3803,7 @@ fn every_namespace_taking_method_refuses_another_namespace() {
 
 type CrossedCall<'p, 'c> = Box<dyn FnOnce(&mut FetchCore<'p>, &mut ClientRequests<'p>) + 'c>;
 
-/// Calls each method of `ours.core` that takes a namespace and that the product can call with `theirs.requests`: the table's rows, and `poll` behind them. The row `destined` names their live GET by its session's epoch, its wire ID and its key, so a `destined` without the check would return their request and an offset. The helpers of the test build have no row: `check_timers`, which holds the check, and `attempts`, `seed_attempts` and `holds_next`, which hold none, since no path of the product calls them.
+/// Calls each method of `ours.core` that takes a namespace and that the product can call with `theirs.requests`: the table's rows, and `poll` behind them. The row `destined` names their live GET by its session's epoch, its wire ID and its key, so a `destined` without the check would return their request and an offset. The row behind it names a wire ID of the same wire slot that their namespace routes to no request, so a `destined` whose check stood behind the route lookup would return `None` there. The helpers of the test build have no row: `check_timers`, which holds the check, and `attempts`, `seed_attempts` and `holds_next`, which hold none, since no path of the product calls them.
 fn cross_every_call<'p>(
     pool: &'p PacketPool<'_>,
     ours: &mut Fetcher<'p>,
@@ -3819,7 +3819,27 @@ fn cross_every_call<'p>(
     });
     let ask = ask.expect("the GET");
     let hit = hit_for(&ask.header, 4 * 8192);
-    let calls: [(&str, CrossedCall<'p, '_>); 23] = [
+    // The wire ID of their GET with its generation's lowest bit turned: the same wire slot, and no request of theirs.
+    let unrouted = Header {
+        epoch: SESSION.epoch,
+        request: hit.request ^ 1,
+        ..hit
+    };
+    assert_eq!(
+        (
+            theirs.requests.route(
+                SESSION.peer,
+                unrouted.request,
+                super::namespace::Operation::Get
+            ),
+            theirs
+                .core
+                .destined(&theirs.requests, SESSION.peer, &unrouted)
+        ),
+        (None, None),
+        "premise: their namespace routes the changed wire ID to no request, and their own core names no destination for it"
+    );
+    let calls: [(&str, CrossedCall<'p, '_>); 24] = [
         (
             "fetch",
             Box::new(|core, requests| {
@@ -3846,6 +3866,12 @@ fn cross_every_call<'p>(
                     ..hit
                 };
                 let _ = core.destined(requests, SESSION.peer, &named);
+            }),
+        ),
+        (
+            "destined of a wire ID that routes to no request",
+            Box::new(|core, requests| {
+                let _ = core.destined(requests, SESSION.peer, &unrouted);
             }),
         ),
         (
