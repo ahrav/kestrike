@@ -470,6 +470,17 @@ struct Left {
     kept: Stays,
     /// `sealed` is true once a sealed report carried the exit or the final status's entry.
     sealed: bool,
+    /// The claim of a final or last status. An exit stands in each entry of its successor and reads none.
+    claim: Claim,
+}
+
+/// `Claim` orders the kept statuses of one volume, of which a report carries one ([`Left::place`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Claim {
+    /// The last status of a tenure whose entry holds a store alarm of [`Agent::kept_counts`].
+    Store,
+    /// Every other kept status.
+    Fresh,
 }
 
 #[derive(Debug, Clone)]
@@ -494,6 +505,14 @@ impl Left {
             Stays::Exit(_) => None,
             Stays::Final(status, _) | Stays::Last(status, _) => Some(status.as_ref()),
         }
+    }
+
+    /// The place of a kept status among those of its volume, of which a report carries the one at the lowest: a
+    /// tenure's last status goes ahead of a start's final status, and within either kind the lesser claim goes
+    /// first. An exit takes no place.
+    fn place(&self) -> Option<(bool, Claim)> {
+        self.last()
+            .map(|_| (matches!(self.kept, Stays::Final(..)), self.claim))
     }
 }
 
@@ -1220,10 +1239,12 @@ impl Agent {
                     .filter(unlatched)
             };
             let waits = |left: &&Left| {
-                let last = |other: &Left| {
-                    other.volume == left.volume && matches!(other.kept, Stays::Last(..))
+                let ahead = |other: &Left| {
+                    other.volume == left.volume
+                        && other.last().is_some()
+                        && other.place() < left.place()
                 };
-                matches!(left.kept, Stays::Final(..)) && self.left.iter().any(last)
+                self.left.iter().any(ahead)
             };
             let finals = |first: bool| {
                 (self.left.iter().filter(|left| !waits(left)))
@@ -1817,20 +1838,35 @@ impl Agent {
         (counts.iter().zip(kept.sealed)).any(|(count, sealed)| *count > sealed)
     }
 
-    /// The next sealed report uses `last` in place of the volume's row. In `left`, `last` replaces any final status
-    /// or earlier tenure's last status for that volume.
+    /// Keeps `last` for a sealed report, which carries it in place of the volume's row once no kept status stands
+    /// ahead of it ([`Left::place`]). In `left`, `last` replaces the volume's final status and its kept last status
+    /// of the same claim. A status whose entry does not encode is not kept and replaces nothing.
     fn keep_last(&mut self, last: Status, now: u64) {
-        (self.left).retain(|left| !(left.volume == last.volume && left.last().is_some()));
         let own = Self::own_entry(&last);
-        if own.is_some_and(|entry| Self::stamped(&last, entry).encode().is_ok()) {
-            self.left.push(Left {
-                volume: last.volume,
-                shard: last.shard,
-                incarnation: last.incarnation,
-                kept: Stays::Last(Box::new(last), now),
-                sealed: false,
-            });
-        }
+        let encodes = |entry: &VolumeEntry| Self::stamped(&last, *entry).encode().is_ok();
+        let Some(own) = own.filter(encodes) else {
+            return;
+        };
+        let claim = match Self::kept_counts(&own)[4] {
+            0 => Claim::Fresh,
+            _ => Claim::Store,
+        };
+        (self.left).retain(|left| {
+            let stays = match left.kept {
+                Stays::Exit(_) => true,
+                Stays::Final(..) => false,
+                Stays::Last(..) => left.claim != claim,
+            };
+            left.volume != last.volume || stays
+        });
+        self.left.push(Left {
+            volume: last.volume,
+            shard: last.shard,
+            incarnation: last.incarnation,
+            kept: Stays::Last(Box::new(last), now),
+            sealed: false,
+            claim,
+        });
     }
 
     fn leave(&mut self, status: &Status, now: u64) {
@@ -1846,6 +1882,7 @@ impl Agent {
                     incarnation: status.incarnation,
                     kept: Stays::Final(Box::new(*status), now),
                     sealed: false,
+                    claim: Claim::Fresh,
                 });
             }
         } else if status.tenure.is_some() {
@@ -1882,6 +1919,7 @@ impl Agent {
                     withdrawal: entry.withdrawal,
                 }),
                 sealed: false,
+                claim: Claim::Fresh,
             });
         let view = self.synced.as_deref().unwrap_or_default();
         let admitted = |left: &Left| !view.iter().any(|listed| Self::passed(left, listed));

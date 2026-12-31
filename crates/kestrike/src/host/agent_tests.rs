@@ -11089,6 +11089,71 @@ fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_loses_a
     assert_eq!(reports, [vec![reported(&serving)], vec![], vec![]]);
 }
 
+/// `status` as the tenure of the volume's start `start` gives it. [`ended_under`] gives the first start's.
+fn of_start(start: u32, status: Status) -> Status {
+    let (generation, epoch) = status.tenure.unwrap();
+    let epoch = ActivatedEpoch::new(epoch.get() + 2 * (start - 1)).unwrap();
+    let tenure = Some((generation, epoch));
+    Status {
+        incarnation: incarnation(start),
+        tenure,
+        entry: status.entry.map(|entry| VolumeEntry { tenure, ..entry }),
+        ..status
+    }
+}
+
+/// The last status of a tenure that ended with one unanswered command and no store alarm.
+fn ended_counting() -> Status {
+    let serving = ended_under(None, Watermark::Clear);
+    Status {
+        entry: serving.entry.map(|entry| VolumeEntry {
+            unanswered: Some(1),
+            ..entry
+        }),
+        ..serving
+    }
+}
+
+/// Two tenures of the volume end between two seals, one on a store regression and one with a count. In either order
+/// the next report holds the store's tenure, the one behind it the count's, and the third neither. The last status
+/// of a third tenure, which counts as well and does not encode, takes the place of neither.
+#[test]
+fn of_two_tenures_ended_between_two_seals_the_store_s_goes_first_and_the_count_s_a_report_later() {
+    let serving = ended_under(None, Watermark::Clear);
+    let regressed = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
+    let overfull = Status {
+        entry: overfull_status(1).entry.map(|entry| VolumeEntry {
+            unanswered: Some(1),
+            ..entry
+        }),
+        ..serving
+    };
+    for store_first in [true, false] {
+        let (store, count) = match store_first {
+            true => (regressed, of_start(2, ended_counting())),
+            false => (of_start(2, regressed), ended_counting()),
+        };
+        let (first, second) = match store_first {
+            true => (store, count),
+            false => (count, store),
+        };
+        let received = [
+            (9_500 * MS, serving),
+            (10_200 * MS, first),
+            (11_200 * MS, starting(2)),
+            (13_000 * MS, of_start(2, serving)),
+            (14_000 * MS, second),
+            (15_000 * MS, starting(3)),
+            (17_000 * MS, of_start(3, overfull)),
+            (18_000 * MS, starting(4)),
+        ];
+        let reports = sealed_reports(10_000 * MS, 4, &received);
+        let expected = [Some(serving), Some(store), Some(count), None]
+            .map(|held| held.iter().map(reported).collect::<Vec<_>>());
+        assert_eq!(reports, expected, "the store's tenure first: {store_first}");
+    }
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
