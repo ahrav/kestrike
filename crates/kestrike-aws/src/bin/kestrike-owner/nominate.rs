@@ -80,9 +80,7 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
@@ -98,7 +96,7 @@ use kestrike::host::lab::{lab_nominate, lab_unlocked_assignment};
 use kestrike::host::{BuiltElsewhere, BuiltHere, LabQualification};
 use kestrike::storage::store::Store;
 
-use crate::exercise::{Reports, serving};
+use crate::exercise::{checked, serving};
 use crate::supervise::{FAILED, REFUSED, loaded, said};
 
 /// The nomination ran to a child of the standby that serves.
@@ -256,15 +254,6 @@ pub(crate) struct Nominate<'a, S> {
     pub(crate) pause: &'a dyn Fn(Duration) -> io::Result<()>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
-}
-
-/// A standard stream of the process as the word writes to it: a duplicate of `stream`'s descriptor as a
-/// file, whose write returns the refusal of a descriptor that is open for reading alone, and a stream
-/// that refuses each write where no duplicate could be made, as of a descriptor that is closed
-/// (REPORTS-OR-NO-ZERO).
-pub(crate) fn checked(stream: &impl AsFd) -> Reports {
-    let own = stream.as_fd().try_clone_to_owned();
-    own.map_or_else(Reports::Unmade, |own| Reports::Own(File::from(own)))
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `nominate`, or

@@ -341,11 +341,19 @@ impl Write for Reports {
     }
 }
 
+/// A standard stream of the process as a word writes to it: a duplicate of `stream`'s descriptor as a
+/// file, whose write returns the refusal of a descriptor that is open for reading alone, and a stream
+/// that refuses each write where no duplicate could be made, as of a descriptor that is closed
+/// (REPORTS-OR-NO-ZERO).
+pub(crate) fn checked(stream: &impl AsFd) -> Reports {
+    let own = stream.as_fd().try_clone_to_owned();
+    own.map_or_else(Reports::Unmade, |own| Reports::Own(File::from(own)))
+}
+
 /// The process's own invocation, whose words behind its name are `words`: the status of one of the four
 /// words, or `None` where the first word is none of them.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
-    let own = io::stdout().as_fd().try_clone_to_owned();
-    let mut out = own.map_or_else(Reports::Unmade, |out| Reports::Own(File::from(out)));
+    let mut out = checked(&io::stdout());
     let mut err = io::stderr();
     let mut exercise = Exercise {
         units: Path::new(UNITS),

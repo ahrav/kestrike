@@ -2949,7 +2949,7 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
         opened.expect("the null device")
     };
     let (mut write, mut flush) = (Closing(0, false), Closing(1, true));
-    let mut unwritable = super::nominate::checked(&null(false));
+    let mut unwritable = super::exercise::checked(&null(false));
     let rows: [(&str, &mut dyn Write); 3] = [
         ("the write", &mut write),
         ("the flush", &mut flush),
@@ -2972,7 +2972,7 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
         let log = state.join("nominate-watermark");
         assert!(!log.exists(), "{row}: {}", log.display());
     }
-    let mut writable = super::nominate::checked(&null(true));
+    let mut writable = super::exercise::checked(&null(true));
     let taken = writable.write_all(b"a line\n");
     assert!(taken.and_then(|()| writable.flush()).is_ok());
     for dir in [files, state] {
