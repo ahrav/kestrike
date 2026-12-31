@@ -7,8 +7,10 @@
 //! - AT-INTENDED: a front of an open tape starts a row at the first step that reads its clock at or past the row's
 //!   intended time, the span's begin and the row's offset, and finds a flight free. The row's sample holds that intended
 //!   time whatever its start. The rows start in their order, so a tape is refused where a row is due ahead of the one before
-//!   it: that row's sample would hold a wait that no owner caused. A get that misses is answered by a fill of its object,
-//!   which starts ahead of the tape's next row and whose sample holds the get's intended time.
+//!   it: that row's sample would hold a wait that no owner caused. [`Tape::checked`] walks the rows for that. A caller runs
+//!   it ahead of the reading that the span begins at, so that no sample holds the walk, and nothing here holds it to that.
+//!   A get that misses is answered by a fill of its object, which starts ahead of the tape's next row and whose sample
+//!   holds the get's intended time.
 //! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front was given, which is one at the least and the
 //!   client's places for large PUTs at the owner at the most. A row that is due then waits, and the wait stands inside its
 //!   sample.
@@ -67,6 +69,35 @@ pub(super) fn answered(
     }
 }
 
+/// A tape's rows, each held to a time and to its place in their order, for [`Front::tape`] to arm at a reading of the clock.
+#[derive(Clone, Copy)]
+pub(super) struct Tape<'r> {
+    rows: &'r [Row],
+    /// The largest offset of the rows, which is the last one's, and 0 where there is no row.
+    last_us: u64,
+}
+
+impl<'r> Tape<'r> {
+    /// Walks `rows` once. A caller does so ahead of the reading that they are armed at, since the rows that are due by the
+    /// walk's end would hold it in their latency.
+    ///
+    /// # Errors
+    ///
+    /// The cut names the first row, counted from 0, that states no time or that is due ahead of the row before it.
+    pub(super) fn checked(rows: &'r [Row]) -> Result<Self, Cut> {
+        let mut last_us = 0;
+        for (nth, row) in rows.iter().enumerate() {
+            let cut = |why: &str| Cut::new(format!("front: row {nth} {why}"));
+            let offset_us = row.offset_us.ok_or_else(|| cut("states no time"))?;
+            if offset_us < last_us {
+                return Err(cut("is due ahead of the row before it"));
+            }
+            last_us = offset_us;
+        }
+        Ok(Self { rows, last_us })
+    }
+}
+
 pub(super) struct Front<'r> {
     rows: &'r [Row],
     objects: Objects<'r>,
@@ -106,31 +137,23 @@ impl<'r> Front<'r> {
         }
     }
 
-    /// The open-loop tape: each of `rows` is due its offset behind `begin_us`, a reading of the clock that the steps take.
+    /// The open-loop tape: each row of `tape` is due its offset behind `begin_us`, a reading of the clock that the steps
+    /// take. Its work between that reading and the first step is one sum, however long the tape is.
     ///
     /// # Errors
     ///
-    /// The cut names the first row, counted from 0, that states no time, that is due past the clock's end, or that is due
-    /// ahead of the row before it.
+    /// The cut says that the last row is due past the clock's end.
     pub(super) fn tape(
-        (rows, begin_us): (&'r [Row], u64),
+        (tape, begin_us): (Tape<'r>, u64),
         objects: Objects<'r>,
         flights: usize,
     ) -> Result<Self, Cut> {
-        let mut last_us = begin_us;
-        for (nth, row) in rows.iter().enumerate() {
-            let cut = |why: &str| Cut::new(format!("front: row {nth} {why}"));
-            let offset_us = row.offset_us.ok_or_else(|| cut("states no time"))?;
-            let due_us = (begin_us.checked_add(offset_us))
-                .ok_or_else(|| cut("is due past the clock's end"))?;
-            if due_us < last_us {
-                return Err(cut("is due ahead of the row before it"));
-            }
-            last_us = due_us;
+        if begin_us.checked_add(tape.last_us).is_none() {
+            return Err(Cut::new("front: the last row is due past the clock's end"));
         }
         Ok(Self {
             begin_us: Some(begin_us),
-            ..Self::load(rows, objects, flights)
+            ..Self::load(tape.rows, objects, flights)
         })
     }
 
@@ -246,7 +269,7 @@ impl<'r> Front<'r> {
             return Some(owed);
         }
         let row = self.rows.get(self.next)?;
-        // `tape` took the time of each of its rows, and their sums with the begin.
+        // `Tape::checked` took the time of each row, and `tape` the sum of the largest with the begin.
         let timed = self.begin_us.zip(row.offset_us);
         let intended_us = timed.map_or(at, |(begin_us, offset_us)| begin_us + offset_us);
         if intended_us > at {
