@@ -45,6 +45,18 @@ pub(super) const HOLD_WAIT_US: u64 = 25;
 /// With `hold_full` enabled and [`Company::Waits`], a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
 pub(super) const HOLD_FULL_US: u64 = 1_000;
 
+/// FULL-TIME: a volume reads as full of writes where more than one part in this many of its owner's time begins so. A turn that begins full adds the time since the turn before it `FULL_PART - 1` times to a sum, and each other turn takes that time away once.
+pub(crate) const FULL_PART: u64 = 5;
+
+/// The sum from which a large fill leaves in one command (WHOLE-WHERE-FULL). A burst that fills the places for less leaves each body its parts.
+pub(crate) const FULL_FROM_US: u64 = 16_000;
+
+/// The most that the sum holds, so a volume that was full long reads as such for `FULL_MOST_US - FULL_FROM_US` more.
+pub(crate) const FULL_MOST_US: u64 = 64_000;
+
+/// The most time that one turn counts. A turn behind a pause of the owner finds the ends of that pause unread and so the places taken, which says nothing of the pause.
+pub(crate) const FULL_STEP_US: u64 = 1_000;
+
 /// `Company` classifies the owner's upload state for the newest run's hold decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Company {
@@ -269,7 +281,7 @@ pub(super) struct WriteRecord<'s> {
     /// Units of the extent the set writes now; `progress.len_units` counts every extent of the object.
     pub(super) extent_units: u16,
     pub(super) apart: bool,
-    pub(super) few: bool,
+    pub(super) form: LargeForm,
     pub(super) progress: WriteProgress,
     /// A failed device write or a submit unwind sets `device_failed` for the rest of the set's lifetime. A successful device write preserves the flag even if the serving token refuses the fill.
     pub(super) device_failed: bool,
@@ -386,10 +398,24 @@ impl SavedRefusal {
 /// The most fills that owe parts at once: each owes one or more, and all of them owe at most `FewWrites::others` as one more enters.
 pub(crate) const OWING_MOST: usize = 32;
 
-/// FEW-OPEN: a fill whose commands do not join leaves in commands of `few` bytes where at most `others` other write commands stand open or are owed and the room holds each of its commands. It leaves in commands of `write_part` bytes at every other count, and always where `others` is `None`. The form is read once for a fill, ahead of its first command.
+/// The commands that a fill of the large form leaves in ([`LargeWrites`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LargeForm {
+    /// Of `write_part` bytes.
+    Parts,
+    /// Of `few` bytes.
+    Few,
+    /// One for the whole record.
+    Whole,
+}
+
+/// FEW-OPEN: a fill whose commands do not join leaves in commands of `few` bytes where at most `others` other write commands stand open or are owed and the room holds each of its commands. WHOLE-WHERE-FULL: it leaves in one command where at most one in `whole_of` of the write commands is free and the sum of FULL-TIME ([`FULL_PART`]) stands at [`FULL_FROM_US`] or above. It leaves in commands of `write_part` bytes at every other count, and always where `others` is `None`. The form is read once for a fill, ahead of its first command.
 #[derive(Debug)]
 pub(super) struct LargeWrites {
     others: Option<u32>,
+    whole_of: Option<u32>,
+    /// The sum of FULL-TIME ([`FULL_PART`]), from zero to [`FULL_MOST_US`].
+    full_us: u64,
     few: u32,
     /// Sets of the `few` form with a part still to submit.
     owing: [Option<WriteSet>; OWING_MOST],
@@ -399,6 +425,8 @@ impl LargeWrites {
     pub(super) fn of(rule: Option<FewWrites>, buffer: u32) -> Self {
         Self {
             others: rule.map(|rule| rule.others),
+            whole_of: rule.and_then(|rule| rule.whole_of),
+            full_us: 0,
             few: rule.map_or(buffer, |rule| buffer / rule.parts),
             owing: [None; OWING_MOST],
         }
@@ -406,6 +434,20 @@ impl LargeWrites {
 
     fn admits(&self, open: u32) -> bool {
         self.others.is_some_and(|others| open <= others)
+    }
+
+    /// Whether `free` write commands beside `open` ones leave the volume full.
+    fn is_full(&self, free: u32, open: u32) -> bool {
+        self.whole_of.is_some_and(|of| free * of <= free + open)
+    }
+
+    /// `since_us` is the time since the turn before.
+    fn begin_turn(&mut self, free: u32, open: u32, since_us: u64) {
+        let step = since_us.min(FULL_STEP_US);
+        self.full_us = match self.is_full(free, open) {
+            true => (self.full_us + (FULL_PART - 1) * step).min(FULL_MOST_US),
+            false => self.full_us.saturating_sub(step),
+        };
     }
 }
 
@@ -437,9 +479,10 @@ impl WriteCut {
     fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {
         let units = u32::from(record.extent_units);
         let whole = record.writes_one_extent_object();
-        let max = match record.few {
-            true => self.few,
-            false => self.command_len(units, whole),
+        let max = match record.form {
+            LargeForm::Few => self.few,
+            LargeForm::Whole => self.max,
+            LargeForm::Parts => self.command_len(units, whole),
         } as usize;
         let at = offset_units as usize * IO_UNIT;
         let remaining = units as usize * IO_UNIT - at;
@@ -1007,7 +1050,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             start_unit: locator.start_unit(),
             extent_units: units_of(locator),
             apart: false,
-            few: false,
+            form: LargeForm::Parts,
             progress: WriteProgress {
                 len_units: units,
                 ..WriteProgress::default()
@@ -1718,17 +1761,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Reads FEW-OPEN for the fill of `set` ahead of its first submit and returns the bytes of each of its commands.
+    /// Reads FEW-OPEN and WHOLE-WHERE-FULL for the fill of `set` ahead of its first submit and returns the bytes of each of its commands.
     pub(crate) fn settle_cut(&mut self, set: WriteSet) -> u32 {
         let owed = self.owed_parts();
+        let (free, open) = (self.write_room(), self.write_held + owed);
+        if self.large.is_full(free.saturating_sub(owed), open)
+            && self.large.full_us >= FULL_FROM_US
+            && let Some(record) = self.writes.get_mut(set.slot, set.generation)
+        {
+            record.form = LargeForm::Whole;
+            return self.write_max;
+        }
         let few = self.large.few;
         let left =
             |record: &WriteRecord<'_>| (record.progress.len_units * IO_UNIT as u32).div_ceil(few);
         let Some(parts) = self.writes.get(set.slot, set.generation).map(left) else {
             return self.write_part;
         };
-        let few_open =
-            self.large.admits(self.write_held + owed) && owed + parts <= self.room_of(set);
+        let few_open = self.large.admits(open) && owed + parts <= self.room_of(set);
         let place = self.large.owing.iter_mut().find(|place| place.is_none());
         let (Some(place), Some(record)) = (
             place.filter(|_| few_open),
@@ -1737,7 +1787,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.write_part;
         };
         *place = Some(set);
-        record.few = true;
+        record.form = LargeForm::Few;
         few
     }
 
@@ -2115,10 +2165,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         true
     }
 
-    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; a run that the flush tries behind the last command stays sealed, first in line for the next turn's flush.
+    /// Starts an owner turn that may submit `commands` payload commands, and reads whether the volume stands full of writes where its row states a count for that ([`LargeWrites`]). Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; a run that the flush tries behind the last command stays sealed, first in line for the next turn's flush.
     pub(crate) fn begin_write_turn(&mut self, commands: u32, now_us: u64) {
         self.turn_writes = Some(commands);
-        self.turn_us = Some(now_us);
+        let last_us = self.turn_us.replace(now_us);
+        if self.large.whole_of.is_some() {
+            let since_us = last_us.map_or(0, |last| now_us.saturating_sub(last));
+            (self.large).begin_turn(self.write_room(), self.write_held, since_us);
+        }
         self.pace.begin_turn(now_us);
     }
 

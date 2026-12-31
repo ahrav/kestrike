@@ -15,7 +15,8 @@ use super::volume_fixture::{
 };
 use super::writable_tests::{bytes, locator_of, reserve};
 use super::{
-    EXTENT_PAYLOAD, FillPublishError, LookupError, ReadStatus, Storage, StorageConfig, WritableFill,
+    EXTENT_PAYLOAD, FULL_FROM_US, FULL_STEP_US, FillPublishError, LookupError, ReadStatus, Storage,
+    StorageConfig, WritableFill,
 };
 use crate::index::IndexConfig;
 
@@ -238,6 +239,14 @@ fn is_missing(storage: &Storage<TestPlatform>, name: u8) -> bool {
         lookup(&mut reader, &key(name), 4),
         Err(LookupError::Missing)
     )
+}
+
+/// Owner turns from `from_us` to `to_us`, no two further apart than the most that one turn counts.
+fn turns(dev: &mut Device<'_, '_>, from_us: u64, to_us: u64) {
+    for now in (from_us..to_us).step_by(FULL_STEP_US as usize) {
+        dev.volume.begin_write_turn(64, now);
+    }
+    dev.volume.begin_write_turn(64, to_us);
 }
 
 fn stepped(dev: &mut Device<'_, '_>) {
@@ -587,4 +596,266 @@ fn thirty_four_bodies_that_all_stand_unpublished_each_go_in_eight() {
         assert!(body.stands_whole(&storage, &dev), "body {name}");
         standing.push(body);
     }
+}
+
+const ONE: [(u64, u32); 1] = [(0, 241_664)];
+
+/// Of 52 places, one in thirteen is four. A volume whose rates afford eight counts as full with so many free or fewer, and
+/// one whose rates afford four keeps its commands.
+#[test]
+fn a_body_goes_in_one_command_beside_at_most_one_free_place_in_thirteen() {
+    type Row<'r> = (u8, &'r [(u64, u32)]);
+    let fast: [Row<'_>; 3] = [(5, &FOUR), (4, &ONE), (1, &ONE)];
+    let slow: [Row<'_>; 2] = [(5, &FOUR), (4, &FOUR)];
+    for (ahead, rows) in [(FAST, &fast[..]), (SLOW, &slow)] {
+        for &(free, form) in rows {
+            let row = format!("{free} of 52 places free, a read of {} commands", ahead + 1);
+            let (storage, arena) = (storage_of(ahead), arena());
+            let mut dev = device(&storage, &arena);
+            dev.volume.bound_open_writes(52);
+            let open = small_writes_open(&storage, &mut dev, 2..54 - free);
+            assert_eq!(dev.volume.write_room(), u32::from(free), "{row}: premise");
+            turns(&mut dev, 0, FULL_FROM_US);
+            let body = Body::whole(&storage, &arena, &mut dev, 1);
+            assert_eq!(body.spans(&storage, &dev.control), form, "{row}");
+            assert!(!body.fill.is_ready(&dev.volume), "{row}");
+            settle(&mut dev.volume, &dev.control);
+            assert!(body.fill.is_ready(&dev.volume), "{row}");
+            assert!(body.stands_whole(&storage, &dev), "{row}");
+            drop(open);
+        }
+    }
+}
+
+/// A burst takes the places for a moment, and the volume ends one long command later than four short ones. So a body goes
+/// in one only where more than one part in five of the owner's time has begun full of late. A full turn counts its time four
+/// times, up to 64,000, any other takes it once, and 16,000 is the edge. A spell is a time and whether its turns begin full;
+/// one of no time is a pause of the owner behind which one turn begins.
+#[test]
+fn a_body_goes_in_one_command_only_where_the_places_have_stood_full_for_a_time() {
+    const EDGE: (Option<u64>, bool) = (Some(4_000), true);
+    const LONG: (Option<u64>, bool) = (Some(100_000), true);
+    type Row<'r> = (&'r str, usize, &'r [(Option<u64>, bool)], &'r [(u64, u32)]);
+    let rows: [Row<'_>; 14] = [
+        ("one turn", 1, &[], &FOUR),
+        ("under the edge", 1, &[(Some(3_999), true)], &FOUR),
+        ("at the edge", 1, &[EDGE], &ONE),
+        ("a break at the edge", 1, &[EDGE, (Some(1), false)], &FOUR),
+        (
+            "a break made good",
+            1,
+            &[EDGE, (Some(4_000), false), (Some(1_000), true)],
+            &ONE,
+        ),
+        (
+            "a break not made good",
+            1,
+            &[EDGE, (Some(4_000), false), (Some(999), true)],
+            &FOUR,
+        ),
+        (
+            "no debt of an idle time",
+            1,
+            &[(Some(100_000), false), EDGE],
+            &ONE,
+        ),
+        (
+            "a break within the most",
+            1,
+            &[LONG, (Some(48_000), false)],
+            &ONE,
+        ),
+        (
+            "a break past the most",
+            1,
+            &[LONG, (Some(48_001), false)],
+            &FOUR,
+        ),
+        (
+            "full one part in four",
+            100,
+            &[(Some(750), false), (Some(250), true)],
+            &ONE,
+        ),
+        (
+            "full one part in five",
+            100,
+            &[(Some(800), false), (Some(200), true)],
+            &FOUR,
+        ),
+        ("a turn behind a pause", 1, &[(None, true)], &FOUR),
+        (
+            "full behind a pause",
+            1,
+            &[(None, true), (Some(3_000), true)],
+            &ONE,
+        ),
+        (
+            "not for long behind a pause",
+            1,
+            &[(None, true), (Some(2_999), true)],
+            &FOUR,
+        ),
+    ];
+    for (row, times, spells, form) in rows {
+        let (storage, arena) = (storage_of(FAST), arena());
+        let mut dev = device(&storage, &arena);
+        dev.volume.bound_open_writes(52);
+        let open = small_writes_open(&storage, &mut dev, 2..50);
+        let mut now = 1_000_000;
+        dev.volume.begin_write_turn(64, now);
+        for &(spell, full) in std::iter::repeat_n(spells, times).flatten() {
+            let (places, free) = if full { (52, 4) } else { (53, 5) };
+            dev.volume.bound_open_writes(places);
+            assert_eq!(dev.volume.write_room(), free, "{row}: premise");
+            match spell {
+                Some(spell) => turns(&mut dev, now, now + spell),
+                None => dev.volume.begin_write_turn(64, now + 1_000_000),
+            }
+            now += spell.unwrap_or(1_000_000);
+        }
+        dev.volume.bound_open_writes(52);
+        let body = Body::whole(&storage, &arena, &mut dev, 1);
+        assert_eq!(body.spans(&storage, &dev.control), form, "{row}");
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.stands_whole(&storage, &dev), "{row}");
+        drop(open);
+    }
+}
+
+/// The parts that a body in eight has still to send count as open. Of 52 places its eight leave four or five free beside
+/// 40 or 39 open writes, where 12 or 13 read as free.
+#[test]
+fn a_body_goes_in_one_command_where_the_parts_that_another_owes_fill_the_volume() {
+    for (others, form) in [(39_u8, &FOUR[..]), (40, &ONE)] {
+        let row = format!("beside {others} open writes and eight owed parts");
+        let (storage, arena) = (storage_of(FAST), arena());
+        let mut dev = device(&storage, &arena);
+        dev.volume.bound_open_writes(52);
+        let mut owing = Body::lent(&storage, &arena, 1);
+        owing.offer(&mut dev, 40_960);
+        let open = small_writes_open(&storage, &mut dev, 3..51);
+        for body in &open {
+            for (token, _) in body.sent(&storage, &dev.control) {
+                dev.control.hold(token);
+            }
+        }
+        turns(&mut dev, 0, FULL_FROM_US);
+        for small in &open[usize::from(others)..] {
+            end_all(&storage, &mut dev, small);
+        }
+        assert_eq!(
+            dev.volume.write_room(),
+            52 - u32::from(others),
+            "{row}: premise"
+        );
+        let body = Body::whole(&storage, &arena, &mut dev, 2);
+        assert_eq!(body.spans(&storage, &dev.control), form, "{row}");
+        owing.offer(&mut dev, LEN);
+        assert_eq!(owing.spans(&storage, &dev.control), EIGHT, "{row}: premise");
+        for small in &open[..usize::from(others)] {
+            end_all(&storage, &mut dev, small);
+        }
+        settle(&mut dev.volume, &dev.control);
+        for body in [&owing, &body] {
+            assert!(
+                body.stands_whole(&storage, &dev),
+                "{row}: body {}",
+                body.name
+            );
+        }
+        drop(open);
+    }
+}
+
+/// A body that arrives with every place taken waits for one place and leaves whole at the first that comes free.
+#[test]
+fn a_body_that_finds_no_free_place_leaves_whole_at_the_first_one() {
+    let (storage, arena) = (storage_of(FAST), arena());
+    let mut dev = device(&storage, &arena);
+    dev.volume.bound_open_writes(52);
+    let open = small_writes_open(&storage, &mut dev, 2..53);
+    for body in &open {
+        for (token, _) in body.sent(&storage, &dev.control) {
+            dev.control.hold(token);
+        }
+    }
+    dev.volume.bound_open_writes(51);
+    assert_eq!(dev.volume.write_room(), 0, "premise");
+    turns(&mut dev, 0, FULL_FROM_US);
+    let mut body = Body::whole(&storage, &arena, &mut dev, 1);
+    assert_eq!(body.spans(&storage, &dev.control), [], "no place is free");
+    end_all(&storage, &mut dev, &open[0]);
+    let taken = (body.fill).receive(&mut dev.volume, &[], &mut ample_io());
+    assert_eq!(taken, Ok(0));
+    assert_eq!(body.spans(&storage, &dev.control), ONE);
+    for small in &open[1..] {
+        end_all(&storage, &mut dev, small);
+    }
+    settle(&mut dev.volume, &dev.control);
+    assert!(body.fill.is_ready(&dev.volume));
+    assert!(body.stands_whole(&storage, &dev));
+}
+
+/// The count is read as the body's second 32,768 bytes begin. Places that come free or go behind that change nothing.
+#[test]
+fn a_body_keeps_the_form_that_it_read_while_the_free_places_change_behind_it() {
+    for (free, ends, form) in [(4, 40, &ONE[..]), (5, 0, &FOUR)] {
+        let row = format!("{free} free, {ends} ends behind the reading");
+        let (storage, arena) = (storage_of(FAST), arena());
+        let mut dev = device(&storage, &arena);
+        dev.volume.bound_open_writes(52);
+        let mut open = small_writes_open(&storage, &mut dev, 2..54 - free);
+        for body in &open {
+            for (token, _) in body.sent(&storage, &dev.control) {
+                dev.control.hold(token);
+            }
+        }
+        turns(&mut dev, 0, FULL_FROM_US);
+        let mut body = Body::lent(&storage, &arena, 1);
+        body.offer(&mut dev, 40_960);
+        for small in &open[..ends] {
+            end_all(&storage, &mut dev, small);
+        }
+        if ends == 0 {
+            open.extend(small_writes_open(&storage, &mut dev, 54 - free..55 - free));
+        }
+        let now = u32::from(free) + ends as u32 - u32::from(ends == 0);
+        assert_eq!(dev.volume.write_room(), now, "{row}: premise");
+        body.offer(&mut dev, LEN);
+        assert_eq!(body.spans(&storage, &dev.control), form, "{row}");
+        for small in &open {
+            end_all(&storage, &mut dev, small);
+        }
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.stands_whole(&storage, &dev), "{row}");
+    }
+}
+
+#[test]
+fn a_body_in_one_command_that_the_drive_breaks_ends_its_fill_as_failed() {
+    let (storage, arena) = (storage_of(FAST), arena());
+    let mut dev = device(&storage, &arena);
+    dev.volume.bound_open_writes(52);
+    let open = small_writes_open(&storage, &mut dev, 2..53);
+    turns(&mut dev, 0, FULL_FROM_US);
+    let body = Body::whole(&storage, &arena, &mut dev, 1);
+    let sent = body.sent(&storage, &dev.control);
+    assert_eq!(body.spans(&storage, &dev.control), ONE, "premise");
+    dev.control.fault(sent[0].0, BROKEN);
+    settle(&mut dev.volume, &dev.control);
+    let progress = body.fill.progress(&dev.volume);
+    assert_eq!(
+        (
+            progress.failed,
+            progress.outstanding_commands,
+            progress.completed_units
+        ),
+        (true, 0, 0)
+    );
+    assert!(!body.fill.is_ready(&dev.volume));
+    let refused = (body.fill).publish(&mut dev.volume, u64::MAX, 4, &mut budget());
+    assert_eq!(refused.err(), Some(FillPublishError::Incomplete));
+    assert!(is_missing(&storage, 1), "a failed body is not published");
+    drop(open);
 }
