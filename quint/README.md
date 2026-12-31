@@ -4852,8 +4852,10 @@ one write its deposed tenure holds. A
 command already executed keeps its bytes, and each test asserts that a tenure
 it keeps stepping holds no waiting command when a takeover preempts it, so no
 test with a takeover preempt establishes or relies on END. The
-deposed-commands history is the one exception: its deposed tenure holds one
-write, submitted ahead of the preempt and not yet executed, and the script
+deposed-commands history and the cut-owner history
+(`takeover_history_tests::cut_owner`) are the two exceptions: the deposed
+tenure of each holds one write, submitted ahead of the preempt and not yet
+executed, and the script
 ends it, which supplies END-foreign there and establishes nothing. The same
 script ends a waiting read after hand removal in the fenced arm of
 `fleet::host_tests::window_step`. The
