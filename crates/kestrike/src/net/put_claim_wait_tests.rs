@@ -1202,6 +1202,7 @@ fn a_prepare_that_finds_no_slot_while_a_removal_waits_for_its_certified_end_wait
                 "the PREPARE finds no slot while a removed key's slot waits for its certified end: it waits with \
              no reply and counts no refusal; the wrong form ends it StoragePressure in the PREPARE's turn"
             );
+            assert_eq!(super::owner_entry_tests::uploads(&mut scene).1, Some(1));
             assert_eq!(
                 held(&scene),
                 rest,

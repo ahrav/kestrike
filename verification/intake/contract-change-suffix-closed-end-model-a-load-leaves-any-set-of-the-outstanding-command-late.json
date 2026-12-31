@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-closed-end-model-a-load-leaves-any-set-of-the-outstanding-command-late",
+  "kind": "contract-change",
+  "changed": "The transition of suffix-closed-end-model said that the load's fence ends every pending attempt but at most one. The free scheduler of quint/suffix.qnt now offers the load each set of the blocks of the lost owner's outstanding command, which carries up to RUN blocks since a command of several blocks ends under one terminal. The action load(late) is unchanged: it took any such set before, and the scheduler alone drew one block at most. The record's transition says so, its reach cases gain a load that leaves two blocks late, and its runs gain twoLateBlocksLand: both blocks of one command land behind the successor's load, its two store writes close the lost suffix at 1, and the next load reads neither block.",
+  "property_action": {
+    "action": "none",
+    "reason": "No invariant text of the record changes and ClosedEndExact, NoLateReturn and the rest of safety hold over the wider schedules: suffix-safety reaches 611,906 distinct states where it reached 591,814. The reach case suffix-reach-witnessTwoLate is the step's control: under the earlier scheduler its search ends over all 591,814 states with the witness unreached, so the case is red there. The step adds no planted mutant. A load that reads a followed suffix whole, a write that reads the end again, a load that counts the removals behind a tail and a load that takes a split record past the closed end are each refused at one late block by the record's standing controls open-tail, end-read-again-at-the-write and record-read-past-the-closed-end and by removals-behind-tail of suffix-journal-command-model."
+  }
+}

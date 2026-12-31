@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-mark-in-doubt-settles-ahead-of-the-loops-next-step-in-the-tenure-model",
+  "kind": "contract-change",
+  "changed": "The tenure model holds the takeover fence's mark as a write of its own under a mark schedule: the detach with its listings, the exact-version mark write whose commit is acknowledged or stays open, that write's later landing, a detached host that lists again, and the loop's write-back of the volume record. The record tenure-mark-in-doubt-settles-model states the new property SettledMarkNeverLands, beside safety with TakeoverBehindFence over the schedule. Every other schedule keeps the detach, its listings and the mark in one step with the mark acknowledged, as the model read the fence before, so TakeoverBehindFence held in those schedules where no mark lands late.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-mark-in-doubt-settles-model",
+    "reason": "The mark schedule's search, two directed runs and two reach cases hold the new property, and one control breaks it."
+  }
+}

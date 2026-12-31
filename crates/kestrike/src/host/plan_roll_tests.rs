@@ -287,17 +287,17 @@ fn standby_named() -> (Plan, u64, Volume) {
 
 #[test]
 fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
-    let _pace = super::BlockAChange::held();
-    let mut refusals = Vec::new();
     let (ahead, own) = (
         ExitKind::Roll { publish: false },
         ExitKind::Roll { publish: true },
     );
-    for (by_margin, kinds, publications) in [
+    let rows = [
         ((false, false), [ahead, ahead], (2, 2)),
         ((true, true), [own, own], (2, 1)),
         ((true, false), [own, ahead], (2, 1)),
-    ] {
+    ];
+    let refusals = super::on_threads(rows, |(by_margin, kinds, publications)| {
+        let _pace = super::BlockAChange::held();
         let (plan, bytes, volume) = standby_named();
         let cut = (Cut::Never, by_margin.0);
         let offer = Offer {
@@ -328,7 +328,6 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
             second.refused_ahead_of_the_exit, 0,
             "{by_margin:?}: PUTs refused ahead of the second tenure's roll"
         );
-        refusals.push(refused);
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
@@ -343,8 +342,9 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
             );
         }
         assert!(second.last_published_version.len() > 900);
-    }
-    let (ahead, by_margin, behind) = (refusals[0], refusals[1], refusals[2]);
+        refused
+    });
+    let [ahead, by_margin, behind] = refusals;
     assert!(
         ahead.0 < by_margin.0 && ahead.1 < by_margin.1 && behind.1 < by_margin.1,
         "the PUT tries refused in each tenure: {ahead:?} and {behind:?} against {by_margin:?}"
@@ -2143,7 +2143,6 @@ fn twelve_planned_restarts_under_a_stream_of_puts_leave_each_acknowledged_put_fo
 fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart_serves_with_that_queue()
  {
     use super::{LIMITS, QUEUE, STATED};
-    let _pace = super::BlockAChange::held();
     let config = Config {
         volume_iops: Some(64_000),
         endpoint: OWNER.endpoint,
@@ -2152,7 +2151,9 @@ fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart
     };
     let plan = planned(&config).expect("the rated lab configuration plans");
     assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
-    for (kept, stated, slots) in [(None, (192, 192), 32), (Some(128), (128, 192), 31)] {
+    let rows = [(None, (192, 192), 32), (Some(128), (128, 192), 31)];
+    super::on_threads(rows, |(kept, stated, slots)| {
+        let _pace = super::BlockAChange::held();
         roll_tests::reset();
         QUEUE.set(kept);
         STATED.set(None);
@@ -2197,5 +2198,5 @@ fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart
             (Some(slots), Some(slots)),
             "{kept:?}: the write room of the tenure and of its restart"
         );
-    }
+    });
 }

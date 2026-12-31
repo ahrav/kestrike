@@ -980,3 +980,24 @@ What left the tree. The fifteen pairs `upload-live-1228`, `upload-corrupted-1228
 What this entry leaves open. Q687 and Q692 ask two proofs beside the runs: the suites under the release profile with the key, and the reading of the memory barriers on both processor kinds. This make holds neither.
 
 The checks on the tree that holds this entry, each run on an aarch64 Linux worker. The contract check with `--check-claim` exits 0 with no line, and the receipt replay exits 0 with no line. No finding stands, so `chaos/READINESS.md` is rendered once in the same commit, from the ledger, the project file and the receipts of this tree. The render changed five lines of the file, each in the build of the live runs. No ledger status changes with this make: the claim reads 0 of 6 scenarios held and 6 open. `ks-escape-2075` has no live run in this tree and `ks-closed-owner-admits-no-fill` has two that held.
+
+## 2026-12-30T08:30Z the two proofs beside the fifteen `-1230` runs, with their commands and counts
+Stop: `chaos/loop/stops/release-lto.md`. The entry of 00:55Z leaves two proofs open that Q687 and Q692 ask beside the runs. Both were made on 29 December, ahead of the runs, and this entry records how.
+
+The suites under the release profile with the key. They ran at `34350ab562811a8980dc702cc7bc695ac34cccbb`, a form of the change on no branch of the repository, which differs from `ef8b7dc2110755a0d17c8a2695037309dcacec6e` in one file, `crates/kestrike-tools/src/quint_check/tenure/writer_recorded.json`, which none of these suites reads. The host was an aarch64 Linux host with 64 processors. Each command is `cargo test --release --locked ARGUMENTS --no-fail-fast` with `RUST_TEST_THREADS=4` and no `CARGO_PROFILE_RELEASE_LTO` in the environment:
+
+| Arguments | Passed | Failed | Ignored |
+| --- | --- | --- | --- |
+| `-p kestrike --lib` | 7,545 | 0 | 142 |
+| `-p kestrike --test net_unit` | 4,583 | 0 | 19 |
+| `-p kestrike --test storage_unit` | 6,452 | 3 | 0 |
+| `-p kestrike --test failover_unit` | 8,422 | 0 | 2 |
+| `-p kestrike --test cell_unit` | 3,503 | 0 | 48 |
+| `-p kestrike-aws` | 413 | 0 | 2 |
+| `-p kestrike-c` | 39 | 0 | 0 |
+
+That is 30,957 passed and 3 failed. The three stand in `storage::remove_pool_gate_tests`: `a_removal_whose_commit_panics_under_the_pool_gate_poisons_it`, `a_removal_whose_commit_panics_under_the_pool_gate_poisons_it_also_during_unwinding` and `a_removal_whose_commit_panics_under_the_capture_mutex_poisons_capture_serialization`. The same command over that module alone with `CARGO_PROFILE_RELEASE_LTO=false` fails the same three, so the key is not their cause: each plants an overflow, which a release build does not raise.
+
+The memory barriers. They were read at `ef8b7dc2110755a0d17c8a2695037309dcacec6e` on release builds of the library's test target with `symbol-mangling-version=v0`, once with the key and once with `CARGO_PROFILE_RELEASE_LTO=false`. On aarch64 `scan-barriers scan` passes at its four sites in both builds, `sequence-begin`, `sequence-terminate`, `fill-run` and `segment-attempt`. On x86-64 the scan reads no file, so the disassembly of the four functions was compared: 6, 3, 25 and 367 instructions, equal in the two builds with each constant and offset. The callers' module is built for aarch64 alone, so that half read a copy in which two attribute lines let x86-64 build it. Four cases pass on both processors in both builds: `the_sequence_callers_bracket_and_terminate_a_shard`, `the_fill_caller_observes_an_occupied_run_of_eight_words`, `the_removal_caller_ends_a_mapping_in_a_terminal_shard` and `the_attempt_caller_reads_a_synchronized_body_and_retries_a_torn_one`.
+
+What this entry changes. This log alone: no run, probe or sweep was made for it, and no status of the ledger moves.

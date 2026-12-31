@@ -4686,9 +4686,19 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     );
 }
 
+/// Under ThreadSanitizer the three arenas take 64 GiB of shadow memory each, and a release of it stalls every
+/// thread of the process for seconds, so the case runs in a process of its own.
 #[test]
 fn each_committed_workload_file_of_a_plain_measure_sizes_and_attaches_the_gated_owner_of_its_kind_and_the_composed_file_ends_at_its_parse()
  {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::each_committed_workload_file_of_a_plain_measure_sizes_and_attaches_the_gated_owner_of_its_kind_and_the_composed_file_ends_at_its_parse",
+        std::time::Duration::from_secs(600),
+        each_committed_file_attaches_the_owner_of_its_kind,
+    );
+}
+
+fn each_committed_file_attaches_the_owner_of_its_kind() {
     use super::super::cell::inputs::Reader;
     use super::owner_reach_tests::{bound, checking, facts_of};
     use crate::bind::DeviceKind;
@@ -5412,7 +5422,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "clock::entered(clock, &base.state, base, ordinal)",
         "let watching = instants::watching(watch);",
         "takeover::lodged(base, ordinal, crash.takeover)?;\n        Armed::lodged(&base.state, base, ordinal, crash)\n    };",
-        "commands::owner_held(&exercise.base, ordinal, Some(&lodge), |lock| {\n        let clean = tenure(",
+        "commands::owner_held(&exercise.base, ordinal, Some((names, &lodge)), |lock| {\n        let clean = tenure(",
         "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
