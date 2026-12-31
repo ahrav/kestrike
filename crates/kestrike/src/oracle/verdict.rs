@@ -180,7 +180,8 @@ pub(crate) enum Inconclusive {
         op: OpId,
     },
     /// `op` is a captured entry of a key that no one legal order decides,
-    /// for one of the seven reasons of the retention module's list. Beside a
+    /// or the later attempt at a label that no capture names,
+    /// for one of the eight reasons of the retention module's list. Beside a
     /// witnessed publication of a captured label that the cut can hold, a
     /// captured label has an acknowledged publication that the cut cannot
     /// hold; or a cancelled or timed-out one stands ahead of a use of it.
@@ -200,7 +201,11 @@ pub(crate) enum Inconclusive {
     /// timed-out publication without the witness alone could supply the
     /// use, and no row shows that a load brought it; or an eviction that
     /// can be a recovery's refusal leaves an entry one class where it is
-    /// recorded and another where it is set aside. The key model lands a
+    /// recorded and another where it is set aside; or a label was attempted
+    /// again behind what took its earlier publication out, or a restore
+    /// behind an end may have brought another publication, and the readings
+    /// of the rows part. The
+    /// key model lands a
     /// label once and the joint
     /// order is asked inside one activation, so no one legal order says
     /// which publication a row of the label names, and the key's captured

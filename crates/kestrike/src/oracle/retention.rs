@@ -212,7 +212,16 @@
 //! publication: an eviction, an expiry, the visibility end of either, or
 //! a visibility end by collision collateral or by the end of a grace that
 //! reports no earlier end ([`ends_residence`]) ended the label, whichever
-//! publication it selected ([`ended_below`]). A
+//! publication it selected ([`ended_below`]). An end of an earlier tenure
+//! than the capture's stands ahead of the capture, whenever its notice
+//! closes. A restore of the label behind an end can undo it ([`undone`]).
+//! No restore undoes an expiry or the visibility end of one: the deadline
+//! stays passed. A restore undoes an eviction, the visibility end of one,
+//! the end of a grace or collision collateral, unless it may have brought
+//! another publication of the label: a later one without the witness,
+//! below the restoring tenure, that the entry's cut cannot hold. Where it
+//! may have, the end counts, and the key is undecided where the entry
+//! would be owed with the end undone ([`judge_retention`]). A
 //! cancelled or timed-out one in the capture's tenure explains no hit, no
 //! expired lookup, no expiry and no restore: the
 //! capture shows that the label had landed, so the attempt can only be
@@ -261,10 +270,6 @@
 //!     landed;
 //!   - a later tenure's restore from a cut taken behind such an attempt
 //!     could be that attempt's;
-//!   - a hit by the capture's tenure that the invalidation overlaps may
-//!     have read ahead of the landing: one that is open across the cover,
-//!     or one inside the window of an invalidation with no version that
-//!     opened ahead of the captured version, timed out or acknowledged;
 //!   - the cover is an acknowledged invalidation with no version that
 //!     overlaps the captured version's attempt, and a timed-out attempt
 //!     behind its landing is what the activated tenure hits;
@@ -350,7 +355,19 @@
 //!     standing, and whether it could land is left open.
 //!     The place of an
 //!     eviction is read by the start of its interval, so one that a fill
-//!     holds behind the tenure's first restore is read both ways as well.
+//!     holds behind the tenure's first restore is read both ways as well;
+//!   - a label was attempted again behind what took its earlier
+//!     publication out, and the readings of the rows part
+//!     ([`judge_retention`]). The key search lands a label once, so as the
+//!     rows stand the later attempt is refused, though it may have landed
+//!     behind a recorded end of the label, a cover of the earlier
+//!     publication, acknowledged or not, or a cold start. Each such point
+//!     gives a
+//!     reading in which the
+//!     earlier publication is refused, and a verdict stands where every
+//!     reading gives it. Or a restore behind an eviction or a notice may
+//!     have brought another publication, so that it is open whether the
+//!     end was undone.
 //!
 //!   In each of these:
 //!   - the verdict is Inconclusive and never a pass;
@@ -358,14 +375,61 @@
 //!     one that is due a failure;
 //!   - an omission that would be a loss by itself is not reported, and
 //!     neither is a use of a live-only entry;
-//!   - a restore still fails where every publication of its label below the
-//!     activated tenure carries the witness and the cut can hold one that
-//!     lands, and where an acknowledged invalidation below that tenure
+//!   - a restore still fails where every publication of its label below
+//!     the activated tenure carries the witness and the cut can hold one
+//!     that lands, and where an acknowledged invalidation below that tenure
 //!     covers every publication that the cut can hold and every later
-//!     publication carries the witness or is covered as well.
+//!     publication carries the witness or is covered as well. Where an
+//!     eviction is read both ways, it fails where both readings condemn
+//!     it; where the two part, the key is undecided.
 //! - The preservation account names no unknown exclusion where which of two
 //!   attempts at the key's other captured label landed decides whether an
-//!   entry was superseded.
+//!   entry was superseded, nor where a cancelled or timed-out cover of a
+//!   later attempt's version stands behind a certain cover of the earlier
+//!   one's.
+//! - The readings of a label that was attempted again are taken one at a
+//!   time: two labels that each have a point are not read together, neither
+//!   are two points of one label, and the reading of a restore in doubt is
+//!   joined with no point. So where two keys, two labels of one key, or
+//!   two points of one label each fail on their own as the rows stand,
+//!   the failure
+//!   stands though each may be due a pass: every reading still fails at
+//!   the other one. No case
+//!   holds a search that stops in another reading alone.
+//! - A publication of another label of the key, acknowledged, cancelled or
+//!   timed out, and the start
+//!   of a tenure from a cut take an earlier publication out as well. They
+//!   are points where the first reading fails and the earlier publication
+//!   is cancelled or timed out, and nowhere else: behind them the later
+//!   attempt stays refused, and an omission passes where a loss is due.
+//!   So is a cancelled or timed-out cover a point for a cancelled or
+//!   timed-out earlier publication alone.
+//! - Behind a capture of the label into a cut that some activation names,
+//!   a point is asked for a failure alone, and only where every
+//!   publication that its reading refuses is cancelled or timed out, the
+//!   failure is no revived exclusion, and a named cut
+//!   captured the label behind the later attempt or the failure names
+//!   another label of the key. So behind an eviction by the
+//!   capturing tenure between two attempts of its own, a second cut may
+//!   hold the later one, and the omission passes behind a cover of the
+//!   earlier where a loss is due. Among the forms that still fail in both
+//!   readings where a pass may be due: the first cut held the label alone
+//!   while an earlier cut captured something, so that its activation
+//!   reads as one of a cut that no capture recorded; a tenure restored
+//!   the label from the first cut behind the later attempt; the first
+//!   cut is activated again behind the failing row, or the failing cut
+//!   captured the label ahead of the point as well, so that its capture
+//!   stays recorded; and the failing cut is activated twice behind its
+//!   capture, where the second activation alone fails.
+//! - A restore ahead of a point is set aside with the other rows of the
+//!   label, also where it names a cut that captured nothing of the label:
+//!   that restore's failure turns undecided where a later attempt may
+//!   have landed behind the point.
+//! - A publication that opened inside the window of an invalidation is
+//!   refused in that point's reading for a failure alone: where the rows
+//!   as they stand pass the omission behind the invalidation, a loss may
+//!   be due. A later attempt counts only where it can land below an
+//!   activation from a cut.
 //! - An acknowledged publication behind the capture refuses every other
 //!   publication of its label in the reading of the key's other label as
 //!   well. An entry that the captured one superseded is then required, and
@@ -394,9 +458,26 @@
 //! - A use of a label that the cut did not capture is asked nothing. A hit
 //!   of a label whose one publication carries the witness, which no load
 //!   holds, passes.
-//! - A recorded end of the label below the activated tenure counts also
-//!   where that tenure restored the entry again behind it: the omission by
-//!   the next tenure from the same cut passes where a loss is due.
+//! - An eviction counts behind the capture by its response. Where a fill
+//!   of the key is current across that response, the
+//!   eviction took effect ahead of the fill; where the capture stands
+//!   behind the fill, the omission passes where a loss is due.
+//! - The visibility end of an eviction that closes behind the capture, or
+//!   behind a restore that undid the eviction, reads as a new end: the
+//!   omission passes where a loss is due.
+//! - An expiry counts though the deadline that passed was a later
+//!   attempt's and the captured version has none: no restore undoes it,
+//!   and the omission by the next tenure passes where a loss is due.
+//! - An acknowledged publication of a captured label that was invoked
+//!   behind the capture's response: the cut's entry landed, and the label
+//!   was published again. A running cache can have that order of events,
+//!   and the key search, which lands a label once, cannot write it down.
+//!   The verdict on the cut's member holds all the same: an effect took
+//!   out what the cut held, or it did not reach it. For a capture that
+//!   names no version, that an invalidation of versions did not reach it
+//!   is this check's convention. A history in which a row uses the cut's
+//!   version and the label is then acknowledged again fails by the key's
+//!   own rule.
 //! - The refused copy of a cancelled or timed-out attempt whose tenure was
 //!   open leaves its clock sample off ([`refused`]). Where that sample
 //!   alone places a hit behind a timed-out cover, the reading lands the
@@ -721,9 +802,10 @@ enum Owed {
     /// that a load can hold supplies the tenure's read of its label
     /// ([`unsupplied_use`]).
     Omission,
-    /// No class, for one of the seven reasons of the module's list
+    /// No class, for one of the first seven reasons of the module's list
     /// ([`owed`]); where damage excuses a required entry, the sixth leaves
-    /// the class and is `judge_cut`'s. Beside a witnessed
+    /// the class and is `judge_cut`'s, and the eighth is
+    /// [`judge_retention`]'s. Beside a witnessed
     /// publication of a captured label that the cut can hold, a captured
     /// label of the entry's key has an acknowledged publication that the
     /// cut cannot hold; or a cancelled or timed-out one stands ahead of a
@@ -741,7 +823,8 @@ enum Owed {
     /// witness alone could supply the row behind what excuses the missing
     /// restore ([`unsupplied_use`]); or an eviction that can be a
     /// recovery's refusal leaves the entry one class where it is recorded
-    /// and another where it is set aside ([`owed`]). The entry is neither
+    /// and another where it is set aside ([`owed`]). The
+    /// entry is neither
     /// required nor live-only, no row of its key shows a live-only entry,
     /// and the verdict is [`Inconclusive::Republished`] unless a judgment
     /// fails.
@@ -818,15 +901,18 @@ fn ends_residence(rows: &[&Row], log: &ActivationLog, entry: &Row, row: &Row) ->
 /// `entry` itself where no publication its cut can hold lands: each by its
 /// place in `rows`, with the segment a publication of another label or an
 /// invalidation takes hold in, and no segment for a recorded row that ended
-/// its residence ([`ends_residence`]). A caller that forces the landing of
+/// its residence ([`ends_residence`]) and that no later restore undid
+/// ([`undone`]). A caller that forces the landing of
 /// `published` passes the rows in which it landed ([`landing`]); no landing
-/// is forced here.
+/// is forced here. `whole` holds the rows of the history as they stand, and
+/// `whatever` says how a restore behind an end is read ([`undone`]).
 ///
 /// An invalidation of the activated tenure removes nothing where that tenure
 /// restores the entry: ahead of the restore it would leave the restore a
 /// covered version, which no legal order holds.
 fn removals(
-    rows: &[&Row],
+    (rows, whole): (&[&Row], &[&Row]),
+    whatever: bool,
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
@@ -861,7 +947,8 @@ fn removals(
                 removals.extend(landings.into_iter().map(|segment| (at, Some(segment))));
             }
             _ => {
-                let removes = ended_below(rows, log, activation, entry, row);
+                let removes = ended_below(rows, log, activation, entry, row)
+                    && !undone((rows, whole), whatever, log, activation, entry, row);
                 removals.extend(removes.then_some((at, None)));
             }
         }
@@ -869,9 +956,62 @@ fn removals(
     removals
 }
 
+/// Whether a recorded restore of captured `entry`'s label undid `end`, a
+/// recorded end of it, below `activation`'s tenure. The restore stands
+/// behind the end: in a later tenure, or behind its response in the end's
+/// own. What it undoes turns on the kind of end:
+///
+/// - An expiry, or the visibility end of one, no restore undoes: the
+///   deadline stays passed, and a later load may leave the entry out.
+/// - An eviction, the visibility end of one, the end of a grace or
+///   collision collateral, a restore undoes unless it may have brought
+///   another publication of the label. That is one that the entry's cut
+///   cannot hold, without the witness, of a tenure below the restoring
+///   one, acknowledged or pending in `whole`, where a publication that a
+///   reading refused keeps its outcome, and with a sample that fits. Where
+///   one stands, the end counts. With `whatever`, the restore undoes the
+///   end whatever it may have brought ([`judge_retention`]).
+fn undone(
+    (rows, whole): (&[&Row], &[&Row]),
+    whatever: bool,
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+    end: &Row,
+) -> bool {
+    if records_expiry(end) {
+        return false;
+    }
+    let ended = log.tag(end);
+    let behind = |restore: &Row| {
+        let by = log.tag(restore);
+        ended < by || (ended == by && end.interval().1 < restore.interval().0)
+    };
+    let brought = |restore: &Row| {
+        !whatever
+            && (publications(whole, log, entry).into_iter()).any(|(row, segment)| {
+                row.provider.is_none()
+                    && segment < log.tag(restore)
+                    && sampled_in(whole, log, row, segment)
+                    && !(segment <= log.tag(entry) && row.invoked < entry.responded)
+            })
+    };
+    rows.iter().any(|restore| {
+        restore.kind == ActionKind::Restore
+            && restore.records_event()
+            && restore.key() == entry.key()
+            && restore.label == entry.label
+            && log.tag(restore) < activation.tenure
+            && behind(restore)
+            && !brought(restore)
+    })
+}
+
 /// Whether `row`, a recorded row of captured `entry`'s key and label, ended
 /// the entry's residence below `activation`'s tenure: behind the capture
-/// and ahead of the activation ([`ends_residence`]).
+/// and ahead of the activation ([`ends_residence`]). A row of an earlier
+/// tenure than the capture's stands ahead of the capture, though its
+/// response stands behind the capture's.
 fn ended_below(
     rows: &[&Row],
     log: &ActivationLog,
@@ -882,6 +1022,7 @@ fn ended_below(
     row.key() == entry.key()
         && row.label == entry.label
         && row.records_event()
+        && log.tag(entry) <= log.tag(row)
         && log.tag(row) < activation.tenure
         && entry.responded < row.responded
         && row.responded < Some(activation.at)
@@ -1021,6 +1162,9 @@ struct Capture<'r> {
     /// publication that explains it ([`Capture::readings`]). [`owed`]
     /// reads the entry both ways.
     aside: bool,
+    /// Whether a restore behind an end undoes it whatever it may have
+    /// brought ([`undone`]), as one reading of [`judge_retention`] has it.
+    whatever: bool,
 }
 
 /// Every capture that `rows` record, by any cut.
@@ -1219,13 +1363,33 @@ impl<'r> Capture<'r> {
     /// invalidation `effect` as `placed`, the copy with which a reading
     /// landed it where it removes the entry: no row is
     /// set aside, no publication refused, and every use recorded, but for
-    /// a use of the entry's label that ended ahead of the invalidation's
-    /// invocation. Such a use says nothing against a landing behind it;
+    /// a use of the entry's label that can stand ahead of the landing.
+    /// Such a use says nothing against a landing behind it;
     /// recorded, it would tie the label to one publication and refuse
     /// every other attempt at the label, which lands once. An
     /// invalidation that a reading lands excuses an omission only where
     /// this holds: the reading has taken out uses that can rule the landing
     /// out, and the key search knows each of them.
+    ///
+    /// A use that ended ahead of the invalidation's invocation stands
+    /// ahead of every landing, and so does a use of a tenure below the
+    /// landing's segment. A use of that segment whose interval overlaps
+    /// the invalidation's stands ahead of a landing that comes behind it.
+    /// So where the first question finds no order it is asked once more
+    /// at each place inside the window that can part the two, from the
+    /// earliest such use's start on: each such use that starts at or
+    /// ahead of the place is left out, its copy ends at the place, and the
+    /// landing is bound behind the place. The key search then says
+    /// whether the use can stand there, by real time and by the clock. The
+    /// places are the last one ahead of each row's end and of each such
+    /// use's start, and the last one of the window: between two of them
+    /// the later place binds the copies less and the landing alike. A use
+    /// of a tenure above the landing's segment stands ahead of no landing
+    /// there and stays recorded.
+    ///
+    /// The rows as they stand are ordered with no capture row, so an
+    /// attempt behind the capture can land there in the captured
+    /// version's place.
     ///
     /// It is asked where the reading rereads a row
     /// ([`Reading::rereads`]). A cancelled or timed-out publication may be
@@ -1239,16 +1403,54 @@ impl<'r> Capture<'r> {
         search: KeySearch<'_>,
     ) -> Result<bool, Inconclusive> {
         let (log, entry) = (self.log, self.entry);
-        let earlier = |used: &&Row| {
-            names_label(used, entry.key(), entry.label) && used.interval().1 < effect.interval().0
+        let used = |row: &&Row| names_label(row, entry.key(), entry.label);
+        let earlier = |used: &Row| {
+            used.interval().1 < effect.interval().0 || Some(log.tag(used)) < placed.tenure
         };
-        let earlier: Vec<(&Row, Row)> = (self.whole.iter().copied())
-            .filter(earlier)
-            .map(|used| (used, unrecorded(used)))
-            .collect();
-        copied(self.whole, &earlier, |rows| {
-            lands_together(rows, log, &[(effect, placed)], search)
-        })
+        let (from, until) = placed.interval();
+        let overlaps = |used: &Row| {
+            !earlier(used) && used.interval().0 < until && Some(log.tag(used)) == placed.tenure
+        };
+        let starts = (self.whole.iter().copied().filter(used))
+            .filter(|used| overlaps(used))
+            .map(|used| used.interval().0);
+        let mut places = std::collections::BTreeSet::new();
+        if let Some(first) = starts.clone().min() {
+            let last = until - 1;
+            let ends = self.whole.iter().map(|row| row.interval().1);
+            let parts = ends
+                .chain(starts)
+                .filter(|&part| first < part && part <= last);
+            places.extend(
+                parts
+                    .map(|part| part - 1)
+                    .chain((first <= last).then_some(last)),
+            );
+        }
+        let asked = std::iter::once(None).chain(places.into_iter().map(Some));
+        any_held(asked.map(|place| {
+            let ahead = |used: &Row| {
+                earlier(used)
+                    || place.is_some_and(|place| overlaps(used) && used.interval().0 <= place)
+            };
+            let ahead: Vec<(&Row, Row)> = (self.whole.iter().copied().filter(used))
+                .filter(|used| ahead(used))
+                .map(|used| {
+                    let mut copy = unrecorded(used);
+                    if let Some(place) = place.filter(|_| overlaps(used)) {
+                        copy.responded = Some(Ordinal(place.min(used.interval().1)));
+                    }
+                    (used, copy)
+                })
+                .collect();
+            let mut placed = placed.clone();
+            if let Some(place) = place {
+                placed.invoked = Some(Ordinal(from.max(place + 1)));
+            }
+            copied(self.whole, &ahead, |rows| {
+                lands_together(rows, log, &[(effect, placed)], &mut *search)
+            })
+        }))
     }
 
     /// The entry's [`reading`] of `live` and of `whole`, with two kinds
@@ -1626,7 +1828,14 @@ impl<'r> Capture<'r> {
         };
         copied(self.live, &seen.copies, |rows| {
             landing(rows, self.log, published, |rows, landed| {
-                let removals = removals(rows, self.log, self.activation, self.entry, landed);
+                let removals = removals(
+                    (rows, self.whole),
+                    self.whatever,
+                    self.log,
+                    self.activation,
+                    self.entry,
+                    landed,
+                );
                 (removals
                     .into_iter()
                     .map(|removal| effect(rows, landed, removal)))
@@ -1743,7 +1952,14 @@ impl<'r> Capture<'r> {
             };
             let mut removals = copied(live, &others, |rows| {
                 refusing(rows, log, entry, refuse, |rows| {
-                    removals(rows, log, self.activation, entry, entry)
+                    removals(
+                        (rows, self.whole),
+                        self.whatever,
+                        log,
+                        self.activation,
+                        entry,
+                        entry,
+                    )
                 })
             });
             removals.retain(|&(at, _)| certain != live[at].pending_effect());
@@ -3830,10 +4046,17 @@ pub(super) fn retained_set<'r>(
     if dropped_by(rows, log, activation).is_some() {
         return Vec::new();
     }
-    classes(rows, log, activation, cut, &mut per_key_search, bound)
-        .into_iter()
-        .filter_map(|(entry, owed)| (owed == Owed::Restore).then_some(entry))
-        .collect()
+    classes(
+        rows,
+        log,
+        activation,
+        (cut, false),
+        &mut per_key_search,
+        bound,
+    )
+    .into_iter()
+    .filter_map(|(entry, owed)| (owed == Owed::Restore).then_some(entry))
+    .collect()
 }
 
 /// A [`KeySearch`] under the standing budget of one key, as the whole check
@@ -3865,11 +4088,12 @@ pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Act
 
 /// Each entry `cut` captured before `activation`, with what the activated
 /// tenure owes it ([`owed`]); nothing for an entry without a label.
+/// `whatever` says how a restore behind an end is read ([`undone`]).
 fn classes<'r>(
     rows: &[&'r Row],
     log: &ActivationLog,
     activation: &Activation,
-    cut: CutId,
+    (cut, whatever): (CutId, bool),
     search: KeySearch<'_>,
     bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Vec<(&'r Row, Owed)> {
@@ -3894,6 +4118,7 @@ fn classes<'r>(
                     firsts: &firsts,
                     entry,
                     aside: false,
+                    whatever,
                 };
                 owed(&capture, &mut *search, bound)
             } else {
@@ -4026,6 +4251,7 @@ fn owed_in(
         firsts: &first_restores(rows, log),
         entry,
         aside: false,
+        whatever: false,
     };
     owed(&capture, &mut per_key_search, bound)
 }
@@ -4071,8 +4297,401 @@ pub(super) fn retained_without(
     ) == Owed::Restore
 }
 
+/// Judges what each activation of `rows` owes the entries that its cut
+/// captured ([`judge_as_read`]), in every reading of the rows, and gives a
+/// verdict only where every reading gives it.
+///
+/// The first reading is the rows as they stand. The key search lands a
+/// label once, so behind what took an earlier publication of a label out,
+/// a later attempt at the label cannot stand, though it may have landed.
+/// Some such points give one reading more ([`readings`]), some of them
+/// where the first reading fails alone, and a restore
+/// that may have brought another publication gives one, in which the
+/// restore undoes the end whatever it brought ([`restored_in_doubt`]).
+///
+/// Where every reading fails, the first one's failure is reported. Where
+/// every reading passes with no reason, the history passes. In every
+/// other case the verdict is Inconclusive: by the reason of a reading that
+/// stopped or was undecided, or by [`Inconclusive::Republished`] at the
+/// capture of the label, or at the later attempt where no capture names
+/// it. So the other readings turn a pass or a failure into undecided and
+/// nothing else. The obligation counts are the first reading's. A history
+/// with no second publication row of a label has no reading at a point,
+/// and one with no recorded restore, or no recorded end but an expiry,
+/// has none of a restore in doubt: one pass over its rows finds that.
 pub(crate) fn judge_retention(
     rows: &[&Row],
+    log: &ActivationLog,
+    activations: &mut Activations,
+    search: KeySearch<'_>,
+) -> Result<Option<Inconclusive>, Violation> {
+    let first = judge_as_read(rows, false, log, activations, &mut *search);
+    if matches!(first, Ok(Some(_))) {
+        return first;
+    }
+    let mut labels = std::collections::HashSet::new();
+    let (mut again, mut restored, mut ended) = (false, false, false);
+    for row in rows {
+        match row.kind {
+            ActionKind::Publish | ActionKind::Replace if !row.evidence.is_recovery() => {
+                again |= !labels.insert((row.key(), row.label));
+            }
+            ActionKind::Restore => restored |= row.records_event(),
+            ActionKind::Evict | ActionKind::VisibilityEnded => {
+                ended |= row.records_event() && !records_expiry(row);
+            }
+            _ => {}
+        }
+    }
+    let at_points = if again {
+        readings(rows, log, first.as_ref().err())
+    } else {
+        Vec::new()
+    };
+    let in_doubt = if restored && ended {
+        restored_in_doubt(rows, log)
+    } else {
+        None
+    };
+    let others = (at_points.into_iter())
+        .map(|(copies, named)| (copies, false, named))
+        .chain(in_doubt.map(|named| (Vec::new(), true, named)));
+    let (mut own, mut parted) = (None, None);
+    for (copies, whatever, named) in others {
+        let other = copied(rows, &copies, |rows| {
+            let mut counts = Activations::default();
+            judge_as_read(rows, whatever, log, &mut counts, &mut *search)
+        });
+        match (&first, other) {
+            (Err(_), Err(_)) | (Ok(None), Ok(None)) => {}
+            (_, Ok(Some(reason))) => own = own.or(Some(reason)),
+            _ => parted = parted.or(Some(Inconclusive::Republished { op: named })),
+        }
+    }
+    own.or(parted).map_or(first, |reason| Ok(Some(reason)))
+}
+
+/// When a point of [`readings`] is asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Whatever the first reading gives.
+    Always,
+    /// Where every publication that the point's reading refuses is
+    /// cancelled or timed out.
+    Unacknowledged,
+    /// Where the first reading fails and every publication that the
+    /// point's reading refuses is cancelled or timed out.
+    OnFailure,
+}
+
+/// The other readings of `rows` ([`judge_retention`]), each as the rows
+/// that it reads as other copies, with the row that names its label: the
+/// first capture of the label, or the later attempt where no capture names
+/// it. `failure` is the first reading's, if it fails.
+///
+/// A reading stands at a point between an earlier publication of a label
+/// and a later attempt at the same label, ahead of an activation from a
+/// cut. A point is what took the earlier publication out, and its kind
+/// says when it is asked ([`Asked`]):
+///
+/// - a recorded end of the label, an acknowledged invalidation of the key
+///   and a cold start, the start of a tenure whose activation names no
+///   cut, are asked always;
+/// - a cancelled or timed-out invalidation of the key, which may have
+///   landed, is asked where every publication that its reading refuses is
+///   cancelled or timed out;
+/// - a publication of another label of the key, acknowledged, cancelled
+///   or timed out, and the
+///   start of a tenure from a cut are asked where the first reading fails
+///   and every publication that the reading refuses is cancelled or timed
+///   out.
+///
+/// Behind a capture of the label into a cut that some activation names,
+/// which shows that the earlier publication landed and on which that
+/// activation is judged, no point is asked where the first reading
+/// passes. Where it fails, every point is asked where every publication
+/// that its reading refuses is cancelled or timed out, the failure is no
+/// revived exclusion, and a named cut captured the label behind the later
+/// attempt or the failure names another label of the key. In such a
+/// reading the captures of the label ahead of the point record nothing,
+/// where the cut that the failure is judged on, the failing row's own or
+/// the one that its tenure activated, did not capture the label ahead of
+/// the point, and every activation that names the capture's cut stands
+/// ahead of the failing one, the first activation of the failing
+/// capture's cut behind that capture: those activations passed in the
+/// first reading. A failure is asked about its own key alone: no point
+/// of a label of another key is asked for it, and none where the failing
+/// row names no key. A row that stands under the recovery hypothesis is
+/// no attempt and no point, but for the start of a tenure. A reading that
+/// is asked on a failure alone can turn the failure into an undecided key
+/// and nothing else.
+///
+/// The reading refuses each publication of the label, acknowledged,
+/// cancelled or timed out, that ended ahead of its point, the covered
+/// ones alone at an invalidation. Where none ended ahead, it refuses the
+/// one that opened first among those that the point can refuse, if it
+/// opened ahead of the point's response, and that one alone. One that
+/// opened inside the window of an invalidation need not have landed
+/// ahead of it, so there the invalidation is asked as a point behind a
+/// capture is, and not where the first reading passes. The reading has
+/// each row of the label that opened at or ahead of the point's
+/// response, a restore and a hit among them, as recording nothing. Every
+/// other publication of the label that did not end ahead of the point is
+/// a later attempt, and
+/// the point counts where one is left that may have landed: it has a
+/// segment to land in below an activation from a cut once the earlier
+/// publications are refused ([`publications`]), its sample fits, and no
+/// recorded restore of the label stands between the point and the
+/// attempt's end. Above every activation from a cut a later attempt
+/// changes no cut, and the label's earlier publication refuses it. A
+/// place is a tenure and an interval, ordered by tenure first and by time
+/// inside one tenure; the start of a tenure is its interval at 0, and a
+/// restore that overlaps a point counts as between.
+fn readings<'r>(
+    rows: &[&'r Row],
+    log: &ActivationLog,
+    failure: Option<&Violation>,
+) -> Vec<(Vec<(&'r Row, Row)>, OpId)> {
+    type Place = (Tenure, (u32, u32));
+    let published = |row: &Row| {
+        !row.evidence.is_recovery() && matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
+    };
+    // Each label's publications, in the order of the labels' first ones.
+    let mut places = std::collections::HashMap::new();
+    let mut attempts: Vec<Vec<&Row>> = Vec::new();
+    for row in rows.iter().copied().filter(|row| published(row)) {
+        let place = *places
+            .entry((row.key(), row.label))
+            .or_insert(attempts.len());
+        if place == attempts.len() {
+            attempts.push(Vec::new());
+        }
+        attempts[place].push(row);
+    }
+    let from_cut = (log.activations().iter())
+        .filter_map(|activation| activation.cut.map(|_| activation.tenure))
+        .max();
+    let at = |row: &Row| -> Place { (log.tag(row), row.interval()) };
+    let ahead =
+        |first: Place, last: Place| first.0 < last.0 || (first.0 == last.0 && first.1.1 < last.1.0);
+    let opened = |first: Place, last: Place| {
+        first.0 < last.0 || (first.0 == last.0 && first.1.0 <= last.1.1)
+    };
+    let mut readings = Vec::new();
+    for label in attempts.iter().filter(|label| label.len() > 1) {
+        let named = |row: &Row| row.key() == label[0].key() && row.label == label[0].label;
+        let captures: Vec<Place> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Captured && row.records_event() && named(row))
+            .filter(|row| {
+                let named = |activation: &Activation| activation.cut == row.cut;
+                row.cut.is_some() && log.activations().iter().any(named)
+            })
+            .map(|row| at(row))
+            .collect();
+        let captured_ahead = |place: Place| captures.iter().any(|&capture| ahead(capture, place));
+        // Whether a named cut captured the label behind the start of an
+        // attempt at `place`.
+        let captured_behind = |place: Place| {
+            captures.iter().any(|&(tenure, (start, _))| {
+                place.0 < tenure || (place.0 == tenure && place.1.0 < start)
+            })
+        };
+        // Whether the first reading fails another label of the key, and
+        // the cut that its failure is judged on: the failing row's own
+        // where it is a capture, else the one that the row's tenure
+        // activated.
+        let failing = failure.and_then(|failure| rows.iter().find(|row| row.op == failure.op));
+        let other = failing
+            .is_some_and(|row| row.acquired_key() == label[0].key() && row.label != label[0].label);
+        // A failure is asked about its own key alone, the one that the
+        // failing row acquired.
+        if failure.is_some() && !failing.is_some_and(|row| row.acquired_key() == label[0].key()) {
+            continue;
+        }
+        let judged = failing.and_then(|row| match row.kind {
+            ActionKind::Captured => (log.activations().iter())
+                .filter(|activation| row.responded < Some(activation.at))
+                .find(|activation| row.cut.is_some() && activation.cut == row.cut),
+            _ => (log.activations().iter()).find(|activation| activation.tenure == log.tag(row)),
+        });
+        let point = |row: &Row| {
+            if row.evidence.is_recovery() {
+                return None;
+            }
+            let of_key = row.key() == label[0].key();
+            let acknowledged = row.outcome == Some(Outcome::Acknowledged);
+            let ends = matches!(
+                row.kind,
+                ActionKind::Expire | ActionKind::Evict | ActionKind::VisibilityEnded
+            ) && row.records_event()
+                && named(row);
+            let covers = row.kind == ActionKind::Invalidate && of_key;
+            let supersedes =
+                published(row) && of_key && (acknowledged || row.pending_effect()) && !named(row);
+            let cover = match row.covers {
+                Some(cover) if covers => cover,
+                _ => Cover::All,
+            };
+            let asked = if ends || (covers && acknowledged) {
+                Some(Asked::Always)
+            } else if covers && row.pending_effect() {
+                Some(Asked::Unacknowledged)
+            } else {
+                supersedes.then_some(Asked::OnFailure)
+            };
+            asked.map(|asked| (at(row), cover, asked, covers))
+        };
+        let starts = (log.activations().iter())
+            .filter(|activation| activation.op.is_some())
+            .map(|activation| {
+                let asked = match activation.cut {
+                    None => Asked::Always,
+                    Some(_) => Asked::OnFailure,
+                };
+                ((activation.tenure, (0, 0)), Cover::All, asked, false)
+            });
+        let mut points: Vec<(Place, Cover, Asked, bool)> = rows
+            .iter()
+            .filter_map(|row| point(row))
+            .chain(starts)
+            .collect();
+        points.retain(|&(place, _, _, _)| Some(place.0) < from_cut);
+        points.sort_by_key(|&(place, _, _, _)| std::cmp::Reverse((place.0, place.1.1)));
+        for (place, cover, asked, covers) in points {
+            // Whether the point is asked, whether only where every
+            // publication that it refuses is cancelled or timed out, and
+            // whether it stands behind a capture of the label.
+            let mut behind = captured_ahead(place);
+            let (asked, mut unacknowledged) = match (behind, failure) {
+                (false, failure) => (
+                    asked != Asked::OnFailure || failure.is_some(),
+                    asked != Asked::Always,
+                ),
+                (true, None) => (false, false),
+                (true, Some(failure)) => (failure.rule.text() != EXCLUSION_REVIVED, true),
+            };
+            if !asked {
+                continue;
+            }
+            let refusable = |row: &&&Row| {
+                let landed = row.outcome == Some(Outcome::Acknowledged) || row.pending_effect();
+                published(row) && named(row) && cover.contains(row.version) && landed
+            };
+            let mut taken: Vec<&Row> = (rows.iter().filter(refusable))
+                .filter(|row| ahead(at(row), place))
+                .copied()
+                .collect();
+            if taken.is_empty() {
+                let first = (rows.iter().filter(refusable))
+                    .min_by_key(|row| (at(row).0, at(row).1.0))
+                    .filter(|row| opened(at(row), place));
+                // A publication that opened inside the window of a cover
+                // need not have landed ahead of the cover: the cover is
+                // asked for it as a point behind a capture is.
+                let inside =
+                    first.is_some_and(|row| covers && !opened(at(row), (place.0, (0, place.1.0))));
+                unacknowledged |= inside;
+                behind |= inside;
+                let revived =
+                    failure.is_none_or(|failure| failure.rule.text() == EXCLUSION_REVIVED);
+                taken.extend(first.copied().filter(|_| !(inside && revived)));
+            }
+            if taken.is_empty() || (unacknowledged && !taken.iter().all(|row| row.pending_effect()))
+            {
+                continue;
+            }
+            let refuses = |row: &Row| taken.iter().any(|taken| taken.op == row.op);
+            // Behind a capture, where the first reading fails on a cut
+            // that did not capture the label ahead of the point, the
+            // captures of the label ahead of the point record nothing.
+            let captured =
+                |row: &Row| row.kind == ActionKind::Captured && named(row) && ahead(at(row), place);
+            let lifted = |row: &Row| {
+                let spent = |judged: &Activation| {
+                    (log.activations().iter())
+                        .filter(|activation| activation.cut == row.cut)
+                        .all(|activation| activation.at < judged.at)
+                };
+                let free = judged.is_some_and(|judged| {
+                    judged.cut.is_some()
+                        && spent(judged)
+                        && !rows
+                            .iter()
+                            .any(|row| captured(row) && row.cut == judged.cut)
+                });
+                captured_ahead(place) && captured(row) && free
+            };
+            let copy = |row: &'r Row| {
+                if published(row) {
+                    refuses(row).then(|| (row, refused(log, row, log.domain(row))))
+                } else {
+                    let used =
+                        names_label(row, label[0].key(), label[0].label) && opened(at(row), place);
+                    (used || lifted(row)).then(|| (row, unrecorded(row)))
+                }
+            };
+            let copies: Vec<(&Row, Row)> = rows.iter().copied().filter_map(copy).collect();
+            let restored = |later: &Row| {
+                rows.iter().any(|restore| {
+                    restore.kind == ActionKind::Restore
+                        && restore.records_event()
+                        && named(restore)
+                        && opened(place, at(restore))
+                        && opened(at(restore), at(later))
+                })
+            };
+            let later = copied(rows, &copies, |rows| {
+                let rows: Vec<&Row> = (rows.iter().copied())
+                    .filter(|row| !row.evidence.is_recovery())
+                    .collect();
+                let rows = rows.as_slice();
+                (publications(rows, log, label[0]).into_iter())
+                    .find(|&(row, segment)| {
+                        Some(segment) < from_cut
+                            && sampled_in(rows, log, row, segment)
+                            && !refuses(row)
+                            && !ahead(at(row), place)
+                            && !restored(row)
+                            && (!behind || other || captured_behind(at(row)))
+                    })
+                    .map(|(row, _)| row.op)
+            });
+            let captured = (rows.iter())
+                .find(|row| row.kind == ActionKind::Captured && named(row))
+                .map(|row| row.op);
+            readings.extend(later.map(|later| (copies, captured.unwrap_or(later))));
+        }
+    }
+    readings
+}
+
+/// The capture of an entry whose label a restore behind an eviction or a
+/// notice may have put back with another publication: an end of the label
+/// counts for the entry as the rows stand, and is undone where the restore
+/// undoes it whatever it brought ([`undone`]). The first such entry of any
+/// activation's cut.
+fn restored_in_doubt(rows: &[&Row], log: &ActivationLog) -> Option<OpId> {
+    log.activations().iter().find_map(|activation| {
+        let entries = captured_in(rows, activation, activation.cut?);
+        let doubted = |entry: &&Row| {
+            let undone = |end: &Row, whatever: bool| {
+                undone((rows, rows), whatever, log, activation, entry, end)
+            };
+            rows.iter().any(|end| {
+                ended_below(rows, log, activation, entry, end)
+                    && undone(end, true)
+                    && !undone(end, false)
+            })
+        };
+        entries.into_iter().find(doubted).map(|entry| entry.op)
+    })
+}
+
+/// [`judge_retention`] in one reading of `rows`, in which `whatever` says
+/// how a restore behind an end is read ([`undone`]).
+fn judge_as_read(
+    rows: &[&Row],
+    whatever: bool,
     log: &ActivationLog,
     activations: &mut Activations,
     search: KeySearch<'_>,
@@ -4106,7 +4725,7 @@ pub(crate) fn judge_retention(
         let owed = if drops.iter().any(|(dropper, _)| dropper.at == activation.at) {
             Vec::new()
         } else {
-            classes(rows, log, activation, cut, &mut *search, &bound)
+            classes(rows, log, activation, (cut, whatever), &mut *search, &bound)
         };
         judge_cut(
             rows,
