@@ -1,16 +1,18 @@
 //! The public handle over a table with no engine: the cases turn the polling side by hand, so each answer is the case's own.
 //!
-//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; a read of the endpoints' rows copies the last report's rows whole, in endpoint order, or none, and neither the report nor the read allocates; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
+//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's, and read the port's link as the last look wrote it; a read of the endpoints' rows copies the last report's rows whole, in endpoint order, or none, and neither the report nor the read allocates; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
 
 use std::sync::Arc;
 
 use super::handle::{
     Completion, Handle, Lent, PeerRow, PortRead, Recoveries, Refusal, Shell, Submitted, Taken,
-    Ticket,
+    Ticket, micros,
 };
 use super::lock::Report;
+use super::runtime::StartError;
 use crate::failover::identity::Exhid;
-use crate::native::PortCounts;
+use crate::native::bringup;
+use crate::native::{Link, PortCounts};
 use crate::net::driver::table::{Started, Table, Work};
 use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
@@ -556,6 +558,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         (None, None),
         "no turn has finished"
     );
+    assert_eq!(counters.poll_turns, 0, "no turn has reported");
     let refusals = AdmissionRefusals {
         request_pressure: 4,
         ..AdmissionRefusals::default()
@@ -568,6 +571,8 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(engine, None, 0);
     assert_eq!(shell.refused_reports(), 0);
@@ -575,6 +580,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
     let counters = handle.counters();
     assert_eq!(counters.fetch, Some(FetchReport::default()));
     assert_eq!(counters.refusals, Some(refusals));
+    assert_eq!(counters.poll_turns, 1, "the one report's one turn");
     assert_eq!(
         counters.late_results, 3,
         "the driver's two and the table's one"
@@ -619,6 +625,8 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(largest, None, 0);
     assert_eq!(
@@ -635,7 +643,7 @@ fn the_other_entry_s_buffer_stands(shell: &Shell) {
         lent.buffer().len(),
         (LIMITS.metadata_cap + LIMITS.body_cap) as usize
     );
-    shell.lock.unlend(lent);
+    shell.lock.unlend(lent).unwrap();
 }
 
 /// The table's end today, with a taken completion kept: behind the runtime's reference and every handle, the completion alone keeps the table with its other entry's buffer, and the table goes with the completion's drop.
@@ -715,7 +723,7 @@ fn the_last_handle_still_takes_an_unread_result() {
     assert!(table.upgrade().is_none());
 }
 
-/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it. The strangers are the report's too: zero with no turn finished, then the count of the last finished turn, which a later turn's count replaces. A snapshot that drops the count reads zero behind a report of seven, and one that adds the reports up reads nineteen behind the second.
+/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it. The strangers are the report's too: zero with no turn finished, then the count of the last finished turn, which a later turn's count replaces. A snapshot that drops the count reads zero behind a report of seven, and one that adds the reports up reads nineteen behind the second. The count of turns is the report's too: the same in two reads with no turn between them, and one more behind the next report.
 #[test]
 fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     let shell = shell(1);
@@ -732,12 +740,16 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         failed_polls: 0,
         last_failure: None,
         strangers: pressure + 3,
+        received: pressure + 20,
+        stale: pressure + 40,
     };
     shell.report(finished(4), None, 0);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
     assert_eq!(first.strangers, 7);
+    assert_eq!((first.received, first.stale), (24, 44));
+    assert_eq!(first.poll_turns, 1);
     let lent = handle.lend().expect("the one entry is free");
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
     let second = handle.counters();
@@ -757,10 +769,19 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         ),
         "no turn finished between the two reads"
     );
+    assert_eq!(
+        second.poll_turns, 1,
+        "no turn finished between the two reads"
+    );
     shell.report(finished(9), None, 0);
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!(third.strangers, 12, "the last turn's count, no sum");
+    assert_eq!((third.received, third.stale), (29, 49));
+    assert_eq!(
+        third.poll_turns, 2,
+        "the second report's turn beside the first"
+    );
     assert_eq!((third.entries_in_use, third.busy), (1, 1));
     drop(lent);
 }
@@ -786,6 +807,7 @@ fn row(seed: u8) -> PeerRow {
             activations: u64::from(seed) + 4,
             active: Some(active),
         },
+        other_version: None,
     }
 }
 
@@ -799,6 +821,8 @@ pub(super) fn quiet() -> driver::Counters {
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     }
 }
 
@@ -925,6 +949,8 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         failed_polls: 3,
         last_failure: Some(Some(libc::ESTALE)),
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(finished, None, 0);
     let failed = (Some(3), Some(Some(libc::ESTALE)));
@@ -940,7 +966,7 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         begun: 0,
         left_up: 0,
     };
-    shell.port(Some(read), none);
+    shell.port(Some(read), none, Link::Up);
     let written = [11, 22, 33, 44, 55, 66, 77].map(Some);
     assert_eq!(
         (four(), seven()),
@@ -951,10 +977,11 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         begun: 2,
         left_up: 1,
     };
-    shell.port(None, recoveries);
+    shell.port(None, recoveries, Link::Lost);
     let both = (failed, (Some(2), Some(1)));
     assert_eq!(four(), both, "a look's write of the two alone");
     assert_eq!(seven(), written, "which leaves the seven as the read wrote");
+    assert_eq!(handle.counters().link, Link::Lost, "and carries its link");
     shell.refused(1);
     assert_eq!(four(), both, "a refused report behind both writes");
     let zero = driver::Counters {
@@ -968,6 +995,38 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         ((Some(4), Some(Some(0))), (Some(2), Some(1))),
         "a failure numbered zero"
     );
+}
+
+/// The snapshot reads the link a look wrote until another look writes. From the runtime's start until a look writes, it reads the link up beside the port's two counts absent, also behind a turn's report, which carries no link: that window ends at the first look's write over a port, and a transport with no port has no look, so its snapshot reads so for good. Behind the write of a look that found one recovery begun, none that left the link up and the link down, the snapshot reads `Down` beside those counts, and it reads the same behind the reports of two later turns and a refused report between them; likewise `Lost`.
+///
+/// The case rejects a write that reads the link up whatever the look found; a snapshot that reads `Lost` as `Down`, or either from the two counts of recoveries, which are the same in both rows; a link written by the turn's report that follows the look, which reads up behind the look's write; and a turn's report that sets the link back.
+#[test]
+fn the_link_a_look_wrote_reads_down_or_lost_through_later_turns() {
+    for left in [Link::Down, Link::Lost] {
+        let shell = shell(1);
+        let handle = shell.handle();
+        let read = || {
+            let counters = handle.counters();
+            (
+                counters.port_resets,
+                counters.port_recoveries,
+                counters.link,
+            )
+        };
+        assert_eq!(read(), (None, None, Link::Up), "no look has written");
+        shell.report(quiet(), None, 0);
+        assert_eq!(read(), (None, None, Link::Up), "a turn's report");
+        let failed = Recoveries {
+            begun: 1,
+            left_up: 0,
+        };
+        shell.port(None, failed, left);
+        assert_eq!(read(), (Some(1), Some(0), left), "the look's write");
+        shell.report(quiet(), None, 0);
+        shell.refused(1);
+        shell.report(quiet(), None, 0);
+        assert_eq!(read(), (Some(1), Some(0), left), "behind two later turns");
+    }
 }
 
 /// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.
@@ -1118,32 +1177,31 @@ fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_t
     );
 }
 
-/// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key and the request the turn holds for it.
-fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit) {
+/// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key, the request the turn holds for it, and the turn's time, which stands at or behind the put's attempt.
+fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit, u64) {
     let handle = shell.handle();
     let lent = written(&handle, b"abc");
     let deadline_us = handle.now_us() + wait_us;
     let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
     let ticket = submitted.expect("the table takes the put").ticket;
     let mut work = Vec::new();
-    shell.lock.drain(&mut work);
+    let (turn_us, _closed) = shell.lock.drain(&mut work);
     let Some(Work::Start { started, submit }) = work.pop() else {
         panic!("the turn starts the put");
     };
-    (ticket, started, submit)
+    (ticket, started, submit, turn_us)
 }
 
-/// The admission's report through the lock, in its three orders against the ending of a put the polling side holds. Published first, the stamp stands in the terminal a waiter writes, at the deadline and at the proven stop. With the waiter first, the terminal holds no stamp, the report that comes behind it changes nothing, and the ending stays the conservative one of a put a turn started: `Expired` or `Stopped`, not `NotStarted`. With the polling side's own terminal first, the completion reads that terminal's stamp.
+/// The admission's report through the lock, in its three orders against the ending of a put the polling side holds. Published first, the stamp stands in the terminal a waiter writes, at the deadline and at the proven stop. With the waiter first, the terminal holds no stamp, the report that comes behind it changes nothing, and the ending stays the conservative one of a put a turn started: `Expired` or `Stopped`, not `NotStarted`. With the polling side's own terminal first, the completion reads that terminal's stamp, and the report behind it is counted as refused.
 #[test]
 fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
-    let admitted_us = 7;
-    let admit = |scene: &Shell, started| {
+    // The count of the reports the table refused of one admission's publication. Each admission is reported at the time of the turn that started its put, as the polling side reports it: a time the table's check of a call's time against the request's attempt holds, where a fixed one stands before the attempt once the shell's clock has run past it.
+    let admit = |scene: &Shell, started, admitted_us| {
         let mut reports = vec![Report::Admitted {
             started,
             admitted_us,
         }];
-        let refused = scene.lock.publish(&mut reports);
-        assert_eq!(refused, 0, "an admission is refused nowhere");
+        scene.lock.publish(&mut reports)
     };
     // The waiter's read: a take, repeated to the put's deadline where the put is still pending.
     let ended = |scene: &Arc<Shell>, ticket| loop {
@@ -1164,30 +1222,114 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     for (waiter, wait_us, end, outcome) in waiters {
         // The publication first.
         let scene = shell(1);
-        let (ticket, started, _held) = driven_put(&scene, wait_us);
-        admit(&scene, started);
+        let (ticket, started, _held, turn_us) = driven_put(&scene, wait_us);
+        assert_eq!(admit(&scene, started, turn_us), 0, "{waiter}");
         end(&scene);
         let completion = ended(&scene, ticket);
         assert_eq!(completion.outcome(), outcome, "{waiter}");
-        assert_eq!(completion.admitted_us(), Some(admitted_us), "{waiter}");
+        assert_eq!(completion.admitted_us(), Some(turn_us), "{waiter}");
         // The waiter first.
         let scene = shell(1);
-        let (ticket, started, _held) = driven_put(&scene, wait_us);
+        let (ticket, started, _held, turn_us) = driven_put(&scene, wait_us);
         end(&scene);
         let completion = ended(&scene, ticket);
-        admit(&scene, started);
+        assert_eq!(
+            admit(&scene, started, turn_us),
+            0,
+            "{waiter}: the entry still owes its terminal"
+        );
         assert_eq!(completion.outcome(), outcome, "{waiter}");
         assert_eq!(completion.admitted_us(), None, "{waiter}");
     }
-    // The terminal first: the polling side's own answer carries its own stamp, and a report behind it changes nothing.
+    // The terminal first: the polling side's own answer carries its own stamp, and a report behind it is refused, since the entry owes no terminal, and changes nothing.
     let scene = shell(1);
-    let (ticket, started, submit) = driven_put(&scene, FAR_US);
+    let (ticket, started, submit, turn_us) = driven_put(&scene, FAR_US);
     let mut terminal = Terminal::of(submit, Outcome::Published, scene.lock.now_us());
-    terminal.admitted_us = Some(admitted_us + 1);
+    terminal.admitted_us = Some(turn_us);
     let mut reports = vec![Report::Ended { started, terminal }];
     assert_eq!(scene.lock.publish(&mut reports), 0);
-    admit(&scene, started);
+    assert_eq!(admit(&scene, started, turn_us + 1), 1);
     let completion = ended(&scene, ticket);
     assert_eq!(completion.outcome(), Outcome::Published);
-    assert_eq!(completion.admitted_us(), Some(admitted_us + 1));
+    assert_eq!(completion.admitted_us(), Some(turn_us));
+}
+
+/// A shell contained twice tells one notice, which names the stages noted ahead of the first containment. The second containment ends no request and tells nothing, so the first notice stands whole until a start or a stop reads it.
+///
+/// The case rejects a second containment that tells a notice of its own in the first one's place: the first took the list, so such a notice names no stage.
+#[test]
+fn a_second_containment_leaves_the_first_notice_standing_with_its_stages() {
+    let shell = shell(1);
+    let completed = [bringup::Stage::Arena, bringup::Stage::Environment];
+    completed.iter().for_each(|stage| shell.acquired(*stage));
+    shell.contain();
+    shell.contain();
+    let held = completed.to_vec();
+    let told = Some(Err(StartError::Contained { held }));
+    assert_eq!(shell.tell.told(), told);
+}
+
+/// One made turn of `us` microseconds on `shell`: its report, which counts it, and behind it its return, which folds its length from two readings `us` apart.
+fn timed_turn(shell: &Shell, us: u64) {
+    reported(shell);
+    shell.turned(1_000, 1_000 + us);
+}
+
+/// A report of a turn that changed no counter and no row.
+fn reported(shell: &Shell) {
+    shell.report(quiet(), None, 0);
+}
+
+/// ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE, over made turns. A snapshot opens a span at its own count; turns of 3, 9 and 4 microseconds are counted and return, and a plain snapshot states three turns more and a longest turn of 9. A second opening snapshot states that span's 9 and opens another; turns of 5 and 2 follow, and a snapshot states 5. A runtime that kept the longest turn of its life states 9 there, one that kept its last turn states 4 and then 2, and one whose plain snapshot emptied the maximum states no turn at the second of two snapshots that the case takes at one place.
+///
+/// The longest turn reads absent, and never zero, where no snapshot has opened a span, where no turn has been counted in the span, and where the last counted turn has not returned: its report counts it, and its length is no part of the maximum until its return. A turn that the opening snapshot counts and that returns behind it belongs to the range ahead of the span, whatever its length. A turn of no whole microsecond is a turn, and reads `Some(0)`.
+#[test]
+fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let read = || {
+        let counters = handle.counters();
+        (counters.poll_turns, counters.poll_longest_us)
+    };
+    timed_turn(&shell, 50);
+    assert_eq!(
+        read(),
+        (1, None),
+        "no span is open, and a life's turn is no reading"
+    );
+    // The opening snapshot counts a turn that has reported and not returned: that turn stands ahead of the span.
+    reported(&shell);
+    let opening = handle.counters_opening();
+    assert_eq!((opening.poll_turns, opening.poll_longest_us), (2, None));
+    shell.turned(1_000, 1_700);
+    assert_eq!(read(), (2, None), "no turn is counted in the span");
+    for us in [3, 9] {
+        timed_turn(&shell, us);
+    }
+    reported(&shell);
+    assert_eq!(read(), (5, None), "the last counted turn has not returned");
+    shell.turned(1_000, 1_004);
+    assert_eq!(read(), (5, Some(9)));
+    assert_eq!(read(), (5, Some(9)), "a snapshot empties nothing");
+    let opening = handle.clone().counters_opening();
+    assert_eq!((opening.poll_turns, opening.poll_longest_us), (5, Some(9)));
+    for us in [5, 2] {
+        timed_turn(&shell, us);
+    }
+    assert_eq!(read(), (7, Some(5)));
+    let _ = handle.counters_opening();
+    timed_turn(&shell, 0);
+    assert_eq!(read(), (8, Some(0)), "a turn of no whole microsecond");
+}
+
+/// A clock's reading is stated in whole microseconds: a million for each of its seconds and one for each whole thousand of its nanoseconds, with the rest dropped. A reading of 2 seconds and 345,678,999 nanoseconds is 2,345,678 microseconds, which a conversion to nanoseconds, to milliseconds or of the seconds alone does not give, and neither does one that rounds up. A reading with a negative member is no reading, and so is one whose microseconds pass a `u64`: neither reads as 0.
+#[test]
+fn a_clock_s_reading_is_stated_in_whole_microseconds() {
+    let read = |tv_sec, tv_nsec| micros(&libc::timespec { tv_sec, tv_nsec });
+    assert_eq!(read(2, 345_678_999), Some(2_345_678));
+    assert_eq!(read(0, 999), Some(0));
+    assert_eq!(read(0, 1_000), Some(1));
+    assert_eq!(read(-1, 0), None);
+    assert_eq!(read(0, -1), None);
+    assert_eq!(read(i64::MAX, 0), None);
 }

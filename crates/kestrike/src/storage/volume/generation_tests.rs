@@ -32,11 +32,11 @@ fn install_restored(
     capture.abandon();
     live.replaced();
     let len = live.records().len();
-    let mut lane =
-        (tables.lanes(live, &capture, len, &[1]).next()).expect("one reservation splits one lane");
+    let mut lane = (tables.lanes(live, &capture, len, &[1], None).next())
+        .expect("one reservation splits one lane");
     let installed = lane.install(restored, writer);
     let fold = lane.done();
-    if tables.fold_lanes(live, &capture, [fold]) {
+    if tables.fold_lanes(live, &capture, [fold], None) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     installed
@@ -66,6 +66,7 @@ fn restored(slot: usize, session: u64, start: u64, units: u32) -> Restored {
         expires_at_s: u32::MAX,
         locator: ExtentLocator::new(start, units).unwrap(),
         tail: 0,
+        visited: false,
         version: 0,
     }
 }
@@ -348,6 +349,7 @@ fn admission_uses_read_predicate() {
             expires_at_s: u32::MAX,
             locator: ExtentLocator::new(0, 1).unwrap(),
             tail: 0,
+            visited: false,
         };
         let identity = RecordIdentity {
             key: restored.key,
@@ -409,6 +411,7 @@ fn admission_uses_read_predicate() {
             expires_at_s: u32::MAX,
             locator: ExtentLocator::new(0, 1).unwrap(),
             tail: 0,
+            visited: false,
         };
         let mut access = pool.try_lock().unwrap();
         let mut tables = access.tables();

@@ -8,7 +8,8 @@ repository = "https://github.com/ahrav/kestrike"
 publish = false
 
 [dependencies]
-# Both at the versions the workspace already resolves. `full` parses items;
+# `syn`'s `full` feature enables parsing Rust item declarations.
 # `proc-macro2` names the token trees of an attribute's arguments.
+libc = "0.2.189"
 proc-macro2 = "1.0.107"
 syn = { version = "2.0.119", features = ["full"] }

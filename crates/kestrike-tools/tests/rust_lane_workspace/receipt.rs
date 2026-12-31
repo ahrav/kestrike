@@ -5,6 +5,7 @@ use kestrike_tools::json::Value;
 use kestrike_tools::python::hexdigest;
 
 use crate::pre_push_checks::push::top;
+use crate::row_support::each_row;
 use crate::rust_lane::receipt::{credit, items, member, parsed, string};
 use crate::rust_lane::suite::{first, made};
 use crate::rust_lane::{Lane, tool};
@@ -165,6 +166,7 @@ fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_each_l
         ("LIBRARY_TREE_PEAK_MIB", "LIBRARY_TREE_PEAK_MIB\\\n=1"),
         ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[0]=x"),
         ("MOUNT_CASE", "read -r MOUNT_CASE <<< x"),
+        ("LAB_CASES", "LAB_CASES+=(x)"),
     ] {
         let declared = format!("\n{name}=");
         assert_eq!(script.matches(&declared).count(), 1, "{name}");
@@ -218,8 +220,8 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         .expect("a count in MiB");
     assert_eq!(
         (mib, tree_mib),
-        (4096, 7168),
-        "the lane script holds a test process to 4096 MiB and its tree's largest process to 7168"
+        (4096, 8192),
+        "the lane script holds a test process to 4096 MiB and its tree's largest process to 8192"
     );
     let tree_at = tree_mib.checked_mul(1024).expect("the bound fits in KiB");
     let at = mib.checked_mul(1024).expect("the bound fits in KiB");
@@ -388,10 +390,10 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         ("bytes that are no UTF-8", Some(invalid), 1),
         ("no file", None, 1),
     ];
-    for (name, data, code) in records {
+    each_row(&records, |&(name, ref data, code)| {
         let lane = Lane::new();
         made(&lane.path("evidence"));
-        if let Some(data) = &data {
+        if let Some(data) = data {
             new_file(&lane.path("evidence/peak-rss.txt"), data);
         }
         new_file(&lane.path("evidence/run.txt"), RAN.as_bytes());
@@ -437,7 +439,7 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
                         .is_some_and(|detail| !detail.is_empty()),
                     "{refusals:?}"
                 );
-                continue;
+                return;
             }
             reason.push_str(&format!(": {said}"));
         }
@@ -446,5 +448,5 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
             if code == 0 { vec![] } else { vec![reason] },
             "{name}"
         );
-    }
+    });
 }

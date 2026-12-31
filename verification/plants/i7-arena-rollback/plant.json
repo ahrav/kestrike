@@ -1,0 +1,17 @@
+{
+  "id": "i7-arena-rollback",
+  "row": 19,
+  "fix": {
+    "commit": "40c3207ddc536ee917a5680a4e455c82221250ec"
+  },
+  "files": [
+    "crates/kestrike/src/storage/device/arena.rs"
+  ],
+  "restores": "`BufferArena::initialize` ends a refused bring-up without the release of the mapping it made and reports none retained, so the mapping stays and its caller hears nothing of it; the patch restores no fixed defect and removes that condition for the score.",
+  "proof": "storage::device::arena_tests::a_failure_at_every_phase_releases_the_mapping_once",
+  "expected": [],
+  "miss_cause": {
+    "cause": "workload",
+    "evidence": "A scratch trace ahead of the arena's bring-up fired in 3,048 worker processes and one at the planted rollback in none of 3,478,155 runs of two sweeps on the code of commit e51c54259385, the second over each of the 656 profiles that the worker lists, its 45 controls and 585 scripted histories among them, so no run refuses an arena behind its mapping."
+  }
+}

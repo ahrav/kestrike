@@ -55,9 +55,29 @@ fn mark(key: &[u8; 32]) -> u32 {
     KeyHash::of(&SEEDS, key).mark()
 }
 
+/// Three keys of page 1: a counted key, its twin in the last bit, and a second counted key. The twin shares the
+/// first key's first 8 bytes, the word a page pass compares ahead of whole keys, so a pass that told keys apart by
+/// that word alone would take the one's chunks for the other's. The three marks differ, as the cases of the index
+/// ask.
+fn twinned_keys() -> [[u8; 32]; 3] {
+    let pages = record().pages;
+    let twin = |mut key: [u8; 32]| {
+        key[31] ^= 1;
+        key
+    };
+    let key = super::keys_on(1, pages)
+        .find(|key| page_of(&twin(*key), pages) == 1 && mark(key) != mark(&twin(*key)))
+        .expect("a counted key of page 1 whose twin lies on the page");
+    let other = twin(key);
+    let beside = super::keys_on(1, pages)
+        .find(|beside| ![mark(&key), mark(&other)].contains(&mark(beside)))
+        .expect("a second counted key of page 1");
+    [key, other, beside]
+}
+
 fn fenced(client: &mut Client<Shared, MemLog>, record: &ShardRecord, intervals: usize) -> Fencing {
     let mut fencing = Fencing::new(record, &session_at(3, 0), intervals).unwrap();
-    fencing.coverage.seeds = SEEDS;
+    std::sync::Arc::make_mut(&mut fencing.coverage).seeds = SEEDS;
     for _ in 0..4 {
         if fencing.fence_all(client) == Ok(Progress::Done) {
             return fencing;
@@ -74,6 +94,10 @@ enum Step {
     Arm(Arm),
     RereadUnavailable,
     Limit(usize),
+    /// Empties the fencing's coverage and leaves the stored pages as they are. [`history`] draws no such step.
+    Emptied,
+    /// Commits the entries over page 0, saturated or not, as [`plant_page`] does. [`history`] draws no such step.
+    PlantPage(bool, Vec<Entry>),
 }
 
 #[derive(Debug, Clone)]
@@ -98,14 +122,27 @@ type Trace = Vec<String>;
 fn history(case: u64) -> History {
     let mut rng = SplitMix64::new(0x1821_1000 ^ case);
     let pages = record().pages;
+    let twin_of = |mut key: [u8; 32]| {
+        key[31] ^= 0x80;
+        key
+    };
     let pool: Vec<Vec<[u8; 32]>> = (0..pages.get())
         .map(|page| {
-            let mut keys: Vec<[u8; 32]> =
-                (0..7).map(|_| key_among(&mut rng, pages, page)).collect();
+            // The first three keys each have a twin on the page: a key that shares their first 8 bytes, the word a
+            // merge compares ahead of whole keys.
+            let mut keys: Vec<[u8; 32]> = (0..4096)
+                .map(|_| key_among(&mut rng, pages, page))
+                .filter(|&key| page_of(&twin_of(key), pages) == page)
+                .take(3)
+                .collect();
+            assert_eq!(
+                keys.len(),
+                3,
+                "three drawn keys of page {page} with a twin on it"
+            );
+            keys.extend((0..4).map(|_| key_among(&mut rng, pages, page)));
             for at in 0..3 {
-                let mut twin = keys[at];
-                twin[31] ^= 0x80;
-                keys.push(twin);
+                keys.push(twin_of(keys[at]));
             }
             assert!(keys.iter().all(|key| page_of(key, pages) == page));
             keys
@@ -169,6 +206,7 @@ fn outcome(result: &Result<Cover, Withdraw>) -> String {
     match result {
         Ok(Cover::Done) => "done".to_owned(),
         Ok(Cover::Unresolved) => "unresolved".to_owned(),
+        Ok(Cover::Throttled) => "throttled".to_owned(),
         Ok(Cover::Rebased) => "rebased".to_owned(),
         Ok(Cover::Next(_)) => "next".to_owned(),
         Err(withdraw) => format!("{withdraw:?}"),
@@ -317,6 +355,12 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
             Step::Arm(arm) => replay.armed = Some(*arm),
             Step::RereadUnavailable => replay.reread_fault = true,
             Step::Limit(limit) => store.0.borrow_mut().limit = *limit,
+            Step::Emptied => {
+                (replay.fencing).replace_coverage(replay.fencing.partial().emptied());
+            }
+            Step::PlantPage(saturated, entries) => {
+                plant_page(&store, *saturated, entries);
+            }
         }
         if !matches!(step, Step::Arm(_) | Step::RereadUnavailable) {
             replay.armed = None;
@@ -719,15 +763,76 @@ fn an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entr
     );
 }
 
-fn stored(entries: &[Entry]) -> Read<CoveragePage> {
-    let store = seeded();
-    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+/// Commits `entries` and `saturated` over page 0 of `store` under the fence the page holds, through a client of its
+/// own.
+fn plant_page(store: &Shared, saturated: bool, entries: &[Entry]) -> Read<CoveragePage> {
+    let mut client = client(store);
     let read = client.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
     let next = CoveragePage {
+        saturated,
         entries: encode_entries(entries),
         ..read.value().clone()
     };
     client.replace(&read, next).unwrap()
+}
+
+/// The control of the six readings that every other case holds at 0 or leaves unasserted. Each state is built here,
+/// each count is worked from it by hand, and each reading has an assertion of its own.
+///
+/// - `lost_in_memory` is 2: one write acknowledges the entries of two keys, and the next step empties the fencing's
+///   coverage, which leaves both uncovered.
+/// - `past_bound` is 1: the one planted value holds the intervals 1 to 1 and 3 to 3 of one key under a bound of 1.
+/// - `past_cap` is 1: the one planted value holds two entries under a cap of the bytes of a page of one.
+/// - `saturated_beside_entries` is 1: the one planted value reads saturated and holds one entry.
+/// - `refused` is 1 over each of the three planted values: a successor's fence refuses each form as malformed.
+/// - `unresolved` is 1: the history holds no step, and each of the eight page reads of its successor, two pages in
+///   each of four passes, returns no value, which leaves both pages unfenced.
+///
+/// A planted value is the last its page commits, since the fence that refuses it writes no page, and the values the
+/// page held before it are the created page and the tenure's fence, which hold no entry.
+#[test]
+fn the_judgment_counts_uncovered_entries_malformed_page_values_and_refused_successors() {
+    let mut rng = SplitMix64::new(0x1821_3000);
+    let [key, other] = [(); 2].map(|()| key_among(&mut rng, record().pages, 0));
+    let two_keys = [(key, interval(1, 1)), (other, interval(1, 1))];
+    let two_intervals = [(key, interval(1, 1)), (key, interval(3, 3))];
+    let judge = |entries: usize, steps: Vec<Step>, unread: usize| {
+        let history = History {
+            intervals: 1,
+            page_cap: page_len(entries) as u32,
+            steps,
+        };
+        let replayed = replay(&history, IndexPlant::Used);
+        for _ in 0..unread {
+            replayed.store.schedule(Arm::Unavailable);
+        }
+        let mut judgment = Judgment::default();
+        judgment.read(&history, replayed);
+        judgment
+    };
+    let uncovered = judge(2, vec![Step::Write(two_keys.to_vec()), Step::Emptied], 0);
+    let separate = judge(2, vec![Step::PlantPage(false, two_intervals.to_vec())], 0);
+    let oversized = judge(1, vec![Step::PlantPage(false, two_keys.to_vec())], 0);
+    let saturated = judge(1, vec![Step::PlantPage(true, vec![two_keys[0]])], 0);
+    let unfenced = judge(1, Vec::new(), 8);
+
+    assert_eq!(uncovered.lost_in_memory, 2, "lost_in_memory: {uncovered:?}");
+    assert_eq!(separate.past_bound, 1, "past_bound: {separate:?}");
+    assert_eq!(oversized.past_cap, 1, "past_cap: {oversized:?}");
+    assert_eq!(
+        saturated.saturated_beside_entries, 1,
+        "saturated_beside_entries: {saturated:?}"
+    );
+    assert_eq!(
+        [&separate, &oversized, &saturated].map(|judgment| judgment.refused),
+        [1; 3],
+        "refused: {separate:?}, {oversized:?}, {saturated:?}"
+    );
+    assert_eq!(unfenced.unresolved, 1, "unresolved: {unfenced:?}");
+}
+
+fn stored(entries: &[Entry]) -> Read<CoveragePage> {
+    plant_page(&seeded(), false, entries)
 }
 
 fn asked(
@@ -844,14 +949,7 @@ fn a_write_whose_index_answers_nothing_takes_its_chunks_from_the_page() {
     let store = seeded();
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
     let mut fencing = fenced(&mut client, &record(), 4);
-    let mut key = [0x33; 32];
-    key[..8].copy_from_slice(&1_u64.to_le_bytes());
-    let mut other = key;
-    other[31] ^= 1;
-    let mut beside = [0x44; 32];
-    beside[..8].copy_from_slice(&3_u64.to_le_bytes());
-    assert_eq!(page_of(&key, record().pages), 1);
-    assert_eq!(page_of(&beside, record().pages), 1);
+    let [key, other, beside] = twinned_keys();
     assert_ne!(mark(&key), mark(&other));
 
     let planted = Planted::new(IndexPlant::Used);
@@ -927,4 +1025,39 @@ fn a_write_whose_index_answers_nothing_takes_its_chunks_from_the_page() {
             (other, interval(1, 2))
         ]
     );
+}
+
+#[test]
+fn an_index_miss_ends_the_acknowledged_answer_for_its_key() {
+    let store = seeded();
+    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+    let mut fencing = fenced(&mut client, &record(), 4);
+    let [key, other, beside] = twinned_keys();
+    assert_ne!(mark(&key), mark(&beside));
+
+    let planted = Planted::new(IndexPlant::Restamped);
+    for entry in [(beside, interval(1, 1)), (key, interval(5, 6))] {
+        assert_eq!(
+            fencing.cover_page(&mut client, &[entry]),
+            Ok(Progress::Done)
+        );
+    }
+    assert_eq!(
+        decode_entries(&page(&store, 1).entries).unwrap(),
+        [(beside, interval(1, 1)), (key, interval(5, 6))],
+        "premise: the page holds both entries, and the planted index lists the first alone"
+    );
+    assert!(fencing.acknowledged_blocks((beside, interval(1, 1))));
+    assert!(
+        !fencing.acknowledged_blocks((key, interval(5, 6))),
+        "a miss of the index that names the known value answers false, with no pass over the page"
+    );
+    drop(planted);
+
+    assert_eq!(
+        fencing.cover_page(&mut client, &[(other, interval(1, 2))]),
+        Ok(Progress::Done)
+    );
+    assert!(fencing.acknowledged_blocks((key, interval(5, 6))));
+    assert!(!fencing.acknowledged_blocks((key, interval(5, 7))));
 }

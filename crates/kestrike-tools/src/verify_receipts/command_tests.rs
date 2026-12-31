@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use rustix::fs::inotify;
 
-use super::{Checkout, Rejudges, bounds, imported, request};
+use super::{Checkout, Rejudges, bounds, imported, request, unlinked};
 use crate::args::Parsed;
+use crate::environ::{self, Environ};
 use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -33,6 +34,52 @@ fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+#[test]
+fn a_copy_below_another_repository_has_no_revision() {
+    let repository = crate::paths::tests::Scratch::new("verify-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    let environ = std::env::vars_os().collect();
+    let fault = super::git_revision(&copy, &environ).expect_err("the copy has no commit");
+    assert!(
+        fault
+            .to_string()
+            .contains("returned non-zero exit status 128."),
+        "{fault}"
+    );
+    assert!(super::git_revision(&repository.0, &environ).is_ok());
+}
+
+#[test]
+fn an_inherited_git_directory_of_another_repository_gives_the_checkout_s_own_revision() {
+    let own = Scratch::new("verify-own");
+    crate::kani::top::tests::copy_below_a_repository(&own);
+    let plain: Environ = std::env::vars_os().collect();
+    let revision = super::git_revision(&own.0, &plain).expect("the checkout's commit");
+    let other = checkout();
+    let named = super::git_revision(&other, &plain).expect("the other repository's commit");
+    assert_ne!(revision, named);
+    let git = Command::new("git")
+        .arg("-C")
+        .arg(&other)
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ])
+        .output()
+        .expect("git names the other repository");
+    let printed = String::from_utf8(git.stdout).expect("the paths are UTF-8");
+    let mut inherited = plain;
+    for (name, path) in ["GIT_DIR", "GIT_COMMON_DIR"]
+        .into_iter()
+        .zip(printed.lines())
+    {
+        environ::set(&mut inherited, name, path.into());
+    }
+    assert_eq!(super::git_revision(&own.0, &inherited).ok(), Some(revision));
+}
+
 fn record(id: &str, job: &str, tests: &str) -> String {
     format!(
         r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}", "tests": {tests}, "controls": [], "reference": "r"}}"#
@@ -50,6 +97,7 @@ fn again(records: &str) -> Vec<Refused> {
             quint: Runner::new(Starts::own(&top)),
             declaration: QuintDeclaration::new(&top),
             catalog: json::parse(&format!(r#"{{"records": {records}}}"#)).unwrap(),
+            committed: inventory.clone(),
             inventory: inventory.clone(),
             fuzz: vec![Text::from("fuzz")],
             qualified: Vec::new(),
@@ -245,7 +293,8 @@ fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
 /// and without it. An import that parsed with the form that takes no refusal would end the
 /// test executable at the refused reservation, through the allocation error handler, and one
 /// that worded the refused reservation as a receipt that is no document would fail the
-/// sentence.
+/// sentence. The crash carries the mark of a refused reservation (`Fault::found_no_room`)
+/// and the control's carries none; an import that builds its crash with no mark fails.
 #[test]
 fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_the_reservation() {
     let scratch = Scratch::new("verify-receipts-import-no-room");
@@ -254,23 +303,45 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
     let shown = path.display();
     let read = || {
         let read = imported(path.as_os_str());
-        read.map(|read| matches!(read, Value::Object(_)))
-            .map_err(|fault| fault.to_string())
+        read.map(|(read, _)| matches!(read, Value::Object(_)))
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
     fs::write(&path, receipt("0")).expect("the receipt is written");
     let fault = format!("Crash: unreadable {shown}: {}", no_room(&receipt("0")));
-    assert_eq!(refusals(|| heap::limited(ROOM, read)), (Err(fault), 1));
+    let under = refusals(|| heap::limited(ROOM, read));
+    assert_eq!(under, (Err((fault, true)), 1));
     assert_eq!(read(), Ok(true));
 
     fs::write(&path, receipt("nope")).expect("the receipt is written");
     let blamed = read();
     let opens = format!("Crash: unreadable {shown}: ");
     assert!(
-        matches!(&blamed, Err(fault) if fault.starts_with(&opens) && !fault.contains("fit in memory")),
+        matches!(&blamed, Err((fault, false)) if fault.starts_with(&opens) && !fault.contains("fit in memory")),
         "{blamed:?}"
     );
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed, 0));
+}
+
+/// The open that gives the imported receipt's bytes takes no link itself, so a link that is put
+/// at the receipt's name behind the import's first look at the entry is refused in the same
+/// words, and the bytes of the file that it leads to are not read. The control is that file
+/// under its own name.
+#[test]
+fn the_open_of_an_imported_receipt_takes_no_link() {
+    let scratch = Scratch::new("verify-receipts-import-link");
+    let [file, link] = ["receipt.json", "link.json"].map(|name| scratch.0.join(name));
+    fs::write(&file, "{}").expect("the receipt is written");
+    std::os::unix::fs::symlink(&file, &link).expect("the link is made");
+    let read = |path: &Path| unlinked(path.as_os_str()).map_err(|refused| refused.to_string());
+    let refused = format!(
+        "Refusal: the imported receipt '{}' is a symbolic link",
+        link.display()
+    );
+    assert_eq!(read(&link), Err(refused.clone()));
+    assert_eq!(read(&file), Ok(b"{}".to_vec()));
+    let imported = imported(link.as_os_str()).map_err(|refused| refused.to_string());
+    assert_eq!(imported.map(|_| ()), Err(refused));
 }
 
 /// A record whose `id` passes 256 characters fails the shape rule, so the second judgment names
@@ -584,7 +655,7 @@ fn a_mount_case_behind_a_carriage_return_in_a_comment_is_no_case_that_credit_ask
         fs::write(scratch.0.join("unheld.txt"), unheld).expect("the output is written");
         let digest = python::hexdigest(unheld.as_bytes());
         let inputs = json::parse(&format!(r#"{{"unheld.txt": "{digest}"}}"#)).unwrap();
-        super::unheld_gap(&bounds.script, &scratch.0, &inputs)
+        super::listed_gap(&super::MOUNTED, &bounds.script, &scratch.0, &inputs)
             .expect("the inputs are an object")
             .map(|gap| gap.to_string())
     };
@@ -614,6 +685,7 @@ fn a_fault_of_the_lane_s_settings_stops_the_credit_of_the_workspace_lane_alone()
                 quint: Runner::new(Starts::own(&top.0)),
                 declaration: QuintDeclaration::new(&top.0),
                 catalog: json::parse(r#"{"records": []}"#).unwrap(),
+                committed: json::parse(inventory).unwrap(),
                 inventory: json::parse(inventory).unwrap(),
                 fuzz: vec![Text::from("fuzz")],
                 qualified: Vec::new(),
@@ -704,11 +776,15 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             assert_eq!(refused, Err(fault.clone()), "{script}");
         }
     }
-    let mounts = format!("{LANE}MOUNT_CASE=unit::one\nMOUNT_CASE=(\n  unit::two\n)\n");
-    assert_eq!(
-        declared("bounds-two-mounts", &mounts).map(|_| ()),
-        Err("AttributeError: scripts/rust-lane.sh assigns MOUNT_CASE on 2 lines".to_owned())
-    );
+    for list in ["MOUNT_CASE", "LAB_CASES"] {
+        let twice = format!("{LANE}{list}=unit::one\n{list}=(\n  unit::two\n)\n");
+        assert_eq!(
+            declared("bounds-two-lists", &twice).map(|_| ()),
+            Err(format!(
+                "AttributeError: scripts/rust-lane.sh assigns {list} on 2 lines"
+            ))
+        );
+    }
     let read = "# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n\
                 echo \"$LIBRARY_PEAK_MIB=$CONTRACT_CASE\"\n\
                 for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n\
@@ -749,4 +825,75 @@ fn a_process_list_in_another_form_than_single_quoted_patterns_is_a_fault() {
             "{parted:?}"
         );
     }
+}
+
+/// A refused reservation in the credit of an imported receipt is the command's fault, and no
+/// credit of the derived receipt in its place. The imported receipt binds an evidence file
+/// that stands with spaces behind it up to twice the thread's limit and that the derivation
+/// does not read, so the receipt differs from the derived one and the credit of the imported
+/// receipt is the first read of that file. Under the limit its buffer is refused the one
+/// reservation that would take it past the limit, room for one more chunk of 8,192 bytes, and
+/// the judgment ends with that read's fault. With the limit lifted the same receipt is judged
+/// and refused for differing from the derived one. A judgment that takes the fault as one of
+/// the imported receipt credits the derived receipt in its place and ends with refusals.
+#[test]
+fn a_refused_reservation_in_the_credit_of_an_imported_receipt_is_the_command_s_fault() {
+    use crate::environ::Environ;
+    use crate::verify_receipts::receipt::COMMITTED;
+    use crate::verify_receipts::test_support::{BUFFER_NO_ROOM, padded};
+
+    let scratch = Scratch::new("verify-receipts-second-credit-no-room");
+    let top = scratch.0.join("top");
+    let inventory = r#"{"qualified": {"isa-x86-64": {"target": "isa", "rows": []}}}"#;
+    for name in COMMITTED {
+        let path = top.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = if name == super::INVENTORY {
+            inventory
+        } else {
+            "committed\n"
+        };
+        fs::write(path, text).unwrap();
+    }
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).unwrap();
+    let wide = padded("kept");
+    let extra = evidence.join("extra.txt");
+    fs::write(&extra, &wide).unwrap();
+    let receipt = scratch.0.join("receipt.json");
+    let bound = format!(
+        r#"{{"job": "isa-x86-64", "module": null, "inputs": {{"extra.txt": "{}"}}}}"#,
+        python::hexdigest(wide.as_bytes())
+    );
+    fs::write(&receipt, bound).unwrap();
+    let checkout = Checkout {
+        top: &top,
+        quint: Runner::new(Starts::own(&top)),
+        declaration: QuintDeclaration::new(&top),
+        catalog: json::parse(r#"{"records": []}"#).unwrap(),
+        committed: json::parse(inventory).unwrap(),
+        inventory: json::parse(inventory).unwrap(),
+        fuzz: Vec::new(),
+        qualified: vec![Text::from("isa-x86-64")],
+    };
+    let (job, revision, environ) = (Text::from("isa-x86-64"), Text::from("r1"), Environ::new());
+    let credit = || {
+        let imported = Some(receipt.as_os_str());
+        let lane = ("credit", &job, None, evidence.as_path(), imported, true);
+        let judged = super::judged(&checkout, lane, Vec::new(), &revision, &environ);
+        let codes = |judged: super::Judged| -> Vec<&'static str> {
+            judged.refusals.iter().map(|refused| refused.code).collect()
+        };
+        judged
+            .map(codes)
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+    };
+
+    let fault = format!("OSError: {}: {BUFFER_NO_ROOM}", extra.display());
+    assert_eq!(
+        refusals(|| heap::limited(ROOM, credit)),
+        (Err((fault, true)), 1)
+    );
+    let codes = credit().expect("with room the imported receipt is judged");
+    assert_eq!(codes.first(), Some(&"unbound-input"), "{codes:?}");
 }

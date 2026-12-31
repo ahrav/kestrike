@@ -467,6 +467,10 @@ impl Store for Lent<'_> {
     fn namespace(&self) -> Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 struct Kept<'a>(&'a mut Watermark);
@@ -1413,7 +1417,7 @@ pub(crate) const COPIED: &[Copied] = &[
         sites: &[Site {
             file: "takeover.rs",
             owner: "Takeover",
-            function: "run",
+            function: "run_vetted",
         }],
     },
 ];

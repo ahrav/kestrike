@@ -2544,6 +2544,9 @@ pub(crate) mod tests {
 
     const ABOVE_EVERY_PID: u32 = u32::MAX;
     const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+    /// The longest the watch thread of the held-pipe case waits for the
+    /// spawn's return.
+    const RETURN_BOUND: Duration = Duration::from_secs(10);
 
     fn quiet(program: &str) -> Command {
         let mut command = Command::new(program);
@@ -5013,10 +5016,20 @@ pub(crate) mod tests {
     /// A hook registered ahead of the arming hook forks a holder: a
     /// process that keeps the child's copy of both ends of the status
     /// pipe, closes every higher descriptor, the library's report pipe
-    /// among them, and pauses. The status pipe takes the two lowest free
-    /// descriptor numbers of this process, which runs the case alone.
-    /// The case sets SIGCHLD to its default action, so the holder keeps
-    /// its ID from its fork to this case's wait.
+    /// among them, and reads the case's release pipe to its end. The
+    /// status pipe takes the two lowest free descriptor numbers of this
+    /// process, which runs the case alone, and the release pipe, made
+    /// ahead of the placeholders that find those numbers, takes lower ones.
+    /// The holder is a child of the spawned shell until that shell ends,
+    /// and a shell reaps each child whose end it is signalled. The hook
+    /// closes its copy of the release pipe's write end ahead of its fork,
+    /// so this process holds the one write end and the holder lives until
+    /// that end closes. The watch thread closes it behind the case's own
+    /// reap of the shell, whose end hands the holder to this process, a
+    /// subreaper, and the holder then exits with a status of its own.
+    /// Where this process is gone the kernel closes that end, so the holder
+    /// ends by itself. The case sets SIGCHLD to its default action, so the
+    /// holder keeps its ID from its fork to this case's wait.
     #[test]
     fn a_spawn_returns_while_another_forked_process_holds_its_status_pipe_s_write_end() {
         use std::io::Read;
@@ -5024,6 +5037,8 @@ pub(crate) mod tests {
         use std::os::unix::process::CommandExt;
         const ID: &str = "sys::tests::\
             a_spawn_returns_while_another_forked_process_holds_its_status_pipe_s_write_end";
+        /// The holder's exit status at the end of the release pipe.
+        const RELEASED: libc::c_int = 23;
         let _processes = processes();
         if !enters(ID) {
             return;
@@ -5031,6 +5046,8 @@ pub(crate) mod tests {
         super::child_exits().unwrap();
         super::child_subreaper().unwrap();
         let (mut noted, note) = std::io::pipe().unwrap();
+        let (release, released) = std::io::pipe().unwrap();
+        let [reads, writes] = [release.as_raw_fd(), released.as_raw_fd()];
         let (returned, returns) = std::sync::mpsc::channel::<()>();
         let lowest = [(); 2].map(|()| File::open("/dev/null").unwrap());
         let [status, report] = lowest.each_ref().map(AsRawFd::as_raw_fd);
@@ -5038,53 +5055,73 @@ pub(crate) mod tests {
             let mut holder = [0; size_of::<libc::pid_t>()];
             noted.read_exact(&mut holder).unwrap();
             let holder = libc::pid_t::from_ne_bytes(holder);
-            let prompt = returns.recv_timeout(Duration::from_secs(10)).is_ok();
+            let prompt = returns.recv_timeout(RETURN_BOUND).is_ok();
             let ends = [status, report]
                 .map(|end| std::fs::read_link(format!("/proc/{holder}/fd/{end}")).ok());
-            // SAFETY: `kill` takes its arguments by value.
-            let killed = unsafe { libc::kill(holder, libc::SIGKILL) };
-            (prompt, ends, killed, holder)
+            // Behind a prompt return the release waits for the case's reap
+            // of the shell. A spawn that waits for the holder's end returns
+            // only at this release, which then comes at the bound above.
+            if prompt {
+                let _ = returns.recv();
+            }
+            drop(released);
+            (prompt, ends, holder)
         });
         let number = note.as_raw_fd();
         let mut command = exits_7();
         // SAFETY: the hook runs in the forked child, which holds one
         // thread, and this process runs the case alone and registers no
         // fork handler, so its `fork` runs no code of another thread.
-        // `note` outlives the spawn, so `number` names its descriptor in
-        // the child, and `report` is a number the child holds open.
+        // `note` and `release` outlive the spawn and the watch thread
+        // holds `released` until the hook has written, so `number`, `reads`
+        // and `writes` name their descriptors in the child, and `report` is
+        // a number the child holds open. The holder calls `close_range`,
+        // `read` and `_exit` and reads `errno`, each safe in a forked child.
         unsafe {
-            command.command.pre_exec(move || match libc::fork() {
-                -1 => Err(io::Error::last_os_error()),
-                0 => {
-                    let above = super::Word::from(report) + 1;
-                    super::raw(libc::SYS_close_range, [above, u32::MAX.into(), 0, 0, 0, 0]);
-                    libc::alarm(40);
-                    loop {
-                        libc::pause();
+            command.command.pre_exec(move || {
+                libc::close(writes);
+                match libc::fork() {
+                    -1 => Err(io::Error::last_os_error()),
+                    0 => {
+                        let above = super::Word::from(report) + 1;
+                        super::raw(libc::SYS_close_range, [above, u32::MAX.into(), 0, 0, 0, 0]);
+                        let mut byte = 0_u8;
+                        loop {
+                            match libc::read(reads, (&raw mut byte).cast(), 1) {
+                                0 => libc::_exit(RELEASED),
+                                -1 if io::Error::last_os_error().raw_os_error()
+                                    != Some(libc::EINTR) =>
+                                {
+                                    libc::_exit(libc::EXIT_FAILURE)
+                                }
+                                _ => {}
+                            }
+                        }
                     }
-                }
-                holder => {
-                    let holder = holder.to_ne_bytes();
-                    libc::write(number, holder.as_ptr().cast(), holder.len());
-                    Ok(())
+                    holder => {
+                        let holder = holder.to_ne_bytes();
+                        libc::write(number, holder.as_ptr().cast(), holder.len());
+                        Ok(())
+                    }
                 }
             });
         }
         drop(lowest);
         let spawned = super::spawn_leader(command, None);
         let _ = returned.send(());
-        let (prompt, [read_end, write_end], killed, holder) = watch.join().unwrap();
-        assert_eq!(killed, 0, "premise: the holder lives behind the spawn");
+        let ended = code(spawned);
+        let _ = returned.send(());
+        let (prompt, [read_end, write_end], holder) = watch.join().unwrap();
         let pipe = write_end.expect("premise: the holder's descriptor");
         assert!(pipe.to_string_lossy().starts_with("pipe:"), "{pipe:?}");
         assert_eq!(read_end, Some(pipe), "premise: both ends of one pipe");
         assert!(prompt, "the spawn returns while the holder lives");
-        assert_eq!(code(spawned), Some(7));
+        assert_eq!(ended, Some(7));
         assert_eq!(
             waited(holder, 0),
-            Ok((holder, libc::SIGKILL)),
-            "the holder stays a child of this process, with its ID its own, \
-             until this wait"
+            Ok((holder, RELEASED << 8)),
+            "the holder, a child of this process since the shell's end, keeps \
+             its ID until this wait and ends at its release"
         );
         assert_eq!(any_child(libc::WNOHANG), Err(Some(libc::ECHILD)));
     }

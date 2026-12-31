@@ -82,6 +82,17 @@ impl fmt::Display for Fault {
 
 impl error::Error for Fault {}
 
+pub(crate) fn once_more<T, E>(
+    mut call: impl FnMut() -> Result<T, E>,
+    fault: impl Fn(&E) -> Option<Fault>,
+) -> Result<T, E> {
+    let first = call();
+    let waited = first.as_ref().err().and_then(fault).is_some_and(|fault| {
+        fault.stage == Stage::Credentials && fault.kind == io::ErrorKind::TimedOut
+    });
+    if waited { call() } else { first }
+}
+
 /// `Client` sends calls to one AWS service endpoint, signed with the
 /// instance role's credentials and dated by its `Clock`.
 pub struct Client<W, C> {
@@ -89,6 +100,13 @@ pub struct Client<W, C> {
     wire: W,
     role: Role,
     clock: C,
+}
+
+#[cfg(test)]
+impl<W, C> Client<W, C> {
+    pub(crate) fn role(&self) -> &Role {
+        &self.role
+    }
 }
 
 impl<W: Wire, C: Clock> Client<W, C> {
@@ -135,6 +153,10 @@ impl<W: Wire, C: Clock> Client<W, C> {
         self.send_from(call, start, start + self.config.service.deadline)
     }
 
+    pub(crate) fn deadline(&self) -> Duration {
+        self.config.service.deadline
+    }
+
     /// The instant `Service::deadline` from now. `Config::new` bounds the
     /// deadline by `MAX_DEADLINE`, so the sum stays representable.
     pub(crate) fn deadline_from_now(&self) -> Instant {
@@ -179,11 +201,33 @@ impl<W: Wire, C: Clock> Client<W, C> {
     /// under one deadline, `Service::deadline` after `send_all` starts. It preserves each signing fault at the
     /// call's input position and maps wire losses to faults as `send` does.
     pub fn send_all(&mut self, calls: &[Call<'_>]) -> Vec<Result<Reply, Fault>> {
+        self.send_group(calls, None)
+    }
+
+    /// `send_led` is `send_all` with the last call under `lead`, cut to the deadline of the other calls. The
+    /// wire receives `lead` only when the last call signed.
+    pub(crate) fn send_led(
+        &mut self,
+        calls: &[Call<'_>],
+        lead: Instant,
+    ) -> Vec<Result<Reply, Fault>> {
+        self.send_group(calls, Some(lead))
+    }
+
+    fn send_group(
+        &mut self,
+        calls: &[Call<'_>],
+        lead: Option<Instant>,
+    ) -> Vec<Result<Reply, Fault>> {
         let start = Instant::now();
         let deadline = start + self.config.service.deadline;
-        let signed: Vec<_> = calls
-            .iter()
-            .map(|call| self.signed(call, start, deadline))
+        let lead = lead.map(|lead| lead.min(deadline));
+        let last = calls.len().saturating_sub(1);
+        let signed: Vec<_> = (calls.iter().enumerate())
+            .map(|(at, call)| {
+                let limit = lead.filter(|_| at == last).unwrap_or(deadline);
+                self.signed(call, start, limit)
+            })
             .collect();
         let requests: Vec<Request<'_>> = calls
             .iter()
@@ -197,7 +241,11 @@ impl<W: Wire, C: Clock> Client<W, C> {
                 })
             })
             .collect();
-        let mut sent = self.wire.send_all(&requests, deadline);
+        let led = lead.filter(|_| signed.last().is_some_and(Result::is_ok));
+        let mut sent = match led {
+            Some(lead) => self.wire.send_led(&requests, deadline, lead),
+            None => self.wire.send_all(&requests, deadline),
+        };
         if sent.len() != requests.len() {
             sent.clear();
         }

@@ -442,7 +442,9 @@ fn each_owner_rule_fails_on_its_altered_report() {
             version: None,
             closed: (tenure.g, tenure.a),
             roll_due: false,
-            fenced: false,
+            fenced: None,
+            withdrawal: None,
+            lapse_verified: false,
         };
         r.duties.exits.push((1, tenure, withdrawn.clone(), records));
     };
@@ -1363,6 +1365,7 @@ fn the_coverage_mark_reads_the_stored_interval_the_fence_and_the_write_each_repl
             fence,
             saturated,
             entries: encode_entries(entries),
+            ..CoveragePage::default()
         };
         page.encode()
     };

@@ -115,6 +115,99 @@ fn the_added_directed_skip_holds_the_recorded_search_of_one_case_and_mutation_of
     );
 }
 
+/// Rows follow the order of `added_cases.json`. Each row lists a case name, its invariant, `after` for
+/// a free search or `None` for a directed run, and the SHA-256 digests of `mint.qnt` and `case.qnt`.
+#[rustfmt::skip]
+const ADDED_ROWS: [(&str, &str, Option<u64>, &str, &str); 12] = [
+    ("mint-mutant-sender-adopts-the-committed-value", "MintAfterBump", Some(6),
+     "1628a965abc9cd1cc6b1937cd0afdf2c5df77f6fefeaced6ccf3d19080075478",
+     "dcfcf5685b047b76836383668868f59e915d47e4f32a7f996a3cf086ab0fc0ef"),
+    ("mint-mutant-acknowledgment-names-the-next-value", "MintAfterBump", Some(6),
+     "430041d33d999d6905cc66745a2cc39d35c325a1ffead7fc6bb1ee0028840fad",
+     "dcfcf5685b047b76836383668868f59e915d47e4f32a7f996a3cf086ab0fc0ef"),
+    ("mint-mutant-write-replaces-the-initial-value", "InDomain", None,
+     "70c83454ef38dfe35d292f81821231486736d8ba55323bc634b13c498c425e0c",
+     "2347e995bafe6ec1f60b5e1a6c57a7841e5e1979cff32853dd143bd290b37eb4"),
+    ("mint-mutant-issue-skips-a-value", "InDomain", None,
+     "5516252f0d67f993ce66b90e9fe55ece7b988e268a5a4d03813435a1d621d47c",
+     "86d04db64b09eb93e6ff6b274cdc1ec847304c1e26804bc19463927ab8e4f409"),
+    ("mint-mutant-write-keeps-the-version", "InDomain", Some(1),
+     "6381b2b014ee345ccffe7100773bac3c9cdc291d95d73b054e5d4489d435e7a5",
+     "dcfcf5685b047b76836383668868f59e915d47e4f32a7f996a3cf086ab0fc0ef"),
+    ("mint-mutant-write-clears-the-binding", "InDomain", None,
+     "9346841b56e96d297b700ce5f1d5a948c062fd93a5475d560e4e1aede27365ac",
+     "2347e995bafe6ec1f60b5e1a6c57a7841e5e1979cff32853dd143bd290b37eb4"),
+    ("mint-mutant-write-binds-the-slot-nobody-numbers", "InDomain", None,
+     "f53189c68249a83d561165d798ff89e60b9a7dfb8ba9ada82372665d5e80eebf",
+     "b2ff03c615818b244cbc4656cd368e971ee1a276a48216cadde7c40081c6b65e"),
+    ("mint-mutant-mint-under-the-earlier-session", "InDomain", None,
+     "fb7a50f449545aa142aed245b157c74facc5adef30a086d710d7bb6d99f89a9d",
+     "2f8bc3fd6bff8e3e129eead63659de4ffbae0cfafcb876a8438cb62709fdfba2"),
+    ("mint-mutant-crossing-under-the-earlier-session", "InDomain", None,
+     "7e84d9c0bc7e6987507df1cea46061f99440ebaabcf6200341635f3a909e83fd",
+     "98e6e223b3ea35df3bef8c968b7d322ca0e90818cd5624a87013a6484f6a9656"),
+    ("mint-mutant-crossing-under-another-slots-session", "CrossBehindMint", None,
+     "1f9c9e8b6a609977fe0e09608509750354e2e3f1ac6b3868b06493328063bd01",
+     "cc670062b00d5217b88452f98fde7a241dffbf4e7c80667d1bf670b41c7edd96"),
+    ("mint-mutant-fresh-bumps-commit-behind-the-write", "NoEpochReuse", None,
+     "7e89725666417e8d293cfd6e699fa1a13054e7fb0d9172bd17202e8522ec8f3d",
+     "2a76c7552efaa8b2f65aca4e90aac7b349a989116cb72076012dd3e6dea46b9f"),
+    ("mint-mutant-restart-bumps-commit-behind-the-write", "NoEpochReuse", None,
+     "7e89725666417e8d293cfd6e699fa1a13054e7fb0d9172bd17202e8522ec8f3d",
+     "2f3fa5d41f8cac483653c502baab0107b91d2c7a0e6624e5e21572b88626092e"),
+];
+
+/// The `case.qnt` digest covers a directed run's initial record and recipe. The `mint.qnt` digest covers
+/// the mutated line. The test compares that digest only when `quint/mint.qnt` matches the recorded blob.
+#[test]
+fn each_added_case_takes_a_recorded_argv_under_its_invariant_and_renders_the_texts_of_its_row() {
+    let listed: Vec<&str> = super::super::names_tests::ADDED
+        .iter()
+        .filter(|case| case.family == "mint")
+        .map(|case| case.name.as_str())
+        .collect();
+    let rowed: Vec<&str> = [ADDED]
+        .into_iter()
+        .chain(ADDED_ROWS.iter().map(|row| row.0))
+        .collect();
+    assert_eq!(listed, rowed);
+    let inputs = rows("inputs");
+    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
+    let (_, blob) = blobs
+        .iter()
+        .find(|(path, _)| path == "quint/mint.qnt")
+        .unwrap();
+    let same = recorded_tests::other_blob(&source().join("mint.qnt"), blob).is_none();
+    for (name, invariant, after, model, instance) in ADDED_ROWS {
+        let like = if after.is_some() { FREE } else { DIRECTED };
+        let row = inputs
+            .iter()
+            .find(|row| text(object(row).get("name").unwrap()) == like)
+            .unwrap();
+        let argv: Vec<OsString> = array(object(row).get("argv").unwrap())
+            .iter()
+            .map(|word| match text(word) {
+                "InDomain" => invariant.into(),
+                word => word.into(),
+            })
+            .collect();
+        let case = named(name);
+        let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
+        assert_eq!(
+            DISPATCH.command(&case, quint, directory, Some(9999), None),
+            Ok(argv),
+            "{name}"
+        );
+        let f = case.fields();
+        assert_eq!(f.expected, Expected::Violation, "{name}");
+        assert_eq!(f.after, after.map(Integer::from), "{name}");
+        let texts = [("mint.qnt", model), ("case.qnt", instance)]
+            .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
+        let held = recorded_tests::row_holds(&case, &texts, &source(), "mint.qnt", same);
+        assert_eq!(held, Ok(()), "{name}");
+    }
+}
+
 #[test]
 fn each_argv_takes_the_given_executable_directory_and_port() {
     probe_unbound_argv(DOCUMENT, "mint");

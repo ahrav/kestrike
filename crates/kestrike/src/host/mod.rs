@@ -34,6 +34,8 @@
 //! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
 //! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
 //! final status and the stop, and holds STARTING-ORDER's supervisor side.
+//! [`bounded`] runs `body` within one unwind boundary. The panic hook records the calling thread's first panic
+//! in its innermost `bounded` call.
 //! `lab`, which compiles under the lab cfg alone, is the door to the items a lab build of the owner binary
 //! reaches beside the gates' lab constructors.
 //!
@@ -47,10 +49,6 @@
 //!   production path reaches the composition.
 //! - ROLE-LICENSES-NOTHING (`NoEpochReuse`, `RecordsBeforeDevice`): the role read issues at most two store reads and
 //!   no store write, and touches no device; its shard read may persist a raised watermark to the client's local log.
-//!   The one device work an owner's composition may do ahead of the role read and of each sequence's records is the
-//!   withheld attach of its dataplane's stage (the WITHHELD invariant of `storage::device::spdk::withheld`), which
-//!   resets and connects this host's own controller, with no host identifier, no reservation command and no read
-//!   or write.
 //!   Each sequence rereads its own records at its step 1 and mints its session only from its own acknowledged write,
 //!   so a role that the records stopped supporting refuses at that step.
 //! - READ-ORDER: the role read takes the volume record before the shard record, as every check of
@@ -63,15 +61,19 @@
 //!   the previous incarnation's [`recover::hand_over`] before the next incarnation publishes, so a final status never
 //!   replaces a successor's untaken one in the cell, and the agent drops a predecessor's status it takes after a
 //!   successor's (INCARNATION-ORDER in [`agent`]). The agent's held-restart latch
-//!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status, and a report the agent sealed before taking
-//!   it can carry the earlier latch past the new incarnation's bump for at most one report period.
+//!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status when the exit label is absent or differs
+//!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`
+//!   or a notice of a later incarnation whose statuses its caller does not read (`Inputs::unread` in
+//!   [`agent`]): the latch persists until the grace expires, a later volume status or sync clears the
+//!   latch, or the agent's caller says that the volume's store was erased (`Agent::erased`), so a report
+//!   can carry the earlier latch past the new incarnation's bump.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the
 //!   process running with no device while it rereads its role, and the process leaves the park through
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
 //!   role again.
 //! - LENT-DROPS: a value that a caller lends [`incarnation::incarnate`], [`recover::recover`],
 //!   [`recover::stand_by`] or [`serve::bring_up`] runs the caller's code as it drops, and a drop that unwinds
-//!   while another unwind passes it ends the process. The host contains the drop of the values listed here, each
+//!   while another unwind passes it ends the process. The host contains the drop of four such values, each
 //!   inside an unwind boundary apart from the others', on the paths named here. A contained drop that unwinds
 //!   changes the exit of the end that holds it to `Rerun::Unwound` and keeps what that end carries, as the
 //!   function that drops it states; behind an unwind that leaves, that unwind goes on with its own payload.
@@ -94,23 +96,19 @@
 //!     unwind of the caller's code inside the wait.
 //!   - The admission closure of a single-reach fencer, called or not: at each release of the fencer by
 //!     `recover` and by `stand_by`, and behind an unwind of the caller's code inside the wait.
+//!     When `unserved` returns `Some(fault)`, `incarnate` drops the uncalled admission closure from
+//!     [`incarnation::Single`] through `unsequenced`. `begin` and `standby` also discard it through `unsequenced`.
 //!     [`fencer::Fencer::release`] contains nothing itself: a fencer that another caller releases or drops
 //!     takes both closures with it in that caller's frame. A refused [`fencer::Fencer::single_reach`] built
 //!     no fencer, and its cleanup is the constructor's, at no release of the host's: it drops the two closures
 //!     it was given, each inside a boundary of its own, ahead of its check's return.
-//!   - The lane's start, the hook, the stop and the park that `incarnate` was lent, and behind them the report
-//!     of the open, for a role that waits, which calls none of the five: where `begin` returned that the role
-//!     waits, behind the drop of the uncalled step, and the report where the step and those four dropped
-//!     without unwinding. A report whose own drop unwinds is told of no open, and its end's line is not offered.
 //!
 //!   Every other value a caller lends drops outside those boundaries, in the frame that holds it, as that frame
 //!   returns or as an unwind passes it, and drops without unwinding: the driver, a fencer's table and the
 //!   transport, in a custody, in a result or in a frame that unwound; a connect closure that was called, which
 //!   drops what it holds as its call ends, while its frame still holds the driver it built; a serving clock
 //!   inside a volume, on every path but the one named above; the nonce fill of a start-up; the view period,
-//!   the nominations, the witness clock and the persist step of a standby's wait; those five closures of
-//!   `incarnate` wherever another end left one unused, the end of a role that waits whose unused serving clock
-//!   or connect unwound as `recover` dropped it among them; and every other closure,
+//!   the nominations, the witness clock and the persist step of a standby's wait; and every other closure,
 //!   writer and source these functions take. A caller whose value cannot hold to that lends a reference to it,
 //!   or a closure that owns nothing. The rule withdraws no guarded drop, stop, typed refusal or payload that the
 //!   text of one of these functions states.
@@ -124,14 +122,19 @@ macro_rules! unit_test {
 }
 
 pub mod agent;
+#[cfg(any(test, kestrike_lab))]
+mod built_here;
 pub mod cause;
 pub mod config;
 pub mod cycle;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
+#[cfg(kani)]
+mod fallback_kani;
 pub mod fencer;
 pub mod gate;
+pub mod gone;
 pub mod incarnation;
 pub mod inputs;
 pub mod keys;
@@ -139,30 +142,46 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod owner_body;
+pub mod owners;
+pub mod owners_fit;
+pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
+pub mod range_process;
+pub mod range_serves;
+pub mod range_tenure;
+pub mod ranges;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
+pub mod several;
+pub mod several_start;
 pub mod supervise;
 #[cfg(kani)]
 mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
+pub mod time_namespace;
+pub mod turns;
 
+pub use crate::net::serving::StopWord;
 pub use agent::Agent;
+#[cfg(kestrike_lab)]
+pub use built_here::{BuiltElsewhere, BuiltHere};
 pub use duties::Duties;
 pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
 #[cfg(kestrike_lab)]
 pub use gate::LabQualification;
-pub use incarnation::{Incarnated, incarnate};
+pub use incarnation::incarnate;
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
+pub use panic_note::{PanicNote, bounded};
 pub use recover::{
-    Acquired, Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over,
+    Acquired, Ended, Reached, Recovery, Role, Settling, Signals, Sources, Tenure, hand_over,
     held_load_status, held_status, recover, role, stand_by, survey,
 };
 pub use renewal::Renewal;
@@ -176,17 +195,23 @@ mod agent_composed_tests;
 #[cfg(test)]
 mod agent_hosts_tests;
 #[cfg(test)]
+mod agent_partition_oracle_tests;
+#[cfg(test)]
+mod agent_restart_tests;
+#[cfg(test)]
 pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod first_end_tests;
 #[cfg(test)]
+pub(crate) mod first_start_host_fault_tests;
+#[cfg(test)]
 mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
-mod recover_reach_tests;
+pub(crate) mod recover_reach_tests;
 #[cfg(test)]
 mod recover_tests;
 #[cfg(test)]

@@ -47,8 +47,8 @@
 //! zone's census lists on the shard's slot and not on the named shard's, where the named shard's record names
 //! that host in no role, neither owner, standby nor holder of its spare (`Reconciler::entry_exits`). Over a
 //! survey that shows the name the zone loop plans the end, the detach and the gone mark of that entry alone, by
-//! the same three tests, keeps the shard's census slot until the entry reads gone, and plans no step of the
-//! shard's enrollment. Beside
+//! the same three tests, keeps the shard's census slot until the entry reads gone and no listing shows its
+//! instance, and plans no step of the shard's enrollment. Beside
 //! a shard read that returned no value, the owner's view reads the own volume's record under such a name as it
 //! reads a retired one and the owner withdraws with no flip request; the owner's poll
 //! (`Volume::owner_poll` in `storage`) takes no pair of such a record into the pairs its authority holds recorded.
@@ -63,8 +63,7 @@
 //! name that lands behind a sequence's last read of the volume record is read at that sequence's next read of
 //! it, and for a serving owner at its next poll that reads both records or its view's next read of the own
 //! volume's record. A reader judges the record its read returned, so a store that returns an older record
-//! returns an older name. A record that names no shard passes: a shard's first volume names
-//! none until the flip that displaces it (SHARD-FROM-RECORDS in `reconcile`).
+//! returns an older name.
 
 use super::reconcile::foreign;
 use super::records::{

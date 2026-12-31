@@ -1,6 +1,6 @@
-use crate::failover::report::{ReportError, SCHEMA};
+use crate::failover::report::{READS, ReportError, SecondOwnerRefusal};
 use crate::failover::sim::host;
-use crate::failover::zone_loop::observe::RefusedReports;
+use crate::failover::zone_loop::observe::{RefusedChange, RefusedReports};
 use crate::failover::zone_loop::sources::Unreachable;
 
 use super::observe::{Fixture, S, START};
@@ -25,7 +25,7 @@ fn forged_tag(fixture: &mut Fixture, number: u64) -> Vec<u8> {
 
 fn other_schema(fixture: &mut Fixture, number: u64) -> Vec<u8> {
     let mut bytes = fixture.sealed(number, &[]);
-    bytes[4..6].copy_from_slice(&(SCHEMA + 1).to_be_bytes());
+    bytes[4..6].copy_from_slice(&(READS.1 + 1).to_be_bytes());
     bytes
 }
 
@@ -44,7 +44,7 @@ fn listed_and_lines(
 
 #[test]
 fn a_tag_refusal_and_a_schema_refusal_on_two_hosts_name_each_host_with_its_own_refusal() {
-    let found = SCHEMA + 1;
+    let found = READS.1 + 1;
     let schema = format!("Schema {{ found: {found} }}");
     for (tagged, other) in [(1, 3), (3, 1)] {
         let mut fixture = Fixture::new(3, 1);
@@ -70,6 +70,19 @@ fn a_tag_refusal_and_a_schema_refusal_on_two_hosts_name_each_host_with_its_own_r
         expected.sort();
         let expected: Vec<String> = expected.into_iter().map(|(_, line)| line).collect();
         assert_eq!(lines, expected, "the tag refusal on host {tagged}");
+    }
+}
+
+#[test]
+fn a_refusal_behind_the_tag_s_check_names_the_host_as_verified() {
+    let second = ReportError::SecondOwner(SecondOwnerRefusal::Order);
+    for (error, kind) in [
+        (ReportError::Flag, "Flag"),
+        (ReportError::Field, "Field"),
+        (second, "SecondOwner(Order)"),
+    ] {
+        let line = RefusedChange::Refused(host(3), error).to_string();
+        assert_eq!(line, refused(3, kind, VERIFIED));
     }
 }
 
@@ -108,7 +121,7 @@ fn a_refusal_of_another_kind_names_its_host_again_a_duplicate_among_them() {
     let second = fixture.sealed(1, &[]);
     let tagged = forged_tag(&mut fixture, 1);
     let schemed = other_schema(&mut fixture, 1);
-    let schema = format!("Schema {{ found: {} }}", SCHEMA + 1);
+    let schema = format!("Schema {{ found: {} }}", READS.1 + 1);
     let reads = [
         (first.clone(), vec![]),
         (second, vec![]),

@@ -8,23 +8,27 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::failover::loss::Health;
-use crate::failover::records::Host;
+use crate::failover::records::{Host, NamedCheckpoint};
+use crate::failover::report::form_tests::sealed_as;
 use crate::failover::report::status::{
-    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS,
-    REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
+    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, HoldAlarm,
+    RECEIPTS, REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm,
+    ZonePart, verdict_at,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Captures, ClockClass, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus,
-    Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
-    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart,
-    Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
+    Backlog, Captures, ClockClass, Damage, ENTRY_12, ENTRY_13, ENTRY_15, Ended, EndedExit,
+    Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge, Holdings, HostState,
+    LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, Refusal, Registrants, ReportKey, Restart,
+    Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId, command_errors,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::standbys::Need;
 use crate::failover::standbys::Zone;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::LoadCause;
@@ -244,27 +248,62 @@ pub(crate) fn registrant_ended() -> Twin<Option<Registrants>> {
 pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
     let intact = Retention {
         first_damage: None,
-        installed: 12,
-        omitted: 0,
+        installed: Some(12),
+        omitted: Some(0),
+        expired: Some(0),
         held_units: 48,
         failed_units: 0,
         unread_units: 0,
+        disputed_units: Some(0),
+        disputed_blocks: Some(0),
         suffix_damage: 0,
         suffix_tails: 0,
         suffix_dropped: 0,
         suffix_unread: 0,
+        suffix_wide: Some(0),
         slot_superseded: 0,
         slot_withheld: 0,
     };
     let damaged = Retention {
         first_damage: Some(Damage::Content),
-        installed: 11,
+        installed: Some(11),
         failed_units: 1,
         ..intact
     };
     Twin {
         fault: Some(damaged),
         clean: Some(intact),
+    }
+}
+
+pub(crate) fn unit_disputed() -> Twin<Option<Retention>> {
+    let failed = Retention {
+        first_damage: Some(Damage::Unread),
+        unread_units: 1,
+        ..retention_damage().clean.unwrap()
+    };
+    let disputed = Retention {
+        disputed_units: Some(1),
+        ..failed
+    };
+    Twin {
+        fault: Some(disputed),
+        clean: Some(failed),
+    }
+}
+
+pub(crate) fn block_disputed() -> Twin<Option<Retention>> {
+    let failed = Retention {
+        suffix_unread: 1,
+        ..retention_damage().clean.unwrap()
+    };
+    let disputed = Retention {
+        disputed_blocks: Some(1),
+        ..failed
+    };
+    Twin {
+        fault: Some(disputed),
+        clean: Some(failed),
     }
 }
 
@@ -327,9 +366,9 @@ pub(crate) fn coverage_page_near_cap() -> Twin<Gauge> {
     }
 }
 
-/// The gauge of invalidations at its bound of 64, and at none.
+/// `fault` represents a full backlog of 4,096 invalidations; `clean` represents an empty backlog.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
-    let bound = 64;
+    let bound = 4096;
     Twin {
         fault: Gauge::known(bound, bound),
         clean: Gauge::known(0, bound),
@@ -347,6 +386,15 @@ pub(crate) fn publication_stuck() -> Twin<Option<bool>> {
     Twin {
         fault: Some(true),
         clean: Some(false),
+    }
+}
+
+/// Only the fault twin produces the one-report increase in `captures.refused` that the `replacement-refused` alarm
+/// requires.
+pub(crate) fn replacement_refused() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
     }
 }
 
@@ -465,6 +513,10 @@ pub(crate) fn volume_unnamed() -> Twin<Option<u64>> {
     }
 }
 
+pub(crate) fn volume_unjudged() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// The tag refusals of two successive statuses: one forged report between them, and none.
 pub(crate) fn report_forged() -> Twin<[u32; 2]> {
     Twin {
@@ -475,6 +527,15 @@ pub(crate) fn report_forged() -> Twin<[u32; 2]> {
 
 /// The schema refusals of two successive statuses: one schema-2 report between them, and none.
 pub(crate) fn report_schema() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+/// The flag refusals of two successive statuses: one report with a label above the reader's table between them, and
+/// none.
+pub(crate) fn report_label() -> Twin<[u32; 2]> {
     Twin {
         fault: [0, 1],
         clean: [0, 0],
@@ -625,6 +686,13 @@ pub(crate) fn wave_halted() -> Twin<(GateState, Option<GateReason>)> {
     }
 }
 
+pub(crate) fn wave_held() -> Twin<HoldAlarm> {
+    Twin {
+        fault: HoldAlarm::Raised,
+        clean: HoldAlarm::Clear,
+    }
+}
+
 /// A fresh-host need under the zone host hold, and the same need with the hold clear.
 pub(crate) fn fresh_held_zone_host() -> Twin<bool> {
     Twin {
@@ -644,6 +712,17 @@ pub(crate) fn fresh_held_operator() -> Twin<bool> {
 /// One shard whose record names an owner with an ended attach of the active volume, and none.
 pub(crate) fn owner_attach_ended() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
+}
+
+pub(crate) fn moved_unserved() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
+pub(crate) fn surveys_late() -> Twin<[u32; 3]> {
+    Twin {
+        fault: [1, 2, 3],
+        clean: [1, 2, 0],
+    }
 }
 
 /// A tick whose instance listing failed while its other sources read, and one that read all four.
@@ -742,10 +821,151 @@ pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
     }
 }
 
+/// The first report uses the `other_version_frames` count at index 0; each later report uses the count at index 1.
+pub(crate) fn frames_other_version() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [3, 4],
+        clean: [3, 3],
+    }
+}
+
+pub(crate) fn read_failed() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn write_failed() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn read_failed_byte() -> Twin<[u8; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn write_failed_byte() -> Twin<[u8; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn holds_refused() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+/// The twins isolate the 10% `free_units` boundary at the 64-slot floor: `fault` reaches the threshold and `clean`
+/// falls one unit short.
+pub(crate) fn volume_slot_bound() -> Twin<Holdings> {
+    let bound = Holdings {
+        members: Some(131_008),
+        free_slots: Some(64),
+        free_units: Gauge::known(100_000, 1_000_000),
+        slots_floor: Some(true),
+    };
+    Twin {
+        fault: bound,
+        clean: Holdings {
+            free_units: Gauge::known(99_999, 1_000_000),
+            ..bound
+        },
+    }
+}
+
+pub(crate) fn statuses_other_version() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [3, 4],
+        clean: [3, 3],
+    }
+}
+
+pub(crate) fn owner_unstarted() -> Twin<u64> {
+    Twin { fault: 1, clean: 0 }
+}
+
+pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::Unformatted),
+        clean: Some(Metadata::Open),
+    }
+}
+
+pub(crate) fn device_refused() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::OtherDevice),
+        clean: Some(Metadata::Open),
+    }
+}
+
+pub(crate) fn retirement_by_format() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::ForeignFormat),
+        clean: Some(Metadata::Open),
+    }
+}
+
+pub(crate) fn hold_no_holder_serving() -> Twin<(Option<Withdrawal>, Option<Registrants>)> {
+    Twin {
+        fault: (Some(Withdrawal::Unheld), Some(Registrants::NotHolder)),
+        clean: (None, Some(Registrants::Sole)),
+    }
+}
+
+/// The recovery part of a restart that refused its shard record's named checkpoint, which the volume's layout
+/// cannot hold: it stops with no flip and no recovery hint, and the host parks that refusal and publishes its
+/// entry, whose part carries no age. The clean twin's is that of the restart the next incarnation completes
+/// behind the record's repair. A
+/// page cap below the encoded empty page is refused the same way and reads check `coverage` with next `hold`.
+pub(crate) fn record_uncompletable() -> Twin<Recovery> {
+    let fault = Recovery {
+        age_us: None,
+        ..refused(
+            RecoveryKind::Restart,
+            RecoveryCheck::Named,
+            RecoveryNext::Stop,
+            None,
+        )
+    };
+    Twin {
+        fault,
+        clean: completed(),
+    }
+}
+
+/// The two causes for which a coverage page withdraws the owner's authority: a store regression and a newer fence.
+pub(crate) fn withdrawn_regression() -> Twin<Option<Withdrawal>> {
+    Twin {
+        fault: Some(Withdrawal::Regression),
+        clean: Some(Withdrawal::NewerFence),
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
     Report {
+        host: u64,
+        state: Box<HostState>,
+        entries: Vec<VolumeEntry>,
+    },
+    /// `Former` seals schema 12 reports using a separate sequence counter for each `(host, boot)` pair.
+    Former {
+        host: u64,
+        state: Box<HostState>,
+        entries: Vec<VolumeEntry>,
+    },
+    Wide {
+        schema: u16,
         host: u64,
         state: Box<HostState>,
         entries: Vec<VolumeEntry>,
@@ -798,12 +1018,26 @@ fn entries(n: u64, edit: impl Fn(u64, &mut VolumeEntry)) -> Vec<Step> {
         .collect()
 }
 
-/// `n` reports of host 1 with no entry and the host part `edit` changes.
-fn hosts(n: u64, edit: impl Fn(&mut HostState)) -> Vec<Step> {
+fn former_entries(n: u64, edit: impl Fn(u64, &mut VolumeEntry)) -> Vec<Step> {
     (0..n)
-        .map(|_| {
+        .map(|at| {
+            let mut entry = owner();
+            edit(at, &mut entry);
+            Step::Former {
+                host: 1,
+                state: Box::new(host_state()),
+                entries: vec![entry],
+            }
+        })
+        .collect()
+}
+
+/// `n` reports of host 1 with no entry and the host part `edit` changes.
+fn hosts(n: u64, edit: impl Fn(u64, &mut HostState)) -> Vec<Step> {
+    (0..n)
+        .map(|at| {
             let mut state = host_state();
-            edit(&mut state);
+            edit(at, &mut state);
             Step::Report {
                 host: 1,
                 state: Box::new(state),
@@ -846,7 +1080,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 84] = [
+    let rows: [(&'static str, Build); 114] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -910,10 +1144,25 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("retention_damage", |_, f| {
             entries(6, |_, e| e.retention = retention_damage().pick(f))
         }),
+        ("unit_disputed", |_, f| {
+            entries(6, |_, e| e.retention = unit_disputed().pick(f))
+        }),
+        ("block_disputed", |_, f| {
+            entries(6, |_, e| e.retention = block_disputed().pick(f))
+        }),
         ("read_defect", |row, f| {
             let counts = read_defect().pick(f);
             entries(span(row), |at, e| {
                 e.read_defects = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("owner_report_stale", |row, f| {
+            let age = number(row, "value") + u64::from(f);
+            entries(span(row), |_, e| e.report_age_us = Some(age))
+        }),
+        ("serving_window_closed", |row, f| {
+            entries(span(row), |_, e| {
+                e.refusal = f.then_some(Refusal::ReportTimeout)
             })
         }),
         ("chain_at_cap", |row, f| {
@@ -927,7 +1176,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("exit_restarting", |row, f| {
             let operation = ExitOperation::new([7; 16]).unwrap();
             let status = exit_restarting().pick(f);
-            entries(span(row), |_, e| e.exit = Some(Exit { operation, status }))
+            entries(span(row), |_, e| {
+                e.ended_exit = e.tenure.map(|tenure| EndedExit {
+                    exit: Exit { operation, status },
+                    tenure,
+                    withdrawal: Some(Withdrawal::Planned),
+                })
+            })
         }),
         ("exit_stuck", |row, f| {
             let operation = ExitOperation::new([8; 16]).unwrap();
@@ -953,6 +1208,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let at = number(row, "value") + u64::from(f);
             entries(6, |_, e| e.times.first_hit_us = Some(at))
         }),
+        ("connect_slow", |row, f| {
+            let waited = number(row, "value") + u64::from(f);
+            entries(6, |_, e| e.connect_us = Some(waited))
+        }),
         ("recovery_stuck", |row, f| {
             let age = number(row, "value") + u64::from(f);
             entries(span(row), |_, e| {
@@ -971,6 +1230,18 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 e.store.unknown = Some(if at == 0 { 0 } else { rise });
             })
         }),
+        ("store_refused_rate", |row, f| {
+            let rise = number(row, "at_least") - u64::from(!f);
+            entries(span(row), |at, e| {
+                e.store.refused = Some(if at == 0 { 0 } else { rise });
+            })
+        }),
+        ("store_unavailable_rate", |row, f| {
+            let rise = number(row, "at_least") - u64::from(!f);
+            entries(span(row), |at, e| {
+                e.store.unavailable = Some(if at == 0 { 0 } else { rise });
+            })
+        }),
         ("mutation_backlog_full", |row, f| {
             entries(span(row), |_, e| {
                 e.invalidations = mutation_backlog_full().pick(f)
@@ -981,13 +1252,46 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 e.suffix.blocks = suffix_backlog_full().pick(f)
             })
         }),
+        ("suffix_flush_lag", |row, f| {
+            // Both twins hold one block that is not yet durable: a known backlog of no block carries no positive lag.
+            let lag = number(row, "value") + u64::from(f);
+            entries(span(row), |_, e| {
+                e.suffix = Backlog {
+                    blocks: Gauge::known(1, 16),
+                    flush_lag_us: Some(lag),
+                }
+            })
+        }),
         ("publication_stuck", |row, f| {
             entries(span(row), |_, e| {
                 e.publication_due = publication_stuck().pick(f)
             })
         }),
+        ("replacement_refused", |row, f| {
+            let counts = replacement_refused().pick(f);
+            entries(span(row), |at, e| {
+                e.publication_due = Some(true);
+                e.retention = unit_disputed().clean;
+                e.captures = Captures {
+                    refused: Some(counts[(at as usize).min(1)]),
+                    ..capture_side_list().clean
+                }
+            })
+        }),
         ("capture_side_list", |row, f| {
             entries(span(row), |_, e| e.captures = capture_side_list().pick(f))
+        }),
+        ("checkpoint_stale", |row, f| {
+            let age = number(row, "value") + u64::from(f);
+            entries(span(row), |_, e| {
+                e.checkpoint = Some(NamedCheckpoint {
+                    slot: 1,
+                    session: (1 << 32) | 2,
+                    capture: 1,
+                    units: 1,
+                });
+                e.checkpoint_age_us = Some(age);
+            })
         }),
         ("enumeration_unlisted", |row, f| {
             entries(span(row), |_, e| {
@@ -995,12 +1299,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             })
         }),
         ("self_suspect_host", |row, f| {
-            hosts(span(row), |h| {
+            hosts(span(row), |_, h| {
                 h.detector.self_suspect_us = self_suspect_host().pick(f)
             })
         }),
         ("producer_missing", |row, f| {
-            hosts(span(row), |h| {
+            hosts(span(row), |_, h| {
                 h.producer_missing = producer_missing().pick(f)
             })
         }),
@@ -1065,6 +1369,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 (z.flags.volumes, z.unnamed_volumes) = (true, unnamed)
             })
         }),
+        ("volume_unjudged", |row, f| {
+            let unknown = volume_unjudged().pick(f);
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances, z.flags.volumes) = (true, true, true);
+                z.volumes[status::health_at(None)] = unknown;
+            })
+        }),
         ("report_forged", |row, f| {
             let counts = report_forged().pick(f);
             zones(span(row), |at, z| {
@@ -1077,6 +1388,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 z.events.refused[slot(REFUSED, Refused::Schema)] = counts[(at as usize).min(1)]
             })
         }),
+        ("report_label", |row, f| {
+            let counts = report_label().pick(f);
+            zones(span(row), |at, z| {
+                z.events.refused[slot(REFUSED, Refused::Flag)] = counts[(at as usize).min(1)]
+            })
+        }),
         ("stale_serving", |row, f| {
             let stale = stale_serving().pick(f);
             zones(span(row), |_, z| {
@@ -1087,6 +1404,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("shard_blocked", |row, f| {
             let blocked = shard_blocked().pick(f);
             zones(span(row), |_, z| {
+                z.flags.volumes = true;
                 z.classes[slot(CLASSES, Class::Blocked)] = blocked
             })
         }),
@@ -1235,6 +1553,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 (z.gate_state, z.gate_reason) = (Some(state), reason)
             })
         }),
+        ("wave_held", |row, f| {
+            let alarm = wave_held().pick(f);
+            zones(span(row), |_, z| {
+                (z.gate_state, z.gate_reason) =
+                    (Some(GateState::Held), Some(GateReason::Authorization));
+                z.gate_hold_alarm = alarm;
+            })
+        }),
         ("fresh_held_zone_host", |row, f| {
             let held = fresh_held_zone_host().pick(f);
             zones(span(row), |_, z| {
@@ -1252,6 +1578,16 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_attach_ended", |row, f| {
             let ended = owner_attach_ended().pick(f);
             zones(span(row), |_, z| z.owners_ended = ended)
+        }),
+        ("moved_unserved", |row, f| {
+            let moved = moved_unserved().pick(f);
+            zones(span(row), |_, z| z.moved_unserved = moved)
+        }),
+        ("surveys_late", |row, f| {
+            let late = surveys_late().pick(f);
+            zones(span(row), |at, z| {
+                z.surveys_late = late[(at as usize).min(2)]
+            })
         }),
         ("instances_unread", |row, f| {
             let read = instances_unread().pick(f);
@@ -1347,7 +1683,9 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_lost_unfenced", |row, f| {
             let unfenced = owner_lost_unfenced().pick(f);
             zones(span(row), |_, z| {
-                z.flags.instances = true;
+                (z.flags.instances, z.flags.volumes) = (true, true);
+                z.classes[slot(CLASSES, Class::Fresh)] = 1;
+                z.hosts.verdicts[verdict_at(HostEvidence::Lost)] = 1;
                 z.owners_lost_unfenced = unfenced
             })
         }),
@@ -1355,6 +1693,129 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = absent_pair().pick(f);
             entries(span(row), |at, e| {
                 e.absent_pairs = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("frames_other_version", |row, f| {
+            let counts = frames_other_version().pick(f);
+            hosts(span(row), |at, h| {
+                h.other_version_frames = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("read_failed", |row, f| {
+            let counts = read_failed().pick(f);
+            entries(span(row), |at, e| {
+                let count = counts[(at as usize).min(1)];
+                (e.read_failed, e.read_errors) = (Some(count), Some(command_errors(count.into())));
+            })
+        }),
+        ("write_failed", |row, f| {
+            let counts = write_failed().pick(f);
+            entries(span(row), |at, e| {
+                let count = counts[(at as usize).min(1)];
+                (e.write_failed, e.write_errors) =
+                    (Some(count), Some(command_errors(count.into())));
+            })
+        }),
+        ("read_failed_byte", |row, f| {
+            let counts = read_failed_byte().pick(f);
+            former_entries(span(row), |at, e| {
+                e.read_errors = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("write_failed_byte", |row, f| {
+            let counts = write_failed_byte().pick(f);
+            former_entries(span(row), |at, e| {
+                e.write_errors = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("holds_refused", |row, f| {
+            let counts = holds_refused().pick(f);
+            entries(span(row), |at, e| {
+                e.holds_refused = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("volume_slot_bound", |row, f| {
+            entries(span(row), |_, e| e.holdings = volume_slot_bound().pick(f))
+        }),
+        ("statuses_other_version", |row, f| {
+            let counts = statuses_other_version().pick(f);
+            hosts(span(row), |at, h| {
+                h.other_version_statuses = Some(counts[(at as usize).min(1)])
+            })
+        }),
+        ("owner_unstarted", |row, f| {
+            let count = owner_unstarted().pick(f);
+            hosts(span(row), |_, h| h.unstarted_owners = Some(count))
+        }),
+        ("first_format_held", |row, f| {
+            entries(span(row), |_, e| {
+                e.metadata = first_format_held().pick(f);
+                (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("device_refused", |row, f| {
+            entries(span(row), |_, e| {
+                (e.metadata, e.phase) = (device_refused().pick(f), Some(Phase::Serving));
+                if f {
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        tenure: e.tenure,
+                        metadata: e.metadata,
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Refused),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
+                }
+            })
+        }),
+        ("retirement_by_format", |row, f| {
+            entries(span(row), |_, e| {
+                (e.metadata, e.phase) = (retirement_by_format().pick(f), Some(Phase::Serving));
+                if f {
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        tenure: e.tenure,
+                        serving: Some(State::Recovering),
+                        metadata: e.metadata,
+                        recovery: completed(),
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Retire),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
+                }
+            })
+        }),
+        ("hold_no_holder_serving", |row, f| {
+            entries(span(row), |_, e| {
+                (e.withdrawal, e.registrants) = hold_no_holder_serving().pick(f);
+                (e.serving, e.phase) = (Some(State::Serving), Some(Phase::Serving));
+                if f {
+                    (e.serving, e.phase) = (Some(State::Withdrawn), Some(Phase::Withdrawn));
+                    e.hold = Some(crate::failover::report::Hold::Held);
+                }
+            })
+        }),
+        ("record_uncompletable", |row, f| {
+            // The control's entry is the park's, which observed no device: the role, the park's phase, the label
+            // of the refusal and the refusal's recovery part, with no tenure and every other field unobserved.
+            // The clean twin's is the serving entry of the tenure the repaired record gave.
+            entries(span(row), |_, e| {
+                e.recovery = record_uncompletable().pick(f);
+                if f {
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        recovery: e.recovery,
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Refused),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
+                }
+            })
+        }),
+        ("withdrawn_regression", |row, f| {
+            entries(span(row), |_, e| {
+                e.serving = Some(State::Withdrawn);
+                e.withdrawal = withdrawn_regression().pick(f);
             })
         }),
     ];
@@ -1407,6 +1868,7 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
     let mut status_boot = 0;
     let (mut reports, mut statuses) = (Reader::default(), StatusReader::default());
     let mut last: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+    let mut former: BTreeMap<(u64, u8), u64> = BTreeMap::new();
     let (mut inputs, mut refused) = (Vec::new(), Vec::new());
     for (at, step) in steps.iter().enumerate() {
         let at_us = START + at as u64 * STEP;
@@ -1422,6 +1884,35 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                     .entry((*number, boot))
                     .or_insert_with(|| writer(host(*number), boot));
                 let bytes = writer.seal(state, entries, at_us, elapsed).unwrap();
+                last.insert(*number, bytes.clone());
+                let accepted = reports.accept(&bytes, report_key);
+                ("report", accepted.map(|report| view(&report)))
+            }
+            Step::Former {
+                host: number,
+                state,
+                entries,
+            }
+            | Step::Wide {
+                host: number,
+                state,
+                entries,
+                ..
+            } => {
+                let boot = *boots.get(number).unwrap_or(&(*number as u8));
+                let sequence = former.entry((*number, boot)).or_default();
+                *sequence += 1;
+                let id = (host(*number), &KEY, [boot; 16]);
+                let slot = (*sequence, at_us);
+                let bytes = match step {
+                    Step::Wide { schema: 15, .. } => {
+                        sealed_as::<ENTRY_15>(15, id, state, entries, slot)
+                    }
+                    Step::Wide { schema, .. } => {
+                        sealed_as::<ENTRY_13>(*schema, id, state, entries, slot)
+                    }
+                    _ => sealed_as::<ENTRY_12>(12, id, state, entries, slot),
+                };
                 last.insert(*number, bytes.clone());
                 let accepted = reports.accept(&bytes, report_key);
                 ("report", accepted.map(|report| view(&report)))

@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 
 use super::super::fixtures::{
     Desk, SEED, WORKLOAD, admitted, counted, driver, driver_for, earlier, errored, gate, held,
-    latencies, member, noted, number, recorded, rows, stamp, text, with, workload,
+    latencies, member, noted, number, recorded, rows, stamp, text, uncounted, with, workload,
 };
-use super::super::run::{Form, Phase, Request, Run, Stage};
+use super::super::run::{Form, Phase, Polled, Request, Run, Stage};
 use super::super::{driven, record};
 use super::{Figures, REHEARSAL, ROWS, Tally, lines_within};
 use crate::json;
@@ -285,6 +285,7 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
             name: String::new(),
             debug_assertions,
             caller: None,
+            pages: Box::new([None, None]),
         },
         seed: SEED,
         zero_unix_us: 0,
@@ -301,6 +302,7 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
             end_us,
             in_flight: 1,
             counters: None,
+            poll: Polled::default(),
         })
         .to_vec(),
         requests,
@@ -634,18 +636,6 @@ fn left_out(lines: &[String], name: &str, phase: &str, expected: &str) -> String
         "measure-pair: {name}: of the requests the phase {phase} started, by record size, \
          {counts} ended with another outcome, above one in a thousand of a record size or with \
          none started of a record size of positive weight"
-    )
-}
-
-/// The note that counts the rows of `lines`, of every phase, that are neither a hit nor an
-/// acknowledged fill.
-fn uncounted(lines: &[String]) -> String {
-    let rows = lines.iter().filter(|line| line.starts_with('['));
-    let others = rows.filter(|line| !line.contains("\"hit\"") && !line.contains("\"acked\""));
-    format!(
-        "measure-pair: {} samples are neither a hit nor an acknowledged fill and count for no \
-         measure",
-        others.count()
     )
 }
 
@@ -1017,6 +1007,7 @@ fn held_by_two(fewer: u64) -> Run {
             name: String::new(),
             debug_assertions: false,
             caller: None,
+            pages: Box::new([None, None]),
         },
         seed: SEED,
         zero_unix_us: 0,
@@ -1033,6 +1024,7 @@ fn held_by_two(fewer: u64) -> Run {
             end_us,
             in_flight: 1,
             counters: None,
+            poll: Polled::default(),
         })
         .to_vec(),
         requests,

@@ -9,8 +9,8 @@ use super::connect::{
 };
 use super::connect_tests::{bound, isolated};
 use super::disk::{HostIdFailure, ROLLBACK_FREED, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
-use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, ready_masks};
-use super::reach_tests::{KINDS, relocked};
+use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, live_rings, ready_masks};
+use super::reach_tests::{KINDS, released, relocked};
 use super::stop_tests::unproven_registers;
 use crate::bind::DeviceKind;
 use crate::bind::authority_tests::Placement;
@@ -27,6 +27,7 @@ const READS: usize = 4096;
 fn brief() -> SpdkConfig {
     SpdkConfig {
         timeout_admin_us: 1,
+        slice: None,
         ..CONFIG
     }
 }
@@ -83,10 +84,23 @@ fn stopped(polls: usize, detached: bool) -> Vec<Call> {
 }
 
 fn refused(row: usize, bdf: &str, config: SpdkConfig, plant: impl FnOnce(&mut Script)) -> Left {
+    refused_through(row, bdf, config, plant, None)
+}
+
+fn refused_through(
+    row: usize,
+    bdf: &str,
+    config: SpdkConfig,
+    plant: impl FnOnce(&mut Script),
+    connecting: Option<Box<dyn FnOnce()>>,
+) -> Left {
     let setup = recorded_attach(row, Live::Recorded, bdf);
     let kind = setup.lock.mappings().unwrap().nvme.unwrap().kind;
     let _selected = (kind != DeviceKind::Ebs).then(|| super::super::acceptance::assume_label(kind));
     SCRIPT.with_borrow_mut(plant);
+    if let Some(hook) = connecting {
+        Scripted::on_connect(hook);
+    }
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let (before, freed) = (registration.devices(), ROLLBACK_FREED.get());
@@ -122,14 +136,22 @@ fn refused(row: usize, bdf: &str, config: SpdkConfig, plant: impl FnOnce(&mut Sc
         Arc::new(registration_tests::Recorder::new()),
     )
     .unwrap();
+    // A row whose address stays attached expects the lock held, so its read asks once. A row whose address was let
+    // go expects the lock free right behind its release, so its read asks again while the kernel ends the lock.
+    let attached = attached().contains(bdf);
+    let lock = if attached {
+        relocked(&setup, bdf)
+    } else {
+        released(&setup, bdf)
+    };
     Left {
         refusal,
         rollback: log[from..].to_vec(),
         named,
         read,
         leases: registration.devices() - before,
-        attached: attached().contains(bdf),
-        lock: relocked(&setup, bdf),
+        attached,
+        lock,
         freed: ROLLBACK_FREED.get() - freed,
         undo: registration
             .unregister(&watchdog)
@@ -267,16 +289,69 @@ fn an_outstanding_host_identifier_request_stays_allocated_through_the_rollback()
     assert_eq!(owed(), 1, "the native layer still owes the callback");
 }
 
+type Plant = fn(&mut Script);
+
+#[test]
+fn a_refused_queue_pair_s_ring_is_freed_behind_the_rollback_s_detach_alone() {
+    let rows: [(SpdkConfig, Plant, usize); 3] = [
+        (CONFIG, |_| {}, 0),
+        (
+            brief(),
+            |script| {
+                let enabled = std::iter::repeat_n(ready_masks(), READS);
+                script.registers.extend(enabled);
+            },
+            1,
+        ),
+        (CONFIG, |script| script.detach.push_back(-libc::ENOMEM), 1),
+    ];
+    for (index, (config, plant, kept)) in rows.into_iter().enumerate() {
+        let held = live_rings();
+        let (row, _) = KINDS
+            .into_iter()
+            .find(|&(_, kind)| kind == DeviceKind::Nvme)
+            .unwrap();
+        let left = refused(row, &format!("0000:5c:17.{index}"), config, |script| {
+            script.no_qpair = true;
+            plant(script);
+        });
+        let refusal = left.refusal.as_ref();
+        assert!(
+            matches!(refusal, Some(SpdkAttachError::Qpair(_))),
+            "{index}: {refusal:?}"
+        );
+        assert_eq!(live_rings() - held, kept, "row {index}");
+        assert_eq!(
+            left.freed,
+            1 - kept,
+            "row {index}: the request and the ring go together"
+        );
+    }
+}
+
 fn limits() -> ReservationLimits {
     crate::storage::gate_fixture::limits()
 }
 
-type Connect = fn(&str, &mut ArenaRegistration<'_>);
+type Connect = fn(&str, &mut ArenaRegistration<'_>, fn(&mut Script));
 
-fn fresh(bdf: &str, registration: &mut ArenaRegistration<'_>) {
+fn unstopped(script: &mut Script) {
+    enabled(ready_masks())(script);
+}
+
+fn unconnected(script: &mut Script) {
+    script.controller = None;
+}
+
+fn kept_unconnected(script: &mut Script) {
+    script.controller = None;
+    script.keeps = true;
+}
+
+fn fresh(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut Script)) {
     let setup = bound(bdf);
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
-    SCRIPT.with_borrow_mut(enabled(ready_masks()));
+    SCRIPT.with_borrow_mut(plant);
     let (host, lock) = (setup.host(), &setup.lock);
     drop(connect_fresh::<Scripted>(
         host,
@@ -288,10 +363,10 @@ fn fresh(bdf: &str, registration: &mut ArenaRegistration<'_>) {
     ));
 }
 
-fn restart(bdf: &str, registration: &mut ArenaRegistration<'_>) {
+fn restart(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut Script)) {
     let setup = bound(bdf);
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
-    SCRIPT.with_borrow_mut(enabled(ready_masks()));
+    SCRIPT.with_borrow_mut(plant);
     let (host, lock) = (setup.host(), &setup.lock);
     let record = lock.local().unwrap();
     drop(connect_restart::<Scripted>(
@@ -304,10 +379,10 @@ fn restart(bdf: &str, registration: &mut ArenaRegistration<'_>) {
     ));
 }
 
-fn single_restart(bdf: &str, registration: &mut ArenaRegistration<'_>) {
+fn single_restart(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut Script)) {
     let setup = recorded_attach(1, Live::Recorded, bdf);
     let _assumed = assume_supplies(DeviceKind::Nvme);
-    SCRIPT.with_borrow_mut(enabled(ready_masks()));
+    SCRIPT.with_borrow_mut(plant);
     let entry = setup.lock.mappings().unwrap().nvme.unwrap();
     let held = (
         crate::failover::assignment_tests::record(),
@@ -325,10 +400,10 @@ fn single_restart(bdf: &str, registration: &mut ArenaRegistration<'_>) {
     ));
 }
 
-fn single_fresh(bdf: &str, registration: &mut ArenaRegistration<'_>) {
+fn single_fresh(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut Script)) {
     let setup = recorded_owner_attach(3, bdf);
     let _assumed = assume_supplies(DeviceKind::Hdd);
-    SCRIPT.with_borrow_mut(enabled(ready_masks()));
+    SCRIPT.with_borrow_mut(plant);
     let (host, lock) = (setup.host(), &setup.lock);
     let admitted = admit_fresh(host, lock, &Placement, brief(), Reach::Attached).unwrap();
     drop(connect_single_fresh::<Scripted>(
@@ -352,56 +427,68 @@ enum Ended {
     Returned,
 }
 
+fn ended_under(device: u8, plant: fn(&mut Script)) -> Vec<(String, Ended)> {
+    let rows: [Connect; 4] = [fresh, restart, single_restart, single_fresh];
+    let connects: Vec<_> = (0..)
+        .zip(rows)
+        .map(|(function, connect)| {
+            let bdf = format!("0000:5c:{device:02x}.{function}");
+            let address = bdf.clone();
+            let (ending, ended) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let parking = ending.clone();
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let count = |call| calls().iter().filter(|&&made| made == call).count();
+                    let parked = Ended::Parked {
+                        why: why.to_owned(),
+                        disconnects: count(Call::Disconnect),
+                        detaches: count(Call::Detach),
+                    };
+                    parking.send(parked).unwrap();
+                })));
+                let (env, arena) = (
+                    Environment::detached(),
+                    crate::storage::gate_fixture::arena(),
+                );
+                let mut registration = registration_tests::registered(&env, &arena);
+                connect(&address, &mut registration, plant);
+                ending.send(Ended::Returned).unwrap();
+            });
+            (bdf, ended)
+        })
+        .collect();
+    connects
+        .into_iter()
+        .map(|(bdf, ended)| {
+            let ended = ended.recv_timeout(Duration::from_secs(30));
+            let ended = ended.unwrap_or_else(|error| panic!("{bdf}: {error}"));
+            (bdf, ended)
+        })
+        .collect()
+}
+
+fn parked_unproven(refusal: &SpdkAttachError, disconnects: usize) -> Ended {
+    Ended::Parked {
+        why: format!(
+            "attach: {refusal}\nkestrike: the refused attach kept the controller attached with its stop unproven"
+        ),
+        disconnects,
+        detaches: 0,
+    }
+}
+
 #[test]
 fn each_connect_parks_behind_a_rollback_whose_stop_stays_unproven_and_names_it() {
     isolated(
         "storage::device::spdk::rollback_tests::each_connect_parks_behind_a_rollback_whose_stop_stays_unproven_and_names_it",
         || {
-            let rows: [(&str, Connect); 4] = [
-                ("0000:5c:16.0", fresh),
-                ("0000:5c:16.1", restart),
-                ("0000:5c:16.2", single_restart),
-                ("0000:5c:16.3", single_fresh),
-            ];
-            let connects = rows.map(|(bdf, connect)| {
-                let (ending, ended) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let parking = ending.clone();
-                    HELD.set(Some(Box::new(move |why: &str| {
-                        let count = |call| calls().iter().filter(|&&made| made == call).count();
-                        let parked = Ended::Parked {
-                            why: why.to_owned(),
-                            disconnects: count(Call::Disconnect),
-                            detaches: count(Call::Detach),
-                        };
-                        parking.send(parked).unwrap();
-                    })));
-                    let (env, arena) = (
-                        Environment::detached(),
-                        crate::storage::gate_fixture::arena(),
-                    );
-                    let mut registration = registration_tests::registered(&env, &arena);
-                    connect(bdf, &mut registration);
-                    ending.send(Ended::Returned).unwrap();
-                });
-                (bdf, ended)
-            });
-            let why = format!(
-                "attach: {}\nkestrike: the refused attach kept the controller attached with its stop unproven",
-                SpdkAttachError::Capture
-            );
-            for (bdf, ended) in connects {
-                let parked = Ended::Parked {
-                    why: why.clone(),
-                    disconnects: 1,
-                    detaches: 0,
-                };
+            for (bdf, ended) in ended_under(0x16, unstopped) {
                 assert_eq!(
-                    ended.recv_timeout(Duration::from_secs(30)),
-                    Ok(parked),
+                    ended,
+                    parked_unproven(&SpdkAttachError::Capture, 1),
                     "{bdf}"
                 );
-                assert!(attached().contains(bdf), "{bdf}");
+                assert!(attached().contains(&bdf), "{bdf}");
             }
         },
     );
@@ -416,7 +503,13 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
         || {
             let runbook = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
             let runbook = std::fs::read_to_string(runbook).unwrap();
-            for kept in [Some(Kept::Unproven), Some(Kept::Undetached), None] {
+            let rows = [
+                Some(Some(Kept::Unproven)),
+                Some(Some(Kept::Undetached)),
+                Some(None),
+                None,
+            ];
+            for refused in rows {
                 let (parking, parked) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     HELD.set(Some(Box::new(move |why: &str| {
@@ -428,6 +521,9 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
                     );
                     let mut registration = registration_tests::registered(&env, &arena);
                     let _ = attach_or_hold(&mut registration, |registration| {
+                        let Some(kept) = refused else {
+                            panic!("planted in the attach");
+                        };
                         let lease = registration.device_attached();
                         if let Some(why) = kept {
                             registration.device_kept(lease, why);
@@ -438,8 +534,105 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
                 let why = parked.recv_timeout(Duration::from_secs(30)).unwrap();
                 let notice = why.lines().next_back().unwrap();
                 let line = format!("`{notice}; custody stays held until the host is contained`");
-                assert_eq!(runbook.matches(&line).count(), 1, "{kept:?}: {line}");
+                assert_eq!(runbook.matches(&line).count(), 1, "{refused:?}: {line}");
             }
         },
+    );
+}
+
+#[test]
+fn each_connect_parks_behind_an_attach_that_unwinds_with_its_address_attached() {
+    isolated(
+        "storage::device::spdk::rollback_tests::each_connect_parks_behind_an_attach_that_unwinds_with_its_address_attached",
+        || {
+            let unwound = |cause: &str| Ended::Parked {
+                why: format!(
+                    "attach: {cause}\nkestrike: the attach unwound with its controller's stop unproven"
+                ),
+                disconnects: 0,
+                detaches: 0,
+            };
+            for (bdf, ended) in ended_under(0x19, |script| script.facts = None) {
+                assert_eq!(ended, unwound("scripted namespace facts"), "{bdf}");
+                assert!(attached().contains(&bdf), "{bdf}");
+            }
+            let connecting: fn(&mut Script) = |script| {
+                script.connecting = Some(Box::new(|| panic!("planted in the native connect")));
+            };
+            for (bdf, ended) in ended_under(0x1a, connecting) {
+                assert_eq!(ended, unwound("planted in the native connect"), "{bdf}");
+                assert!(attached().contains(&bdf), "{bdf}");
+            }
+        },
+    );
+}
+
+#[test]
+fn each_connect_parks_behind_a_null_connect_only_where_the_library_kept_its_controller() {
+    isolated(
+        "storage::device::spdk::rollback_tests::each_connect_parks_behind_a_null_connect_only_where_the_library_kept_its_controller",
+        || {
+            for (bdf, ended) in ended_under(0x17, kept_unconnected) {
+                assert_eq!(
+                    ended,
+                    parked_unproven(&SpdkAttachError::Connect, 0),
+                    "{bdf}"
+                );
+                assert!(attached().contains(&bdf), "{bdf}");
+            }
+            for (bdf, ended) in ended_under(0x18, unconnected) {
+                assert_eq!(ended, Ended::Returned, "{bdf}");
+                assert!(!attached().contains(&bdf), "{bdf}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_null_connect_keeps_the_address_the_lock_and_a_lease_only_where_the_library_kept_its_controller()
+ {
+    let left = |kept: bool| Left {
+        refusal: Some(SpdkAttachError::Connect),
+        rollback: Vec::new(),
+        named: true,
+        read: Vec::new(),
+        leases: u32::from(kept),
+        attached: kept,
+        lock: if kept {
+            Err(std::io::ErrorKind::WouldBlock)
+        } else {
+            Ok(())
+        },
+        freed: 0,
+        undo: kept.then_some(RegistrationStep::DeviceStop),
+    };
+    for (index, (row, kind)) in KINDS.into_iter().enumerate() {
+        let kept = refused(
+            row,
+            &format!("0000:5c:19.{index}"),
+            CONFIG,
+            kept_unconnected,
+        );
+        assert_eq!(kept, left(true), "{kind:?}");
+        let released = refused(row, &format!("0000:5c:1a.{index}"), CONFIG, unconnected);
+        assert_eq!(released, left(false), "{kind:?}");
+    }
+    let counted = |keeps: bool| {
+        move |script: &mut Script| {
+            script.controller = None;
+            script.keeps = keeps;
+            script.kept = 1;
+        }
+    };
+    let released = refused(0, "0000:5c:1b.0", CONFIG, counted(false));
+    assert_eq!(released, left(false), "a count that stands at 1");
+    let kept = refused(0, "0000:5c:1b.1", CONFIG, counted(true));
+    assert_eq!(kept, left(true), "a count that rises from 1 to 2");
+    let falling: Box<dyn FnOnce()> = Box::new(|| SCRIPT.with_borrow_mut(|script| script.kept -= 1));
+    let fell = refused_through(0, "0000:5c:1b.2", CONFIG, counted(false), Some(falling));
+    assert_eq!(
+        fell,
+        left(true),
+        "a count that falls from 1 to 0 inside the connect"
     );
 }

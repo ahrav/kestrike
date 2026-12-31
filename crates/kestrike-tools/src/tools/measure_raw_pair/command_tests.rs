@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use super::{USAGE, Word, admitted, arguments, decided};
+use super::{Stated, USAGE, Word, admitted, arguments, decided};
 use crate::measure::bounds::COUNT_MAX;
 use crate::tools::measure_raw_pair::allowance::Given;
 use crate::tools::measure_raw_pair::allowance::tests::{GIVEN, given};
@@ -46,6 +46,7 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
         reference: PathBuf::from("h"),
         given: given(),
         record: None,
+        stated: Stated::default(),
     };
     assert_eq!(arguments(&words(&passed)), Ok((word, PathBuf::from("w"))));
     let recorded = [&passed[..], &["--record", "r.json"]].concat();
@@ -208,6 +209,59 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
     );
 }
 
+/// `lines` takes two words more, each optional and each in one form: `--page-lines first-unit-form`, by
+/// which an order names the volume's file as the first unit's form, and `--purpose pilot`, by which it
+/// states a pilot. A call that leaves both out states neither, a call states either alone or both, in
+/// either order behind the other flags, and another value of either flag is a usage fault at status 2 that
+/// names the flag and its one word, the other flag's word and a word of another case among the values.
+#[test]
+fn the_two_words_of_a_pilot_are_taken_in_one_form_each() {
+    let files = [
+        "lines",
+        "--wire",
+        "b",
+        "--reference",
+        "h",
+        "--volume",
+        "a",
+        "--workload",
+        "w",
+    ];
+    let passed = |extra: &[&str]| words(&[&files[..], &GIVEN, extra].concat());
+    let stated = |extra: &[&str]| match arguments(&passed(extra)) {
+        Ok((Word::Lines { stated, .. }, _)) => Ok(stated),
+        Ok(other) => panic!("{other:?} is no call of lines"),
+        Err(fault) => Err(fault),
+    };
+    let said = |first_unit: bool, pilot: bool| Ok(Stated { first_unit, pilot });
+    assert_eq!(stated(&[]), said(false, false));
+    assert_eq!(
+        stated(&["--page-lines", "first-unit-form"]),
+        said(true, false)
+    );
+    assert_eq!(stated(&["--purpose", "pilot"]), said(false, true));
+    assert_eq!(
+        stated(&["--purpose", "pilot", "--page-lines", "first-unit-form"]),
+        said(true, true)
+    );
+    let form = "--page-lines takes the word first-unit-form";
+    let purpose = "--purpose takes the word pilot";
+    for (flag, value, reason) in [
+        ("--page-lines", "stateless", form),
+        ("--page-lines", "first-unit", form),
+        ("--page-lines", "pilot", form),
+        ("--purpose", "ceiling", purpose),
+        ("--purpose", "first-unit-form", purpose),
+        ("--purpose", "Pilot", purpose),
+    ] {
+        assert_eq!(stated(&[flag, value]), Err(reason.to_owned()), "{value}");
+        // Through the command the fault is a usage fault; the sentence is held above, where no target
+        // stands ahead of the words.
+        let fault = decided("linux", "aarch64", &passed(&[flag, value]));
+        assert_eq!(fault.unwrap_err().0, 2, "{value}");
+    }
+}
+
 /// `plan` writes the plan of a workload file, and a workload file that is missing or reads as no workload ends
 /// the run at status 1 with a sentence that names its path and says why. The case writes no file: it reads the
 /// made workload and the made samples file of the measure cases, which the checkout tracks, and a path that
@@ -251,6 +305,7 @@ raw_flush false
 /// A workload is admitted where the workload reader takes its bytes and its open part holds no more rows than a
 /// part of a raw samples file may: the fixture workload is admitted and planned, one of exactly 33,554,432 open
 /// rows is admitted, and one of a row more is refused with the sentence the run prints behind the file's path.
+/// Both rates stand under the rate's ceiling, 8,192 a second for 4,096 seconds and 12,153 for 2,761.
 /// Bytes that are no workload are refused with the workload reader's sentence, and a flag given twice is a usage
 /// fault with its sentence.
 #[test]
@@ -260,11 +315,14 @@ fn a_workload_is_admitted_up_to_the_rows_of_a_part() {
     assert!(text.starts_with("object_bytes 8192 15743 241011 8076\n"));
     assert!(text.ends_with("saturation_s 1\nraw_flush false\n"));
     assert_eq!(text.lines().count(), 8);
-    let most = admitted(paced(524_288, 64).as_bytes());
+    let most = admitted(paced(8_192, 4_096).as_bytes());
     let most = most.expect("an open part of 33,554,432 rows is admitted");
-    assert_eq!((most.requests_per_second(), most.steady_s()), (524_288, 64));
-    assert!(plan::text(&most).contains("\nsteady_s 64\n"));
-    let over = admitted(paced(133_683, 251).as_bytes()).map(|_| ());
+    assert_eq!(
+        (most.requests_per_second(), most.steady_s()),
+        (8_192, 4_096)
+    );
+    assert!(plan::text(&most).contains("\nsteady_s 4096\n"));
+    let over = admitted(paced(12_153, 2_761).as_bytes()).map(|_| ());
     let sentence = "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw \
                     samples file holds at most 33554432";
     assert_eq!(over, Err(sentence.to_owned()));
@@ -291,17 +349,18 @@ mod on_files {
     use std::process::Command;
 
     use super::words;
+    use crate::heap::limited;
     use crate::measure::sha256;
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
     use crate::restart::{rerun, started_again};
     use crate::tools::measure_raw_pair::allowance::tests::{GIVEN, given};
     use crate::tools::measure_raw_pair::command::{
-        Reference, USAGE, decided, judged, ran, recorded, stored,
+        Reference, Stated, USAGE, decided, judged, ran, recorded, stored,
     };
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, PATCHES, WORKLOAD, armed, bound, held_open, overdue, plan_text, samples,
+        COMMIT, PATCHES, WORKLOAD, armed, bound, held_open, overdue, paged, plan_text, samples,
         samples_at, serial, silent, silent_from, tape_sha256, unstated, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
@@ -314,11 +373,20 @@ mod on_files {
         let scratch = Scratch::new(label);
         let paths =
             ["workload.json", "volume.samples", "wire.samples"].map(|name| scratch.0.join(name));
-        fs::write(&paths[0], WORKLOAD).unwrap();
-        fs::write(&paths[1], samples(Which::Volume, 3)).unwrap();
-        fs::write(&paths[2], samples(Which::Wire, 3)).unwrap();
-        fs::write(scratch.0.join("reference"), stated(COMMIT, PATCHES)).unwrap();
+        put(&paths[0], WORKLOAD);
+        put(&paths[1], &samples(Which::Volume, 3));
+        put(&paths[2], &samples(Which::Wire, 3));
+        put(&scratch.0.join("reference"), &stated(COMMIT, PATCHES));
         (scratch, paths)
+    }
+
+    /// Writes a case's own file `text` at `path`, and panics ahead of the write where the test process's
+    /// soft file size limit is below its length: a write past the limit would end the whole test executable
+    /// by SIGXFSZ in the place of failing the one case. The check is of a case's fixture alone, and covers
+    /// no file that the command writes.
+    fn put(path: &Path, text: &str) {
+        crate::fixtures::fits(text.len()).expect("the soft RLIMIT_FSIZE admits the fixture file");
+        fs::write(path, text).expect("the fixture file is written");
     }
 
     /// The text of a reference file for `commit` and its patch set's digest `patches`.
@@ -427,6 +495,7 @@ mod on_files {
             &paths[2],
             &reference(),
             &given(),
+            Stated::default(),
             true,
         )
         .unwrap();
@@ -440,6 +509,7 @@ mod on_files {
             &paths[2],
             &reference(),
             &given(),
+            Stated::default(),
             false,
         )
         .unwrap();
@@ -466,7 +536,7 @@ mod on_files {
             (Which::Volume, "volume-5.samples"),
             (Which::Wire, "wire-5.samples"),
         ] {
-            fs::write(scratch.0.join(name), samples(which, 5)).unwrap();
+            put(&scratch.0.join(name), &samples(which, 5));
         }
         let other = judged(
             &workload(),
@@ -474,6 +544,7 @@ mod on_files {
             &scratch.0.join("wire-5.samples"),
             &reference(),
             &given(),
+            Stated::default(),
             false,
         );
         assert_eq!(
@@ -508,7 +579,8 @@ mod on_files {
     /// The record is created with the mode 0644 whatever the umask leaves of a default mode: no group and no
     /// other account is given write on it. A umask is process-wide, so the case runs again in a child that
     /// `/bin/sh` starts behind `umask 0`, where a record created with the default mode would hold 0666, and
-    /// asserts the mode there.
+    /// asserts the mode there. A default ACL of the scratch directory would filter the record's mode in the
+    /// umask's place, so the child clears that list ahead of the record: the umask of 0 then decides.
     #[test]
     fn the_record_is_created_with_no_write_bit_of_the_group_or_of_others() {
         const NAME: &str = "the_record_is_created_with_no_write_bit_of_the_group_or_of_others";
@@ -523,6 +595,7 @@ mod on_files {
             return rerun(command, module_path!(), NAME, MODE_CHILD);
         }
         let scratch = Scratch::new("raw-pair-mode");
+        crate::paths::tests::clear_default_list(&scratch.0);
         let path = scratch.0.join("record.json");
         assert_eq!(recorded(&path, "{}\n"), Ok(()));
         let held = fs::metadata(&path).expect("the record's entry");
@@ -566,7 +639,9 @@ mod on_files {
     /// output unwritten and the
     /// entry's bytes kept. Where standard output takes no write the run ends at status 3 with the record written
     /// whole, and its sentence stands between the notes and the observations. A usage fault ends at status 2
-    /// with the usage behind its sentence.
+    /// with the usage behind its sentence. The record that the run writes states the paired figures ahead of
+    /// the reference, for the fixture pair with every position paired and none left out, and the usage
+    /// states the member, its rule and what a row leaves out.
     #[test]
     fn a_run_of_lines_writes_its_notes_then_the_record_then_the_lines() {
         let (scratch, paths) = planted("raw-pair-ran");
@@ -592,6 +667,7 @@ mod on_files {
             &paths[2],
             &reference(),
             &given(),
+            Stated::default(),
             true,
         )
         .unwrap();
@@ -610,6 +686,29 @@ mod on_files {
         );
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
+        let paired = ",\"paired\":{\"by\":\"tape-position\",\"unpaired\":null,\"rows\":{\
+                      \"hit-latency-p50\":{\"us\":7268,\"paired\":2211,\"left_out\":0},";
+        let closing =
+            "\"fill-latency-p99\":{\"us\":16343,\"paired\":789,\"left_out\":0}}},\"reference\":{";
+        assert!(held.contains(paired) && held.contains(closing), "{held}");
+        for sentence in [
+            "Ahead of reference the record states, under paired, one figure over both files for each of \
+             the five latency rows, which no MEASURE line and no bound reads.",
+            "The pairing is by the tape's position, and by states that rule's word, tape-position",
+            "left_out, the count of the row's positions left out, which are each position whose row did \
+             not end ok in one file or in both and each position that the volume's file does not hold",
+            "A held read is no row, stands at no position and enters neither count.",
+            "an object of reason, the word row-count, and the two counts, volume_rows and positions",
+            "each row leaves out every position it counts and each figure is null",
+            "lines refuses a volume's file of another count ahead of the record, so a record that it \
+             writes states unpaired as null",
+            "The reads of a run that wrote nothing ran with no write beside them, so a pair of such a \
+             run states figures of another run than a pair whose volume's file holds every row, in the \
+             hits' rows as well: the volume's header names the arm under reads_only, and the figures \
+             of the two are never pooled",
+        ] {
+            assert!(usage().contains(sentence), "the usage states: {sentence}");
+        }
         assert_eq!((notes.lines().count(), observed.lines().count()), (3, 9));
         assert!(
             !notes.contains("MEASURE") && !observed.contains("MEASURE"),
@@ -833,9 +932,9 @@ mod on_files {
         let text = WORKLOAD
             .replace(
                 "\"requests_per_second\":500",
-                "\"requests_per_second\":133683",
+                "\"requests_per_second\":12153",
             )
-            .replace("\"steady_s\":6", "\"steady_s\":251");
+            .replace("\"steady_s\":6", "\"steady_s\":2761");
         let over = scratch.0.join("over.json");
         fs::write(&over, text).unwrap();
         let sentence = "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw \
@@ -847,6 +946,45 @@ mod on_files {
             scratch.0.join("no-wire.samples"),
         ];
         assert_eq!(decided("linux", "aarch64", &lines(&absent, None)), refused);
+    }
+
+    /// A workload file above the span's or the rate's ceiling ends both words at status 1 with a sentence under
+    /// the file's path, as a refusal of the workload reader does: a span of 96 GiB and a rate of 13,901
+    /// requests a second, each named by its place in the file with its value and the ceiling. `lines` ends
+    /// there ahead of its samples files, which are absent. The file at each ceiling, 95 GiB and 13,900 a
+    /// second, gives its plan.
+    #[test]
+    fn a_workload_file_above_the_span_s_or_the_rate_s_ceiling_ends_both_words_under_its_path() {
+        let scratch = Scratch::new("raw-pair-ceilings");
+        for (place, key, fixture, ceiling) in [
+            ("sizes", "volume_gib", 1, 95_u64),
+            ("rates", "requests_per_second", 500, 13_900),
+        ] {
+            let stated = format!("\"{key}\":{fixture}");
+            assert_eq!(WORKLOAD.matches(&stated).count(), 1, "{stated}");
+            let planned = |value: u64| {
+                let text = WORKLOAD.replace(&stated, &format!("\"{key}\":{value}"));
+                let path = scratch.0.join(format!("{key}-{value}.json"));
+                fs::write(&path, text).unwrap();
+                let mut args = words(&["plan", "--workload"]);
+                args.push(path.clone().into());
+                (decided("linux", "aarch64", &args), path)
+            };
+            let (taken, _) = planned(ceiling);
+            assert!(taken.is_ok(), "{key} at {ceiling}: {taken:?}");
+            let above = ceiling + 1;
+            let (refused, path) = planned(above);
+            let sentence =
+                format!("{path:?}: {place}.{key}: {above} is above the ceiling of {ceiling}");
+            assert_eq!(refused, Err((1, sentence.clone())), "{key}");
+            let absent = [
+                path,
+                scratch.0.join("no-volume.samples"),
+                scratch.0.join("no-wire.samples"),
+            ];
+            let refused = decided("linux", "aarch64", &lines(&absent, None));
+            assert_eq!(refused, Err((1, sentence)), "{key}");
+        }
     }
 
     /// The wire's fixture file of seed 3 with the first `rows` rows of its part `hit`, at depth 4, started at
@@ -931,18 +1069,12 @@ mod on_files {
         fs::write(&flush[1], renamed(Which::Volume)).unwrap();
         fs::write(&flush[2], renamed(Which::Wire)).unwrap();
         let record = scratch.0.join("flush-record.json");
-        let (mut out, mut err) = (String::new(), Vec::new());
-        let written = |text: &str| {
-            out.push_str(text);
-            Ok(())
-        };
-        let outcome = decided("linux", "aarch64", &lines(&flush, Some(&record)));
-        let status = ran(outcome, written, &mut err);
+        let (status, out, err) = recorded_run(&flush, &record);
         assert_eq!((status, out.as_str()), (1, ""));
         let reason =
             "belongs to a workload that asks for a flush, which the raw volume case refuses";
         assert_eq!(
-            String::from_utf8(err).expect("UTF-8"),
+            err,
             format!("measure-raw-pair: {:?}: line 1: {reason}\n", flush[1])
         );
         assert!(absent(&record), "no record for a refused pair");
@@ -1066,17 +1198,19 @@ mod on_files {
             &paths[2],
             &reference(),
             &given(),
+            Stated::default(),
             false,
         )
         .unwrap();
         paths[1] = scratch.0.join("held.samples");
-        fs::write(&paths[1], armed(Some((7, 2)), false)).unwrap();
+        put(&paths[1], &armed(Some((7, 2)), false));
         let held = judged(
             &workload(),
             &paths[1],
             &paths[2],
             &reference(),
             &given(),
+            Stated::default(),
             false,
         )
         .unwrap();
@@ -1100,7 +1234,9 @@ mod on_files {
     /// and were not read, so that a page command may have stood unanswered beside the part's rows. The same
     /// file with its states keeps the warning of the known timeout and names no unread line. The common
     /// sentence says that none in flight is said of the sampled requests. A print that read the file with
-    /// no state as a run with no page command gives the common sentence alone.
+    /// no state as a run with no page command gives the common sentence alone. A file with no state is of
+    /// the first unit's form, which the command reads for a pilot alone, so the calls on the two such files
+    /// state one; the file with its states is read by a call that states none.
     ///
     /// The clause is of the open part's own open reading, the run's first page request. In the file whose
     /// fourth reading came out of sequence, with its states taken out, that reading returned a page, at
@@ -1116,6 +1252,7 @@ mod on_files {
             &paths[2],
             &reference(),
             &given(),
+            Stated::default(),
             false,
         )
         .unwrap();
@@ -1129,14 +1266,18 @@ mod on_files {
         let older = unstated(&timed_out);
         assert!(older != timed_out && !older.contains("\"state\""));
         paths[1] = scratch.0.join("timed-out.samples");
-        let first = |text: &str| {
-            fs::write(&paths[1], text).unwrap();
+        let first = |text: &str, pilot: bool| {
+            put(&paths[1], text);
             let output = judged(
                 &workload(),
                 &paths[1],
                 &paths[2],
                 &reference(),
                 &given(),
+                Stated {
+                    first_unit: false,
+                    pilot,
+                },
                 false,
             );
             output.unwrap().observed[0].clone()
@@ -1144,12 +1285,12 @@ mod on_files {
         let unread = "; the file's failed page lines hold no state and were not read, so a page command may \
                       have stood unanswered beside the part's rows, which is no row and stands in no form: \
                       each form is of the rows alone and none says that the volume was idle";
-        assert_eq!(first(&older), format!("{common}{unread}"));
+        assert_eq!(first(&older, true), format!("{common}{unread}"));
         let command = "; the part began behind a reading of the statistics page that did not return or came \
                        out of sequence, so one page command may have stood unanswered beside its rows, which \
                        is no row and stands in no form: each form is of the rows alone and none says that \
                        the volume was idle";
-        assert_eq!(first(&timed_out), format!("{common}{command}"));
+        assert_eq!(first(&timed_out, false), format!("{common}{command}"));
         let stray = "the reading came out of sequence, as number 7 behind number 5";
         let later = ["not ended", "not ended", "ended"];
         let fourth = silent_from(
@@ -1160,7 +1301,127 @@ mod on_files {
         );
         let returned = unstated(&fourth);
         assert!(returned != fourth && returned.lines().nth(1).unwrap().contains("\"returned_us\""));
-        assert_eq!(&first(&returned), common);
+        assert_eq!(&first(&returned, true), common);
+    }
+
+    /// A volume's file of the first unit's form gives pilot lines alone, and `lines` is told one purpose, a
+    /// pilot. Two made files are of that form: the one whose first reading did not return, with the `state`
+    /// taken out of each failed line, which shows its form, and the fixture with both readings returned at
+    /// every part, which holds no failed line and which the call names. Each call that states no pilot ends
+    /// at status 1 with one sentence on standard error that names the file, an empty standard output and
+    /// no entry at the record's path, with `--record` and without it: the first file with neither word, by
+    /// its own lines, and each of the two files under `--page-lines first-unit-form`, by the call's name.
+    /// The refusal stands behind both files' reads: beside a wire's file with one row moved off the tape,
+    /// each of the three calls ends with the wire's own sentence and names no pilot. Each pilot's call ends
+    /// at status 0 with the seven lines of the same rows with no page line, which are the fixture's, and a
+    /// record that names the form with the rule's word and holds no page value in the volume's member.
+    ///
+    /// The two words fit no other file. The second file with neither word is a second unit's for the
+    /// command, which no line of it gainsays: its lines are printed and its record keeps the page values
+    /// and names no form, with `--purpose pilot` alone as without it. Under the form's word a failed page
+    /// line with a `state` and a file with no page line are each refused at status 1, by the line, whether
+    /// or not the call states a pilot: the reader's refusal of the form's word stands ahead of the purpose.
+    ///
+    /// The case rejects a command that derives lines for a file of that form whatever the call states,
+    /// which ends each of the refused calls at status 0 with seven lines, one that refuses the form only
+    /// where a record is asked, and one that refuses the form ahead of the wire's read.
+    #[test]
+    fn lines_gives_a_file_of_the_first_unit_s_form_no_line_and_no_record_unless_the_call_states_a_pilot()
+     {
+        let (scratch, mut paths) = planted("raw-pair-first-unit");
+        let record = scratch.0.join("record.json");
+        let late = "the reading asked at 994 did not return inside 1000000 microseconds";
+        let words_of = ["not ended", "ended", "ended", "ended"];
+        let quiet = silent(&overdue(), ("unanswered", late), words_of);
+        let failed = unstated(&quiet);
+        let plain = samples(Which::Volume, 3);
+        let returned = paged(&plain);
+        assert!(!failed.contains("\"state\"") && !returned.contains("\"failed\""));
+        paths[1] = scratch.0.join("first-unit.samples");
+        let run = |text: &str, stated: &[&str], recorded: bool| {
+            put(&paths[1], text);
+            let mut args = lines(&paths, recorded.then_some(record.as_path()));
+            args.extend(words(stated));
+            let (mut out, mut err) = (String::new(), Vec::new());
+            let written = |text: &str| {
+                out.push_str(text);
+                Ok(())
+            };
+            let status = ran(decided("linux", "aarch64", &args), written, &mut err);
+            (status, out, String::from_utf8(err).expect("UTF-8"))
+        };
+        let form = ["--page-lines", "first-unit-form"];
+        let pilot = ["--purpose", "pilot"];
+        let both = [form, pilot].concat();
+        let path = &paths[1];
+        let alone = "and a file of that form gives pilot lines alone: the call states no --purpose pilot, so \
+                     no line and no record is made of it";
+        let shown = format!(
+            "measure-raw-pair: {path:?}: the file's failed page lines hold no state, the first unit's form, \
+             {alone}\n"
+        );
+        let named = format!(
+            "measure-raw-pair: {path:?}: the call names the file as the first unit's form, {alone}\n"
+        );
+        let unpiloted = [
+            (&failed, &[][..], &shown),
+            (&failed, &form[..], &named),
+            (&returned, &form[..], &named),
+        ];
+        for (text, stated, sentence) in unpiloted {
+            for recorded in [false, true] {
+                let ended = run(text, stated, recorded);
+                assert_eq!(ended, (1, String::new(), sentence.clone()), "{recorded}");
+                assert!(absent(&record), "a refused file leaves no record");
+            }
+        }
+        // The wire's file with its first row moved off the tape: the pair keeps the wire's sentence.
+        let moved = samples(Which::Wire, 3).replacen("[1000,1002,", "[1001,1002,", 1);
+        put(&paths[2], &moved);
+        let off_tape = format!(
+            "measure-raw-pair: {:?}: line 3: is intended at 1001, and the tape gives 1000\n",
+            paths[2]
+        );
+        for (text, stated, _) in unpiloted {
+            assert_eq!(
+                run(text, stated, true),
+                (1, String::new(), off_tape.clone())
+            );
+            assert!(absent(&record), "a refused file leaves no record");
+        }
+        put(&paths[2], &samples(Which::Wire, 3));
+        let word = ",\"page_lines\":\"first-unit-form\",\"parts\":[";
+        for (text, stated) in [
+            (&failed, &pilot[..]),
+            (&failed, &both[..]),
+            (&returned, &both[..]),
+        ] {
+            let (status, out, err) = run(text, stated, true);
+            assert_eq!((status, out), (0, printed()), "{err}");
+            let written = fs::read_to_string(&record).unwrap();
+            let (volume, _) = written.split_once(",\"wire\":").unwrap();
+            assert!(volume.contains(word) && !volume.contains("\"sequence\""));
+            assert_eq!(volume.matches("{\"failed\":").count(), 10);
+            fs::remove_file(&record).unwrap();
+        }
+        for stated in [&[][..], &pilot[..]] {
+            let (status, out, err) = run(&returned, stated, true);
+            assert_eq!((status, out), (0, printed()), "{err}");
+            let written = fs::read_to_string(&record).unwrap();
+            assert!(written.contains("\"sequence\":1,") && !written.contains("page_lines"));
+            fs::remove_file(&record).unwrap();
+        }
+        let stated = "line 2: is a failed page line with a state, and the call names the file as the first \
+                      unit's form, whose failed page lines hold none";
+        let unpaged = "line 2: holds no page line, and the call names the file as the first unit's form, \
+                       which holds both readings of the statistics page at every part";
+        for (text, reason) in [(&quiet, stated), (&plain, unpaged)] {
+            let sentence = format!("measure-raw-pair: {path:?}: {reason}\n");
+            for words in [&form[..], &both[..]] {
+                assert_eq!(run(text, words, true), (1, String::new(), sentence.clone()));
+                assert!(absent(&record), "a refused file leaves no record");
+            }
+        }
     }
 
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting
@@ -1211,16 +1472,7 @@ mod on_files {
         let digest = |saturation_s: u64| sha256::hex(plan_text(4, saturation_s).as_bytes());
         let (planned, other) = (digest(1), digest(2));
         let record = scratch.0.join("record.json");
-        let run = |paths: &[PathBuf; 3]| {
-            let (mut out, mut err) = (String::new(), Vec::new());
-            let outcome = decided("linux", "aarch64", &lines(paths, Some(&record)));
-            let written = |text: &str| {
-                out.push_str(text);
-                Ok(())
-            };
-            let status = ran(outcome, written, &mut err);
-            (status, out, String::from_utf8(err).expect("UTF-8"))
-        };
+        let run = |paths: &[PathBuf; 3]| recorded_run(paths, &record);
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
             let text = samples(which, 3);
             let header = text.lines().next().expect("the header");
@@ -1253,16 +1505,7 @@ mod on_files {
         let (taped, other) = (tape_sha256(&workload(), 3), tape_sha256(&workload(), 5));
         assert_ne!(taped, other, "two seeds give two tapes");
         let record = scratch.0.join("record.json");
-        let run = |paths: &[PathBuf; 3]| {
-            let (mut out, mut err) = (String::new(), Vec::new());
-            let outcome = decided("linux", "aarch64", &lines(paths, Some(&record)));
-            let written = |text: &str| {
-                out.push_str(text);
-                Ok(())
-            };
-            let status = ran(outcome, written, &mut err);
-            (status, out, String::from_utf8(err).expect("UTF-8"))
-        };
+        let run = |paths: &[PathBuf; 3]| recorded_run(paths, &record);
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
             let text = samples(which, 3);
             let header = text.lines().next().expect("the header");
@@ -1709,14 +1952,15 @@ mod on_files {
         assert!(usage().contains(&queue), "the usage states the queue");
     }
 
-    /// `lines` ends at status 1 at a volume's file of a workload whose span is above the 95 GiB the raw volume
-    /// case prefills, with the file's path, line 1 and the sentence on standard error, standard output
-    /// unwritten and no record made. A matching pair of the fixture workload with a span of 96 GiB is refused,
+    /// `lines` ends at status 1 at a workload file whose span is above the 95 GiB the raw volume case prefills,
+    /// with the file's path and the member, its value and the ceiling on standard error, standard output
+    /// unwritten and no record made: the command refuses the workload ahead of the volume's file, whose reader
+    /// holds the same span. A matching pair of the fixture workload with a span of 96 GiB is refused,
     /// and one with a span of 95 GiB gives the seven lines and the record. Each pair matches its workload in
     /// all else: each header names the workload's digest and the digests of its plan and of its tape. The
     /// usage states the span.
     #[test]
-    fn lines_ends_at_a_volume_s_file_of_a_span_above_the_case_s() {
+    fn lines_ends_at_a_workload_file_of_a_span_above_the_case_s() {
         let (scratch, _) = planted("raw-pair-span");
         let record = scratch.0.join("record.json");
         let planned = |text: String| sha256::hex(text.as_bytes());
@@ -1746,12 +1990,8 @@ mod on_files {
         let above = spanned(96);
         let (status, out, err) = recorded_run(&above, &record);
         assert_eq!((status, out.as_str()), (1, ""));
-        let reason = "belongs to a workload with a span of 96 GiB, more than the 95 GiB the raw volume case \
-                      prefills";
-        assert_eq!(
-            err,
-            format!("measure-raw-pair: {:?}: line 1: {reason}\n", above[1])
-        );
+        let reason = "sizes.volume_gib: 96 is above the ceiling of 95";
+        assert_eq!(err, format!("measure-raw-pair: {:?}: {reason}\n", above[0]));
         assert!(absent(&record), "no record for a refused pair");
         let (status, out, _) = recorded_run(&spanned(95), &record);
         assert_eq!((status, out), (0, printed()), "a span of 95 GiB");
@@ -1866,5 +2106,42 @@ mod on_files {
             );
             assert!(absent(&record), "no record for a refused file");
         }
+    }
+
+    /// `lines` ends at status 1 at a schedule whose room the allocator refuses, with the tape's seed and the
+    /// sentence of what found no memory on standard error, standard output unwritten and no record made,
+    /// where an allocation that cannot fail would end the run. The fixture's schedule asks for the 48,000
+    /// bytes of its 3,000 open rows and for the 105,800 bytes that bound its tape's text. Under an allocator
+    /// that refuses a request of the rows' bytes, and under one that takes them and refuses the text's, the
+    /// run ends with that reservation's sentence. Under no limit the pair gives the seven lines and the
+    /// record.
+    #[test]
+    fn lines_ends_at_a_schedule_whose_room_the_allocator_refuses() {
+        let (scratch, paths) = planted("raw-pair-roomless");
+        let record = scratch.0.join("record.json");
+        for (limit, what) in [
+            (
+                47_999,
+                "the schedule's open section finds no memory for its 48000 bytes",
+            ),
+            (
+                105_799,
+                "the tape's text finds no memory for its 105800 bytes",
+            ),
+        ] {
+            let (status, out, err) = limited(limit, || recorded_run(&paths, &record));
+            assert_eq!((status, out.as_str()), (1, ""), "{what}");
+            assert_eq!(
+                err,
+                format!("measure-raw-pair: the tape of the seed 3: {what}\n")
+            );
+            assert!(
+                absent(&record),
+                "no record for a schedule that is not built"
+            );
+        }
+        let (status, out, _) = recorded_run(&paths, &record);
+        assert_eq!((status, out), (0, printed()));
+        assert!(record.exists(), "the record of the pair that is taken");
     }
 }

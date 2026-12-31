@@ -722,6 +722,7 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 /// For a violation trace, `judge` returns the first applicable refusal in this order: [`Refused::Mismatch`] for a `stray_header` match, an error from `blocks`, an error from `violated`, [`Refused::Mismatch`] for an unnumbered state header, or [`Refused::Mismatch`] for a state numbered 0.
 /// When `judge` reaches a declared lasso check, it returns [`Refused::Mismatch`] if the case passes or names an invariant. Otherwise, `judge` propagates a `lasso` error or returns `facts` with the value from `lasso` under `"lasso"`.
 /// `judge` propagates [`Refused::Key`] when the trace lacks a numbered state in the lasso prefix or loop.
+/// For a replay that passes every check of its verdict, `judge` returns [`Refused::Value`] with the sentence of the refusal that [`Dispatch::command`] gives for the case, ahead of the two checks of the log's test name below, and returns no facts.
 /// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` or is libtest's notice `test <name> has been running for over <n> seconds`, and `<name>` differs from the test of the case's command.
 /// For such a replay, `judge` returns [`Refused::Mismatch`] if `log` contains a libtest count line (`running <n> test` or `running <n> tests`, optionally followed by ` (shuffle seed: <seed>)`) but neither of the two test-name formats above occurs.
 /// For a TLC case, if `log` contains a line starting with `Parsing file `, the first such line must match `Parsing file <module>.tla` or `Parsing file <directory>/<module>.tla`, with `<module>` equal to the `--main` argument. Either form can end with ` (file:<address>)`, where `<address>` holds no white space. A violation yields [`Refused::Mismatch`] for an otherwise valid case.
@@ -742,7 +743,8 @@ pub fn judge(
     let family = dispatch.family_checks(case).map(session_family);
     let steps = dispatch.replay_steps(case);
     let facts = verdict(case, log, status, family, steps, bound, session)?;
-    if let Some(test) = dispatch.replay_test(case) {
+    let test = dispatch.replay_test(case);
+    if let Some(test) = test.map_err(|refusal| Refused::Value(refusal.0))? {
         let mut names = lines(log).filter_map(|line| tested(line.text)).peekable();
         let unnamed = names.peek().is_none();
         if let Some(other) = names.find(|name| *name != test) {

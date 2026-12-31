@@ -142,7 +142,7 @@ fn run(named: Named) -> Run {
     let published = [(key(1), 0, object.as_slice())];
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 77, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 77, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
     let mut config = client_config(0);
     config.fetch.boxes = 24;
@@ -242,9 +242,12 @@ fn run(named: Named) -> Run {
         .unwrap();
         let tag = ring.tag(PeerId(0), &input).unwrap();
         seal(&mut encoded, tag);
-        let mut datagram = encoded.to_vec();
-        datagram.extend_from_slice(body);
-        datagram
+        ring.datagram(
+            PeerId(0),
+            (OWNER.endpoint, Direction::ClientToOwner),
+            &encoded,
+            body,
+        )
     };
     let slot = RequestId::from_wire(get.request).slot();
     let request = match named {

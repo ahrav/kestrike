@@ -13,6 +13,7 @@ const LIMITS: SuffixLimits = SuffixLimits {
     queue_blocks: 64,
     oldest_ns: 1_000_000_000,
     uncertified: 1 << 40,
+    rest_ns: 50_000_000,
 };
 
 const FORMS: [BlockWrite; 2] = [BlockWrite::Atomic, BlockWrite::Sealed];
@@ -156,7 +157,7 @@ fn bounds_are_admitted_from_a_margin_of_five_blocks_and_a_step_of_six() {
             ..LIMITS
         },
         SuffixLimits {
-            oldest_ns: LIMITS.flush_ns,
+            oldest_ns: u64::from(LIMITS.flush_ns),
             ..LIMITS
         },
     ];

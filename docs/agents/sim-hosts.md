@@ -6,7 +6,7 @@ publisher, the watch host or the [fuzz host](#fuzz-host), or change
 instance whose `sim-host run` service sweeps simulation seeds with
 `campaign` around the clock. The hosts of one S3 bucket share its
 assignment and no coordinator: one publisher stores each build of
-`main` once, and every host fetches the assigned build, sweeps it under its own campaign name,
+`verified` once, and every host fetches the assigned build, sweeps it under its own campaign name,
 confirms new suspects beside the sweep, uploads its roots' snapshots and
 keeps a health record that `sim-host status` reads. Each bucket's
 watch host runs `sim-host watch`, which keeps the last report in the bucket and stores an
@@ -194,17 +194,20 @@ directory.
 2. As `sim`, install the pinned Rust toolchain under `/home/sim/.cargo`
    (the unit's `PATH` starts with `/home/sim/.cargo/bin`), clone the
    repository to `/data/sim-publish/checkout`, leave it clean, and build
-   and install `sim-host` as in step 2 above. The repository is private:
-   the clone and every later fetch authenticate with a read-only
-   credential for this repository alone, held by `sim` on the publisher.
-   The checkout's `origin` is the repository itself, so `sim-host publish`
-   fetches the head of the repository's `main`.
+   and install `sim-host` as in step 2 above. Set `origin` to this
+   repository. If the checkout needs credentials, give `sim` read access
+   to this repository alone.
 
 3. Install `crates/sim-host/sim-host-publish.service` with the bucket's
    name in place of `SIM_BUCKET`, run `systemctl daemon-reload`, and
    enable and start it with `systemctl enable --now sim-host-publish.service`.
 
-`sim-host publish` fetches `main` every `--interval` seconds. For a head
+The publisher fetches [the verified branch](ci.md#the-verified-branch)
+into `refs/remotes/origin/verified` at the start of each pass. It relies
+on the build lead to check the worker record. It cannot detect a mistaken
+advance of that branch. It waits `--interval` seconds between passes.
+If the branch is missing or the fetch or lookup fails, the pass fails before
+building or changing `current.json`. The next pass fetches again. For a head
 with no `commits/<sha>.json` it checks the head out detached, builds
 `campaign` with `cargo build --locked --release -p campaign-supervisor`, runs
 `campaign sim archive` with `CARGO_PROFILE_DEV_OPT_LEVEL=3` (optimized,
@@ -217,7 +220,7 @@ most 600 seconds and each build step at most four hours.
 
 The publisher keeps its record at `publisher.json`: `format` (1),
 `written` (Unix seconds), `interval` (its `--interval`), `head` (the
-head of `main` the pass resolved, `null` until it has), `outcome` and
+head of `verified` the pass resolved, `null` until it has), `outcome` and
 `reason`. A pass ends with one put of the record, whose `outcome` is
 `published` for a head it built and stored, `current` for a head whose
 commit record was stored already, `refused` for a head that publishes
@@ -278,8 +281,10 @@ writes no `target/release/campaign`, a `campaign sim archive` that exits
 with any code but 4 or 5, an archive whose build record's
 `record.provenance` does not name the head as its `revision` with `dirty`
 false and `untracked` 0, and an `archive.tar` past 5,000,000,000 bytes or a
-binary past 4 GiB publish nothing, and that head is tried again only after `main` moves or the
-publisher restarts. Under `--locked` a head whose manifests ask for more
+binary past 4 GiB publish nothing. The publisher skips that head on
+later passes. After fixing the cause, restart the publisher to retry
+the same head. A later head gets its own attempt when `verified`
+advances. Under `--locked` a head whose manifests ask for more
 than its tracked `Cargo.lock` holds is such a build: Cargo exits 101 and
 leaves the lock file as it is, so the checkout stays clean for the next
 head. A `campaign sim archive` that exits 4 (a host fault)
@@ -287,8 +292,41 @@ or 5 (interrupted), a build step ended by a signal, one that outlives its
 wait, and a failed `git` or store call are tried again at the next
 interval. A checkout that a kill cut off
 part way reads as dirty; recover it as `sim` with
-`git -C /data/sim-publish/checkout checkout --force --detach origin/main`
+`git -C /data/sim-publish/checkout checkout --force --detach refs/remotes/origin/verified`
 and check that `git status --porcelain` prints nothing.
+
+The publisher refuses a fetch that moves its tracking ref backwards.
+The existing `current.json` can still name a mistaken build. On a
+non-fast-forward rejection, stop `sim-host-publish.service`. Each
+runner reads `current.json` even if its assignment stays the same.
+On each runner host run `systemctl stop sim-host.service` and wait
+for the current runs to end. Keep new runners stopped too.
+Ask the build lead to reconcile the branch and its
+publication log. Keep the service stopped until the operator checks the
+corrected tip's full record and confirms the remote still names it.
+As `sim` in `/data/sim-publish/checkout`, set `CHECKED` to that commit
+and `OLD` to the rejected local tip. Fetch the checked object by its
+full ID. Only after that succeeds, restore the local tracking ref.
+
+```sh
+git fetch --no-tags origin "$CHECKED" &&
+  git update-ref refs/remotes/origin/verified "$CHECKED" "$OLD"
+```
+
+If either command fails or the old tip differs, stop and reconcile
+again. After a successful update, restart only the publisher. Read
+the bucket's `publisher.json` for a pass after that restart. Its
+`outcome` must be `published` or `current`. Its `head` must be the
+checked commit or a successor whose full record the build lead has
+checked. Confirm that `commit` in the bucket's `current.json` matches
+that head before you run `systemctl start sim-host.service` on each
+runner you stopped. Leave runners that were already stopped alone.
+
+A restarted runner first resumes its stored copy. It can sweep the old
+build for another stint. For each runner, wait for a fresh
+`hosts/<instance-id>/health.json` written after the restart. Check that
+its `build` matches the `build` in the checked `current.json` before you
+count that runner as recovered. Keep results from the old build separate.
 
 ### Prepare the watch host
 
@@ -392,9 +430,10 @@ Before merging a build that adds a report verdict to `main`, verify that
 `sim-host-watch.service` is running the updated reader and that every
 standalone report site has installed it. If either check is incomplete, run
 `systemctl stop sim-host-publish.service` on the publisher before the merge.
-Restart publication only after both checks pass. The publisher can promote
-the new head within one `--interval`. The [report](#report) section explains
-how each reader reports the root and the host.
+Restart publication only after both checks pass. The publisher can
+promote the build on the first pass that fetches its commit from
+`verified`. That branch can lag `main`. The [report](#report) section
+explains how each reader reports the root and the host.
 
 Stopping `sim-host.service` waits for the sweep to end its current runs. The new runner
 resumes the same root when the instance id, the state directory and
@@ -430,6 +469,18 @@ observation of the stopped root of at most 60 seconds and that upload;
 raise it with the unit before you assign a larger `wall`.
 `LimitNOFILE=65536` exceeds the five descriptors the sweep holds per
 worker.
+
+A command line that `sim-host` refuses, the unit's `ExecStart` among
+them, prints its cause as `sim-host: ` with the cause and, behind it,
+`sim-host --help prints the commands and their options`, on standard
+error, and exits 64. The unit restarts such a start every 30 seconds,
+so its journal holds the cause and that line for each attempt.
+`sim-host --help`, or `-h`, as the only word prints the usage on
+standard output and exits 0. A flag's value of no bytes is refused:
+`--state "$STATE"` with the variable unset reads no directory. A word
+that is one of the command's own flags is no value either, so the flag
+ahead of it is named as lacking its value; a relative path of such a
+name is passed behind `./`, as `--state ./--bucket`.
 
 At start the runner moves itself into `runner/` under the unit's cgroup,
 enables the `cpu`, `memory` and `pids` controllers for that cgroup's
@@ -591,7 +642,13 @@ seconds when no document was read either.
 | `processes` | processes per worker (`--processes`), 1 to 4194304 |
 | `stint` | seconds per stint (`--for`), and the wait after a failure, 1 to 4294967295 |
 
-Any other field makes the document unreadable. The build comes from
+Any other field makes the document unreadable. A member whose value is of
+another type than its row states is refused by its name, as
+`the assignment's memory: invalid type: string "1GiB", expected u64`. A
+member given twice keeps the reader's own line, which names a
+`duplicate field` or gives the line and column of an earlier value of
+another type; where its last value is of another type, that value is
+refused by the member's name. The build comes from
 `current.json`. The whole copy takes force together, once the pair of
 its build and its profiles has a verdict that admits it. With the build
 and the set of `profiles` of the copy in force, that verdict stands, so
@@ -822,9 +879,9 @@ build needs and the free ones, and the fetched build keeps its tree
 while it passes its check and the runner runs. A restart of the runner forgets the fetched
 build: the next store pass removes its tree, unless a root, the stored
 copy or `current.json` names that build, and the room it held is free
-for the named build's fetch. A new
-commit on `main` reaches a host within two stints when the download and
-the probe finish within the stint that read it.
+for the named build's fetch. A new build in `current.json` reaches a host
+within two stints when the download and the probe finish within the stint
+that read it.
 
 A build already at `builds/<build>/` is admitted when its build record
 and binary have the digests of its own `record.json` and that record
@@ -1395,7 +1452,7 @@ place.
    | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it, so whether the disposition was written is unknown: read the line `dispose` printed, then list the root again and compare the finding's `dispositions`, as after exit 10 |
    | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again and compare the finding's numbered `dispositions` with the listing from before the call. `resolved` shows the latest decision alone, so it does not tell. Where no entry was added, nothing was written and the call may be repeated with the same `COUNT`; each call that lands appends one entry, a `resolved` with the call's evidence. Read every entry added since the kept listing, not the last one alone: where one of them is a `harness` or a `release-blocker`, a person reads that decision first. A listing that fails, or a row with no `dispositions` member, settles nothing: leave the root |
    | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: seen at the last look of `retire` ahead of the start of `dispose` they give exit 2. Behind that look they meet a started `dispose`: `retire` ends one that still runs at its next look, which is exit 10, and a `dispose` that has ended by then keeps the exit this table gives its code |
-   | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root`, `--finding` and `--dispositions` come together, the last a whole number |
+   | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, `--root`, `--finding` and `--dispositions` come together, the last a whole number, and no flag takes an empty value, which an unset `STATE` or `BUILD` gives |
 
    The first form exits 0 with every root listed, 1 where a root's
    listing failed, and 2 and 64 as above.
@@ -2251,7 +2308,11 @@ partition below that, and `status` then exits 1 for each measured stint
 below 0.9 while the host sweeps at its partition's limit.
 
 `sim-host status --state DIR` prints the record with `share`,
-`root_share`, `stale`, `verdict` and `reasons` added. A reason whose
+`root_share`, `stale`, `age`, `verdict` and `reasons` added. `age` is the
+whole seconds from the record's `written` to the second `status` read
+its clock at, so a stale record states for how long the runner has
+written none; it prints `unknown` for a record with no `written` or one
+written ahead of that clock. A reason whose
 cause the record holds as a text ends with `: ` and that text: `phase`
 and a critical phase's name with the record's `reason`, `confirmation`
 and an outcome other than `idle` or `running` with its
@@ -2261,7 +2322,12 @@ and an outcome other than `idle` or `running` with its
 its whole length. `report` and the watch's host events copy these
 reasons. A missing field
 prints `unknown`; an error field with no error prints `null`. With no readable record it prints only `error` and
-`verdict: unknown`.
+`verdict: unknown`. The `error` names the path it read: `no health record:`
+with the record's path where the state directory holds none, `no health
+record: the state directory <DIR> does not exist` where nothing stands at
+`--state`, as at a mistyped path, and the record's path ahead of the
+cause where the record does not open, is no regular file, holds more
+than 1 MiB or does not parse.
 
 | Exit | When |
 | --- | --- |
@@ -2350,10 +2416,22 @@ Prepare the host once, as root unless a step says otherwise:
    prefix, and the build takes the digest with the install's prefix
    replaced by the record's. An install of the same headers under
    another prefix therefore has the record's digest and passes that
-   check. An
-   install whose headers differ in a byte outside the quoted lead of a
-   path at its prefix has another digest, and
-   step 3's archive build then fails and names that digest and the
+   check. An install stands under a path of plain ASCII that holds no
+   space: the build reads each answer of `pkg-config` in the one closed
+   form that `crates/kestrike-tools/src/tools/native_install/reader.rs`
+   states as a table, words
+   of the bytes `0x21` to `0x7E` without the backslash, and refuses an
+   install whose metadata prints another byte by a line that names the
+   query and the row. SPDK's libraries name the tree the install was
+   built in, so the `TMPDIR` of `install.sh build` is held to the same
+   form, and `build` itself ends ahead of its clone where the build
+   tree's path, as spelled or as resolved, holds a byte outside
+   `A-Za-z0-9/._+-`, bytes that lie inside that form. The digest is
+   the SHA-256 of the stream of each header's name, a NUL byte and the
+   header's bytes, and the build claims no more of an install's headers
+   than that their stream is the record's. Where an install's digest is
+   another,
+   step 3's archive build fails and names that digest and the
    record. `native/install.sh build` takes only a prefix that is absent
    or empty, which `/usr/local` is not, so build from the SPDK tree as
    "Prerequisite install" in `crates/spdk-sys/src/lib.rs` states for a
@@ -2367,11 +2445,20 @@ Prepare the host once, as root unless a step says otherwise:
    reads `/usr/local/lib/pkgconfig`.
 
    The install holds the patch set of one revision, and every archive
-   the host builds links it. The archive build checks three of the
-   patches, two by the symbols of the NVMe archive and of the environment
-   archive and one by the code of the ENA driver's two queue release
-   functions, so it links an install built from a patch set that differs
-   in another patch and reports nothing. Take the patches from a
+   the host builds links it. The archive build checks eight of the
+   twelve patches by the symbols or the code of the install's archives,
+   as the documentation of `crates/spdk-sys` lists, and reads one symbol
+   for each of the other four, `0008` to `0011`. Over an install that
+   lacks one of the four, a release build stops and a debug build goes on
+   with one warning. The archive build is a debug build. So it links an
+   install built from another text of a patch that passes those checks and
+   reports nothing, and one built from a set without one of the four with
+   that warning. A start that attaches an ENA port over a driver
+   without a mark notes one line for each mark the driver lacks: the
+   program `kestrike-client` writes it, and a linked `start` and the C
+   interface's start write none of it
+   ([the hosted client's guide](hosted-client.md#the-native-libraries-log-lines)).
+   Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the
    install's once `make install` has exited 0. A later build of the
@@ -2386,8 +2473,12 @@ Prepare the host once, as root unless a step says otherwise:
    clean. Then compare its patch set with the install's, and build
    `campaign` and the instrumented archive.
 
-   Before each archive build, this step's and each one that follows
-   `main`, run the comparison below, with the commit id kept in step 2
+   When following [the verified branch](ci.md#the-verified-branch),
+   fetch the commit, check its gate record against the publication log
+   and pin the checked commit before building. A missing or mismatched
+   record stops the update. Use that commit for both builds.
+
+   Before each archive build, run the comparison below, with the commit id kept in step 2
    in place of `BUILT`. Exit status 0 means that the checked-out
    revision holds the install's patches. On exit status 1, or where the
    host holds no commit id for its install, build and install the native
@@ -2405,16 +2496,15 @@ Prepare the host once, as root unless a step says otherwise:
    git -C /data/fuzz-src diff --quiet BUILT HEAD -- crates/spdk-sys/native/patches
    ```
 
-   The archive build keeps the flags of `campaign_fuzz` in
-   `scripts/rust-lane.sh`,
-   AddressSanitizer with coverage counters, and adds two for this host.
+   The archive build takes the flags that `campaign_fuzz` in
+   `scripts/rust-lane.sh` gives the worker on an aarch64 host:
+   AddressSanitizer with coverage counters, and two of the architecture.
    `-C target-feature=+lse` compiles atomic operations to the LSE
    instructions of the host's cores. `-Clink-arg=-Wl,-z,start-stop-gc`
    lets GNU `ld` drop libFuzzer's unused entry point; a link that keeps
    it fails on the undefined `rust_fuzzer_test_input`. `RUSTFLAGS`
    replaces the flags a Cargo configuration file sets, so every flag is
-   named here. Compare the flags through `-Cdebug-assertions` with the
-   lane script before each build:
+   named here. Compare the flags with the lane script before each build:
 
    ```sh
    # as fuzz, in /data/fuzz-src
@@ -2562,7 +2652,9 @@ step 3's comparison in the clean checkout of the new revision. On exit
 status 1, or where the host holds no commit id for its install, build
 and install the native SPDK again with that checkout's patches; any
 other exit status but 0 stops the build, as step 3 states.
-To follow `main`, stop the unit, build a new archive at a new path and
+To follow [the verified branch](ci.md#the-verified-branch), first check
+and pin its commit as in step 3. Leave the running unit alone if that
+check fails. Then stop the unit, build a new archive at a new path and
 reinstall `campaign` from the same checkout, rename `/data/fuzz/archive`
 to a path named for its build digest and put the new one in its place.
 Compare the installed unit with that revision's
@@ -2802,3 +2894,17 @@ little free space; the case of the reserve's refusal reads the free
 space of its state file system and passes a reserve above it.
 The one-host run of the pinned image and the two-host check are the
 end-to-end checks.
+
+The unit tests make their scratch directories under `TMPDIR`, or `/tmp`
+where it is unset, and the `host` target makes its cases' directories
+under `tmp` of Cargo's target directory, `target/tmp` by default,
+whatever `TMPDIR` reads, both by the rule `run` holds its state
+directory to: `TMPDIR`, or that `tmp`, and each directory above it up to
+`/` belongs to root or to the user who runs the tests, and its group or
+others can write it only where it is sticky. Where a user namespace
+shows root's directories under another user ID, as it can show `/home`
+and `/tmp`, each unit test that makes a scratch directory under one of
+them fails with `<directory> holds <scratch directory> and belongs to
+another user`. Run the unit tests with `TMPDIR` set to a directory that
+meets the rule; the `host` target needs a target directory that meets
+it.

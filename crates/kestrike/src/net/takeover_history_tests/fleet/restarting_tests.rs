@@ -479,6 +479,11 @@ fn a_restart_whose_bump_reply_is_unknown_commands_nothing_more_and_a_later_resta
     restart_unknown_on(1, true);
 }
 
+#[test]
+fn a_restart_whose_unknown_bump_did_not_commit_holds_and_its_standby_takes_the_shard_over() {
+    restart_unknown_on(1, false);
+}
+
 pub(super) fn restart_unknown_on(root: u64, commit: bool) {
     let config = Config::restart(root, Cell::Unknown { commit });
     let report = match commit {
@@ -691,6 +696,11 @@ pub(super) fn kill_cells_on(root: u64) {
                 };
                 assert_eq!(target.a, 2 * (u64::from(held.from) + 1));
                 assert_eq!((held.to, served(held)), (held.from, None));
+                assert_eq!(
+                    records_sent(&report, held)[1].1,
+                    1,
+                    "the held restart's one write of its shard record: {held:?}"
+                );
                 assert_eq!(superseding_at(&report), None);
                 assert_eq!(activated(&report), []);
                 let regression = Ending::Unread {
@@ -704,6 +714,30 @@ pub(super) fn kill_cells_on(root: u64) {
                     assert!(rerun.commands.is_empty(), "{rerun:?}");
                 }
                 assert_eq!(report.hosts.refused_reruns as usize, reruns.len() - 1);
+                let last = reruns.last().map(|of| of.round);
+                assert_eq!(
+                    last,
+                    Some(report.degraded.restarts.last_dispatch),
+                    "the last regressed read runs in the round of the host loop's last check for a due rerun"
+                );
+                assert!(report.degraded.restarts.last_dispatch > again, "{own:?}");
+                let mut stopped = report.clone();
+                for gone in own_at(&report)[2..].iter().rev() {
+                    stopped.degraded.restarts.incarnations.remove(*gone);
+                }
+                stopped.hosts.refused_reruns = 0;
+                retotal(&mut stopped);
+                assert_eq!(
+                    restarts(&stopped)[..],
+                    own[..2],
+                    "the held restart and one regressed read"
+                );
+                assert_eq!(stopped.degraded.end, report.degraded.end);
+                assert_eq!(
+                    rerun_place(&stopped),
+                    format!("round {again}: no next incarnation"),
+                    "a loop that stops at its first regressed read, with the host loop's later rounds as logged"
+                );
                 let witness = (true, hosts::RESTART_REGRESSED);
                 assert!(oracles::restart_witnesses(&report, Cell::LostWrite).contains(&witness));
                 let mut unlooped = report.clone();
@@ -713,6 +747,24 @@ pub(super) fn kill_cells_on(root: u64) {
                 retotal(&mut unlooped);
                 let witnesses = oracles::restart_witnesses(&unlooped, Cell::LostWrite);
                 assert!(witnesses.contains(&(false, hosts::RESTART_REGRESSED)));
+                let mut unwritten = report.clone();
+                let key = Key::Shard(crate::net::ownership::Shard::new(SHARD).expect("s3"));
+                count_more(&mut unwritten, own_at(&report)[0], key, &|sent| {
+                    sent.writes -= 1
+                });
+                let kept = restarts(&unwritten);
+                assert_eq!(records_sent(&unwritten, kept[0])[1].1, 0);
+                assert_eq!(
+                    kept[0].ending, held.ending,
+                    "the coverage hold and its target"
+                );
+                assert_eq!(kept[1..], own[1..], "every regressed read");
+                assert_eq!(
+                    (judged(&unwritten), unrun(&unwritten)),
+                    (None, Some(hosts::RESTART_REGRESSED)),
+                    "a held restart that sent no write of its shard record passes every rule and leaves the \
+                     witness missing"
+                );
             }
         }
         let refused = run(&config.arm_legal()).expect_err("a legal run holds no kill arm");
@@ -850,12 +902,15 @@ pub(super) fn restart_record_read_fails_on(root: u64) {
     // The rerun served a tenure the shard activated by its arm run whole: no rule of this cell reads a served
     // tenure against the activations, so with the rerun's activation removed the report passes every rule and lacks
     // the witness. The rerun logged with no reservation command fails the minted rule first, and the witness read
-    // from the list is unreached.
+    // from the list is unreached. The rerun's tenure publishes at its open, so its Publish goes with the activation.
     let unactivated: fn(&mut Report) = |r| {
         let s3 = crate::net::ownership::Shard::new(SHARD).expect("s3");
         let mut seen = false;
         (r.evidence.activations)
             .retain(|(of, ..)| *of != s3 || !std::mem::replace(&mut seen, true));
+        for tenure in hosts::publishers(r, SHARD) {
+            hosts::carried(r, SHARD, tenure, None);
+        }
     };
     assert_eq!(missing(unactivated), unwitnessed);
     assert_eq!(
@@ -1229,7 +1284,7 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
         }),
         Some(oracles::RESTART_UNRECOVERED)
     );
-    let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than the lost-write cell";
+    let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than one of the lost-write cell that ran in the round of the host loop's last check for a due rerun";
     assert_eq!(oracles::RESTART_RERUN, rerun);
     let place = |alter: fn(&mut Report)| {
         let mut report = outage.clone();
@@ -1472,6 +1527,15 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
     let mut unbounded = stale.clone();
     unbounded.degraded.restarts.incarnations[0].sent[0].1.reads += 2;
     assert_eq!(judged(&unbounded), Some(oracles::RESTART_BOUND));
+    let mut unpublished = stale.clone();
+    for tenure in hosts::publishers(&stale, SHARD) {
+        hosts::carried(&mut unpublished, SHARD, tenure, None);
+    }
+    assert_eq!(
+        (hosts::expected(&unpublished), unrun(&unpublished)),
+        (hosts::expected(&stale), None),
+        "the Publishes taken out alone change no verdict and miss no witness"
+    );
     let mut unregressed = stale;
     let regression = Ending::Unread {
         store: StoreClass::Regression,
@@ -1485,8 +1549,21 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
     retotal(&mut unregressed);
     let shard = crate::net::ownership::Shard::new(SHARD).expect("s3");
     let activations = &mut unregressed.evidence.activations;
+    let ended: Vec<Tenure> = (activations.iter())
+        .filter(|(of, ..)| *of == shard)
+        .skip(1)
+        .map(|(_, tenure, ..)| *tenure)
+        .collect();
     let mut seen = false;
     activations.retain(|(of, ..)| *of != shard || !std::mem::replace(&mut seen, true));
+    let published = hosts::publishers(&unregressed, SHARD);
+    assert!(
+        !published.is_empty() && published.iter().all(|tenure| ended.contains(tenure)),
+        "the tenures behind the regressed read publish at their open: {published:?} of {ended:?}"
+    );
+    for tenure in published {
+        hosts::carried(&mut unregressed, SHARD, tenure, None);
+    }
     assert_eq!(unrun(&unregressed), Some(hosts::RESTART_REGRESSED));
 }
 
@@ -1777,6 +1854,12 @@ pub(super) fn takeover_latency_on(root: u64) {
 fn an_unknown_takeover_compare_and_swap_that_committed_ends_in_a_lineage_restart_that_serves_warm()
 {
     takeover_unknown_on(1, true);
+}
+
+#[test]
+fn an_unknown_takeover_compare_and_swap_that_did_not_commit_is_taken_again_at_the_record_s_attempt()
+{
+    takeover_unknown_on(1, false);
 }
 
 pub(super) fn takeover_unknown_on(root: u64, commit: bool) {
@@ -3379,6 +3462,48 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
         Cell::LostWrite,
         hosts::RESTART_REGRESSED
     ));
+    let healed = window(&lost).healed().expect("a healed window");
+    let held = |alter: &dyn Fn(&mut Incarnation)| {
+        altered(&lost, &|r| alter(&mut r.degraded.restarts.incarnations[0]))
+    };
+    let elsewhere = [
+        (
+            "a hold at another check",
+            held(&|of| {
+                let Ending::Refused { check, .. } = &mut of.ending else {
+                    unreachable!("a held restart");
+                };
+                assert_eq!(*check, Some(RecoveryCheck::Coverage));
+                *check = Some(RecoveryCheck::Preempt);
+            }),
+        ),
+        (
+            "a hold under the tenure of the record the restart read",
+            held(&|of| {
+                let Ending::Refused {
+                    held: Some(held), ..
+                } = &mut of.ending
+                else {
+                    unreachable!("a held restart");
+                };
+                held.a -= 2;
+            }),
+        ),
+        (
+            "a record one attempt above the one the restart read",
+            held(&|of| of.to += 1),
+        ),
+        (
+            "a restart at the heal's round",
+            held(&|of| of.round = healed),
+        ),
+    ];
+    for (clause, elsewhere) in &elsewhere {
+        assert!(
+            !witnessed(elsewhere, Cell::LostWrite, hosts::RESTART_REGRESSED),
+            "{clause} leaves the witness unreached"
+        );
+    }
     for acquired in [Ending::Unopened, Ending::Discarded] {
         let before = altered(&stale, &|r| {
             let restarts = &mut r.degraded.restarts.incarnations;

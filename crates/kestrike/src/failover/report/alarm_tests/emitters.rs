@@ -29,8 +29,8 @@ use crate::failover::report::status::{Builder, Memory, ZonePart};
 use crate::failover::report::tests::authority;
 use crate::failover::report::{
     Backlog, Detector, Enumeration, ExitOperation, ExitStatus, ExitTracker, Pressure, Recovery,
-    RecoveryKind, RecoveryRefusal, RecoveryStatus, RecoveryTimes, Registrants, Retention,
-    StoreOutcomes, Watermark, Withdrawal, producer_missing,
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryRefusal, RecoveryStatus, RecoveryTimes,
+    Registrants, Retention, StoreOutcomes, Watermark, Withdrawal, producer_missing,
 };
 use crate::failover::restart::tests::{self as restart_tests, Card, sample, shard_record};
 use crate::failover::restart::{Check, Refused};
@@ -92,6 +92,29 @@ fn lost_replies(writes: u64) -> (Alarm, Tally) {
     (writer.alarm(), writer.outcomes())
 }
 
+fn unsent_writes(writes: u64) -> Tally {
+    let store = seeded();
+    let mut writer = client(&store);
+    let key = Key::Shard(shard());
+    for _ in 0..writes {
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        store.schedule(Arm::Unsent);
+        assert!(writer.bump(&read).is_err());
+    }
+    writer.outcomes()
+}
+
+fn failed_reads(reads: u64) -> Tally {
+    let store = seeded();
+    let mut reader = client(&store);
+    let key = Key::Shard(shard());
+    for _ in 0..reads {
+        store.schedule(Arm::Unavailable);
+        assert!(reader.read::<ShardRecord>(key).is_err());
+    }
+    reader.outcomes()
+}
+
 /// `store-regression` and `store-instance-change`: a record the store double returns below the client's mark, and
 /// a record of another store instance, raise the client alarms the entry's watermark reads; a clean read of the
 /// same record reads `clear`.
@@ -151,12 +174,16 @@ fn a_force_detach_gives_the_retirement_request() {
 /// restart that stops at each of its six device commands holds the volume with that command's check, and each such
 /// recovery part, sealed in an owner entry, fires `hold-device` once; those checks are the row's labels.
 /// Truncating Report #1 or #2 or exceeding the registrant bound produces `Hold`; each resulting owner entry fires
-/// `hold-device` once. A foreign registrant's refusal requests the flip and leaves `hold-device` silent. The restart
+/// `hold-device` once, and so does the entry of a restart whose driver start read a size other than the recorded
+/// one, the row's last label. A foreign registrant's refusal requests the flip and leaves `hold-device` silent. The restart
 /// holds `recorded-holder` through a failed step of its lineage arm: the enrolled standby holds at Report #1, the arm
 /// preempts it after the own bump, and the standby takes the reservation back before Report #2, which refuses the
 /// arm inside its hold. It refuses `Unheld` when its preempt leaves nobody
 /// registered, the bump with the store's condition refusal when another client bumps the record during Report #1,
-/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint.
+/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint. `record-uncompletable`: it
+/// refuses `Named` over a record whose checkpoint lies at the layout's slot count, which gives the row's recovery
+/// part, and a page cap below the encoded empty page with the check `coverage` and the next step `hold`, the
+/// row's other label.
 #[test]
 fn the_restart_refusals_give_the_hold_rows() {
     let completed = {
@@ -206,6 +233,7 @@ fn the_restart_refusals_give_the_hold_rows() {
     let stop = |at: usize| run(&|_, card| card.stop_at = Some(at));
     let truncated =
         |nth| run(&|_, card| card.fault = Some(restart_tests::Fault::ReportTruncated(nth)));
+    let mismatch = crate::failover::restart::Driver::GeometryMismatch;
     let holds = [
         stop(0),
         stop(1),
@@ -216,6 +244,7 @@ fn the_restart_refusals_give_the_hold_rows() {
         stop(5),
         truncated(2),
         unobserved,
+        run(&|_, card| card.fault = Some(restart_tests::Fault::Start(mismatch))),
     ];
     let mut labels = Vec::new();
     for (at, stopped) in holds.into_iter().enumerate() {
@@ -354,6 +383,22 @@ fn the_restart_refusals_give_the_hold_rows() {
     let suffix = refusal(suffix_only, restart_tests::volume_record(), &|_, _| {});
     assert_eq!(suffix.check, Check::SuffixOnly);
     assert_eq!(twin(part(&suffix), completed), controls::suffix_only());
+    let outside = restart_tests::named_at_the_slot_count();
+    let named = refusal(outside, restart_tests::volume_record(), &|_, _| {});
+    assert_eq!(named.check, Check::Named);
+    // The park publishes the refusal's part with no age, where every other refusal's entry is dated.
+    let parked = Recovery {
+        age_us: None,
+        ..part(&named)
+    };
+    assert_eq!(twin(parked, completed), controls::record_uncompletable());
+    let narrow = ShardRecord {
+        page_cap: restart_tests::below_the_empty_page(),
+        ..shard_record(4)
+    };
+    let capped = part(&refusal(narrow, restart_tests::volume_record(), &|_, _| {}));
+    let (coverage, hold) = (RecoveryCheck::Coverage, RecoveryNext::Hold);
+    assert_eq!((capped.check, capped.next), (Some(coverage), Some(hold)));
 }
 
 /// `hold-recorded-holder` through the lineage arm's own hold: a handoff target whose Report #1 shows the predecessor's
@@ -471,6 +516,8 @@ fn the_load_guard_gives_the_load_refusal() {
         slot_count: 8,
         n_max: 8,
         record_chunk_len: 8192,
+        extents: 1,
+        tails: false,
     };
     let empty = LoadLimits {
         payload_end: 0,
@@ -591,6 +638,7 @@ fn the_recorded_ancestry_gives_the_chain_row() {
 fn the_exit_tracker_gives_the_restarting_row() {
     use crate::failover::report::{Restart, VolumeEntry};
     use crate::failover::retire::Stale;
+    use crate::host::agent::tests::sealed_behind;
     let record = |generation: u64| ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
         ..crate::storage::store_tests::record()
@@ -621,17 +669,16 @@ fn the_exit_tracker_gives_the_restarting_row() {
             ExitStatus::Restarting(Restart::Refused(stale)),
             "{label}"
         );
-        assert_eq!(super::signal_on_entry(row, entry(&refused)), label);
-        assert_eq!(
-            super::fired_on_entries(row, &[entry(&refused)]),
-            1,
-            "{label}"
-        );
+        let sealed = sealed_behind(entry(&refused));
+        assert_eq!(super::signal_on_entry(row, sealed[1]), label);
+        assert_eq!(super::fired_on_entries(row, &sealed), 1, "{label}");
     }
     let mut exited = received();
     exited.observe(&withdrawn, Some(&record(4)));
     assert_eq!(status(&exited), controls::exit_restarting().clean);
-    assert_eq!(super::fired_on_entries(row, &[entry(&exited)]), 0);
+    let sealed = sealed_behind(entry(&exited));
+    assert_eq!(super::signal_on_entry(row, sealed[1]), "exited");
+    assert_eq!(super::fired_on_entries(row, &sealed), 0);
 }
 
 /// `exit-stuck`: an exit request whose authority withdrew, with the shard record still naming the tenure it was
@@ -686,6 +733,36 @@ fn lost_write_replies_give_the_unknown_rate() {
             panic!("a report row")
         };
         assert_eq!(entries[0].store.unknown, unknown(writes), "fault {fault}");
+    }
+}
+
+#[test]
+fn unsent_writes_and_failed_reads_give_the_refused_and_unavailable_rates() {
+    let catalog = super::catalog();
+    let refused = |writes| StoreOutcomes::from(unsent_writes(writes)).refused;
+    let unavailable = |reads| StoreOutcomes::from(failed_reads(reads)).unavailable;
+    for (id, name) in [
+        ("store-refused-rate", "store_refused_rate"),
+        ("store-unavailable-rate", "store_unavailable_rate"),
+    ] {
+        let row = super::row(&catalog, id);
+        let count = row["condition"]["at_least"].as_u64().unwrap();
+        for (fault, requests) in [(true, count), (false, count - 1)] {
+            let name = if fault {
+                name.to_owned()
+            } else {
+                format!("{name}.clean")
+            };
+            let history = controls::history(&row, &name);
+            let controls::Step::Report { entries, .. } = history.last().unwrap() else {
+                panic!("a report row")
+            };
+            let (held, given) = match id {
+                "store-refused-rate" => (entries[0].store.refused, refused(requests)),
+                _ => (entries[0].store.unavailable, unavailable(requests)),
+            };
+            assert_eq!(held, given, "{id}, fault {fault}");
+        }
     }
 }
 
@@ -795,6 +872,7 @@ mod survey {
             cap: 64,
             cap_below: None,
             inflight: Some(0),
+            holders: Some(Vec::new()),
             holds: Holds::default(),
             verdicts: Some(VerdictCounts::default()),
             complete: Completeness {
@@ -804,6 +882,7 @@ mod survey {
                 store: true,
             },
             unnamed: Some(0),
+            unjudged: 0,
             gate: None,
             owed: 0,
             tick: 1,
@@ -820,11 +899,13 @@ mod survey {
             shard: Shard::new(1).unwrap(),
             state,
             blocker,
+            limit: None,
             target: None,
             closed: None,
             exposure_us: Some(1),
             overdue,
             unserved: None,
+            moved: None,
         }
     }
 
@@ -833,19 +914,24 @@ mod survey {
             entry: crate::failover::zone_loop::tests::directory::entry(number, 0),
             verdict,
             answered: true,
+            read: true,
             report: report.map(std::sync::Arc::new),
             advanced_us: None,
             preceded_us: None,
+            unhealthy: 0,
             down: verdict == HostEvidence::Lost,
             held_us: 0,
             gap_us: None,
             over_us: 0,
+            stated: None,
+            last_stated: None,
         }
     }
 
     /// Shard 1's records owned by host 11 with `change` applied, on the restart fixture's volume.
     pub(super) fn records(change: impl FnOnce(&mut ShardRecords)) -> ShardRecords {
         let mut records = ShardRecords {
+            receipt_version: None,
             record: ShardRecord {
                 shard: Shard::new(1).unwrap(),
                 owner: host(11),
@@ -858,9 +944,11 @@ mod survey {
             spare: None,
             receipt: None,
             replacement: None,
+            page_zero: None,
             entries: Vec::new(),
             held: false,
             unsent: false,
+            unformatted: false,
             judgement: VolumeJudgement {
                 health: Some(Health::Available),
                 others: 0,
@@ -887,8 +975,63 @@ mod survey {
             held,
             released: false,
             fence: None,
+            cause: crate::failover::loss::Cause::Loss,
+            judged: None,
         }
     }
+}
+
+#[test]
+fn need_fresh_fires_on_three_statuses_of_the_zone_s_count_whichever_shard_holds_the_need() {
+    use crate::failover::report::status::need_at;
+    use crate::failover::standbys::Need;
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    use crate::failover::zone_loop::status::{ShardState, ShardStatus};
+    use crate::net::ownership::Shard;
+    let part = |needing: &[u32]| {
+        let shards = [1, 2].map(|number| {
+            let shard = Shard::new(number).unwrap();
+            let (state, owner) = match needing.contains(&number) {
+                true => (ShardState::NoCandidate, 11),
+                false => (ShardState::Protected, 12),
+            };
+            let row = ShardStatus {
+                shard,
+                ..survey::row(state, None, false)
+            };
+            let records = survey::records(|records| {
+                records.record.shard = shard;
+                records.record.owner = crate::failover::sim::host(owner);
+            });
+            (row, Some(records))
+        });
+        let mut memory = Memory::default();
+        Tick {
+            status: survey::zone(Some(0)),
+            hosts: vec![
+                (survey::view(11, HostEvidence::Lost, None), false),
+                (survey::view(12, HostEvidence::Live, None), false),
+            ],
+            shards: shards.to_vec(),
+            store: (
+                crate::storage::store::Alarm::Clear,
+                crate::storage::store::Tally::default(),
+            ),
+            memory: &mut memory,
+            now_us: 5,
+        }
+        .part()
+    };
+    let counted = |parts: &[ZonePart]| -> Vec<u32> {
+        let fresh = need_at(Need::Fresh);
+        parts.iter().map(|part| part.needs[fresh]).collect()
+    };
+    let alone = [part(&[1]), part(&[1]), part(&[])];
+    assert_eq!(counted(&alone), [1, 1, 0]);
+    assert_eq!(super::fired_on_parts("need-fresh", &alone), 0);
+    let beside = [part(&[1]), part(&[1]), part(&[2])];
+    assert_eq!(counted(&beside), [1, 1, 1]);
+    assert_eq!(super::fired_on_parts("need-fresh", &beside), 1);
 }
 
 /// The status rows: each control's injected survey row, record, host view or store outcome, through the status
@@ -1035,6 +1178,16 @@ fn the_status_builder_gives_the_status_rows() {
         part(status, Vec::new(), Vec::new()).unnamed_volumes
     };
     assert_eq!(twin(unnamed(1), unnamed(0)), controls::volume_unnamed());
+    let unjudged = |health| {
+        let records = survey::records(|r| r.judgement.health = health);
+        let part = one(protected, Some(records));
+        assert!(part.flags.volumes);
+        part.volumes[crate::failover::report::status::health_at(None)]
+    };
+    assert_eq!(
+        twin(unjudged(None), unjudged(Some(Health::Available))),
+        controls::volume_unjudged()
+    );
     let mut unread = survey::zone(Some(0));
     unread.unnamed = None;
     assert_eq!(
@@ -1213,6 +1366,13 @@ fn the_status_builder_gives_the_status_rows() {
             refusals(None, Refused::Schema)
         ),
         controls::report_schema()
+    );
+    assert_eq!(
+        twin(
+            refusals(Some(ReportError::Flag), Refused::Flag),
+            refusals(None, Refused::Flag)
+        ),
+        controls::report_label()
     );
     let stale = |serving| {
         let mut entry = super::controls::owner();
@@ -1491,6 +1651,16 @@ fn a_lapsed_deferral_gives_the_unverified_withdrawal_row() {
     assert_eq!(twin(fault, None), controls::withdrawn_unverified());
 }
 
+/// `withdrawn-regression`: the two causes for which a coverage page withdraws the serving machine read the row's label
+/// and the label of its clean twin.
+#[test]
+fn a_coverage_page_s_two_causes_give_the_withdrawn_regression_row() {
+    let fault = Some(Withdrawal::from(serving::Cause::Regression));
+    let newer = serving::Cause::NewerFence { page: 0, fence: 9 };
+    let clean = Some(Withdrawal::from(newer));
+    assert_eq!(twin(fault, clean), controls::withdrawn_regression());
+}
+
 /// `owner-attach-ended`, `fresh-held-zone-host`, `fresh-held-operator` and `warm-up-unended`: the status builder
 /// counts a shard whose record names an owner whose attach of the active volume reads ended, and carries the survey's
 /// zone host, operator and warm-up holds; the clean inputs read zero and the holds clear.
@@ -1565,10 +1735,23 @@ fn the_status_builder_gives_the_owner_ended_and_held_fresh_rows() {
 /// so a gate halted past its progress bound reads `halted` and a verifying gate the clean value.
 #[test]
 fn the_status_builder_gives_the_wave_halted_row() {
-    use crate::failover::rollout::{Reason, State};
+    use crate::failover::rollout::{GateReading, Reason, State};
     let gate = |state, reason| {
         let mut status = survey::zone(Some(0));
-        status.gate = Some((state, reason));
+        status.gate = Some(GateReading {
+            state,
+            reason,
+            hold_alarm: false,
+            unreleased: 0,
+            transfers: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            abandoned_rows: 0,
+            release: None,
+        });
         let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
         let tally = crate::storage::store::Tally::default();
         let clock = crate::failover::report::status::Clock {
@@ -1591,6 +1774,46 @@ fn the_status_builder_gives_the_wave_halted_row() {
     let halted = gate(State::Halted, Some(Reason::ProgressUnverified));
     let verifying = gate(State::Verifying, None);
     assert_eq!(twin(halted, verifying), controls::wave_halted());
+}
+
+#[test]
+fn the_status_builder_gives_the_wave_held_row() {
+    use crate::failover::rollout::{GateReading, Reason, State};
+    let alarm = |hold_alarm| {
+        let mut status = survey::zone(Some(0));
+        status.gate = Some(GateReading {
+            state: State::Held,
+            reason: Some(Reason::Authorization),
+            hold_alarm,
+            unreleased: 0,
+            transfers: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            abandoned_rows: 0,
+            release: None,
+        });
+        let bounds = crate::failover::bounds::Bounds::new(8, 2, 100, 10, 20, 5).unwrap();
+        let tally = crate::storage::store::Tally::default();
+        let clock = crate::failover::report::status::Clock {
+            now_us: 5,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let mut memory = Memory::default();
+        let builder = Builder::new(
+            (crate::failover::standbys::Zone(1), &status),
+            std::iter::empty(),
+            &mut memory,
+            &bounds,
+            (crate::storage::store::Alarm::Clear, &tally),
+            clock,
+        );
+        builder.finish().gate_hold_alarm
+    };
+    assert_eq!(twin(alarm(true), alarm(false)), controls::wave_held());
 }
 
 /// `owner-ended-fault` and `metadata-unsupported`: the labels the report derives give each row's control pair. An
@@ -1638,4 +1861,228 @@ fn an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows() {
         twin(metadata(&refused), metadata(&MetadataOutcome::Open)),
         controls::metadata_unsupported()
     );
+}
+
+#[test]
+fn the_recovery_report_gives_the_two_disputed_rows() {
+    use crate::storage::checkpoint::UnitDamage;
+    let mut report = RecoveryReport {
+        held_units: 48,
+        ..RecoveryReport::default()
+    };
+    report.warm.installed = 12;
+    let mut unit = report;
+    unit.warm.unread_units = 1;
+    unit.warm.first_damage = Some(UnitDamage::Unread { unit: 3 });
+    let failed = Retention::of(&unit);
+    unit.warm.disputed_units = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&unit)), Some(failed)),
+        controls::unit_disputed()
+    );
+    let mut block = report;
+    block.warm.suffix_unread = 1;
+    let failed = Retention::of(&block);
+    block.warm.disputed_blocks = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&block)), Some(failed)),
+        controls::block_disputed()
+    );
+}
+
+#[test]
+fn the_owner_s_drops_under_version_give_the_frames_row() {
+    use crate::net::{DropReason, OwnerReport};
+    let counted = |lone: u64, packed: u64| {
+        let mut report = OwnerReport::default();
+        report.dropped_by[DropReason::Version as usize] = lone;
+        report.packed_dropped_by[DropReason::Version as usize] = packed;
+        report.other_version_frames()
+    };
+    assert_eq!(
+        twin(
+            [counted(2, 1), counted(2, 2)],
+            [counted(2, 1), counted(2, 1)]
+        ),
+        controls::frames_other_version()
+    );
+}
+
+#[test]
+fn the_volume_s_command_errors_give_the_two_failed_rows_and_stand_at_254() {
+    use crate::failover::report::command_errors;
+    let counted = |errors: [u64; 2]| errors.map(command_errors);
+    let rows = twin(counted([0, 1]), counted([0, 0]));
+    assert_eq!(rows, controls::read_failed_byte());
+    assert_eq!(rows, controls::write_failed_byte());
+    let most = [253, 254, 255, 256, u64::MAX].map(command_errors);
+    assert_eq!(most, [253, 254, 254, 254, 254]);
+}
+
+#[test]
+fn the_wide_count_of_a_volume_s_counter_gives_the_three_wide_rows_and_stands_at_4_294_967_294() {
+    use crate::failover::report::wide_count;
+    let counted = |counts: [u64; 2]| counts.map(wide_count);
+    let rows = twin(counted([0, 1]), counted([0, 0]));
+    assert_eq!(rows, controls::read_failed());
+    assert_eq!(rows, controls::write_failed());
+    assert_eq!(rows, controls::holds_refused());
+    let most = [255, 4_294_967_293, 4_294_967_294, 4_294_967_295, u64::MAX].map(wide_count);
+    assert_eq!(
+        most,
+        [
+            255,
+            4_294_967_293,
+            4_294_967_294,
+            4_294_967_294,
+            4_294_967_294
+        ]
+    );
+}
+
+#[test]
+fn a_domain_whose_free_slots_stand_at_their_floor_gives_the_slot_bound_row() {
+    use crate::failover::report::Holdings;
+    use crate::storage::DomainReport;
+    let read = crate::storage::owner_fixture::storage(8).domain_report();
+    let held = |free_slots: usize, free_units: u64| {
+        Holdings::of(&DomainReport {
+            members: 131_008,
+            free_slots,
+            min_free_slots: 64,
+            free_units,
+            used_units: 1_000_000 - free_units,
+            ..read.expect("a storage with watermarks")
+        })
+    };
+    assert_eq!(
+        twin(held(64, 100_000), held(64, 99_999)),
+        controls::volume_slot_bound()
+    );
+    let floors = [0, 63, 64, 65].map(|free_slots| held(free_slots, 100_000).slots_floor);
+    assert_eq!(floors, [Some(true), Some(true), Some(true), Some(false)]);
+}
+
+#[test]
+fn the_cell_s_count_of_frames_of_another_link_version_gives_the_statuses_row() {
+    let cell = crate::host::link::StatusCell::default();
+    let counted = |frames: u64| {
+        (0..frames).for_each(|_| cell.count_other_version());
+        cell.take_other_version()
+    };
+    let first = counted(3);
+    assert_eq!(
+        twin([first, first + counted(1)], [first, first + counted(0)]),
+        controls::statuses_other_version()
+    );
+}
+
+#[test]
+fn the_cell_s_run_of_starts_that_sent_no_status_gives_the_unstarted_row() {
+    let ended = |starts: u32| {
+        let cell = crate::host::link::StatusCell::default();
+        (0..starts).for_each(|_| cell.start_ended_unsent());
+        u64::from(cell.unstarted())
+    };
+    assert_eq!(twin(ended(3), ended(2)), controls::owner_unstarted());
+}
+
+#[derive(Clone, Copy)]
+enum Period {
+    Unsent(usize),
+    Sent(usize),
+    Quiet,
+    Unknown,
+    Boot,
+}
+
+fn unstarted_firings(periods: &[Period]) -> Vec<(usize, &'static str)> {
+    use crate::host::agent::Inputs;
+    use crate::host::agent::tests::{REPORT_US, agent, reader_key};
+    use crate::host::link::StatusCell;
+    let mut agent_of_boot = agent();
+    let mut cells = [StatusCell::default(), StatusCell::default()];
+    let mut reader = crate::failover::report::Reader::default();
+    let mut elapsed = 0;
+    let mut inputs = Vec::new();
+    for (at, period) in periods.iter().enumerate() {
+        match *period {
+            Period::Unsent(owner) => cells[owner].start_ended_unsent(),
+            Period::Sent(owner) => cells[owner].start_sent(),
+            Period::Quiet | Period::Unknown => {}
+            Period::Boot => {
+                agent_of_boot = agent();
+                cells = [StatusCell::default(), StatusCell::default()];
+                elapsed = 0;
+            }
+        }
+        let counted = cells.iter().filter(|cell| cell.unstarted()).count() as u64;
+        let at_us = at as u64;
+        let out = agent_of_boot.turn(
+            elapsed,
+            Inputs {
+                unstarted_owners: (!matches!(period, Period::Unknown)).then_some(counted),
+                wall_us: at_us + 1,
+                ..Inputs::NONE
+            },
+        );
+        elapsed += REPORT_US;
+        let report = reader.accept(&out.report.expect("a report each period"), reader_key);
+        inputs.push(super::Input::Record {
+            at_us,
+            source: "report",
+            view: crate::failover::report::tests::view(&report.unwrap()),
+        });
+    }
+    let row = super::row(&super::catalog(), "owner-unstarted");
+    (super::evaluate(&row, &inputs, super::Deltas::ResetAware).iter())
+        .map(|fired| (fired.at_us as usize, fired.severity))
+        .collect()
+}
+
+#[test]
+fn a_third_start_in_a_row_that_sent_no_status_tickets_its_host_and_a_boot_clears_it() {
+    use Period::{Boot, Quiet, Sent, Unknown, Unsent};
+    let ticket = |at: usize| (at, "ticket");
+    assert_eq!(unstarted_firings(&[Unsent(0), Sent(0), Quiet]), []);
+    assert_eq!(
+        unstarted_firings(&[Unsent(0), Unsent(0), Sent(0), Quiet]),
+        []
+    );
+    let refused = [Quiet, Unsent(0), Unsent(0), Unsent(0), Unsent(0), Unsent(0)];
+    assert_eq!(unstarted_firings(&refused), [ticket(3)]);
+    let booted = [
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+        Boot,
+        Quiet,
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+    ];
+    assert_eq!(unstarted_firings(&booted[..7]), [ticket(2)]);
+    assert_eq!(unstarted_firings(&booted), [ticket(2), ticket(7)]);
+    let second = [
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+        Unsent(1),
+        Unsent(1),
+        Unsent(1),
+        Quiet,
+    ];
+    assert_eq!(unstarted_firings(&second), [ticket(2), ticket(5)]);
+    let again = [
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+        Sent(0),
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+    ];
+    assert_eq!(unstarted_firings(&again), [ticket(2), ticket(6)]);
+    let unknown = [Unsent(0), Unsent(0), Unknown, Unknown];
+    assert_eq!(unstarted_firings(&unknown), []);
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-shard-names-no-second-host-second",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-shard-names-no-second-host replaces four clauses, since the zone loop now replaces a lost disk of a single-reach shard. \"and the loop plans nothing on host loss\" reads \"and the loop plans nothing on a host's loss that no evidence of its device's loss stands beside\". \"a stored receipt of a later generation beside a single-reach record is pending for no step\" reads \"a stored receipt of a later generation that holds no judged tenure drives no step beside a single-reach record\", and its words \"names no created volume\" go. \"a created receipt whose volume the store holds no record of leaves every shard read\" reads \"leaves its shard unread and a lost Shared neighbor waiting at every reach\". \"while an impaired volume that a created receipt beside a single-reach record records counts as unnamed and the same volume beside a Shared record is a named one\" reads \"and an impaired volume that a created receipt records is a named one at every reach\". Two cases that held the old clauses give way to one over the three reaches, and a third takes the name of its new clause.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-shard-names-no-second-host",
+    "reason": "Its invariant states where the loop still plans nothing for a single-reach shard: a host's loss with no evidence of the device's, and a receipt with no judged tenure. The record a-lost-single-reach-disk-moves-its-shard-once holds what the loop does with either."
+  }
+}

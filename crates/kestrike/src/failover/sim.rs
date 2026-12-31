@@ -88,6 +88,7 @@ pub(crate) fn binding(host: Host) -> crate::failover::reconcile::Binding<'static
         instance: instance_of_host(host),
         unbound: test_peers(),
         listing: None,
+        stated: &[],
     }
 }
 
@@ -362,7 +363,7 @@ impl World {
                 era: ERA,
                 instance: None,
             }],
-            shard: None,
+            shard: Some(shard()),
         };
         self.reconciler.create(Key::Volume(volume), record).unwrap();
         self.plane
@@ -910,6 +911,10 @@ impl Store for FreshStore {
         }
         outcome
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 struct SimLocal {
@@ -1019,6 +1024,19 @@ impl crate::failover::fresh::Device for FreshCard<'_> {
             u8::from(rtype == ReservationType::ExclusiveAccess) * 2,
             &entries,
         ))
+    }
+
+    fn look(
+        &mut self,
+        fenced: &crate::storage::Fenced,
+        _: u64,
+        _: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, crate::failover::restart::Failed> {
+        let reservation = self.command("look");
+        if reservation.own != Some(fenced.own()) || reservation.foreign.is_some() {
+            return Err(crate::failover::restart::Failed(None));
+        }
+        Ok(None)
     }
 
     fn write(
@@ -1727,8 +1745,7 @@ fn a_release_acts_only_on_a_pending_request() {
     assert_eq!(world.unreleased(), Vec::<u64>::new());
 }
 
-/// When a fresh host's bump times out before commit, the host raises a recovering request for its volume and parks
-/// pending the operator's release. While the host waits, the shard record remains unchanged and the trace holds one
+/// While the host waits, the shard record remains unchanged and the trace holds one
 /// start and no device command. After the release the flip moves the shard to the spare, and the next activation
 /// runs there.
 #[test]
@@ -1739,7 +1756,7 @@ fn a_fresh_host_parks_while_its_request_waits_for_the_release() {
     for _ in 0..4 {
         world.store.schedule(Arm::Pass);
     }
-    world.store.schedule(Arm::Timeout { commit: false });
+    crate::failover::fresh::tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
     assert!(!world.activate(3), "the host parks on its waiting request");
     assert!(!world.activate(2), "a later activation parks as well");
     assert_eq!(
@@ -1766,22 +1783,31 @@ fn a_fresh_host_parks_while_its_request_waits_for_the_release() {
     assert_eq!(world.unreleased(), Vec::<u64>::new());
 }
 
-/// When a fresh host's bump times out after its commit, the host's recovering request names the target
-/// `(g, owner, E)` the bump read, and the shard record holds that `(g, owner)` at `E + 1`. An ordinary request for
-/// the same volume and target is stale at that record, so the recovering allowance alone keeps the request in
-/// `awaiting` and parks the host. While the host waits, the shard record stays at `E + 1` and the trace holds one
-/// start and no device command. The release then flips the shard to the spare from the record at `E + 1`, and the
-/// flip oracle counts that release for the flip.
 #[test]
 fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
-    let mut world = World::new(Checks::Listing);
-    world.operator = Operator::Silent;
-    let before = world.shard_record();
-    for _ in 0..4 {
-        world.store.schedule(Arm::Pass);
-    }
-    world.store.schedule(Arm::Timeout { commit: true });
+    let bump = |bump: fn(&Shared)| {
+        let mut world = World::new(Checks::Listing);
+        world.operator = Operator::Silent;
+        let before = world.shard_record();
+        for _ in 0..4 {
+            world.store.schedule(Arm::Pass);
+        }
+        bump(&world.store);
+        (world, before)
+    };
+    let (mut landed, before) = bump(|store| store.schedule(Arm::Timeout { commit: true }));
+    assert!(!landed.activate(3));
+    assert_eq!(landed.shard_record().attempts, before.attempts + 1);
+    assert_eq!(
+        (landed.alarms.len(), landed.awaiting.len()),
+        (0, 0),
+        "a start that reads its bump landed ends for the restart and requests nothing"
+    );
+
+    let (mut world, before) =
+        bump(|store| crate::failover::fresh::tests::lose_first_bump(store, Arm::Hold));
     assert!(!world.activate(3), "the host parks on its waiting request");
+    world.store.release();
     let bumped = world.shard_record();
     assert_eq!(
         bumped,
@@ -1789,7 +1815,7 @@ fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
             attempts: before.attempts + 1,
             ..before
         },
-        "the timed-out bump committed"
+        "the lost bump committed behind the start's settlement"
     );
     let request = world.alarms[0].clone();
     assert_eq!(request.trigger(), &Trigger::Activation);
@@ -1846,8 +1872,7 @@ fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
     );
 }
 
-/// Under the releasing operator a fresh host's uncommitted bump timeout raises a request that the operator releases
-/// at once and the reconciler defers while the spare's listing is empty. The host stays parked across activation
+/// The host stays parked across activation
 /// rounds and later `activate` calls while the request is deferred. Once the listing returns, one tick applies the
 /// deferred release and flips the shard to the spare. The host on the spare then activates.
 #[test]
@@ -1859,7 +1884,7 @@ fn a_fresh_host_parks_while_its_released_request_is_deferred() {
     for _ in 0..4 {
         world.store.schedule(Arm::Pass);
     }
-    world.store.schedule(Arm::Timeout { commit: false });
+    crate::failover::fresh::tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
     assert!(!world.activate(3));
     assert!(world.awaiting.is_empty());
     assert_eq!(world.deferred, world.alarms);
@@ -2523,4 +2548,25 @@ fn mid_tenure_controller_event_reruns_restart() {
         assert!(world.write(5));
         assert_eq!(world.read(5), Some(true), "{event:?}");
     }
+}
+
+/// `each` of every index below `count`, in the order of the indexes, over one thread for each processor of the host, 16
+/// at the most. It serves a case whose runs each build all they touch. A panic of a run ends the case with that panic.
+pub(crate) fn on_threads<R: Send>(count: usize, each: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |at_once| at_once.get().min(16));
+    let share = count.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let each = &each;
+        let begins = (0..count).step_by(share);
+        let shares: Vec<_> = begins
+            .map(|from| {
+                let over = from..(from + share).min(count);
+                scope.spawn(move || over.map(each).collect::<Vec<R>>())
+            })
+            .collect();
+        let ended = shares
+            .into_iter()
+            .map(|share| (share.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        ended.flatten().collect()
+    })
 }

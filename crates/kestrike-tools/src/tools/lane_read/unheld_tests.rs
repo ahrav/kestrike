@@ -6,7 +6,7 @@ use super::{gap, unheld};
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
 
-const CASES: [&str; 21] = [
+const CASES: [&str; 54] = [
     "bind::walk_tests::first",
     "bind::walk_tests::second",
     "bind::pin_tests::third",
@@ -28,6 +28,39 @@ const CASES: [&str; 21] = [
     "soak::record_tests::nineteenth",
     "soak::record_tests::twentieth",
     "soak::record_tests::twenty_first",
+    "state::tests::twenty_second",
+    "state::tests::twenty_third",
+    "state::tests::twenty_fourth",
+    "state::tests::twenty_fifth",
+    "state::tests::twenty_sixth",
+    "state::tests::twenty_seventh",
+    "state::tests::twenty_eighth",
+    "state::tests::twenty_ninth",
+    "status::tests::thirtieth",
+    "status::tests::thirty_first",
+    "bind::fuse_tests::thirty_second",
+    "bind::fuse_tests::thirty_third",
+    "bind::fuse_tests::thirty_fourth",
+    "bind::fuse_tests::thirty_fifth",
+    "child::tests::thirty_sixth",
+    "child::tests::thirty_seventh",
+    "child::tests::thirty_eighth",
+    "child::tests::thirty_ninth",
+    "child::tests::fortieth",
+    "child::tests::forty_first",
+    "child::tests::forty_second",
+    "store::publish_tests::forty_third",
+    "store::publish_tests::forty_fourth",
+    "store::publish_tests::forty_fifth",
+    "campaign::seeds::tests::forty_sixth",
+    "bind::shown_tests::forty_seventh",
+    "bind::mark_tests::forty_eighth",
+    "bind::names_tests::forty_ninth",
+    "rust_lane::tests::fiftieth",
+    "rust_lane::tests::fifty_first",
+    "rust_lane::tests::fifty_second",
+    "bind::mark_tests::fifty_third",
+    "bind::mark_tests::fifty_fourth",
 ];
 
 fn script(cases: &[&str]) -> String {
@@ -57,9 +90,9 @@ fn green(cases: &[&str]) -> String {
     output(&passing(cases), cases)
 }
 
-fn with(last: &'static str) -> [&'static str; 21] {
+fn with(last: &'static str) -> [&'static str; 54] {
     let mut cases = CASES;
-    cases[20] = last;
+    cases[53] = last;
     cases
 }
 
@@ -75,24 +108,24 @@ fn the_listed_tests_that_each_passed_and_ran_their_body_once_leave_no_gap() {
 
 /// Each output shows every listed case's two lines, so the count alone is the gap.
 #[test]
-fn a_list_of_another_count_than_twenty_one_cases_is_the_gap() {
-    let more = [CASES.as_slice(), &["soak::store_tests::twenty_second"]].concat();
+fn a_list_of_another_count_than_fifty_four_cases_is_the_gap() {
+    let more = [CASES.as_slice(), &["soak::store_tests::fifty_fifth"]].concat();
     for (cases, named) in [
         (&CASES[..11], "11 cases that mount"),
         (&CASES[..10], "10 cases that mount"),
         (&CASES[..9], "9 cases that mount"),
-        (&more[..], "22 cases that mount"),
+        (&more[..], "55 cases that mount"),
         (&CASES[..1], "1 case that mounts"),
     ] {
         assert_eq!(
             gap(&script(cases), &green(cases)),
-            Some(format!("MOUNT_CASE lists {named}, not twenty-one")),
+            Some(format!("MOUNT_CASE lists {named}, not fifty-four")),
         );
     }
     let word = format!("MOUNT_CASE={}\n", CASES[0]);
     assert_eq!(
         gap(&word, &green(&CASES[..1])),
-        Some("MOUNT_CASE lists 1 case that mounts, not twenty-one".to_owned()),
+        Some("MOUNT_CASE lists 1 case that mounts, not fifty-four".to_owned()),
     );
 }
 
@@ -189,7 +222,7 @@ fn the_gap_names_the_first_listed_case_that_did_not_run() {
 
 fn further(found: usize) -> String {
     format!(
-        "unheld.txt holds {found} outcome and body lines, more than one of each for each of the 21 \
+        "unheld.txt holds {found} outcome and body lines, more than one of each for each of the 54 \
          cases that mount"
     )
 }
@@ -217,10 +250,10 @@ fn a_run_that_passes_another_case_as_well_fails_the_lane_with_the_count_of_lines
     let mut outcomes = passing(&CASES);
     outcomes.push("bind::another::case ... ok".to_owned());
     let another = output(&outcomes, &CASES);
-    assert_eq!(gap(&script(&CASES), &another), Some(further(43)));
+    assert_eq!(gap(&script(&CASES), &another), Some(further(109)));
     assert_eq!(
         word(&another),
-        Err(Stop::exit(1, "").after(format!("{}\n", further(43))))
+        Err(Stop::exit(1, "").after(format!("{}\n", further(109))))
     );
     assert_eq!(word(&green(&CASES)), Ok(String::new()));
 }
@@ -240,13 +273,13 @@ fn one_more_outcome_or_body_line_of_another_case_is_the_gap_and_the_word_exits_1
         let mut outcomes = passing(&CASES);
         outcomes.push(outcome.to_owned());
         let stopped = word(&output(&outcomes, &CASES)).expect_err("the word stops");
-        let sentence = format!("{}\n", further(43));
+        let sentence = format!("{}\n", further(109));
         assert_eq!((stopped.code, stopped.stdout), (1, sentence), "{outcome}");
     }
     for body in ["bind::another::case", ""] {
         let bodies = [CASES.as_slice(), &[body]].concat();
         let stopped = word(&output(&passing(&CASES), &bodies)).expect_err("the word stops");
-        let sentence = format!("{}\n", further(43));
+        let sentence = format!("{}\n", further(109));
         assert_eq!((stopped.code, stopped.stdout), (1, sentence), "{body:?}");
     }
     let mut outcomes = passing(&CASES);
@@ -254,7 +287,7 @@ fn one_more_outcome_or_body_line_of_another_case_is_the_gap_and_the_word_exits_1
     let bodies = [CASES.as_slice(), &["bind::another::case"]].concat();
     assert_eq!(
         word(&output(&outcomes, &bodies)),
-        Err(Stop::exit(1, "").after(format!("{}\n", further(44))))
+        Err(Stop::exit(1, "").after(format!("{}\n", further(110))))
     );
 }
 
@@ -312,7 +345,7 @@ fn the_word_prints_nothing_for_a_shown_run_and_the_gap_with_exit_1_and_refuses_a
     );
     assert_eq!(
         unheld(&eleven, &shown),
-        stop("MOUNT_CASE lists 11 cases that mount, not twenty-one")
+        stop("MOUNT_CASE lists 11 cases that mount, not fifty-four")
     );
     for (script, output) in [(&absent, &shown), (&listed, &absent)] {
         let refused = unheld(script, output).expect_err("an absent file is refused");

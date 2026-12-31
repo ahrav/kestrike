@@ -337,7 +337,7 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
             }
             "nonzero" => "standbys_fixtures: run_capRefusesSecond: Quint ended with exit status: 4",
             "timeout" if cfg!(target_os = "linux") => {
-                "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds; its process group was stopped"
+                "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds; its leader ended and its process group was sent the stop's signals"
             }
             "timeout" => {
                 "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds and was sent SIGKILL"

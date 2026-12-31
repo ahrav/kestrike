@@ -1,20 +1,21 @@
 //! For `Family::AttachmentEra`, `Written::version` identifies the first event's era; for other supported
 //! families, it identifies the record format.
 
-use std::num::{NonZeroU16, NonZeroU32};
+use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::{Exhid, Incarnation, Key};
-use kestrike::failover::loss::{Phase, Receipt, Request};
+use kestrike::failover::loss::{JudgedTenure, Phase, Receipt, Request};
 use kestrike::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, EventKind, Execution, Host, Layout,
-    Lineage, NamedCheckpoint, Namespace, Reach, Record, RecordedPair, ShardRecord, Suffix,
-    TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    Lineage, NamedCheckpoint, Namespace, Reach, Record, RecordedPair, ShardRecord, StatedLimits,
+    Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Zone};
 use kestrike::net::ownership::{Shard, ShardGeneration};
+use kestrike::storage::device::BlockWrite;
 
 pub struct Written {
     pub version: u32,
@@ -83,14 +84,27 @@ pub fn written(family: Family) -> Option<Vec<Written>> {
                 events: Vec::new(),
                 ..bound.clone()
             };
-            [plain, bound, volume_record()]
+            let mut stating = volume_record();
+            stating.pairs[0].limits = Some(StatedLimits {
+                slots: NonZeroU64::new(64).unwrap(),
+                payload_units: NonZeroU64::new(4096).unwrap(),
+                reserve_units: NonZeroU64::new(1).unwrap(),
+                chunk_len: NonZeroU32::new(65536).unwrap(),
+                encoding: BlockWrite::Sealed,
+                largest_units: NonZeroU32::new(17).unwrap(),
+                admitted: true,
+            });
+            [plain, bound, volume_record(), stating]
                 .iter()
                 .map(|record| stored("volume#vol-0a", record.encode()))
                 .collect()
         }
         Family::CoveragePage => vec![stored("page#7#1", page().encode())],
         Family::Census => vec![stored("standbys#3", census_value())],
-        Family::Receipt => vec![stored("replacement#7", receipt().encode())],
+        Family::Receipt => vec![
+            stored("replacement#7", receipt().encode()),
+            stored("replacement#7", judged_receipt().encode()),
+        ],
         Family::AttachmentEra => [1, 2, 3, u32::MAX]
             .into_iter()
             .map(|era| {
@@ -210,6 +224,7 @@ pub fn volume_record() -> VolumeRecord {
                     key: Key::attachment(Incarnation::new(2).unwrap()),
                 },
                 attach: 1,
+                limits: None,
             },
             RecordedPair {
                 host: host(12),
@@ -218,6 +233,7 @@ pub fn volume_record() -> VolumeRecord {
                     key: Key::attachment(Incarnation::new(3).unwrap()),
                 },
                 attach: 2,
+                limits: None,
             },
         ],
         events: vec![
@@ -241,6 +257,19 @@ pub fn receipt() -> Receipt {
         held: true,
         released: false,
         fence: None,
+        judged: None,
+        cause: kestrike::failover::loss::Cause::Loss,
+    }
+}
+
+pub fn judged_receipt() -> Receipt {
+    Receipt {
+        judged: Some(JudgedTenure {
+            owner: host(11),
+            attempts: 4,
+            committed: true,
+        }),
+        ..receipt()
     }
 }
 
@@ -249,6 +278,7 @@ pub fn page() -> CoveragePage {
         fence: 9,
         saturated: false,
         entries: (0..40).collect(),
+        ..CoveragePage::default()
     }
 }
 

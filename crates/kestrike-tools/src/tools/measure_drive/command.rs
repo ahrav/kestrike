@@ -37,17 +37,26 @@ use crate::measure::input;
 use crate::measure::workload::Workload;
 use crate::python::hex;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
+use crate::tools::measure_raw_pair::plan::within_ceilings;
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const TAPE_MAX_BYTES: u64 = 1 << 32;
 
+pub(crate) const SPARE: &str = "the workload file's restart_span_s is above its steady_s, so its \
+                                tape would hold open rows that no steady phase reads";
+
 const USAGE: &str = "usage: measure-drive plan --workload FILE --run RUN
        measure-drive dry --plan FILE --tape FILE --samples FILE
+On the measurement road this tool stands behind measure-raw-pair and ahead of measure-pair:
+docs/agents/tools.md, section The measurement road.
 plan prints the measuring driver's plan of a workload file: seven lines, each a name, a space and
 its values, run, object_bytes and metadata_bytes (one number a class), concurrency, steady_s,
 saturation_s and workload_sha256, the SHA-256 of the workload file's bytes in 64 lowercase
 hexadecimal digits. RUN is the run's id, 1 to 64 bytes of lower-case letters, digits and hyphens;
-the tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise.
+the tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise. plan
+refuses a workload file whose restart_span_s is above its steady_s, as measure-pair refuses a
+driver's file of such a workload. It refuses a workload file whose sizes.volume_gib is above 95
+or whose rates.requests_per_second is above 13,900 as well, which is exit 2.
 dry runs the driver on a stand-in client and creates the samples file of form 2 at the path of
 --samples, which must name no entry. The tape is the output of measure-tape tape for the plan's
 workload: dry refuses a tape whose header names another workload digest than the plan's last
@@ -59,7 +68,9 @@ of a driver's file whose header states no pair for the owner, and no_digests of 
 file, whose form states no digests. The
 stand-in is an in-memory store that admits every request, answers it at the next turn
 of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clock as 0; it keeps
-every object of the run in memory. A row's last three members are order, the count of the run's
+every object of the run in memory. The samples header's members hold stand_in at the value 1 in
+every build of the tool: measure-pair writes a header's members into each line it prints from the
+file and into the record of --record. A row's last three members are order, the count of the run's
 calls that the stand-in admitted ahead of it, in_flight, the count of requests the stand-in held
 admitted directly behind its admission, itself among them, and engine_us, the instant of an
 engine's admission, which is null: the stand-in reports none. Each phase's opening and closing
@@ -72,7 +83,11 @@ turns the client's poll, read at that bound: the driver's own count of its turns
 stand-in, which states the driver's thread as the one that turns its poll. A driver whose
 client states a thread of its own runtime writes that runtime's count there, and no such member
 where the runtime gives none or the client states neither thread; the member is never 0 in a
-missing count's place and never a member of the header.
+missing count's place and never a member of the header. Behind it such a driver's line states
+poll_cpu_us, that thread's cumulative CPU time in microseconds as its own clock read at that
+bound, and a closing line poll_longest_us, that thread's longest turn of the phase in
+microseconds, each where the client's runtime gave the reading and never 0 in a missing
+reading's place; the stand-in has no such thread, and its file states neither.
 The read-back between the steady phase and the saturation writes
 an opening and a closing line of the word read_back, with the same members and no row between
 them. measure-pair lines reads a driver's file only beside its own flag
@@ -92,8 +107,10 @@ progress to standard error. In the steady phase each turn offers every call that
 admission again, so under a backlog the driver's own turn grows with the queue; lag_us, which
 measure-pair states in its record, is the largest lateness of a steady GET's first offer behind
 its intended send, and no measure of a turn's time, of the offers a call took or of a call's
-wait for a slot. The samples file is created with the
-mode 0644 at most, so that no group and no other account can write it.
+wait for a slot. The open that creates the samples file asks for the
+mode 0644: the file holds the bits of 0644 that the process's file mode mask leaves, so that no
+group and no other account can write it, and dry reads no mode back from a file system that
+makes up its own.
 Behind a run that closed, dry syncs the data of the samples file it created, reads that file
 from its start through the handle it holds, whatever entry the path of --samples names by then,
 closes it and then
@@ -164,11 +181,16 @@ fn arguments(args: &[OsString]) -> Result<Word, String> {
 }
 
 /// The plan of the run `run` on the workload file at `workload`, read by the workload reader,
-/// with the SHA-256 of the file's bytes as that reader computes it.
+/// with the SHA-256 of the file's bytes as that reader computes it. A workload above the span's
+/// or the rate's ceiling is refused under the file's path, as the reader's refusals are.
 pub(super) fn plan(workload: &Path, run: &OsStr) -> Result<Plan, String> {
     let named = |reason: String| format!("{workload:?}: {reason}");
     let bytes = input::file(workload, FILE_MAX_BYTES).map_err(named)?;
     let read = Workload::read(&bytes).map_err(|refusal| named(refusal.to_string()))?;
+    within_ceilings(&read).map_err(named)?;
+    if read.restart_span_s() > read.steady_s() {
+        return Err(named(SPARE.to_owned()));
+    }
     Plan::new(
         run.to_str().ok_or("the run is not UTF-8")?,
         read.object_bytes(),

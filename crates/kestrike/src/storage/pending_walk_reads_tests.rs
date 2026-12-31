@@ -1,17 +1,12 @@
-//! Every word a pending walk reads is one its funds approved. `pending::Funds` is "the probes a walk may
-//! make. The walk asks before every read, so each read it makes is one the caller funded; a scan of
-//! consecutive summary words asks once how many it may read and reports how many it charges: the words up to
-//! and including the first marked one."
-//!
 //! Each test drives `pending::walk` on one thread over a set whose members lie in summary groups
 //! 0, 1, 5 and 6 of seven, so groups 2, 3 and 4 are consecutive empty summary words. The levels
 //! are this file's `Reads`, which logs every summary and bitmap word the walk reads; the funds are
 //! `pending::Counted`, which counts the probes it approves. Every test requires that
-//! the words read never exceed the probes approved.
+//! each approved probe covers one individual word read or up to `SCAN_WORDS` scanned words.
 
 use std::ops::Range;
 
-use super::pending::{Counted, Every, GROUP_SLOTS, Levels, Walked, walk};
+use super::pending::{Counted, Every, GROUP_SLOTS, Levels, SCAN_WORDS, Walked, walk};
 
 /// Six summary groups and a partial seventh.
 const SLOTS: usize = 6 * GROUP_SLOTS + 700;
@@ -31,10 +26,9 @@ const MEMBERS: [usize; 10] = [
     6 * GROUP_SLOTS + 699,
 ];
 
-/// The probes of an unbounded walk over `MEMBERS` from slot 0, counted by hand: summary 0 and
-/// bitmap words 0, 1, 3 and 63; summary 1 and bitmap words 64 and 69; summary 2; the scan of
-/// summaries 3, 4 and 5; bitmap word 322; summary 6 and bitmap word 394.
-const NEEDED: usize = 15;
+const NEEDED: usize = 13;
+
+const READ: usize = 15;
 
 /// One word a walk read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,10 +126,16 @@ fn walked(start: usize, mut funds: Counted) -> Seen {
 
 /// Each read the walk made is one the funds approved.
 fn every_read_was_funded(seen: &Seen, when: &str) {
+    let scanned = seen
+        .read
+        .iter()
+        .filter(|read| matches!(read, Read::Scanned(_)))
+        .count();
+    let alone = seen.read.len() - scanned;
     assert!(
-        seen.read.len() <= seen.approved,
-        "{when}: the walk read {} words on {} approved probes: {:?}",
-        seen.read.len(),
+        alone + scanned.div_ceil(SCAN_WORDS) <= seen.approved,
+        "{when}: the walk read {alone} words alone and {scanned} in scans of {SCAN_WORDS} words a probe on \
+         {} approved probes: {:?}",
         seen.approved,
         seen.read
     );
@@ -157,22 +157,16 @@ fn stop(allowance: usize) -> Walked {
         7 => Walked::Short(g + 5 * 64),
         // Summary 2 is unfunded.
         8 => Walked::Short(2 * g),
-        // Summary 2 read empty; the scan read none, one and two of summaries 3 and 4.
         9 => Walked::Short(3 * g),
-        10 => Walked::Short(4 * g),
-        11 => Walked::Short(5 * g),
-        // The scan reached summary 5; in front of bitmap word 322.
-        12 => Walked::Short(5 * g + 2 * 64),
-        // Summary 6 is unfunded.
-        13 => Walked::Short(6 * g),
-        // In front of bitmap word 394.
-        14 => Walked::Short(6 * g + 10 * 64),
+        10 => Walked::Short(5 * g + 2 * 64),
+        11 => Walked::Short(6 * g),
+        12 => Walked::Short(6 * g + 10 * 64),
         _ => Walked::Clear,
     }
 }
 
 /// The sibling without a refusal: funds that approve every probe. The walk visits every member
-/// in order, makes the fifteen reads the positions call for, and is charged one probe for each.
+/// in order and reads fifteen words for thirteen probes: one probe covers summaries 3, 4, and 5.
 #[test]
 fn an_unbounded_walk_reads_only_words_its_funds_approved() {
     let seen = walked(0, Counted::unbounded());
@@ -199,16 +193,17 @@ fn an_unbounded_walk_reads_only_words_its_funds_approved() {
         ],
         "premise: the reads of the unbounded walk are the ones counted by hand"
     );
-    assert_eq!(seen.read.len(), NEEDED);
+    assert_eq!(seen.read.len(), READ);
     every_read_was_funded(&seen, "unbounded funds");
     assert_eq!(
         seen.approved, NEEDED,
-        "the scan charges the words up to and including the first marked one"
+        "twelve words read alone and one probe for the three scanned summaries 3, 4 and 5; the wrong form \
+         charges each scanned word a probe and approves fifteen"
     );
 }
 
-/// Every allowance from zero up to the unbounded walk's probe count. The words read never exceed
-/// the probes approved. A walk the funds stop reports `Short(at)` with its whole allowance
+/// Every allowance from zero up to the unbounded walk's probe count.
+/// A walk the funds stop reports `Short(at)` with its whole allowance
 /// charged and every member below `at` visited, and a second walk from `at` visits the members
 /// the first did not, so the two together visit exactly the members of the unbounded walk, in
 /// order.
@@ -216,13 +211,12 @@ fn an_unbounded_walk_reads_only_words_its_funds_approved() {
 fn every_allowance_reads_within_its_probes_and_a_short_walk_resumes_where_it_stopped() {
     let unbounded = walked(0, Counted::unbounded());
     assert_eq!(
-        (unbounded.walked, unbounded.read.len()),
-        (Walked::Clear, NEEDED),
-        "premise: the unbounded walk makes the reads counted by hand"
+        (unbounded.walked, unbounded.read.len(), unbounded.approved),
+        (Walked::Clear, READ, NEEDED),
+        "premise: the unbounded walk makes the reads and the probes counted by hand"
     );
     assert_eq!(unbounded.visited, MEMBERS);
 
-    let (mut before_word, mut inside_scan) = (Vec::new(), Vec::new());
     for allowance in 0..=NEEDED {
         let first = walked(0, Counted::new(allowance));
         let when = format!("allowance {allowance}");
@@ -246,15 +240,6 @@ fn every_allowance_reads_within_its_probes_and_a_short_walk_resumes_where_it_sto
             "{when}: every member below {at}, and no other, was visited"
         );
 
-        // The read the funds refused is the unbounded walk's next one.
-        match unbounded.read[allowance] {
-            Read::Word(_) => before_word.push(allowance),
-            Read::Scanned(_) if matches!(unbounded.read[allowance - 1], Read::Scanned(_)) => {
-                inside_scan.push(allowance);
-            }
-            _ => {}
-        }
-
         let second = walked(at, Counted::unbounded());
         every_read_was_funded(&second, &format!("{when}, resumed at {at}"));
         assert_eq!(second.walked, Walked::Clear, "{when}, resumed at {at}");
@@ -269,16 +254,6 @@ fn every_allowance_reads_within_its_probes_and_a_short_walk_resumes_where_it_sto
             "{when}, resumed at {at}: the two walks visit the unbounded walk's members, in order"
         );
     }
-    assert_eq!(
-        before_word,
-        [1, 2, 3, 4, 6, 7, 12, 14],
-        "premise: these allowances end in front of a marked bitmap word"
-    );
-    assert_eq!(
-        inside_scan,
-        [10, 11],
-        "premise: these allowances end inside the scan of empty summary words"
-    );
 }
 
 /// One allowance that ends in front of a marked bitmap word: four probes pay for summary 0 and
@@ -303,19 +278,31 @@ fn an_allowance_that_ends_in_front_of_a_marked_word_leaves_the_word_unread() {
     assert_eq!(seen.visited, [3, 4, 63, 64, 200]);
 }
 
-/// One allowance that ends inside the scan: ten probes pay for the reads up to summary 2 and for
-/// one word of the scan, so the scan reads summary 3 alone, charges it, and the walk stops in
-/// front of group 4.
 #[test]
-fn an_allowance_that_ends_inside_the_scan_reads_only_the_summary_words_it_affords() {
+fn one_probe_funds_the_scan_of_three_summary_words_and_none_funds_no_read_of_it() {
+    let unfunded = walked(0, Counted::new(9));
+    every_read_was_funded(&unfunded, "allowance 9");
+    assert_eq!(
+        unfunded.read[8..],
+        [Read::Summary(2)],
+        "nine probes pay for the reads up to summary 2, and the scan reads no word"
+    );
+    assert_eq!(unfunded.walked, Walked::Short(3 * GROUP_SLOTS));
+    assert_eq!(unfunded.approved, 9);
+
     let seen = walked(0, Counted::new(10));
     every_read_was_funded(&seen, "allowance 10");
     assert_eq!(
         seen.read[8..],
-        [Read::Summary(2), Read::Scanned(3)],
-        "the scan asks once how many words it may read, and reads one"
+        [
+            Read::Summary(2),
+            Read::Scanned(3),
+            Read::Scanned(4),
+            Read::Scanned(5)
+        ],
+        "the tenth probe pays for the scan's three words; the wrong form reads summary 3 alone on it"
     );
-    assert_eq!(seen.walked, Walked::Short(4 * GROUP_SLOTS));
+    assert_eq!(seen.walked, Walked::Short(5 * GROUP_SLOTS + 2 * 64));
     assert_eq!(seen.approved, 10);
     assert_eq!(seen.visited, MEMBERS[..8]);
 }

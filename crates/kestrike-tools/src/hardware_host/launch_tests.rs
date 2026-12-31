@@ -16,7 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    MappingsRefusal, RevisionError, git_revision, git_revision_until, mappings_facts, mappings_read,
+    MappingsRead, MappingsRefusal, RevisionError, git_revision, git_revision_until, mappings_facts,
+    mappings_read,
 };
 use crate::environ::Environ;
 use crate::fis_controller::MAPPINGS_BYTES;
@@ -86,6 +87,20 @@ fn a_failed_rev_parse_names_its_code_and_its_error() {
     let killed = stand_in(&scratch, "killed", "kill -9 $$");
     let error = git_revision(Path::new("/top"), &killed).expect_err("the signal is refused");
     assert_eq!(error.to_string(), "git rev-parse HEAD exited -9: ");
+}
+
+#[test]
+fn a_copy_below_another_repository_has_no_revision() {
+    let repository = Scratch::new("launch-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    let environ = crate::measurement_frame::tracked_tree::environ();
+    let error = git_revision(&copy, &environ).expect_err("the copy has no commit");
+    assert!(
+        error
+            .to_string()
+            .starts_with("git rev-parse HEAD exited 128: "),
+        "{error}"
+    );
 }
 
 /// A byte outside UTF-8 on either stream refuses the revision even when git exits 0, and the same
@@ -602,6 +617,65 @@ fn a_path_that_is_no_regular_file_gives_none() {
     assert_eq!(mappings_facts(scratch.0.as_os_str()), None);
 }
 
+/// The reader tells a path with no entry from each other read that gives no facts. A name the
+/// directory does not hold, a name under a directory that does not stand and the record's own
+/// path once the record is unlinked read as absent. A directory, a FIFO, a path through a regular
+/// file, a name of `PATH_MAX` bytes, which the system takes on no file system, a link to itself
+/// and a link whose target is gone read as failed: an entry stands at the path, or its lookup
+/// failed for another cause than a missing entry. So does `/proc/self/mem`, which the lookup finds
+/// as a regular file and whose read fails. The record and a link to it give facts. A reader that
+/// takes every failed lookup for a missing entry reads the path through a file, the long name and
+/// the link to itself as absent, one that asks the lookup that follows links alone reads the link
+/// whose target is gone as absent, and one that answers absent where a found file gives no bytes
+/// reads `/proc/self/mem` so. The FIFO is read in a thread of its own, which a writer's open
+/// releases at the helper's bound, so a reader that waits on the FIFO fails the case and does not
+/// hold it.
+#[test]
+fn the_reader_tells_a_path_with_no_entry_from_a_read_that_fails() {
+    let scratch = Scratch::new("launch-absent");
+    let at = |name: &str| scratch.0.join(name);
+    let read = |path: &Path| mappings_read(path.as_os_str());
+    let record = at("m");
+    fs::write(&record, b"format=4\n").expect("written");
+    symlink(&record, at("link")).expect("linked");
+    symlink(at("gone"), at("dangling")).expect("linked");
+    symlink(at("self"), at("self")).expect("linked");
+    fifo(&at("fifo"));
+    for facts in ["m", "link"] {
+        assert!(
+            matches!(read(&at(facts)), Ok(MappingsRead::Facts(_))),
+            "{facts}"
+        );
+    }
+    for absent in ["absent", "absent/m"] {
+        assert_eq!(read(&at(absent)), Ok(MappingsRead::Absent), "{absent}");
+    }
+    let long = "n".repeat(libc::PATH_MAX as usize);
+    // The empty name is the scratch directory itself.
+    for failed in ["", "m/m", "dangling", "self", long.as_str()] {
+        assert_eq!(read(&at(failed)), Ok(MappingsRead::Failed), "{failed:?}");
+    }
+    let (probe, blocked) = (at("fifo"), at("fifo"));
+    let probe = move || format!("{:?}", mappings_read(probe.as_os_str()));
+    let read_fifo = released("the FIFO's read", probe, || partner(&blocked));
+    assert_eq!(read_fifo, "Ok(Failed)", "fifo");
+    let memory = Path::new("/proc/self/mem");
+    let found = fs::metadata(memory).is_ok_and(|found| found.is_file());
+    assert!(found, "the lookup finds a regular file at {memory:?}");
+    assert_eq!(read(memory), Ok(MappingsRead::Failed), "{memory:?}");
+    fs::remove_file(&record).expect("unlinked");
+    assert_eq!(
+        read(&record),
+        Ok(MappingsRead::Absent),
+        "the record unlinked"
+    );
+    assert_eq!(
+        read(&at("link")),
+        Ok(MappingsRead::Failed),
+        "a link to the unlinked record"
+    );
+}
+
 /// The test checks two independent results: `mappings_facts` returns `None` for the FIFO, and the
 /// watch of the scratch directory, which counts the opens of the test process alone, records none
 /// during the probe. The control, a nonblocking reader's open of the same FIFO by the test
@@ -690,24 +764,26 @@ fn a_name_with_an_equals_sign_starts_no_git() {
     assert_eq!(fs::read_to_string(&calls).expect("logged"), "ran\n");
 }
 
-/// The FIFO partner lets the probe finish if opening the FIFO blocks while waiting for a writer.
-/// The watch counts the opens of the test process alone, so its entry is the read's open.
+/// The reader gives none for an entry that is no regular file, and the opener does not open what
+/// its lookup finds to be none: the watch, which counts the opens of the test process alone,
+/// sees no open of the FIFO, and it sees the open of the regular file behind it. The FIFO
+/// partner lets the probe finish if an open of the FIFO waits for a writer.
 #[test]
-fn an_opened_object_of_another_type_gives_none() {
+fn an_object_of_another_type_gives_none_and_is_not_opened() {
     let scratch = Scratch::new("launch-opened");
     let pipe = scratch.0.join("fifo");
     fifo(&pipe);
     let mut opens = Opens::own(&scratch.0);
     let (probe, blocked) = (pipe.clone(), pipe.clone());
     let read = released(
-        "the open of a FIFO without a writer",
+        "the read of a FIFO without a writer",
         move || super::regular_bytes(probe.as_os_str()),
         || partner(&blocked),
     );
     assert_eq!(read, Ok(None));
     assert!(
-        opens.opened().iter().any(|name| name == "fifo"),
-        "the FIFO is opened before its type is read"
+        opens.present().iter().all(|name| name != "fifo"),
+        "the FIFO is opened"
     );
     assert_eq!(super::regular_bytes(OsStr::new("/dev/null")), Ok(None));
     assert_eq!(super::regular_bytes(scratch.0.as_os_str()), Ok(None));
@@ -716,6 +792,10 @@ fn an_opened_object_of_another_type_gives_none() {
     assert_eq!(
         super::regular_bytes(file.as_os_str()),
         Ok(Some(b"format=1\n".to_vec()))
+    );
+    assert!(
+        opens.present().iter().any(|name| name == "m"),
+        "the watch sees the open of a regular file"
     );
 }
 
@@ -928,7 +1008,11 @@ fn a_read_or_a_metadata_read_that_fails_gives_no_bytes_and_no_refusal() {
         Ok(None),
         "an open that fails"
     );
-    assert_eq!(mappings_read(OsStr::new("")), Ok(None), "an empty path");
+    assert_eq!(
+        mappings_read(OsStr::new("")),
+        Ok(MappingsRead::Failed),
+        "an empty path"
+    );
 }
 
 /// [`a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits`] runs this probe in a

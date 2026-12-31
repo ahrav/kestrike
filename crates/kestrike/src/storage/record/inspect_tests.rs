@@ -67,8 +67,8 @@ fn image() -> (Vec<u8>, Vec<u64>) {
 /// A finished scan: its report, the findings its sink received in order,
 /// the lowest and highest image bytes it read and every read it made.
 pub(super) struct Scan {
-    report: Report,
-    findings: Vec<Finding>,
+    pub(super) report: Report,
+    pub(super) findings: Vec<Finding>,
     lowest: u64,
     highest: u64,
     /// Every read as `(offset, len)`, in order.
@@ -236,7 +236,7 @@ fn each_damage_class_is_reported_and_a_damaged_record_hides_no_later_one() {
     let (clean, offsets) = image();
     let mixed = offsets[3] as usize;
     let cases = [
-        ("version", mixed + 8, 4),
+        ("version", mixed + 8, 5),
         ("version one", mixed + 8, 1),
         ("version two", mixed + 8, 2),
         ("forged key", mixed + 16, 0x77),
@@ -270,7 +270,7 @@ fn each_damage_class_is_reported_and_a_damaged_record_hides_no_later_one() {
             continue;
         };
         match (name, found.verdict) {
-            ("version", Verdict::Header(HeaderMismatch::Version { found: 4 })) => {}
+            ("version", Verdict::Header(HeaderMismatch::Version { found: 5 })) => {}
             ("version one", Verdict::Header(HeaderMismatch::Version { found: 1 })) => {}
             ("version two", Verdict::Header(HeaderMismatch::Version { found: 2 })) => {}
             (
@@ -969,7 +969,7 @@ fn a_verdict_prints_labeled_words_with_its_checksums_in_hex() {
             },
             "magic found 3143455243474d58",
         ),
-        (H::Version { found: 2 }, "version found 2"),
+        (H::Version { found: 2 }, "version expected 3 found 2"),
         (
             H::Lengths {
                 metadata_len: 64,
@@ -1069,6 +1069,44 @@ fn a_verdict_prints_labeled_words_with_its_checksums_in_hex() {
         assert_eq!(verdict.to_string(), words);
         let line = named(keyed(b""), verdict).to_string();
         assert!(line.ends_with(&format!("chunk-crcs [] {words}")), "{line}");
+    }
+}
+
+#[test]
+fn a_record_of_another_header_version_names_the_version_read_and_what_the_scan_left_unchecked() {
+    let (mut image, offsets) = image();
+    for &offset in &offsets {
+        let at = offset as usize + 8;
+        assert_eq!(
+            image[at..at + 4],
+            [3, 0, 0, 0],
+            "premise: a golden record of header version 3"
+        );
+        image[at] = 5;
+    }
+    let scan = scan(&image, 0, image.len() as u64);
+    assert_eq!(
+        (scan.report.candidates, scan.report.valid),
+        (VECTORS.len() as u64, 0)
+    );
+    for finding in &scan.findings {
+        let line = finding.to_string();
+        assert!(
+            line.ends_with(" failed header version expected 3 found 5"),
+            "{line}"
+        );
+    }
+    let report = scan.report.to_string();
+    let failed = report
+        .lines()
+        .find(|line| line.starts_with("failed: "))
+        .expect("a report with a failed record holds the failed: line");
+    for words in [
+        "a line with `header version` is of a record under another header version than this inspector reads, as another build's format writes it",
+        "the scan checked none of that record's bytes, so it shows no damage there and rules none out",
+        "an inspector's --version prints the version it reads behind family=RecordHeader",
+    ] {
+        assert!(failed.contains(words), "failed: lacks {words:?}: {failed}");
     }
 }
 

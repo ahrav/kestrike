@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use super::super::cell::measure::{inside, tagged};
 use super::super::cell::ops::{Local, Op, Outcome, STAGED_LIMIT, overstaged};
 use super::super::cell::owner::{
-    CellRig, Cut, OpenRecord, Opened, Refused, Storages, Tenure, clean_stop, open, stop, zero,
-    zero_held,
+    Attach, CellRig, Cut, OpenRecord, Opened, Refused, Storages, Tenure, Turn, clean_stop, open,
+    stop, zero, zero_held,
 };
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::{Batch, Row, fills, hits};
@@ -73,6 +73,22 @@ fn timely(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<(), 
     }
 }
 
+/// During `open`, admission checks and warm-load wait turns share the deadline `batch.limit_us` on the run's clock.
+struct Limited<'c, C> {
+    clock: &'c mut C,
+    limit_us: u64,
+}
+
+impl<C: FnMut() -> Option<u64>> Attach for Limited<'_, C> {
+    fn admit(&mut self) -> Result<(), Cut> {
+        timely(self.clock, self.limit_us)
+    }
+
+    fn turn(&mut self) -> Turn {
+        Turn::within((self.clock)(), self.limit_us)
+    }
+}
+
 /// A sample of a batch ends acknowledged, for a fill, or hit, for a get.
 pub(super) fn served(phase: &str, sample: &Sample) -> Result<(), Cut> {
     match (sample.op, sample.outcome) {
@@ -86,7 +102,7 @@ pub(super) fn served(phase: &str, sample: &Sample) -> Result<(), Cut> {
     }
 }
 
-/// The cut of an open that gave no tenure, made by the cell's own conversion of a refusal. It reads the text of the admission's cut that refused the open, or else the code `open refused` with the record's reason code and its reason. Where a teardown step failed, it stands behind either, and the cut is unproven where the record or the admission's cut is.
+/// `refused` uses `record.cut.what` when the record contains a cut. Otherwise it uses `open refused` with the record's reason code and reason. In either case, `refused` appends any teardown-step failure and marks the result unproven if the record or its cut is unproven.
 pub(super) fn refused(record: &OpenRecord) -> Cut {
     let (code, reason, unproven) = match &record.cut {
         Some(cut) => (cut.what.clone(), None, cut.unproven),
@@ -133,8 +149,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let batch = self.batch;
         let held = self.held.as_deref().map(held_form);
         let dir = held.as_deref().unwrap_or(&self.dir);
-        let mut admit = || timely(&mut self.clock, batch.limit_us);
-        let (record, tenure) = open(rig, dir, &batch.shape, storages, &mut admit);
+        let mut limited = Limited {
+            clock: &mut self.clock,
+            limit_us: batch.limit_us,
+        };
+        let (record, tenure) = open(rig, dir, &batch.shape, storages, &mut limited);
         let read = record.open;
         let tenure = tenure.ok_or_else(|| refused(&record));
         self.opens.push(record);
@@ -294,7 +313,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     }
 }
 
-/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `class <index>: a body of 0 bytes` for the first class of the shape whose body holds no byte, in the words of the cell's five-phase runner, `classes` where the pattern stands over other classes than the shape's, in their order, `counts` where the pattern holds 0 keys, which are the batch's fills, or where the row counts 0 requests, and `guard` where the row is `hit` and the shape has no warm guard or its guard cannot be computed, since that row's second open must read warm. The pattern gives each request its class and the shape that class's lengths. The batch holds its count of fills once, as the pattern's keys, and the check holds that count to 1 or more itself, whatever built the pattern, so a batch that fits sends every row in the class of its pattern and draws each hit below a count of fills of 1 or more.
+/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `class <index>: a body of 0 bytes` for the first class of the shape whose body holds no byte, in the words of the cell's five-phase runner, `classes` where the pattern stands over other classes than the shape's, in their order, `counts` where the pattern holds 0 keys, which are the batch's fills, or where the row counts 0 requests, and `guard` where the row is `hit` and the shape has no warm guard or its guard cannot be computed, since that row's second open must read warm. The pattern gives each request its class and the shape that class's lengths. The batch holds its count of fills once, as the pattern's keys, and the check holds that count to 1 or more itself, whatever built the pattern, so a batch that fits sends every row in the class of its pattern and takes each hit's key below a count of fills of 1 or more.
 fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
     let slots = NonZeroUsize::new(batch.shape.concurrency as usize);
     let slots = slots.ok_or_else(|| Cut::new("concurrency"))?;

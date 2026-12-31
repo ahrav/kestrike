@@ -11,7 +11,7 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 
-use crate::cfg::{gated, sets_path};
+use super::cfg::{gated, sets_path};
 
 pub const FAMILIES: [&str; 3] = ["storage", "net", "failover"];
 
@@ -163,6 +163,50 @@ pub struct Site {
     pub outer: Option<At>,
 }
 
+/// A site's file, function and form.
+pub type Triple = (String, String, String);
+
+pub fn triples(sites: &[&Site]) -> Vec<Triple> {
+    sites
+        .iter()
+        .map(|site| {
+            (
+                site.file.clone(),
+                site.function.clone(),
+                site.form.name().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// `moved` returns `None` when `held == found`. Otherwise it returns one
+/// line per unmatched occurrence, `-` for `held` and `+` for `found`, or one
+/// line that states a change of order.
+pub fn moved(held: &[Triple], found: &[Triple]) -> Option<String> {
+    if held == found {
+        return None;
+    }
+    let mut out = String::new();
+    for (sign, these, those) in [('-', held, found), ('+', found, held)] {
+        let mut rest: Vec<&Triple> = those.iter().collect();
+        for site in these {
+            match rest.iter().position(|other| *other == site) {
+                Some(at) => {
+                    rest.swap_remove(at);
+                }
+                None => {
+                    let (file, function, form) = site;
+                    out.push_str(&format!("  {sign} {file} {function} {form}\n"));
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push_str("  the same sites in another order\n");
+    }
+    Some(out)
+}
+
 #[derive(Debug, Default)]
 pub struct Source {
     pub enums: Vec<Enum>,
@@ -191,6 +235,20 @@ impl Source {
         self.sites
             .iter()
             .filter(move |site| site.owner == owner && site.variant == variant)
+    }
+
+    /// `rows` returns the enum path, variant name and sites for every variant
+    /// of the enums that [`listed`](Self::listed) gives for `family`.
+    pub fn rows(&self, family: &str) -> Vec<(String, String, Vec<&Site>)> {
+        let mut found = Vec::new();
+        for owner in self.listed(family) {
+            let declared = &self.enums[owner];
+            for variant in &declared.variants {
+                let sites = self.sites_of(owner, &variant.name).collect();
+                found.push((declared.path.clone(), variant.name.clone(), sites));
+            }
+        }
+        found
     }
 }
 

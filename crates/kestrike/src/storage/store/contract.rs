@@ -2,7 +2,8 @@
 //! and the [`Store`] trait each class implements.
 //!
 //! A class gives linearizable reads and conditional writes on one record, every commit raising the record's
-//! version by one, and one reply per request that is a commit, a documented "not committed" refusal, or unknown.
+//! version by one, and one reply per request that is a commit, a documented "not committed" refusal, a throttled
+//! reply, or unknown.
 //! Every write is a create or an exact-version compare-and-swap of a whole value, so the client knows the value
 //! each of its commits holds.
 //!
@@ -10,10 +11,12 @@
 //!   A class that sends its writes to a service returns it only when a request byte may have reached the service.
 //!   Such a class returns [`Refusal::Unsent`] for a write whose call ended at its credential refresh or its
 //!   connection setup.
+//! - THROTTLED-MAY-COMMIT: The class returns [`Outcome::Throttled`] when the store replies that the request exceeds
+//!   its rate limit. The write may have committed.
 
 use core::num::NonZeroU64;
 
-use crate::failover::loss::RECEIPT_FENCE_LEN;
+use crate::failover::loss::RECEIPT_CAUSE_LEN;
 use crate::failover::records::{Namespace, SINGLE_REACH_LEN, VOLUME_MAX, VolumeId};
 use crate::failover::standbys::{CENSUS_MAX, Zone};
 use crate::net::ownership::Shard;
@@ -77,6 +80,8 @@ pub enum Outcome {
     NotCommitted(Refusal),
     /// The write may or may not have committed: a timeout, a failure that may commit, or a lost reply.
     Unknown,
+    /// The store replied that the request exceeds its rate limit. The write may have committed.
+    Throttled,
 }
 
 /// The largest record value a store class accepts, 400 KiB. The simulated and soak stores accept a value of this
@@ -89,7 +94,7 @@ const _: () = assert!(
     SINGLE_REACH_LEN <= ITEM_LIMIT
         && VOLUME_MAX <= ITEM_LIMIT
         && CENSUS_MAX <= ITEM_LIMIT
-        && RECEIPT_FENCE_LEN <= ITEM_LIMIT
+        && RECEIPT_CAUSE_LEN <= ITEM_LIMIT
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,9 +114,50 @@ pub enum Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unavailable;
 
-/// A [`Store`] implementation has at most `AT_ONCE` requests in flight for one [`Store::read_all`] or
-/// [`Store::write_all`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFailure {
+    Lost,
+    /// The store refused the request, or the class gives no cause.
+    Other,
+}
+
+/// [`Store::at_once`] defaults to this limit on concurrent requests per [`Store::read_all`] or [`Store::write_all`]
+/// call.
 pub const AT_ONCE: usize = 16;
+
+/// For a class with call deadlines, [`Ask`] selects the deadline of the last write in [`Store::write_asked`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    Short,
+    /// The rest of the class's full deadline, counted from the start of the last short ask that ended in
+    /// silence. With nothing left the class sends no request and returns [`Refusal::Unsent`].
+    Rest,
+    /// The deadline of [`Store::write`].
+    Full,
+}
+
+/// The pace of an asked write's reply, as the class observed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// The reply came in under half the class's short deadline.
+    Brisk,
+    /// The reply arrived at or after half the class's short deadline, or a write outside an [`Ask::Short`] ask
+    /// ended without a reply.
+    Slow,
+    /// An [`Ask::Short`] write ended at the short deadline with no reply, after a request byte may have left. Its
+    /// outcome is [`Outcome::Unknown`]: the write may have committed and may still commit.
+    Silent,
+}
+
+/// A class counts a call that took longer than this many microseconds in [`CallTimes::slow`].
+pub const SLOW_CALL_US: u64 = 150_000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallTimes {
+    /// Counts calls whose duration exceeds [`SLOW_CALL_US`].
+    pub slow: u64,
+    pub longest_us: u64,
+}
 
 /// What tells one store instance from each other store that exists beside it: the value [`Store::instance`]
 /// returns. The client copies it into each read and refuses an exact-version write of a read whose copy differs
@@ -148,11 +194,21 @@ pub trait Store {
     /// [`Unavailable`] when the class returns no value.
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable>;
 
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.read(key).map_err(|Unavailable| ReadFailure::Other)
+    }
+
     /// `read_all` issues one read per slice entry and returns results in input order. An implementation may issue
     /// the reads of one call concurrently; each result follows [`Store::read`]'s contract. The default
     /// implementation reads the keys sequentially.
     fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
         keys.iter().map(|key| self.read(key)).collect()
+    }
+
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
+        let read = self.read_all(keys).into_iter();
+        read.map(|item| item.map_err(|Unavailable| ReadFailure::Other))
+            .collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
@@ -165,6 +221,44 @@ pub trait Store {
             .iter()
             .map(|(key, write)| self.write(key, write))
             .collect()
+    }
+
+    /// Issues `writes` as one call and returns the outcomes in input order with the [`Pace`] of the last write.
+    /// The last write runs under the deadline `ask` selects, and every other write under the class's full
+    /// deadline. The call returns once each write has ended. Each element gets one attempt under
+    /// [`Store::write`]'s contract. For a class with no call deadline, the default reports [`Pace::Brisk`].
+    fn write_asked(&mut self, writes: &[(Key, Write)], _ask: Ask) -> (Vec<Outcome>, Pace) {
+        let outcomes = match writes {
+            [(key, write)] => vec![self.write(key, write)],
+            writes => self.write_all(writes),
+        };
+        (outcomes, Pace::Brisk)
+    }
+
+    fn request_us(&self) -> Option<u64>;
+
+    /// [`Store::call_times`] returns `Some` with the class's timing measurements when the class tracks call
+    /// durations, and `None` otherwise.
+    fn call_times(&self) -> Option<CallTimes> {
+        None
+    }
+
+    fn pause(&mut self, _us: u64) -> Option<u64> {
+        None
+    }
+
+    /// [`Store::at_once`] returns the concurrency limit for each [`Store::read_all`] or [`Store::write_all`] call.
+    fn at_once(&self) -> usize {
+        AT_ONCE
+    }
+
+    /// [`Store::call_bytes`] returns the byte limit for each [`Store::read_all`] or [`Store::write_all`] call.
+    fn call_bytes(&self) -> usize {
+        usize::MAX
+    }
+
+    fn limit(&self, _key: &Key) -> usize {
+        ITEM_LIMIT
     }
 
     /// The identity of this store instance. The production class returns the identity of the table instance its

@@ -60,8 +60,11 @@ pub(crate) struct Armed(std::marker::PhantomData<*const ()>);
 
 impl Armed {
     pub(crate) fn hold(stall: Stall) -> Self {
-        let before = STALL.with(|armed| armed.borrow_mut().replace(stall));
-        assert!(before.is_none(), "a held attach case is armed already");
+        STALL.with(|armed| {
+            let mut armed = armed.borrow_mut();
+            assert!(armed.is_none(), "a held attach case is armed already");
+            *armed = Some(stall);
+        });
         Self(std::marker::PhantomData)
     }
 

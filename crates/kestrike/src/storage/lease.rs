@@ -133,7 +133,7 @@
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use super::allocation::{AllocationId, Owned, RetireOutcome, abandon};
+use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, abandon};
 use super::budget::{WorkBudget, WorkKind};
 #[cfg(test)]
 use super::completed::Completed;
@@ -1306,7 +1306,7 @@ impl<P: Platform> Resident<'_, P> {
         // anchor, so `refs >= 1`.
         let counted = super::coverage::register(&self.storage.pool().journal_words().epochs);
         // SAFETY: as above; the registration is a plain count and no part of the anchor's proof.
-        unsafe { retire_anchored(self.storage, self.id, false, counted) }
+        unsafe { retire_anchored(self.storage, self.id, Departure::Unmapped, counted) }
     }
 }
 
@@ -1331,7 +1331,7 @@ impl<P: Platform> Resident<'_, P> {
 pub(crate) unsafe fn retire_anchored<P: Platform>(
     storage: &Storage<P>,
     id: AllocationId,
-    evicted: bool,
+    evicted: Departure,
     counted: Option<u64>,
 ) -> RetireOutcome {
     let pool = storage.pool();
@@ -2317,19 +2317,44 @@ mod tests {
                 let successes = &successes;
                 let limit_hits = &limit_hits;
                 scope.spawn(move || {
-                    for round in 0..40u8 {
-                        let Ok(mut allocation) = storage.reserve(Some(1), Some(1), &mut budget())
-                        else {
-                            continue;
+                    'rounds: for round in 0..40u8 {
+                        let mut allocation = loop {
+                            match storage.reserve(Some(1), Some(1), &mut budget()) {
+                                Ok(allocation) => break allocation,
+                                Err(crate::storage::ReserveError::Gate(
+                                    crate::storage::GateError::Contended,
+                                )) => {
+                                    std::thread::yield_now();
+                                }
+                                Err(_) => continue 'rounds,
+                            }
                         };
                         allocation.mark_written();
-                        let Ok(owner) = allocation.complete([worker; 32], 1, &mut budget()) else {
-                            continue;
+                        let mut owner = loop {
+                            match allocation.complete([worker; 32], 1, &mut budget()) {
+                                Ok(owner) => break owner,
+                                Err((
+                                    lost,
+                                    crate::storage::completed::CompleteError::Gate(
+                                        crate::storage::GateError::Contended,
+                                    ),
+                                )) => {
+                                    allocation = lost;
+                                    std::thread::yield_now();
+                                }
+                                Err((_, error)) => panic!("{error:?}"),
+                            }
                         };
-                        let mut spent = WorkBudget::new(4);
-                        let outcome = owner.handoff(&mut spent);
-                        attempts
-                            .fetch_add(spent.counters().coordination_attempts, Ordering::Relaxed);
+                        let outcome = loop {
+                            let mut spent = WorkBudget::new(4);
+                            let outcome = owner.handoff(&mut spent);
+                            let spent = spent.counters().coordination_attempts;
+                            attempts.fetch_add(spent, Ordering::Relaxed);
+                            match outcome {
+                                Err((lost, HandoffError::Contended)) => owner = lost,
+                                outcome => break outcome,
+                            }
+                        };
                         match outcome {
                             Ok((resident, lease)) => {
                                 successes.fetch_add(1, Ordering::Relaxed);
@@ -2345,7 +2370,6 @@ mod tests {
                                 limit_hits.fetch_add(1, Ordering::Relaxed);
                                 drop(owner);
                             }
-                            Err((owner, HandoffError::Contended)) => drop(owner),
                             Err((_, error)) => panic!("{error:?}"),
                         }
                     }

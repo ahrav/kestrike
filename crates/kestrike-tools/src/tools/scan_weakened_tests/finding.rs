@@ -10,6 +10,7 @@ pub enum Class {
     AssertionsRemoved,
     IgnoreNew,
     CaseRemoved,
+    AttributeLost,
 }
 
 impl Class {
@@ -21,13 +22,14 @@ impl Class {
             Self::AssertionsRemoved => "assertions-removed",
             Self::IgnoreNew => "ignore-new",
             Self::CaseRemoved => "case-removed",
+            Self::AttributeLost => "attribute-lost",
         }
     }
 
     pub fn blocks(self) -> bool {
         matches!(
             self,
-            Self::IgnoreExisting | Self::BudgetLowered | Self::CaseRemoved
+            Self::IgnoreExisting | Self::BudgetLowered | Self::CaseRemoved | Self::AttributeLost
         )
     }
 }

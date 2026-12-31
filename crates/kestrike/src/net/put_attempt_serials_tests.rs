@@ -20,8 +20,8 @@ use crate::oracle::{Label, Obligation, OpId, Recorder, Row, Serial, Verdict, che
 
 use super::adapters::{Attempt, LEN, drive, get, tenures};
 use super::frame::Status;
-use super::owner_tests::PRINCIPALS;
-use super::put_tests::scene;
+use super::owner_tests::{FOUR_SLOTS, PRINCIPALS};
+use super::put_tests::scene_four_slots;
 use super::upload::UploadOutcome;
 
 /// The key both attempts upload.
@@ -72,7 +72,7 @@ impl Recorded {
 /// when this returns, so a caller's failed assertion unwinds through none of them.
 fn recorded() -> Recorded {
     let mut out = None;
-    scene(&PRINCIPALS, |mut scene| {
+    scene_four_slots(FOUR_SLOTS, &PRINCIPALS, |mut scene| {
         let mut rec = Recorder::new(1);
         let mut tenures = tenures(&scene);
         let mut first = Attempt::begin(&mut scene, &mut rec, (NAME, Label(1)), LEN, &mut tenures);

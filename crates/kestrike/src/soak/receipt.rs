@@ -34,11 +34,11 @@ use std::time::{Duration, Instant};
 use super::inputs::InForce;
 use super::output::{Descriptor, Threaded};
 use super::partial::{Access, PARTIAL_SUFFIX, Partial, partial_name, replaceable};
-use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
+use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR, shard_record};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME,
-    OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
-    UNCONFIRMED_PREFIX, staged_record,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, LOCK_NAME,
+    MAPPINGS_NAME, OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
+    UNCONFIRMED_PREFIX, kept_record, kept_stage, staged_record,
 };
 
 impl Locked<'_> {
@@ -53,6 +53,7 @@ impl Locked<'_> {
     /// - `receipt: the owner lock: <error>` when duplicating the owner lock's descriptor fails.
     /// - `receipt: <path>: another run holds this receipt` when another open of the regular file holds its lock.
     /// - `KESTRIKE_SOAK_RECEIPT names a block device` when `path` or the opened entry is a block device.
+    /// - `KESTRIKE_SOAK_RECEIPT names a file of a hugepage pool` when the opened entry stands on hugetlbfs.
     /// - `KESTRIKE_SOAK_RECEIPT names the <record> record` when [`placed`], [`alias`] or [`resolved`] matches the
     ///   receipt to a state record or a soak-store entry.
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
@@ -306,7 +307,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
         Ok(file) => (file, false, None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(record) = entry.record(state, store, None)? {
-                return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+                return Err(named(path, &record));
             }
             still_named(state)?;
             entry.still_parent()?;
@@ -343,11 +344,18 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
     if own.file_type().is_block_device() {
         return Err(block.to_owned());
     }
+    if pooled(&file).map_err(|error| format!("receipt: {}: {error}", path.display()))? {
+        return Err(format!(
+            "KESTRIKE_SOAK_RECEIPT names a file of a hugepage pool: {} stands on hugetlbfs, where a \
+             run's device memory is held",
+            path.display()
+        ));
+    }
     #[cfg(test)]
     if let Some(pause) = BEHIND_OPEN.take() {
         pause();
     }
-    let scanned = alias(state, &own)?;
+    let scanned = alias(state, &own, path)?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_ALIAS.take() {
         pause();
@@ -363,7 +371,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
     }
     still_held(store, scanned.as_ref())?;
     if let Some(record) = entry.record(state, store, scanned.as_ref())? {
-        return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+        return Err(named(path, &record));
     }
     let mut partial = partial;
     let mut access = None;
@@ -376,7 +384,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
             format!("receipt: {}: {why}", path.display())
         })?;
         if !staged && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
-            return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+            return Err(named(path, &record));
         }
         #[cfg(test)]
         if let Some(pause) = BEHIND_RESOLVED.take() {
@@ -457,8 +465,18 @@ impl<'p> Entry<'p> {
 
     /// # Errors
     ///
-    /// `partial` refuses a receipt whose name with [`PARTIAL_SUFFIX`] appended exceeds a file name's 255 bytes.
+    /// - `partial` refuses a receipt whose name ends in [`PARTIAL_SUFFIX`]: an entry under such a name can hold
+    ///   the lines of a run whose receipt is the name without the suffix.
+    /// - `partial` refuses a receipt whose name with [`PARTIAL_SUFFIX`] appended exceeds a file name's 255 bytes.
     fn partial(&self) -> Result<OsString, String> {
+        if (self.name.as_bytes()).ends_with(PARTIAL_SUFFIX.as_bytes()) {
+            return Err(format!(
+                "receipt: {}: the name ends in {PARTIAL_SUFFIX}, the name under which a run keeps its lines beside \
+                 its receipt, and a receipt published at that name replaces an entry that holds a killed or parked \
+                 run's lines: name the receipt without {PARTIAL_SUFFIX} behind it",
+                self.path.display()
+            ));
+        }
         partial_name(self.name).map_err(|length| {
             format!(
                 "receipt: {}: the run writes its lines to this name with {PARTIAL_SUFFIX} behind it, which would \
@@ -912,8 +930,13 @@ fn placed(
         .metadata()
         .map_err(|error| format!("receipt: {error}"))?;
     let shown = name.to_string_lossy();
+    let holds = |record: &str| match directory.link_metadata(OsStr::new(record)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("receipt: {error}")),
+        Ok(found) => Ok(!found.is_dir()),
+    };
     let state = state.directory();
-    if state.is(&own).map_err(state_lookup)? && reserved(name.as_bytes()) {
+    if (state.is(&own).map_err(state_lookup)? || holds(LOCK_NAME)?) && reserved(name.as_bytes()) {
         return Ok(Some(shown.into_owned()));
     }
     let held = held(store)?.is_some_and(|held| (held.dev(), held.ino()) == (own.dev(), own.ino()));
@@ -922,7 +945,7 @@ fn placed(
         None => false,
     };
     let stored = || Ok(Some(format!("{STORE_DIR}/{shown}")));
-    if held || listed {
+    if held || listed || holds("watermark")? || holds(&shard_record())? {
         return stored();
     }
     let standing = self::store(state).map_err(store_lookup)?;
@@ -1087,22 +1110,26 @@ fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> Result<Listed, St
 /// [`listed_store`] returns an error, or if listing the state directory or a scanned directory fails. It propagates
 /// the metadata errors of the fixed records and their staging files other than `NotFound`, and every metadata
 /// error, including `NotFound`, for listed state records and listed entries in scanned directories.
-fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, String> {
+fn alias(
+    state: &OwnerLock,
+    own: &Metadata,
+    receipt: &Path,
+) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
     let state = state.directory();
     let above = state.place().map_err(state_lookup)?.mount;
-    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr, listed: bool| {
-        let scanned = scanned_entry(directory, above, name);
+    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr, scan: Scan| {
+        let scanned = scanned_entry(directory, scan.mount, name, scan.followed);
         match scanned {
             Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
-            Err(error) if !listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) if !scan.listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
         }
     };
     for name in FIXED {
         for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
-            if same(state, shown, OsStr::new(&staged), false)? {
-                return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
+            if same(state, shown, OsStr::new(&staged), Scan::fixed(above))? {
+                return Err(named(receipt, &staged));
             }
         }
     }
@@ -1120,11 +1147,9 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
         pause();
     }
     for name in &names {
-        if listed_record(name.as_bytes()) && same(state, shown, name, true)? {
-            return Err(format!(
-                "KESTRIKE_SOAK_RECEIPT names the {} record",
-                name.to_string_lossy()
-            ));
+        let scan = Scan::listed(above, name.as_bytes());
+        if listed_record(name.as_bytes()) && same(state, shown, name, scan)? {
+            return Err(named(receipt, &name.to_string_lossy()));
         }
     }
     let scan = |directory: &HeldDirectory, spelling: &OsStr| {
@@ -1144,12 +1169,9 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
             pause();
         }
         for name in names {
-            if same(directory, &shown.join(spelling), &name, true)? {
-                return Err(format!(
-                    "KESTRIKE_SOAK_RECEIPT names the {}/{} record",
-                    spelling.to_string_lossy(),
-                    name.to_string_lossy()
-                ));
+            if same(directory, &shown.join(spelling), &name, Scan::stored(above))? {
+                let record = format!("{}/{}", spelling.to_string_lossy(), name.to_string_lossy());
+                return Err(named(receipt, &record));
             }
         }
         Ok(())
@@ -1174,22 +1196,74 @@ const MOUNTED: &str = "a mount point stands at this entry";
 const LISTED: usize = 1 << 14;
 
 /// `scanned_entry` opens the directory entry `name` itself and returns the metadata the alias scan compares: the
-/// entry's own, or its target's when the entry is a symbolic link. `mount` is the mount ID of `directory`.
+/// entry's own, or its target's when `followed` is true and the entry is a symbolic link. `mount` is the mount ID
+/// of `directory`.
 ///
 /// # Errors
 ///
 /// `scanned_entry` returns an error with the text [`MOUNTED`] when the opened entry's mount ID differs from
-/// `mount`. It propagates the errors of the open, of [`Place::of`] and of the metadata reads.
-fn scanned_entry(directory: &HeldDirectory, mount: u64, name: &OsStr) -> io::Result<Metadata> {
+/// `mount`. `scanned_entry` propagates errors from `directory.entry` and `directory.target_metadata`. For
+/// [`Place::of`] and `entry.metadata()`, it propagates errors returned by `Opened::read`.
+fn scanned_entry(
+    directory: &HeldDirectory,
+    mount: u64,
+    name: &OsStr,
+    followed: bool,
+) -> io::Result<Metadata> {
     let entry = directory.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
-    if Place::of(&entry)?.mount != mount {
+    let opened = crate::bind::Opened::Named(name);
+    if opened.read("statx", || Place::of(&entry))?.mount != mount {
         return Err(io::Error::other(MOUNTED));
     }
-    let own = entry.metadata()?;
-    if own.file_type().is_symlink() {
+    let own = opened.read("fstat", || entry.metadata())?;
+    if followed && own.file_type().is_symlink() {
         return directory.target_metadata(name);
     }
     Ok(own)
+}
+
+#[derive(Clone, Copy)]
+struct Scan {
+    mount: u64,
+    listed: bool,
+    followed: bool,
+}
+
+impl Scan {
+    fn fixed(mount: u64) -> Self {
+        Self {
+            mount,
+            listed: false,
+            followed: true,
+        }
+    }
+
+    fn listed(mount: u64, name: &[u8]) -> Self {
+        Self {
+            mount,
+            listed: true,
+            followed: record_name(name),
+        }
+    }
+
+    fn stored(mount: u64) -> Self {
+        Self {
+            mount,
+            listed: true,
+            followed: true,
+        }
+    }
+}
+
+fn named(receipt: &Path, record: &str) -> String {
+    let refusal = format!("KESTRIKE_SOAK_RECEIPT names the {record} record");
+    let name = record.rsplit('/').next().unwrap_or(record);
+    match kept_stage(name.as_bytes()) {
+        Some(_) => format!(
+            "{refusal}: kestrike-bind --move-kept keeps a staging entry under that name; give the receipt at {receipt:?} another path"
+        ),
+        None => refusal,
+    }
 }
 
 /// `still_store` requires [`STORE_DIR`] in the locked directory to name the store directory that `alias` listed.
@@ -1304,7 +1378,7 @@ const FIXED: [&str; 4] = [
 /// the entry that a removal of the mark sets aside opens with as well.
 const DIGESTED: [&str; 3] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX, BOOT_MARK_NAME];
 
-fn digested(name: &[u8]) -> bool {
+pub(crate) fn digested(name: &[u8]) -> bool {
     DIGESTED.iter().any(|prefix| {
         let mut ascii = name.iter().filter(|byte| byte.is_ascii());
         prefix.bytes().all(|expected| {
@@ -1317,7 +1391,7 @@ fn digested(name: &[u8]) -> bool {
 
 /// A case-folding directory resolves every ASCII spelling of a record's name to that record, so the match ignores
 /// the case of ASCII letters. `STORE_DIR` is reserved because the soak store creates its directory under that name.
-fn reserved(name: &[u8]) -> bool {
+fn record_name(name: &[u8]) -> bool {
     let record = staged_record(name).unwrap_or(name);
     FIXED
         .iter()
@@ -1326,14 +1400,28 @@ fn reserved(name: &[u8]) -> bool {
         || name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
 }
 
+fn reserved(name: &[u8]) -> bool {
+    record_name(name) || kept_record(name)
+}
+
 /// `listed_record` selects the listed state names that the alias scan compares by device and inode: the fixed
 /// records, their staging files and the names told by how they open. The scan lists the entries inside [`STORE_DIR`] separately.
 fn listed_record(name: &[u8]) -> bool {
     reserved(name) && !name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
 }
 
+fn pooled(file: &File) -> io::Result<bool> {
+    #[cfg(test)]
+    if POOLED.get() {
+        return Ok(true);
+    }
+    use std::os::fd::AsFd;
+    Ok(crate::bind::local_fs::type_of(file.as_fd())? == libc::HUGETLBFS_MAGIC)
+}
+
 #[cfg(test)]
 thread_local! {
+    static POOLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static AS_USER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static BEHIND_LINK: std::cell::Cell<Option<Linked>> = const { std::cell::Cell::new(None) };

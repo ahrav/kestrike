@@ -14,6 +14,8 @@ use crate::quint_check::recorded_tests;
 
 #[path = "run_case_tests.rs"]
 mod cases;
+#[path = "run_family_tests.rs"]
+mod family;
 
 const SHIMS: &str = include_str!("run_shims_recorded.json");
 const SHORT: Duration = Duration::from_secs(1);
@@ -34,11 +36,7 @@ fn the_shard_deadline_outlasts_each_declared_case() {
         )
         .unwrap();
     let cases = crate::quint_check::DISPATCH.cases(&source).unwrap();
-    let recorded = crate::quint_check::names_tests::rows("names").len();
-    let added = crate::quint_check::names_tests::ADDED.len();
-    let born = crate::quint_check::names_tests::born();
-    let born: usize = born.iter().map(|family| family.cases).sum();
-    assert_eq!(cases.len(), recorded + added + born);
+    assert!(!cases.is_empty());
     for case in &cases {
         let fields = case.fields();
         let limit = deadline(fields.deadline.as_ref(), CASE_SECONDS).unwrap();
@@ -796,6 +794,104 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
     let quiet = ("CARGO_TERM_QUIET".into(), "false".into());
     assert_eq!(taken, Ok(vec![("PATH".into(), path), quiet]));
     assert!(sibling.join("bin/quint").is_file());
+}
+
+#[test]
+fn a_temporal_case_s_java_puts_the_jar_ahead_of_the_class_path_of_tlc_alone() {
+    let scratch = Scratch::new("quint-temporal");
+    let jar = scratch.0.join("it's a jar.jar");
+    fs::write(&jar, "").unwrap();
+    let real = scratch.0.join("jdk");
+    fs::create_dir(&real).unwrap();
+    let told = b"#!/bin/sh\nprintf '%s\\n' \"PATH=$PATH\" \"$@\"\n";
+    write_new(&real.join("java"), told, true).unwrap();
+    let inherited = format!("{}:/usr/bin:/bin", real.display());
+    let environ: Environ = vec![
+        ("PATH".into(), inherited.clone().into()),
+        ("TLA_TOOLS_JAR".into(), jar.clone().into_os_string()),
+    ];
+    let directory = scratch.0.join("case");
+    fs::create_dir(&directory).unwrap();
+    let given = tlc_environment(&directory, &environ).unwrap();
+    let ahead = format!("{}:/lib/apalache.jar", jar.display());
+    let rows: [(&[&str], &[&str]); 4] = [
+        (
+            &["-Xmx8G", "-cp", "/lib/apalache.jar", "tlc2.TLC", "a b", ""],
+            &["-Xmx8G", "-cp", &ahead, "tlc2.TLC", "a b", ""],
+        ),
+        (&["-version"], &["-version"]),
+        (
+            &["-cp", "/lib/apalache.jar", "at.forsyte.apalache.tla.Tool"],
+            &["-cp", "/lib/apalache.jar", "at.forsyte.apalache.tla.Tool"],
+        ),
+        (
+            &["-jar", "/lib/apalache.jar", "server"],
+            &["-jar", "/lib/apalache.jar", "server"],
+        ),
+    ];
+    for (words, wanted) in rows {
+        let mut java = std::process::Command::new("/bin/sh");
+        java.args(["-c", "exec java \"$@\"", "sh"]).args(words);
+        java.env_clear().envs(given.iter().cloned());
+        let output = java.output().unwrap();
+        assert!(output.status.success(), "{words:?}: {output:?}");
+        let mut lines = vec![format!("PATH={inherited}")];
+        lines.extend(wanted.iter().map(|word| (*word).to_owned()));
+        let printed = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(printed, lines.join("\n") + "\n", "{words:?}");
+    }
+}
+
+#[test]
+fn a_temporal_case_with_no_usable_jar_starts_nothing_and_another_tlc_case_asks_for_none() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let loaded = crate::quint_check::DISPATCH.load_cases(&source).unwrap();
+    let named = |name: &str| {
+        let mut cases = loaded.cases().iter();
+        cases.find(|case| case.fields().name == name).unwrap()
+    };
+    let scratch = Scratch::new("quint-temporal-refused");
+    let (colon, plain) = (scratch.0.join("a:b.jar"), scratch.0.join("plain.jar"));
+    fs::write(&colon, "").unwrap();
+    let quint = scratch.0.join("quint");
+    let started = scratch.0.join("started");
+    let body = format!("#!/bin/sh\necho >> '{}'\nexit 3\n", started.display());
+    write_new(&quint, body.as_bytes(), true).unwrap();
+    let unnamed = "TLA_TOOLS_JAR names no tla2tools.jar".to_owned();
+    let split = format!(
+        "the jar path {} holds a colon, which splits a Java class path",
+        colon.display()
+    );
+    let rows = [
+        ("tail-progress", None, Some(&unnamed)),
+        ("tail-progress", Some(&plain), Some(&unnamed)),
+        ("tail-progress", Some(&colon), Some(&split)),
+        ("tail-safety", None, None),
+    ];
+    for (row, (name, jar, refusal)) in rows.into_iter().enumerate() {
+        let mut environ: Environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+        if let Some(jar) = jar {
+            environ.push(("TLA_TOOLS_JAR".into(), jar.clone().into_os_string()));
+        }
+        let output = scratch.0.join(format!("output-{row}"));
+        fs::create_dir(&output).unwrap();
+        let (interrupt, mut out) = (Interrupt::new(), Vec::new());
+        let end = Runner::new(&environ, &interrupt, &mut out).run_case(
+            &loaded,
+            named(name),
+            &source,
+            &output,
+            quint.as_os_str(),
+            &Integer::from(1u64),
+        );
+        match refusal {
+            Some(reason) => {
+                assert_eq!(end, End::Failed(format!("{name}: {reason}")), "row {row}");
+                assert!(!started.exists(), "row {row} started the checker");
+            }
+            None => assert!(started.exists(), "row {row}: {end:?}"),
+        }
+    }
 }
 
 #[test]

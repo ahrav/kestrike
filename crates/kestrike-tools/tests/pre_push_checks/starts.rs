@@ -109,10 +109,10 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
     let head = fx.commit(&SELECTED);
     let (a, b) = (directory(&fx, "a"), directory(&fx, "b"));
     let git = which("git");
-    let python = fx.bin.join("python3");
+    let runner = fx.bin.join("check-runner");
     for (dir, name) in [(&a, "a"), (&b, "b")] {
         logging(dir, "git", name, &git, true);
-        logging(dir, "python3", name, &python, true);
+        logging(dir, "check-runner", name, &runner, true);
     }
     for environ in [searched(&fx, &[&a, &b]), searched(&fx, &[&a])] {
         let first = environ
@@ -135,7 +135,11 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
         let (gits, checks): (Vec<&String>, Vec<&String>) =
             ran.iter().partition(|logged| **logged == line("git"));
         assert!(!gits.is_empty(), "{ran:?}");
-        assert_eq!(checks, [&line("python3"), &line("python3")], "{ran:?}");
+        assert_eq!(
+            checks,
+            [&line("check-runner"), &line("check-runner")],
+            "{ran:?}"
+        );
         assert_eq!(
             fx.ran(),
             [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN]
@@ -464,9 +468,9 @@ fn the_push_environment_holds_the_first_of_each_name_and_no_pathspec_mode() {
 }
 
 /// A check that holds the build lock starts behind a hook and every other check through the shared
-/// start. Wrappers named `cargo` and `python3` stand in the first `PATH` entry, which ends in a
+/// start. Wrappers named `cargo` and `check-runner` stand in the first `PATH` entry, which ends in a
 /// slash, and log the path each was started by: the two locked Cargo checks and the unlocked
-/// Python check each read the entry, one slash and the name.
+/// contract check each read the entry, one slash and the name.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
@@ -481,7 +485,13 @@ fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
     fx.git(&["checkout", "-q", "--detach", &held]);
     let a = directory(&fx, "a");
     logging(&a, "cargo", "$0", &fx.bin.join("cargo"), false);
-    logging(&a, "python3", "$0", &fx.bin.join("python3"), false);
+    logging(
+        &a,
+        "check-runner",
+        "$0",
+        &fx.bin.join("check-runner"),
+        false,
+    );
     let mut slashed = a.clone().into_os_string();
     slashed.push("/");
     let environ = searched(&fx, &[Path::new(&slashed)]);
@@ -496,8 +506,8 @@ fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
             spelled("cargo"),
             spelled("cargo"),
             spelled("cargo"),
-            spelled("python3"),
-            spelled("python3")
+            spelled("check-runner"),
+            spelled("check-runner")
         ],
         "{}",
         run.stderr

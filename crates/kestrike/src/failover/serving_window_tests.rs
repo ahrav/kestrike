@@ -1,12 +1,5 @@
 //! The closure of a serving machine's Report window, and the withhold inputs.
 //!
-//! WINDOW-IS-AVAILABILITY: `Event::Expire { now }`, the event of a Report timeout, an unreadable Report or a
-//! clock fault, closes the Report window of a `Serving` or `Recovering` machine and moves no state: the step
-//! answers `Stayed(WindowClosed)`, the state, the token and the absent cause stay, every admission from `now` on
-//! refuses `WindowExpired`, and an own-holder Report submitted after `now` renews the window under the same
-//! token. WITHHOLD-IS-AVAILABILITY: a store timeout (`Event::ReadFailed`), like `Event::Refresh` and
-//! `Event::Peer`, answers `Stayed(Availability)` in every state and changes the withhold alone.
-//!
 //! Every expected instant is computed from the constants below, not read back from the machine.
 
 use crate::failover::bounds::Bounds;
@@ -94,7 +87,7 @@ fn standing(machine: &Machine) -> (State, Option<Token>, bool, bool) {
 }
 
 #[test]
-fn a_report_timeout_closes_a_serving_window_and_moves_no_state() {
+fn an_expiry_closes_a_serving_window_and_moves_no_state() {
     let (mut machine, token) = serving();
     for now in [0, CLOSED_AT, DELTA - 1] {
         assert_eq!(
@@ -108,7 +101,7 @@ fn a_report_timeout_closes_a_serving_window_and_moves_no_state() {
     assert_eq!(
         closed,
         Outcome::Stayed(Reason::WindowClosed),
-        "a Report timeout or an unreadable Report closes the window and moves no state"
+        "an unreadable Report or a clock fault closes the window and moves no state"
     );
     assert_eq!(
         standing(&machine),

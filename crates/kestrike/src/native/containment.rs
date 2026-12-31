@@ -13,6 +13,17 @@
 //! nothing more and keeps the caller parked instead of buffering an
 //! unbounded line. The process stays alive with its memory held, which is
 //! the posture a lost channel also takes.
+//!
+//! NOTHING IS ALLOCATED IN A CONTAINMENT: from the first statement of
+//! `contain` to its return the supervisor asks the allocator for nothing, and
+//! on the lost road it sets the three signals ignored and parks, which
+//! allocates nothing on a thread that the standard library spawned. The
+//! caller asked to contain a device that is not shown stopped, so a refused
+//! allocation there would end the process whose held memory is the
+//! containment. The expected acknowledgement and the frame's storage are made
+//! with the supervisor, ahead of every call. What the channel's two ends ask
+//! of the allocator is theirs: a hosted client's are a file and a buffered
+//! reader over one, whose buffer is made with the reader.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -50,13 +61,35 @@ pub enum EndpointError {
     Long,
 }
 
+/// Whether `id` is an endpoint id: a nonempty single line short enough for both frames. The supervisor's
+/// construction calls it, and so does a configuration that names a controller's endpoint ahead of building one.
+///
+/// # Errors
+///
+/// [`EndpointError`] when `id` is empty, holds a line break, or makes `contained <id>` overrun [`FRAME`].
+pub(crate) fn endpoint(id: &str) -> Result<(), EndpointError> {
+    if id.is_empty() {
+        return Err(EndpointError::Empty);
+    }
+    if id.contains(['\n', '\r']) {
+        return Err(EndpointError::LineBreak);
+    }
+    if ACKNOWLEDGEMENT.len() + id.len() + 1 > FRAME {
+        return Err(EndpointError::Long);
+    }
+    Ok(())
+}
+
 /// A [`Supervisor`] that asks an external controller to fence and contain
 /// the endpoint `id` names: it writes `contain <id>` and reads frames until
 /// `contained <id>`, the end of the stream, or an oversized frame. The
 /// acknowledgement is the containment it verifies.
 pub struct ControllerSupervisor<W, R> {
     id: String,
-    channel: Mutex<(W, R)>,
+    /// The acknowledgement's frame, `contained <id>` with its line break.
+    expected: Vec<u8>,
+    /// The channel's two ends and the storage the exchange reads each frame into.
+    channel: Mutex<(W, R, Vec<u8>)>,
     calls: AtomicU32,
     requested: AtomicBool,
     acknowledged: AtomicBool,
@@ -76,18 +109,15 @@ impl<W: Write + Send, R: BufRead + Send> ControllerSupervisor<W, R> {
         acknowledgements: R,
     ) -> Result<Self, EndpointError> {
         let id = id.into();
-        if id.is_empty() {
-            return Err(EndpointError::Empty);
-        }
-        if id.contains(['\n', '\r']) {
-            return Err(EndpointError::LineBreak);
-        }
-        if ACKNOWLEDGEMENT.len() + id.len() + 1 > FRAME {
-            return Err(EndpointError::Long);
-        }
+        endpoint(&id)?;
+        let expected = format!("{ACKNOWLEDGEMENT}{id}\n").into_bytes();
+        // NOTHING IS ALLOCATED IN A CONTAINMENT: the storage has room for the longest frame. `read_frame` clears
+        // it and appends at most `FRAME` bytes, so no read of the exchange grows it.
+        let frame = Vec::with_capacity(FRAME);
         Ok(Self {
             id,
-            channel: Mutex::new((controller, acknowledgements)),
+            expected,
+            channel: Mutex::new((controller, acknowledgements, frame)),
             calls: AtomicU32::new(0),
             requested: AtomicBool::new(false),
             acknowledged: AtomicBool::new(false),
@@ -122,8 +152,10 @@ impl<W: Write + Send, R: BufRead + Send> ControllerSupervisor<W, R> {
 
     /// Writes and flushes the request, then reads frames until the
     /// acknowledgement, the end of the stream or an oversized frame; returns
-    /// whether the acknowledgement arrived.
-    fn exchange(&self, (controller, acknowledgements): &mut (W, R)) -> bool {
+    /// whether the acknowledgement arrived. It compares each frame with the
+    /// expected one the supervisor holds and reads into the supervisor's own
+    /// storage.
+    fn exchange(&self, (controller, acknowledgements, frame): &mut (W, R, Vec<u8>)) -> bool {
         if writeln!(controller, "{REQUEST}{}", self.id)
             .and_then(|()| controller.flush())
             .is_err()
@@ -131,13 +163,11 @@ impl<W: Write + Send, R: BufRead + Send> ControllerSupervisor<W, R> {
             return false;
         }
         self.requested.store(true, Ordering::Release);
-        let expected = format!("{ACKNOWLEDGEMENT}{}\n", self.id).into_bytes();
-        let mut frame = Vec::new();
         loop {
-            if !read_frame(acknowledgements, &mut frame) {
+            if !read_frame(acknowledgements, frame) {
                 return false;
             }
-            if frame == expected {
+            if *frame == self.expected {
                 return true;
             }
         }

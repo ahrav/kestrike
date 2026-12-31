@@ -25,6 +25,15 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/bus_fault.rs"]
+mod bus_fault;
+
+#[path = "support/format_set_word.rs"]
+mod format_set_word;
+
+#[path = "support/format_set_refusal.rs"]
+mod format_set_refusal;
+
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
@@ -100,6 +109,82 @@ fn formats() -> [String; 9] {
         version::writes(Family::ClockContract),
         version::reads(Family::Mappings),
     ]
+}
+
+/// `kestrike-soak format-set` prints the set the soak program's build declares, under the SHA-256 of its own
+/// file, and exits 0 with an empty environment: it reads no variable, names no mappings file and reaches no
+/// device, and the inspector's `format-compare` reads the set. A copy that may not read its own file prints
+/// no set and ends 2. A word behind `format-set` other than `--version` and `-V`, which answer the version,
+/// is refused with status 2, no set and the program's one line for a word it does not take, which quotes
+/// that word, also where the line cannot be written, on a device that takes no byte and at the process's
+/// file size limit. `format-set` takes precedence over `KESTRIKE_DEVICE_ACCEPTANCE=1`: the run prints the
+/// same set and exits 0 with an empty standard error. Ahead of that run the first run's text is held to
+/// [`declared_set`], whose digest the case computes over the executable's bytes, so both runs are held to the
+/// one executable's digest by a hash made outside the program and outside the helper. `build` ends 2 with an
+/// empty standard output and, on standard error, the line that quotes it.
+#[test]
+fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
+    let soak: &Path = env!("CARGO_BIN_EXE_kestrike-soak").as_ref();
+    let set = format_set_word::printed_set(soak, "kestrike-soak");
+    format_set_word::read_by_format_compare(env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(), &set);
+    format_set_word::an_unread_executable_prints_no_set(soak, "kestrike-soak");
+    format_set_refusal::ends_2_where_standard_error_takes_no_byte(soak);
+    let refused = Command::new(soak)
+        .env_clear()
+        .args(["format-set", "format-set"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(refused.stdout, b"");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        refused_word("\"format-set\"")
+    );
+    assert_eq!(
+        set,
+        declared_set(),
+        "the first run's set states the digest of the executable's bytes as the case hashes them"
+    );
+    let selected = Command::new(soak)
+        .env_clear()
+        .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
+        .arg("format-set")
+        .output()
+        .unwrap();
+    assert_eq!(
+        (
+            selected.status.code(),
+            String::from_utf8_lossy(&selected.stdout),
+            String::from_utf8_lossy(&selected.stderr)
+        ),
+        (Some(0), set.as_str().into(), "".into()),
+        "format-set beside KESTRIKE_DEVICE_ACCEPTANCE=1 prints the set of the empty environment; a selector \
+         read ahead of the word ends 2 on the acceptance mode's usage line"
+    );
+    let unknown = Command::new(soak)
+        .env_clear()
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(
+        (
+            unknown.status.code(),
+            String::from_utf8_lossy(&unknown.stdout),
+            String::from_utf8_lossy(&unknown.stderr)
+        ),
+        (Some(2), "".into(), refused_word("\"build\"").into()),
+        "build is refused by the line that quotes it; a selector that takes it as a second spelling of \
+         format-set prints the set"
+    );
+}
+
+#[test]
+fn a_bus_fault_outside_every_mapped_bar_ends_the_program_by_sigbus() {
+    let dir = scratch("bus-fault");
+    bus_fault::a_bus_fault_at_exit_ends_the_program_by_sigbus(
+        &dir,
+        env!("CARGO_BIN_EXE_kestrike-soak"),
+    );
 }
 
 #[test]
@@ -594,6 +679,33 @@ fn a_receipt_at_a_staging_name_is_refused_before_it_is_created() {
 }
 
 #[test]
+fn a_receipt_at_the_legacy_name_of_a_kept_staging_entry_or_at_another_name_of_its_file_is_refused_before_truncation()
+ {
+    let dir = scratch("kept");
+    let mappings = dir.join("mappings");
+    fs::write(&mappings, b"the binding record").unwrap();
+    let kept = dir.join("authority.tmp.legacy");
+    fs::write(&kept, b"a kept record").unwrap();
+    let outside = scratch("kept-receipts");
+    let linked = outside.join("receipt");
+    fs::hard_link(&kept, &linked).unwrap();
+    for receipt in [kept.clone(), linked] {
+        let output = soak(&mappings, &receipt, "1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let refusal = format!(
+            "KESTRIKE_SOAK_RECEIPT names the authority.tmp.legacy record: kestrike-bind --move-kept keeps a staging entry under that name; give the receipt at {receipt:?} another path"
+        );
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(&refusal), "{stderr}");
+        assert_eq!(
+            fs::read(&kept).unwrap(),
+            b"a kept record",
+            "the kept entry keeps its bytes"
+        );
+    }
+}
+
+#[test]
 fn a_state_directory_open_to_others_refuses_before_the_receipt() {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch("shared-state");
@@ -669,16 +781,27 @@ fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
 /// file size limit to zero. Its standard error is the new regular file `name` of `dir`, so the first byte the child
 /// writes there raises the signal. `capped` returns the child's status and the file's length.
 fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitStatus, u64) {
+    capped_on(command, dir, name, |command, errors| {
+        command.stderr(errors);
+    })
+}
+
+/// [`capped`] with the new regular file `name` of `dir` as the stream that `stream` gives it to: the child's
+/// standard error, or its standard output.
+fn capped_on(
+    command: &mut Command,
+    dir: &Path,
+    name: &str,
+    stream: impl FnOnce(&mut Command, fs::File),
+) -> (std::process::ExitStatus, u64) {
     let path = dir.join(name);
-    let errors = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
         .unwrap();
-    let output = file_size_limit::capped(command, 0)
-        .stderr(errors)
-        .output()
-        .unwrap();
+    stream(command, file);
+    let output = file_size_limit::capped(command, 0).output().unwrap();
     (output.status, fs::metadata(&path).unwrap().len())
 }
 
@@ -695,9 +818,12 @@ fn usage_and_setup_errors_still_exit_2_when_standard_error_hits_the_file_size_li
         "the premise: under the cap, a write to a regular file ends a process that keeps the default action: {premise}"
     );
     let absent = dir.join("absent/mappings");
+    let mut behind_the_word = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    behind_the_word.env_clear().args(["format-set", "check"]);
     let rows = usage_rows().into_iter().chain([
         ("acceptance-usage", acceptance_command("1", None)),
         ("acceptance-error", acceptance_command("1", Some(&absent))),
+        ("a-word-behind-format-set", behind_the_word),
         (
             "soak-mappings",
             soak_command(Path::new("notes"), Path::new("receipt"), "1"),
@@ -736,6 +862,18 @@ fn usage_and_setup_errors_still_exit_2_when_standard_error_hits_the_file_size_li
             "{row}: under a cap one byte below its line the run writes the line without its newline and keeps its status"
         );
     }
+    // The set of `format-set` on a standard output under the same cap: the word ends 2, the status of a set
+    // that standard output did not take, and not by the limit's signal.
+    let mut word = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    word.env_clear().arg("format-set").current_dir("/");
+    let (status, taken) = capped_on(&mut word, &dir, "format-set", |command, set| {
+        command.stdout(set);
+    });
+    assert_eq!(
+        (status.code(), status.signal(), taken),
+        (Some(2), None, 0),
+        "the set of format-set on a standard output at the file size limit: {status}"
+    );
 }
 
 #[test]
@@ -798,9 +936,18 @@ fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at
     let mut help = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     help.env_clear().arg("--help");
     let usage = usage_rows().map(|(row, command)| (row, command, 2));
+    struct Held {
+        row: &'static str,
+        expected: i32,
+        reader: std::io::PipeReader,
+        child: std::process::Child,
+        started: Instant,
+        ended: Option<std::process::ExitStatus>,
+        running: Duration,
+    }
     let mut held: Vec<_> = (usage.into_iter())
         .chain([("help", help, 3)])
-        .map(|(row, mut command, status)| {
+        .map(|(row, mut command, expected)| {
             let (reader, writer) = stalled();
             let started = Instant::now();
             // The help text goes to standard output, and the line of every other row to standard error.
@@ -814,42 +961,52 @@ fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at
                 .stderr(error)
                 .spawn()
                 .unwrap();
-            (row, status, reader, child, started)
+            Held {
+                row,
+                expected,
+                reader,
+                child,
+                started,
+                ended: None,
+                running: Duration::ZERO,
+            }
         })
         .collect();
-    let mut ended = vec![None; held.len()];
-    let mut running = vec![Duration::ZERO; held.len()];
-    while ended.iter().any(Option::is_none) {
+    while held.iter().any(|run| run.ended.is_none()) {
         std::thread::sleep(Duration::from_millis(50));
         let mut overdue = false;
-        for (index, (_, _, _, child, started)) in held.iter_mut().enumerate() {
-            if ended[index].is_none() {
-                ended[index] = child.try_wait().unwrap();
-                if ended[index].is_none() {
-                    running[index] = started.elapsed();
-                    overdue |= running[index] > bound + Duration::from_secs(15);
-                }
+        for run in held.iter_mut().filter(|run| run.ended.is_none()) {
+            let seen = run.started.elapsed();
+            run.ended = run.child.try_wait().unwrap();
+            if run.ended.is_none() {
+                run.running = seen;
+                overdue |= seen > bound + Duration::from_secs(15);
             }
         }
         if overdue {
             let mut inside = Vec::new();
-            for (index, (row, _, _, child, _)) in held.iter_mut().enumerate() {
-                if ended[index].is_none() {
-                    child.kill().unwrap();
-                    child.wait().unwrap();
-                    inside.push(format!("{row} {:?} behind its start", running[index]));
-                }
+            for run in held.iter_mut().filter(|run| run.ended.is_none()) {
+                run.child.kill().unwrap();
+                run.child.wait().unwrap();
+                inside.push(format!("{} {:?} behind its start", run.row, run.running));
             }
             panic!("still inside its final write: {inside:?}");
         }
     }
-    for (index, (row, expected, mut reader, _, _)) in held.into_iter().enumerate() {
-        let status = ended[index].expect("each run ended");
+    for run in held {
+        let Held {
+            row,
+            expected,
+            mut reader,
+            ended,
+            running,
+            ..
+        } = run;
+        let status = ended.expect("each run ended");
         assert_eq!(status.code(), Some(expected), "{row}: {status}");
         assert!(
-            running[index] + margin >= bound,
-            "{row}: the premise: the run was last seen inside its write {:?} behind its start",
-            running[index]
+            running + margin >= bound,
+            "{row}: the premise: the run was last seen running {running:?} behind its start"
         );
         let mut left = Vec::new();
         reader.read_to_end(&mut left).unwrap();
@@ -1137,16 +1294,152 @@ fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
 fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
     let dir = scratch("missing-state");
     let mappings = dir.join("absent/mappings");
-    let expected = "kestrike-soak: owner lock: No such file or directory (os error 2)\n";
+    let expected = "kestrike-soak: owner lock: No such file or directory (os error 2)";
+    for output in [
+        soak(&mappings, &dir.join("receipt"), "1"),
+        acceptance("1", Some(&mappings)),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.lines().next(), Some(expected), "{stderr}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    assert!(entries(&dir).is_empty(), "a refused run created a file");
+}
+
+const BIND_FIRST: &str = "kestrike-soak: remedy: give KESTRIKE_MAPPINGS the mappings path of the state directory that the bind of this volume was made with, the bind's --state-dir; where no bind was made with it, make the bind first: see RB-bind-volume step 1\n";
+
+#[test]
+fn a_missing_state_directory_names_the_directory_and_the_bind_s_state_directory_as_the_act() {
+    let dir = scratch("missing-state-cause");
+    let absent = dir.join("absent");
+    let mappings = absent.join("mappings");
+    let expected = format!(
+        "kestrike-soak: owner lock: No such file or directory (os error 2)\n\
+         kestrike-soak: cause: no directory stands at {}, the state directory that KESTRIKE_MAPPINGS names\n\
+         {BIND_FIRST}",
+        absent.display()
+    );
     for output in [
         soak(&mappings, &dir.join("receipt"), "1"),
         acceptance("1", Some(&mappings)),
     ] {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
-        assert!(output.stdout.is_empty(), "{output:?}");
     }
     assert!(entries(&dir).is_empty(), "a refused run created a file");
+}
+
+#[test]
+fn a_state_directory_with_no_record_names_the_directory_and_the_bind_s_state_directory_as_the_act()
+{
+    let dir = scratch("no-record-cause");
+    let state = fs::canonicalize(&*dir).unwrap();
+    let mappings = dir.join("mappings");
+    let expected = format!(
+        "kestrike-soak: mappings: Io(Os {{ code: 2, kind: NotFound, message: \"No such file or directory\" }})\n\
+         kestrike-soak: cause: the state directory {} holds no record named mappings\n\
+         {BIND_FIRST}",
+        state.display()
+    );
+    let run = soak(&mappings, &dir.join("receipt"), "1");
+    assert_eq!(run.status.code(), Some(2), "{run:?}");
+    assert_eq!(
+        after_inputs(&String::from_utf8_lossy(&run.stderr)),
+        expected
+    );
+    let accepted = acceptance("1", Some(&mappings));
+    assert_eq!(accepted.status.code(), Some(2), "{accepted:?}");
+    assert_eq!(String::from_utf8_lossy(&accepted.stderr), expected);
+    assert_eq!(
+        entries(&dir),
+        ["bind.lock", "receipt"],
+        "a refused run made the lock file and the receipt its open created"
+    );
+    assert_eq!(fs::read(dir.join("receipt")).unwrap(), b"");
+}
+
+#[test]
+fn a_refusal_of_another_kind_than_a_missing_entry_keeps_its_one_line() {
+    let dir = scratch("other-kind");
+    fs::write(dir.join("notes"), b"").unwrap();
+    let through = dir.join("notes/state/mappings");
+    let through_a_file = format!(
+        "kestrike-soak: state directory: {:?}: Not a directory (os error 20)\n",
+        dir.join("notes/state")
+    );
+    for output in [
+        soak(&through, &dir.join("receipt"), "1"),
+        acceptance("1", Some(&through)),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), through_a_file);
+    }
+    let state = scratch("other-kind-record");
+    let mappings = state.join("mappings");
+    fs::create_dir(&mappings).unwrap();
+    let run = soak(&mappings, &dir.join("receipt"), "1");
+    let accepted = acceptance("1", Some(&mappings));
+    for (output, stderr) in [
+        (
+            &run,
+            after_inputs(&String::from_utf8_lossy(&run.stderr)).to_owned(),
+        ),
+        (
+            &accepted,
+            String::from_utf8_lossy(&accepted.stderr).into_owned(),
+        ),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.starts_with("kestrike-soak: mappings: "), "{stderr}");
+        assert!(!stderr.contains("NotFound"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_wrote_it() {
+    for (name, first, stated) in [
+        ("below", "format=3\n", Some(3)),
+        ("above", "format=6\n", Some(6)),
+        ("unstated", "", None),
+        ("zero", "format=0\n", None),
+        ("second-line", "boot=b\nformat=3\n", Some(3)),
+    ] {
+        let dir = scratch(&format!("other-format-{name}"));
+        let mappings = dir.join("mappings");
+        let text = format!("{first}instance=i-0\n");
+        fs::write(&mappings, &text).unwrap();
+        let expected = match stated {
+            Some(format) => other_format_refusal(&dir, format),
+            None => "kestrike-soak: mappings: Version\n".to_owned(),
+        };
+        let run = soak(&mappings, &dir.join("receipt"), "1");
+        assert_eq!(run.status.code(), Some(2), "{name}: {run:?}");
+        assert_eq!(
+            after_inputs(&String::from_utf8_lossy(&run.stderr)),
+            expected,
+            "{name}"
+        );
+        let accepted = acceptance("1", Some(&mappings));
+        assert_eq!(accepted.status.code(), Some(2), "{name}: {accepted:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&accepted.stderr),
+            expected,
+            "{name}"
+        );
+        assert_eq!(fs::read_to_string(&mappings).unwrap(), text, "{name}");
+    }
+    let own = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("--version")
+        .output()
+        .unwrap();
+    let own = String::from_utf8_lossy(&own.stdout);
+    assert!(
+        own.lines().any(|line| line == "family=Mappings reads=4-5"),
+        "this build's own answer names the format the remedy states: {own}"
+    );
 }
 
 #[test]
@@ -1192,6 +1485,7 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
             pci: (0x1d0f, 0x8061),
         }),
         eni: None,
+        marks: kestrike::bind::Marks::default(),
     };
     for (case, instance) in [
         ("boot", instance.clone()),
@@ -1219,9 +1513,13 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
                 "kestrike-soak: remedy: the record is of an earlier boot of this instance; ";
             assert!(printed[1].starts_with(opening), "{stderr}");
             let hold = "keep every other bind, release and client start off the directory until the \
-                        release has returned; where a bind or a release has run there since this soak \
-                        run started, or that hold cannot be kept, release nothing";
+                        release has returned";
             assert!(printed[1].contains(hold), "{stderr}");
+            let barred = "where a hosted client ran on this boot, as the entry conditions of \
+                          RB-bind-volume state, where a bind or a release has run there since this \
+                          soak run started, or where that hold cannot be kept, release nothing and \
+                          escalate with this output to the owner of the host's bindings";
+            assert!(printed[1].contains(barred), "{stderr}");
             assert!(
                 !printed[1].contains("this line"),
                 "the run read the record ahead of its line, so no span of the remedy starts at the line: {stderr}"
@@ -1229,22 +1527,158 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
             let release = format!(": kestrike-bind --release --state-dir {state}");
             assert!(printed[1].ends_with(&release), "{stderr}");
         } else {
-            assert_eq!(printed, ["kestrike-soak: mappings: Instance"]);
+            let record = fs::canonicalize(&*dir).unwrap().join("mappings");
+            let record = record.display();
+            let expected = [
+                "kestrike-soak: mappings: Instance".to_owned(),
+                format!(
+                    "kestrike-soak: cause: the record {record} holds another instance ID than \
+                     /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
+                     written on another instance does"
+                ),
+                format!(
+                    "kestrike-soak: remedy: where the binding meant belongs to another directory, \
+                     give KESTRIKE_MAPPINGS the mappings path of that one; otherwise escalate with \
+                     this output to the owner of the host's bindings, and leave the record {record} \
+                     in place"
+                ),
+            ];
+            assert_eq!(printed, expected);
         }
         assert_eq!(fs::read(&mappings).unwrap(), bytes, "{case}");
         assert!(
             !dir.join("soak-store").exists(),
             "{case}: the refusal stands ahead of the soak store"
         );
+        let text = String::from_utf8(bytes).unwrap();
+        let rest = text
+            .strip_prefix("format=4\n")
+            .expect("the writer's format line");
+        fs::write(&mappings, format!("format=5\n{rest}nvme.mark=4711\n")).unwrap();
+        let marked = soak(&mappings, &dir.join("receipt"), "1");
+        assert_eq!(
+            (
+                marked.status.code(),
+                after_inputs(&String::from_utf8_lossy(&marked.stderr))
+            ),
+            (Some(2), after_inputs(&stderr)),
+            "{case}: the same record in format 5"
+        );
+        fs::write(&mappings, format!("format=5\n{rest}")).unwrap();
+        let unmarked = soak(&mappings, &dir.join("receipt"), "1");
+        assert_eq!(unmarked.status.code(), Some(2), "{case}: {unmarked:?}");
+        assert_eq!(
+            after_inputs(&String::from_utf8_lossy(&unmarked.stderr)),
+            "kestrike-soak: mappings: Format(\"nvme.mark\")\n",
+            "{case}: format 5 without the controller's mark"
+        );
     }
 }
 
 const HELP: &str = include_str!("../help/kestrike-soak.txt");
 
+#[test]
+fn the_clock_reading_word_prints_one_line_and_leaves_the_state_directory_unchanged() {
+    let dir = scratch("clock-reading");
+    fs::write(dir.join("mappings"), b"not a mappings record").unwrap();
+    let before = entries(&dir);
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("clock-reading")
+        .current_dir(&*dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let code = output.status.code();
+    assert!(
+        code == Some(0) || code == Some(1),
+        "exit {code:?}\n{stderr}{stdout}"
+    );
+    assert!(stderr.is_empty(), "{stderr}");
+    let line = stdout
+        .strip_suffix('\n')
+        .unwrap_or_else(|| panic!("the word prints one line and its newline: {stdout:?}"));
+    assert!(!line.contains('\n'), "{stdout:?}");
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let keys = [
+        "trust=",
+        "reason=",
+        "earliest=",
+        "latest=",
+        "max_uncertainty_ns=",
+        "sample=",
+        "digest=",
+    ];
+    for key in keys {
+        assert!(
+            fields.iter().any(|field| field.starts_with(key)),
+            "{key} missing from {line}"
+        );
+    }
+    match code {
+        Some(0) => {
+            assert!(line.contains("reason=none"), "{line}");
+            assert_eq!(fields.len(), 7, "{line}");
+        }
+        Some(1) => {
+            assert!(line.contains("sub_reason="), "{line}");
+            assert_eq!(fields.len(), 8, "{line}");
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(entries(&dir), before);
+}
+
+/// When `printed` returns `Unjudged::Undelivered`, `kestrike-soak` reports the write error on standard error and exits with status 3.
+#[test]
+fn a_clock_reading_whose_line_standard_output_refuses_exits_3_and_names_the_refusal() {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("clock-reading")
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.starts_with("kestrike-soak: standard output:"),
+        "{stderr:?}"
+    );
+}
+
 fn refused_word(quoted: &str) -> String {
     format!(
-        "kestrike-soak: the command line holds {quoted}, and it takes --help or -h alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
+        "kestrike-soak: the command line holds {quoted}, and it takes --help, -h or format-set alone, or --version or -V, or clock-reading alone; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
     )
+}
+
+/// The set the soak executable under test owes for `format-set`: the form line and the digest line with the
+/// SHA-256 of that executable's bytes, computed here, ahead of the 25 rows of the set this build declares, in
+/// the set's order.
+fn declared_set() -> String {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(fs::read(env!("CARGO_BIN_EXE_kestrike-soak")).unwrap())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        "format-set=1\nexecutable-sha256={digest}\n{}",
+        format_set_word::declared_rows()
+    )
+}
+
+/// What a word row of the command line owes: the help text, the declared set, or the refusal that quotes a
+/// word.
+#[derive(Clone, Copy)]
+enum Answer {
+    Help,
+    FormatSet,
+    Refused(&'static str),
 }
 
 fn mode_command(mode: &str, mappings: &Path, receipt: &Path) -> Command {
@@ -1254,24 +1688,58 @@ fn mode_command(mode: &str, mappings: &Path, receipt: &Path) -> Command {
     }
 }
 
+/// A word of the command line is answered ahead of both modes, with the variables of either mode set: `--help`
+/// and `-h` print the help text, `format-set` prints the declared set, and every other word and each second
+/// word is refused by the one line that quotes the first word the program refuses, except `--version` and
+/// `-V`, which answer the version at any place among the words, behind `format-set` as well. No row changes
+/// the standing receipt, the mappings file or the state directory, which holds no owner lock behind it; with
+/// no word the same variables take that lock. The set of `format-set` is the text the same executable prints
+/// under an empty environment, so no variable of either mode changes what the word prints. The refused rows
+/// around the word hold a word behind it, the word behind `--help` and `-h`, its spelling in another case,
+/// behind two dashes and one letter short, the word with a byte that is no UTF-8, and the word `build`, which
+/// the program does not take.
 #[test]
 fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_and_the_owner_lock()
 {
+    use Answer::{FormatSet, Help, Refused};
     use std::os::unix::ffi::OsStrExt;
     const STANDING: &[u8] = b"{\"line\": \"an earlier run's evidence\"}\n";
     const RECORD: &[u8] = b"not a mappings record";
-    let rows: [(&[&[u8]], Option<&str>); 11] = [
-        (&[b"--help"], None),
-        (&[b"-h"], None),
-        (&[b"version"], Some("\"version\"")),
-        (&[b"--dry-run"], Some("\"--dry-run\"")),
-        (&[b"check"], Some("\"check\"")),
-        (&[b"--frobnicate"], Some("\"--frobnicate\"")),
-        (&[b"--help", b"check"], Some("\"check\"")),
-        (&[b"-h", b"-v"], Some("\"-v\"")),
-        (&[b"check", b"--help"], Some("\"check\"")),
-        (&[b"a\nb"], Some("\"a\\nb\"")),
-        (&[b"\xffcheck"], Some("\"\u{fffd}check\"")),
+    let set = declared_set();
+    let bare = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("format-set")
+        .output()
+        .unwrap();
+    assert_eq!(
+        (bare.status.code(), String::from_utf8_lossy(&bare.stdout)),
+        (Some(0), set.as_str().into()),
+        "the premise: under an empty environment the executable prints its own digest and the declared rows"
+    );
+    let rows: [(&[&[u8]], Answer); 23] = [
+        (&[b"--help"], Help),
+        (&[b"-h"], Help),
+        (&[b"format-set"], FormatSet),
+        (&[b"version"], Refused("\"version\"")),
+        (&[b"--dry-run"], Refused("\"--dry-run\"")),
+        (&[b"check"], Refused("\"check\"")),
+        (&[b"--frobnicate"], Refused("\"--frobnicate\"")),
+        (&[b"--help", b"check"], Refused("\"check\"")),
+        (&[b"-h", b"-v"], Refused("\"-v\"")),
+        (&[b"check", b"--help"], Refused("\"check\"")),
+        (&[b"a\nb"], Refused("\"a\\nb\"")),
+        (&[b"\xffcheck"], Refused("\"\u{fffd}check\"")),
+        (&[b"format-set", b"format-set"], Refused("\"format-set\"")),
+        (&[b"format-set", b"check"], Refused("\"check\"")),
+        (&[b"format-set", b"--help"], Refused("\"--help\"")),
+        (&[b"format-set", b"\xffcheck"], Refused("\"\u{fffd}check\"")),
+        (&[b"--help", b"format-set"], Refused("\"format-set\"")),
+        (&[b"-h", b"format-set"], Refused("\"format-set\"")),
+        (&[b"Format-Set"], Refused("\"Format-Set\"")),
+        (&[b"--format-set"], Refused("\"--format-set\"")),
+        (&[b"format-se"], Refused("\"format-se\"")),
+        (&[b"format-set\xff"], Refused("\"format-set\u{fffd}\"")),
+        (&[b"build"], Refused("\"build\"")),
     ];
     let mut seen = Vec::new();
     let mut expected = Vec::new();
@@ -1281,7 +1749,7 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
         fs::write(&record, RECORD).unwrap();
         fs::write(&receipt, STANDING).unwrap();
         let stand = entries(&dir);
-        for (words, refused) in rows {
+        for (words, answer) in rows {
             let output = mode_command(mode, &record, &receipt)
                 .args(words.iter().map(|word| std::ffi::OsStr::from_bytes(word)))
                 .output()
@@ -1294,9 +1762,10 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
                 (fs::read(&receipt).unwrap(), fs::read(&record).unwrap()),
                 entries(&dir),
             ));
-            let (status, printed, line) = match refused {
-                None => (0, HELP.to_owned(), String::new()),
-                Some(quoted) => (2, String::new(), refused_word(quoted)),
+            let (status, printed, line) = match answer {
+                Help => (0, HELP.to_owned(), String::new()),
+                FormatSet => (0, set.clone(), String::new()),
+                Refused(quoted) => (2, String::new(), refused_word(quoted)),
             };
             expected.push((
                 (mode, words),
@@ -1308,12 +1777,13 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
             ));
         }
         for asked in ["--version", "-V"] {
-            let lines: [&[&str]; 5] = [
+            let lines: [&[&str]; 6] = [
                 &[asked],
                 &["version", asked],
                 &[asked, "--bogus"],
                 &["--help", asked],
                 &[asked, "-h"],
+                &["format-set", asked],
             ];
             for words in lines {
                 let output = mode_command(mode, &record, &receipt)
@@ -1392,6 +1862,21 @@ fn the_command_line_is_read_ahead_of_a_misspelled_name_and_of_the_selector_besid
             "{row}"
         );
     }
+    // The word `format-set` is read ahead of the same names: under each row's environment the program prints
+    // its set, the SHA-256 of its own file ahead of the declared rows, with nothing on standard error.
+    let set = declared_set();
+    for (row, mut command) in usage_rows() {
+        let printed = command.arg("format-set").output().unwrap();
+        assert_eq!(
+            (
+                printed.status.code(),
+                String::from_utf8_lossy(&printed.stdout),
+                String::from_utf8_lossy(&printed.stderr)
+            ),
+            (Some(0), set.as_str().into(), "".into()),
+            "{row}: format-set is read ahead of the row's names"
+        );
+    }
 }
 
 /// `status_rows` joins continuation lines to the preceding exit-status text with a single space.
@@ -1466,9 +1951,13 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
     );
     let absent = "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n";
     let word = refused_word("\"version\"");
+    let behind_the_word = refused_word("\"check\"");
+    let set = declared_set();
+    let unwritten =
+        "kestrike-soak: format-set: writing the answer: No space left on device (os error 28)\n";
     struct Ending<'a> {
         row: &'a str,
-        word: Option<&'a str>,
+        words: &'a [&'a str],
         full_output: bool,
         status: i32,
         printed: &'a str,
@@ -1478,7 +1967,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
     let rows = [
         Ending {
             row: "an absent input",
-            word: None,
+            words: &[],
             full_output: false,
             status: 2,
             printed: "",
@@ -1491,7 +1980,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
         },
         Ending {
             row: "a refused word",
-            word: Some("version"),
+            words: &["version"],
             full_output: false,
             status: 2,
             printed: "",
@@ -1502,8 +1991,17 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
             ],
         },
         Ending {
+            row: "a word behind format-set",
+            words: &["format-set", "check"],
+            full_output: false,
+            status: 2,
+            printed: "",
+            line: &behind_the_word,
+            stated: &["a word of the command line it does not take"],
+        },
+        Ending {
             row: "the help text",
-            word: Some("--help"),
+            words: &["--help"],
             full_output: false,
             status: 0,
             printed: HELP,
@@ -1512,12 +2010,34 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
         },
         Ending {
             row: "the help text on a standard output that refuses writes",
-            word: Some("--help"),
+            words: &["--help"],
             full_output: true,
             status: 3,
             printed: "",
             line: UNDELIVERED,
             stated: &["for --help or -h the write of this text, returned an error"],
+        },
+        Ending {
+            row: "the declared set",
+            words: &["format-set"],
+            full_output: false,
+            status: 0,
+            printed: &set,
+            line: "",
+            stated: &["For format-set, the set stands on standard output."],
+        },
+        Ending {
+            row: "the declared set on a standard output that refuses writes",
+            words: &["format-set"],
+            full_output: true,
+            status: 2,
+            printed: "",
+            line: unwritten,
+            stated: &[
+                "For format-set, the executable could not be read, and standard output holds no set, or the set could not be written",
+                "one line on standard error, `kestrike-soak: format-set: ` and the cause, says which",
+                "where it cannot be set, the program ends with this status ahead of any word and of any read of its executable, and the line on standard error is `kestrike-soak: SIGXFSZ: ` and the error",
+            ],
         },
     ];
     let mut seen = Vec::new();
@@ -1525,7 +2045,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
     for ending in rows {
         let Ending {
             row,
-            word,
+            words,
             full_output: full,
             status,
             printed,
@@ -1544,12 +2064,13 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
             );
         }
         for stream in ["open", "closed", "refusing"] {
-            let receipt = if word.is_some() { &standing } else { &fresh };
+            let receipt = if words.is_empty() { &fresh } else { &standing };
             let mut command = soak_command(&record, receipt, "1");
-            match word {
-                Some(word) => command.arg(word),
-                None => command.env_remove("KESTRIKE_N_REG"),
-            };
+            if words.is_empty() {
+                command.env_remove("KESTRIKE_N_REG");
+            } else {
+                command.args(words);
+            }
             if full {
                 let refusing = fs::OpenOptions::new().write(true).open("/dev/full");
                 command.stdout(refusing.unwrap());
@@ -1755,8 +2276,13 @@ mod chaos {
     /// bundle tests.
     const REVERSED_CONTROL_MARK: &str = "kram eliforp lortnoc ekirtsek";
 
-    /// The manifest must contain exactly one `[[bin]]` table, matching `MEASURE_TABLE` verbatim.
+    /// Beside the binaries under `src/bin`, the manifest must contain exactly one `[[bin]]` table,
+    /// matching `MEASURE_TABLE` verbatim.
     const MEASURE_TABLE: &str = "[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\nrequired-features = [\"measure\"]\ntest = false\n";
+
+    /// The one table more that the census admits, verbatim and once: the end-to-end
+    /// benchmark's program, whose root stands with its files outside `src`.
+    const END_TO_END_TABLE: &str = "[[bin]]\nname = \"kestrike-end-to-end\"\npath = \"benches/end_to_end/kestrike-end-to-end.rs\"\n";
 
     /// Cargo builds each scanned binary without `cfg(test)`. The test fails for a
     /// binary whose bytes hold the chaos catalog's mark or the simulated worlds'
@@ -1778,6 +2304,7 @@ mod chaos {
         let scanned = [
             env!("CARGO_BIN_EXE_kestrike-bind"),
             env!("CARGO_BIN_EXE_kestrike-client"),
+            env!("CARGO_BIN_EXE_kestrike-end-to-end"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
             env!("CARGO_BIN_EXE_kestrike-record"),
             env!("CARGO_BIN_EXE_kestrike-soak"),
@@ -1792,7 +2319,7 @@ mod chaos {
             .iter()
             .filter(|name| *name == "kestrike-measure")
             .count();
-        let sources: Vec<String> = sources
+        let mut sources: Vec<String> = sources
             .into_iter()
             .filter(|name| name != "kestrike-measure")
             .collect();
@@ -1803,14 +2330,19 @@ mod chaos {
             "the manifest declares the measure binary's source once, in its one table"
         );
         let manifest = manifest.replacen(MEASURE_TABLE, "", 1);
+        let admitted = manifest.matches(END_TO_END_TABLE).count();
+        let manifest = manifest.replacen(END_TO_END_TABLE, "", 1);
         assert!(
-            !declares_bin(&manifest)
+            admitted == 1
+                && !declares_bin(&manifest)
                 && !Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).exists(),
-            "every binary of the crate is a source under src/bin"
+            "every binary of the crate is a source under src/bin, but for the one table of the end-to-end program"
         );
+        sources.push("kestrike-end-to-end".to_owned());
+        sources.sort();
         assert_eq!(
             sources, names,
-            "the scan reads {names:?}, one binary per source under src/bin"
+            "the scan reads {names:?}, one binary per source under src/bin and one for the admitted table"
         );
         for binary in scanned {
             let bytes = artifact(Path::new(binary)).unwrap();
@@ -2090,6 +2622,40 @@ fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that
     );
 }
 
+fn other_format_refusal(state: &std::path::Path, format: u32) -> String {
+    let state = fs::canonicalize(state).unwrap();
+    format!(
+        "kestrike-soak: mappings: OtherVersion {{ record: {format}, build: 5 }}\n\
+         kestrike-soak: remedy: the record holds mappings format {format} in its format= line, and this build \
+         reads formats 4 to 5 and writes format 5; this line clears no release and no bind: run no reset and take no \
+         other state directory to get past it; step 9 of RB-wave states when a host crosses and when it is \
+         withheld, a host on which a hosted client ran on this boot and a host whose record names a network \
+         interface among them; this build did not write the record, and that step withholds a host whose \
+         installed build is not the writer: release nothing, install nothing and escalate with this \
+         output and a listing of the state directory to the owner of the host's bindings; within that \
+         step the release is the act of the build that wrote the record, and the escalation rules \
+         whether that build is installed again; the record is {}/mappings, and a kestrike-bind that writes \
+         format {format} and answers --version prints family=Mappings with writes={format}-{format}, and a \
+         build from before that answer refuses --version with a usage line and exit status 2\n",
+        state.display()
+    )
+}
+
+#[test]
+fn the_device_acceptance_mode_refuses_a_record_of_another_format_as_the_soak_run_does() {
+    let dir = scratch("acceptance-other-format");
+    let record = dir.join("mappings");
+    let text = "format=3\nan earlier build's mappings record\n";
+    fs::write(&record, text).unwrap();
+    let output = acceptance("1", Some(&record));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(stderr, other_format_refusal(&dir, 3));
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_to_string(&record).unwrap(), text);
+    assert_eq!(entries(&dir), ["bind.lock", "mappings"]);
+}
+
 #[test]
 fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_an_earlier_receipt()
 {
@@ -2104,6 +2670,10 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
         (
             Some("format=0\nnot this build's mappings record\n"),
             "kestrike-soak: mappings: Version\n",
+        ),
+        (
+            Some("format=3\nan earlier build's mappings record\n"),
+            &*other_format_refusal(&dir, 3),
         ),
     ] {
         if let Some(text) = text {
@@ -2176,6 +2746,11 @@ fn a_receipt_that_takes_no_byte_leaves_a_refused_run_its_refusal_with_no_wait() 
         let lock = fs::File::open(dir.join("bind.lock")).unwrap();
         lock.try_lock()
             .expect("the refused run left the owner lock");
+        // The unlock ends the lock for every holder of the open file. A child that a sibling
+        // case starts holds every open file of this process until it executes, so behind a
+        // close alone the lock could stand on, and the next round's run takes it.
+        lock.unlock()
+            .expect("premise: the case gives the lock back");
     }
 }
 

@@ -27,10 +27,13 @@ mod stand_in;
 mod steady;
 mod tape;
 
-pub use client::{Admission, Bound, Client, Counters, Decided, Decision, POLL_TURNS, Poll, Port};
-#[cfg(target_os = "linux")]
-pub(crate) use command::printed;
+pub use client::{
+    Admission, Bound, Client, Counters, Decided, Decision, POLL_CPU_US, POLL_LONGEST_US,
+    POLL_TURNS, Poll, Port, Readings,
+};
 pub use command::run;
+#[cfg(target_os = "linux")]
+pub(crate) use command::{SPARE, printed};
 pub use driver::{Stop, drive};
 pub use plan::Plan;
 pub use samples::{Cause, NAMED_LINE_MAX_BYTES, Pair, Patches, Phase};

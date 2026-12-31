@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-driver-frees-each-of-its-qpairs-in-three-records",
+  "kind": "contract-change",
+  "changed": "The invariants of three obligation records state a driver's qpairs in place of one qpair: spdk-qpair-aborts-follow-stop-proof, staging-record-refused-after-inline-callback-is-never-reused-before-stop and spdk-io-arguments-preserve-byte-range. A driver of the kind nvme allocates the queue pairs of its kind's row, two, and a proven stop frees each of them behind the one proving register read (the free loop of the stop in crates/kestrike/src/storage/device/spdk/disk.rs). Before this change the first record said that the one qpair free names the driver's qpair, the second that the proven stop frees the qpair once, and the third that a read or write reaches the native layer with the attached namespace and qpair. Now the first says that each qpair of the driver is freed once, by a free that names it and follows the proving register read, the second that the proven stop frees each qpair of the driver once, and the third that a read or write reaches the native layer with a qpair of the attach. No listed case changes: each of them runs a driver of one qpair, on which each sentence states what it stated before, and the case a_proven_stop_frees_every_pair_and_ends_the_commands_of_each of crates/kestrike/src/storage/device/spdk/pairs_tests.rs holds the frees of a driver of two.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "spdk-qpair-aborts-follow-stop-proof",
+    "reason": "The record states the stop's frees for every qpair of the driver in its invariant."
+  }
+}

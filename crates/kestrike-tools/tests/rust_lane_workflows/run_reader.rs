@@ -512,6 +512,9 @@ fn credit_job(command: &str) -> Result<&str, String> {
             return Err(format!("the credit command gives {} no value", pair[0]));
         }
     }
+    if !options.contains(&"--evidence") {
+        return Err("the credit command names no --evidence".to_owned());
+    }
     words
         .iter()
         .position(|word| *word == "--job")
@@ -596,6 +599,11 @@ fn a_credit_command_names_one_job_in_options_written_whole_and_once() {
         (
             "--job fuzz --evidence",
             "the credit command gives --evidence no value",
+        ),
+        ("--job fuzz", "the credit command names no --evidence"),
+        (
+            "--job fuzz --receipt evidence/receipt.json",
+            "the credit command names no --evidence",
         ),
     ] {
         let command = planted(arguments);

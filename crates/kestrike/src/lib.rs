@@ -43,7 +43,9 @@
 //! process, and, at an owner, an EBS volume whose namespace is unmounted and
 //! reserved for exclusive access by the owning process's [`storage::SpdkDisk`];
 //! the bind tool and the endpoints run as root. An owner's volume of kind `ebs`,
-//! the kind whose reach is shared, is a Multi-Attach io2 volume. The kind's
+//! the kind whose reach is shared, is a Multi-Attach io2 volume. Its controller
+//! reports the PCI pair `1d0f:8061`: under kind `ebs` the bind tool takes a
+//! controller of an EBS volume on that pair and on no other. The kind's
 //! ownership rests on NVMe reservations, and its attach requires the extended
 //! form of the Reservation Report, which a controller offers where
 //! bit 0 of CTRATT (support for a 128-bit host identifier) is set; the attach

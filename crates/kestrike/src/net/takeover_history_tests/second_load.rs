@@ -427,6 +427,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
     accounted.second_reads = 1;
     accounted.installed = (cut.len() - lost.len()) as u64;
     accounted.cold_root = report.cold_root;
+    accounted.slot_version = Some(0);
     assert_eq!(
         report, accounted,
         "{arm:?}: C's loss record holds the one failed unit, as its damage the header mismatch at the magic word \
@@ -457,6 +458,8 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
         );
         asked
     } else {
+        // `Volume::replaced` ends the hold before the fill to simulate a premature hand-out.
+        serving.owner.replaced();
         assert!(serving.fill(world, FILLED), "premise: C publishes the fill");
         let unit = unit_of(&serving, FILLED).expect("premise: the fill is resident");
         let units: Vec<(u8, u32)> = lost.iter().map(|&n| (n, world.units(n).1)).collect();
@@ -882,12 +885,31 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         (unlost.suffix_tails, unlost.installed) = (tails, installed as u64);
         unlost.slot_superseded = superseded.len() as u64;
         unlost.cold_root = report.cold_root;
+        unlost.suffix_ends = report.suffix_ends;
         let slot_from = crate::failover::records::FIRST_SLOT_UNIT * IO_UNIT as u64;
         let loaded: Vec<&(u64, u64)> = (ranges.iter())
             .filter(|range| range.0 >= slot_from)
             .collect();
         let distinct: std::collections::BTreeSet<&(u64, u64)> = loaded.iter().copied().collect();
-        unlost.second_reads = (loaded.len() - distinct.len()) as u32;
+        for lsn in suffix.start..suffix.end {
+            let block = unit_bytes(block_unit(lsn));
+            let issues = ranges.iter().filter(|&&range| range == block).count();
+            assert_eq!(
+                issues,
+                1 + usize::from(lsn >= written.end),
+                "{arm:?}: D's device delivers the read of LSN {lsn} once below the first block that C left \
+                 unwritten, {}, and twice from that block on: {ranges:?}",
+                written.end
+            );
+        }
+        unlost.second_reads = (suffix.end - written.end) as u32;
+        unlost.slot_version = Some(0);
+        assert_eq!(
+            loaded.len() - distinct.len(),
+            unlost.second_reads as usize,
+            "{arm:?}: D's device delivers twice the reads of C's unwritten blocks and no other read of the slot \
+             or of the suffix: {ranges:?}"
+        );
         assert_eq!(
             report, unlost,
             "{arm:?}: beside the one unflushed tail, the entries that the insert of `Kept` supersedes, the \
@@ -1007,7 +1029,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
 /// outcome and of the bytes the client surfaced, which [`second_load`] runs right behind the GET's end, ahead of
 /// its other comparisons behind the GET.
 #[test]
-fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_get_hands_out_no_byte()
+fn a_second_load_installs_a_lost_entry_over_a_unit_a_planted_hand_out_gave_a_fill_and_its_get_hands_out_no_byte()
  {
     let missing = |arm: Arm| {
         move |asked: u8, outcome: Fetched, bytes: &[u8]| {
@@ -1043,7 +1065,7 @@ fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_
         (
             DeltaReplayPlant::NoExclusion,
             REMOVAL_LEAVES,
-            "omitted read (None, true, 1)",
+            "omitted read (None, false, 1)",
             "control: under the replay's plant NoExclusion `Kept` fails at what its removal leaves",
         ),
     ] {

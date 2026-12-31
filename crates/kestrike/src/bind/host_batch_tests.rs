@@ -100,3 +100,23 @@ fn batch_refuses_a_word_holding_whitespace() {
         assert!(refuses(word), "{word:?}");
     }
 }
+
+#[test]
+fn a_control_file_write_refuses_a_symbolic_link_at_the_file_s_name_and_leaves_its_target() {
+    use super::super::fixture::{BDF, Fixture};
+    let fixture = Fixture::new(4096);
+    let function = fixture.host.pci(BDF);
+    let (file, aside) = (function.join("driver_override"), function.join("aside"));
+    let plain = SysfsKernel.write(&file, "nvme");
+    assert_eq!(plain.map_err(|error| error.raw_os_error()), Ok(()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "nvme", "a regular file");
+    fs::rename(&file, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &file).unwrap();
+    let linked = SysfsKernel.write(&file, "vfio-pci");
+    assert_eq!(
+        linked.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ELOOP)),
+        "a symbolic link at the file's name"
+    );
+    assert_eq!(fs::read_to_string(&aside).unwrap(), "nvme", "the target");
+}

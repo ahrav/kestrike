@@ -104,12 +104,72 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
-    let found = blob_id::<sha1::Sha1>(&super::sweep_tests::path_bytes(file).unwrap());
+    let bytes = super::sweep_tests::path_bytes(file).unwrap();
+    let found = blob_id::<sha1::Sha1>(&bytes[..super::forms::opening_end(&bytes)]);
     (found != id).then_some(found)
 }
 
 pub(super) fn noticed(line: &str) {
     eprintln!("{line}");
+}
+
+/// `BEHIND` lists `(family, model)` pairs whose recorded model text differs from the checkout's.
+const BEHIND: &[(&str, &str)] = &[
+    ("identity", "identity.qnt"),
+    ("tenure", "tenure.qnt"),
+    ("saturation", "saturation.qnt"),
+    ("join", "saturation.qnt"),
+    ("settle", "settle.qnt"),
+    ("window", "window.qnt"),
+    ("suffix", "suffix.qnt"),
+    ("join", "suffix.qnt"),
+    ("prefix", "prefix.qnt"),
+    ("join", "prefix.qnt"),
+];
+
+/// `stands` requires [`BEHIND`] to name the recording exactly while its model differs from the checkout's.
+pub(super) fn stands(family: &str, model: &str, same: bool) -> Result<(), String> {
+    named_behind(BEHIND, family, model, same)
+}
+
+fn named_behind(
+    behind: &[(&str, &str)],
+    family: &str,
+    model: &str,
+    same: bool,
+) -> Result<(), String> {
+    match (same, behind.contains(&(family, model))) {
+        (true, false) | (false, true) => Ok(()),
+        (false, false) => Err(format!(
+            "{family}: the recording was taken over another text of {model}: take its rows again, or \
+             name it in BEHIND"
+        )),
+        (true, true) => Err(format!(
+            "{family}: BEHIND names the recording, and {model} is the text it was taken over"
+        )),
+    }
+}
+
+#[test]
+fn a_recording_over_another_text_of_its_model_stands_only_where_it_is_named() {
+    let behind = [("join", "coverage.qnt")];
+    let judged = |family, model, same| named_behind(&behind, family, model, same);
+    assert_eq!(judged("join", "coverage.qnt", false), Ok(()));
+    assert_eq!(judged("join", "capture.qnt", true), Ok(()));
+    for (family, model) in [("join", "capture.qnt"), ("coverage", "coverage.qnt")] {
+        let refusal = format!(
+            "{family}: the recording was taken over another text of {model}: take its rows again, or \
+             name it in BEHIND"
+        );
+        assert_eq!(judged(family, model, false), Err(refusal));
+    }
+    assert_eq!(
+        judged("join", "coverage.qnt", true),
+        Err(
+            "join: BEHIND names the recording, and coverage.qnt is the text it was taken over"
+                .to_owned()
+        )
+    );
 }
 
 /// A directed reach twin runs a recipe of N actions and expects a violation of the invariant its `extra`
@@ -188,30 +248,6 @@ pub(super) fn departs(declared: &CaseFields, frozen: &CaseFields) -> Result<bool
     ))
 }
 
-/// For a listed [`reach_twin`] whose trace equals the recipe's length plus one, `untraced_text` returns the
-/// JSON text the frozen digest row covers, with the trace set to null.
-pub(super) fn untraced_text(listed: &Value) -> Option<String> {
-    let Value::Object(members) = listed else {
-        return None;
-    };
-    let mut declared = members.clone();
-    declared.remove("inputs");
-    declared.remove("module");
-    if declared.len() != 16 {
-        return None;
-    }
-    let declared = fields(&Value::Object(declared));
-    let exact = Some(Integer::from(declared.recipe.len() + 1));
-    if !reach_twin(&declared) || declared.trace != exact {
-        return None;
-    }
-    let mut frozen = members.clone();
-    frozen.insert("trace", Value::Null);
-    Some(json::text(&Value::Object(frozen)))
-}
-
-/// Each witness of the session model with the states of its shortest trace, as the record of the
-/// one-worker runs of the pinned checker holds them.
 pub(super) fn least_traces() -> Vec<(String, usize)> {
     let record = json::parse_unique(include_str!("session_least_recorded.json")).unwrap();
     let trace = |row: &Value| {
@@ -228,69 +264,6 @@ pub(super) fn least_traces() -> Vec<(String, usize)> {
     };
     let traces = array(object(&record).get("traces").unwrap());
     traces.iter().map(trace).collect()
-}
-
-/// For a listed reach case of the session family whose `after` is the recorded states of its witness's
-/// shortest trace less one, `unfloored_text` returns the JSON text the frozen digest row covers, with
-/// the `after` set to null: the frozen listing holds each of those cases with no floor under its trace.
-pub(super) fn unfloored_text(listed: &Value) -> Option<String> {
-    let Value::Object(members) = listed else {
-        return None;
-    };
-    let stated = |member: &str| match members.get(member) {
-        Some(Value::String(text)) => text.to_str(),
-        _ => None,
-    };
-    let witness = stated("name")?.strip_prefix("reach-")?;
-    let (_, least) = least_traces()
-        .into_iter()
-        .find(|(name, _)| name == witness)?;
-    let floor = Value::Integer(Integer::from(least - 1));
-    let extra = format!("  val unreached = not({witness})\n");
-    if stated("family") != Some("session")
-        || stated("extra") != Some(extra.as_str())
-        || members.get("after") != Some(&floor)
-    {
-        return None;
-    }
-    let mut frozen = members.clone();
-    frozen.insert("after", Value::Null);
-    Some(json::text(&Value::Object(frozen)))
-}
-
-/// Rejects a comparison that passes a session reach row at another floor than its witness's recorded
-/// one, a row of two states at `after` 0 among them, or a row of another family, name or witness.
-#[test]
-fn the_unfloored_text_of_a_session_reach_case_at_its_recorded_floor_holds_a_null_after_alone() {
-    let row = |family: &str, name: &str, witness: &str, after: &str| {
-        json::parse_unique(&format!(
-            r#"{{"name": "{name}", "command": "tlc", "settings": {{}}, "invariant": "unreached", "temporal": null, "extra": "  val unreached = not({witness})\n", "expected": "violation", "lasso": false, "family": "{family}", "recipe": [], "mutations": [], "step": null, "trace": null, "depth": null, "after": {after}, "deadline": null, "inputs": {{}}, "module": null}}"#
-        ))
-        .unwrap()
-    };
-    let restart = |after: &str| row("session", "reach-witnessRestart", "witnessRestart", after);
-    assert_eq!(
-        unfloored_text(&restart("11")),
-        Some(json::text(&restart("null")))
-    );
-    for after in ["null", "10", "12"] {
-        assert_eq!(unfloored_text(&restart(after)), None, "{after}");
-    }
-    let reboot = |after: &str| row("session", "reach-witnessReboot", "witnessReboot", after);
-    assert_eq!(
-        unfloored_text(&reboot("1")),
-        Some(json::text(&reboot("null")))
-    );
-    assert_eq!(unfloored_text(&reboot("0")), None);
-    for other in [
-        row("mint", "reach-witnessRestart", "witnessRestart", "11"),
-        row("session", "witnessRestart", "witnessRestart", "11"),
-        row("session", "reach-witnessRestart", "witnessRekey", "11"),
-        row("session", "reach-witnessOther", "witnessOther", "11"),
-    ] {
-        assert_eq!(unfloored_text(&other), None, "{other:?}");
-    }
-    assert_eq!(unfloored_text(&Value::Null), None);
 }
 
 #[test]
@@ -348,35 +321,6 @@ fn a_departure_is_a_reach_twin_s_exact_trace_over_a_frozen_null_one_and_nothing_
     idle.extra = "  val runWitness = not(turn == 0 and (lost))\n".into();
     assert_eq!(departs(&idle, &idle), Ok(false));
     refused(&traced(&idle, 1), &idle);
-}
-
-#[test]
-fn the_untraced_text_of_a_listed_twin_holds_a_null_trace_and_every_other_member_in_place() {
-    let row = |recipe: &str, extra: &str, trace: &str| {
-        json::parse_unique(&format!(
-            r#"{{"name": "gate-run-given-reached", "command": "tlc", "settings": {{"BOUND": "2"}}, "invariant": "runWitness", "temporal": null, "extra": "  val runWitness = not({extra}(lost))\n", "expected": "violation", "lasso": false, "family": "gate", "recipe": {recipe}, "mutations": [], "step": null, "trace": {trace}, "depth": null, "after": null, "deadline": null, "inputs": {{}}, "module": null}}"#
-        ))
-        .unwrap()
-    };
-    let listed = |extra: &str, trace: &str| row(r#"["seal", "lose"]"#, extra, trace);
-    let turned = "turn == 2 and ";
-    assert_eq!(
-        untraced_text(&listed(turned, "3")),
-        Some(json::text(&listed(turned, "null")))
-    );
-    for other in ["null", "2", "4"] {
-        assert_eq!(untraced_text(&listed(turned, other)), None, "{other}");
-    }
-    for extra in ["", "turn == 3 and "] {
-        assert_eq!(untraced_text(&listed(extra, "3")), None, "{extra}");
-    }
-    assert_eq!(untraced_text(&row("[]", "turn == 0 and ", "1")), None);
-    let Value::Object(mut short) = listed(turned, "3") else {
-        panic!("a listed case is an object");
-    };
-    short.remove("deadline");
-    assert_eq!(untraced_text(&Value::Object(short)), None);
-    assert_eq!(untraced_text(&Value::Null), None);
 }
 
 fn script_blobs_hold(document: &str, scripts: &[(&str, &[u8])]) -> Result<(), String> {
@@ -1070,6 +1014,7 @@ pub(super) fn family(document: &str, name: &str) -> Result<Compared, String> {
     if let Some(notice) = &compared.notice {
         println!("{notice}");
     }
+    stands(name, &format!("{name}.qnt"), compared.same)?;
     Ok(compared)
 }
 
@@ -1647,8 +1592,8 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("saturation", include_str!("saturation_recorded.json"), 26),
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
-        ("watermark", include_str!("watermark_recorded.json"), 133),
-        ("window", include_str!("window_recorded.json"), 63),
+        ("watermark", include_str!("watermark_recorded.json"), 146),
+        ("window", include_str!("window_recorded.json"), 96),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
     let born = names_tests::born();
@@ -1760,11 +1705,8 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
     }
     let reserved = DETECT_WITNESS_REPLAY;
     assert_eq!(reserved, "detect-witness-replay");
-    let names = names_tests::rows("names");
-    assert!(names.iter().any(|row| match array(row) {
-        [family, name] => text(family) == "detect" && text(name) == reserved,
-        _ => false,
-    }));
+    let mut own = LISTED.iter().map(Case::fields);
+    assert!(own.any(|f| f.family == "detect" && f.name == reserved));
     let unbound = || {
         DISPATCH
             .0
@@ -1788,12 +1730,17 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
                 name,
                 "binder"
                     | "capture"
+                    | "coverage"
                     | "creation"
                     | "detect"
+                    | "displaced"
                     | "keyops"
                     | "loss"
+                    | "prefix"
+                    | "preserve"
                     | "route"
                     | "standbys"
+                    | "suffix"
                     | "tenure"
             ),
             "{name}"
@@ -1901,7 +1848,7 @@ fn each_new_familys_constants_hold_its_declared_defaults_in_order_and_a_setting_
         ("report", &[("BOUND", "7")]),
         ("saturation", &[("BOUND", "8"), ("INIT", "init")]),
         ("watermark", &[("BOUND", "9")]),
-        ("window", &[("BOUND", "14")]),
+        ("window", &[("BOUND", "16")]),
     ];
     let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
         pairs

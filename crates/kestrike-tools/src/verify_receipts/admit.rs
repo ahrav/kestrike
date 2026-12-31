@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::catalog::{Catalog, WorkflowJob, workflow_jobs};
+use super::catalog::{Catalog, WorkflowJob, checker_files, workflow_jobs};
 use super::census::census_judgment;
 use super::checker::QUINT_DECLARATION;
 use super::contract::contract_command;
@@ -48,15 +48,22 @@ const INTAKE: &str = "verification/intake";
 const CONTROL_LESS: &str = "verification/control-less.json";
 const SAVED_JOIN_ONLY: &str = "saved-join-only";
 
+/// `QUINT_UPLOAD` matches the upload step of the Quint join's evidence from the line `with:`
+/// ahead of the key of its artifact's name, and captures the leading run of lines behind
+/// `path: |` that open with an expression, of which [`block`] keeps what stands in the list.
+/// The name opens with `evidence-quint-` directly behind `name:`, on the key's line or folded on
+/// the line behind `>-`, with blanks, tabs or a comment behind that mark or none. A name that only ends
+/// in those words, behind a blank or behind any other character, is another step's, and so is a
+/// `name:` in another mapping than a `with:`.
 static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
+        r"\n[ ]+with:\n[ ]+name:(?:[ ]+>-(?:[ \t]+(?:#[^\n]*)?)?\n)?[ ]+evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
     ))
 });
 
-/// `Checkout` holds the committed inputs every command but `gate` reads: the catalog, the declared
-/// inventory, and the qualified lanes of the committed inventory split into those without a
-/// target, the fuzz lanes, and those with one.
+/// `Checkout` holds the committed inputs every command but `gate` reads: the catalog, the inventory
+/// as it is committed and as the selector declares it, and the qualified lanes of the committed
+/// inventory split into those without a target, the fuzz lanes, and those with one.
 pub(super) struct Checkout<'a> {
     pub top: &'a Path,
     /// The Quint runner's cases, started from the image this process runs.
@@ -64,6 +71,8 @@ pub(super) struct Checkout<'a> {
     /// The Quint declaration's parse, which the catalog's lookup and [`saved_join_only`] share.
     pub declaration: QuintDeclaration<'a>,
     pub catalog: Value,
+    /// The committed inventory, which the census's classifier declares for itself.
+    pub committed: Value,
     pub inventory: Value,
     pub fuzz: Vec<Text>,
     pub qualified: Vec<Text>,
@@ -77,7 +86,7 @@ fn path(top: &Path, relative: &str) -> PathBuf {
 ///
 /// `read_text` returns the fault of [`evidence::read_committed`], and a `UnicodeDecodeError` fault for
 /// bytes outside UTF-8.
-fn read_text(path: &Path) -> Result<String, Fault> {
+pub(super) fn read_text(path: &Path) -> Result<String, Fault> {
     let bytes = evidence::read_committed(path, READ_LIMIT)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))?;
@@ -88,30 +97,39 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 ///
 /// `read_strict` returns the crash `unreadable <path>: <reason>` for a read, UTF-8 decoding or
 /// strict JSON parsing error of the file `relative` under `top`, and for a parse that finds no
-/// room, whose reason is the refused reservation.
-fn read_strict(
+/// room, whose reason is the refused reservation. A parse that finds no room, and a fault of
+/// `reader` that is one of [`Fault::found_no_room`], is a crash of [`Crash::no_room`].
+pub(super) fn read_strict(
     top: &Path,
     relative: &str,
-    reader: impl FnOnce(&Path) -> Result<String, String>,
+    reader: impl FnOnce(&Path) -> Result<String, Fault>,
 ) -> Result<Value, Fault> {
     let file = top.join(relative);
-    let unreadable =
-        |reason: String| Fault::from(Crash::new(text!("unreadable ", file, ": ", reason)));
-    let text = reader(&spelled(&file)).map_err(unreadable)?;
+    let sentence = |reason: String| text!("unreadable ", file, ": ", reason);
+    let unreadable = |reason: String| Fault::from(Crash::new(sentence(reason)));
+    let unroomed = |room: String| Fault::from(Crash::no_room(sentence(room)));
+    let text = reader(&spelled(&file)).map_err(|fault| {
+        let reason = fault.reason().to_string();
+        match fault.found_no_room() {
+            true => unroomed(reason),
+            false => unreadable(reason),
+        }
+    })?;
     match try_strict_json(&text) {
         Ok(read) => read.map_err(unreadable),
-        Err(unfit) => Err(unreadable(unfit.to_string())),
+        Err(unfit) => Err(unroomed(unfit.to_string())),
     }
 }
 
-fn limited(file: &Path) -> Result<String, String> {
-    read_text(file).map_err(|fault| fault.reason().to_string())
+pub(super) fn limited(file: &Path) -> Result<String, Fault> {
+    read_text(file)
 }
 
-fn bounded(file: &Path, bound: u64) -> Result<String, String> {
-    let text = read_within(file, bound).map_err(|error| error.to_string())?;
+fn bounded(file: &Path, bound: u64) -> Result<String, Fault> {
+    let refused = |reason: String| Fault::new("ValueError", reason);
+    let text = read_within(file, bound).map_err(|error| refused(error.to_string()))?;
     let decoded = text.to_str().map(str::to_owned);
-    decoded.ok_or_else(|| "it holds a lone surrogate".to_owned())
+    decoded.ok_or_else(|| refused("it holds a lone surrogate".to_owned()))
 }
 
 /// `admitted` is the catalog the declaration reads. For a catalog object whose `records` is a
@@ -200,6 +218,7 @@ impl<'a> Checkout<'a> {
             quint: Runner::new(Starts::own(top)),
             declaration: QuintDeclaration::new(top),
             catalog,
+            committed: committed.inventory,
             inventory,
             fuzz,
             qualified,
@@ -229,13 +248,24 @@ impl<'a> Checkout<'a> {
         let jobs = self.jobs()?;
         let mut refusals = self.catalog().refusals(&self.catalog, &jobs)?;
         let (census, reported) =
-            census_judgment(self.top, root, &self.catalog, &self.inventory, &self.fuzz)?;
+            census_judgment(self.top, root, &self.catalog, &self.committed, &self.fuzz)?;
         refusals.extend(census);
         Ok((refusals, reported))
     }
 
     fn jobs(&self) -> Result<Vec<(Text, WorkflowJob)>, Fault> {
         workflow_jobs(&read_text(&path(self.top, WORKFLOW))?)
+    }
+
+    /// `checker_files` names the files of the checker jobs' declarations that [`Checkout::admission`] reads
+    /// by their paths in the checkout, by [`checker_files`] over the checkout's catalog and
+    /// its workflow's jobs.
+    ///
+    /// # Errors
+    ///
+    /// `checker_files` propagates the faults of the workflow's read and of [`checker_files`].
+    pub(super) fn checker_files(&self) -> Result<Vec<&'static str>, Fault> {
+        checker_files(&self.catalog, &self.jobs()?)
     }
 }
 

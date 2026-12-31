@@ -41,10 +41,22 @@ module unfenced {
   /// generations whose volume the provider detached from its owner's host; `leaving`, the generations whose
   /// volume's detach a step asked for and the provider has not made; and history: the INVALIDATEs an owner
   /// acknowledged, the generations a session of which fenced page 0, the generations whose volume holds an
-  /// activation record, the committed flips of the step, and the last action.
+  /// activation record, the committed flips of the step, and the last action. `marks` holds the state of the
+  /// spare of the step's flip and the history of the step's order: `bare`, the record names no spare; `drawing`,
+  /// a withdrawal of the spare wrote its page barrier and has not retired the spare; `drawn`, a withdrawal
+  /// ended; `redrawn`, a withdrawal began behind a seal, and `respared`, the next attempt named a spare behind
+  /// such a withdrawal; `barred`, a move holds the spare's host, `moved`, that move ended, and `waited`, a step
+  /// that read the move ended ahead of its seal; `sealed`, a seal committed; `late`, a seal committed whose page
+  /// read preceded a withdrawal's barrier; `blind`, a step went on to its seal from a page read under a move;
+  /// `spareless`, a step went on to its seal from a page read over a record with no spare;
+  /// `holding`, a hold of the step's receipt wrote its page barrier and has not written the receipt; `outrun`, a
+  /// seal wrote the receipt back behind that hold's read of it; and `held`, the hold committed. `ended`, a step
+  /// wrote the receipt with the cause of a volume loss and no seal. `bar` is the page version a withdrawal's
+  /// barrier wrote.
   type World = {
     page: Page, ten: Tenure, owners: int -> Owner, loops: int -> Loop, gone: Set[int], leaving: Set[int],
-    acked: Set[int], fenced: Set[int], activated: Set[int], exits: Set[Exit], note: Note
+    acked: Set[int], fenced: Set[int], activated: Set[int], exits: Set[Exit], note: Note,
+    marks: Set[str], bar: int
   }
   var ex: World
 
@@ -74,6 +86,9 @@ module unfenced {
   val turn = L::turn
   /// Whether the control plane reads the host of generation 2's owner lost.
   val ownerLost = L::lostHosts.contains(HOST)
+  /// Whether the record's active volume reads lost.
+  val activeLost = L::volumes.get(record.active).health == L::LOST
+  def marked(m: str): bool = ex.marks.contains(m)
   /// The tenure fields of the record at the generation it holds: a flip writes `E = 0` and no checkpoint.
   val tenure = if (ex.ten.g == record.g) ex.ten else {g: record.g, e: 0, ck: false}
   /// Whether generation `g`'s owner reaches volume `vol`: the provider keeps the attachment and the volume is
@@ -166,33 +181,56 @@ module unfenced {
     {...w, loops: w.loops.set(p, l), note: noted("loop", p, loop(p).pc, res)}
   def rest(p: int, res: str): World = stepped(ex, p, REST, res)
   def on(p: int, l: Loop): World = stepped(ex, p, l, "")
+  /// The marks that a write of the step's receipt adds: `outrun` where a hold read the receipt ahead of it, and
+  /// `ended` where the write gives the receipt the cause of a volume loss.
+  def written(ends: bool): Set[str] =
+    (if (marked("holding")) Set("outrun") else Set()).union(if (ends) Set("ended") else Set())
   def loopWrites(l: Loop): bool = l.pc == "seal" or l.pc == "flip"
   def loopLands(l: Loop): bool = if (l.pc == "seal") ex.page.ver == l.pver else record.ver == l.sver
   /// This module's state after the step's write commits. The seal keeps the entries the step read and raises the
-  /// fence alone. The flip is recorded with the generation the step read and the one its write replaced.
+  /// fence alone, and its commit marks `late` where its page read preceded a withdrawal's barrier. The flip is
+  /// recorded with the generation the step read and the one its write replaced.
   def loopCommitted(p: int): World = {
     val l = loop(p)
-    if (l.pc == "seal") {...ex, page: {fence: sealOver(l.gen), entries: l.pent, ver: ex.page.ver + 1}}
+    if (l.pc == "seal") {...ex, page: {fence: sealOver(l.gen), entries: l.pent, ver: ex.page.ver + 1},
+      marks: ex.marks.union(if (l.pver < ex.bar) Set("sealed", "late") else Set("sealed"))}
     else {...ex, exits: ex.exits.union(Set({read: l.gen, over: record.g}))}
   }
   /// This module's state after the step's read or its listing returns. The shard read ends on a record outside
   /// a completed replacement and on one that names a checkpoint. The page read ends on a fence of the record's
-  /// generation, which a takeover or a restart recovers, goes on behind a seal a step wrote over that generation,
-  /// and seals an unfenced page only where the step started beside a lost owner. A listing is clean once the detach
-  /// took effect. The second shard read ends on another generation and on a checkpoint, and its version is the
-  /// flip's.
+  /// generation, which a takeover or a restart recovers, goes on behind a seal a step wrote over that generation
+  /// while the record names a spare, and seals an unfenced page only where the step started beside a lost owner,
+  /// the record names a spare and no move holds the spare's host. Ahead of its seal the step reads its receipt
+  /// and writes it back unchanged, which raises the receipt's version, and ends on a held receipt. A listing is
+  /// clean once the detach took effect. The second shard read ends on another generation, on a checkpoint and
+  /// on a record with no spare, and its version is the flip's.
+  ///
+  /// A step of a loop that holds no release of the exit, started beside a lost active volume, reads the shard
+  /// record at `lost` and page 0 at `dying`, and takes the end in the place of the seal: over an unfenced page it
+  /// reads its receipt, ends on a held one, writes it with the cause of a volume loss and goes on to the detach
+  /// with no seal. Behind that write the receipt is a loss receipt, and every step goes on from its page read to
+  /// the detach whatever page 0 holds.
   def loopMoves(p: int): World = {
     val l = loop(p)
-    if (l.pc == "shard")
+    if (l.pc == "shard" or l.pc == "lost")
       if (not(replaced)) rest(p, "outside")
       else if (tenure.ck) rest(p, "served")
-      else on(p, {...l, pc: "page", gen: record.g})
-    else if (l.pc == "page")
-      if (fencedAt(ex.page.fence, l.gen)) rest(p, "fenced")
-      else if (ex.page.fence == sealOver(l.gen)) on(p, {...l, pc: "detach"})
+      else on(p, {...l, pc: if (l.pc == "lost") "dying" else "page", gen: record.g})
+    else if (l.pc == "page" or l.pc == "dying")
+      if (fencedAt(ex.page.fence, l.gen) and not(marked("ended"))) rest(p, "fenced")
+      else if (ex.page.fence == sealOver(l.gen) or marked("ended"))
+        if (marked("bare")) rest(p, "spare") else on(p, {...l, pc: "detach"})
       else if (ex.page.fence > sealOver(l.gen)) rest(p, "past")
+      else if (l.pc == "dying") on(p, {...l, pc: "end"})
       else if (not(l.lost)) rest(p, "retain")
-      else on(p, {...l, pc: "seal", pver: ex.page.ver, pent: ex.page.entries})
+      else if (marked("bare")) rest(p, "spare")
+      else if (marked("barred")) stepped({...ex, marks: ex.marks.union(Set("waited"))}, p, REST, "attacher")
+      else stepped(if (marked("barred")) {...ex, marks: ex.marks.union(Set("blind"))} else ex,
+        p, {...l, pc: "back", pver: ex.page.ver, pent: ex.page.entries}, "")
+    else if (l.pc == "back" or l.pc == "end")
+      if (marked("held")) rest(p, "held")
+      else stepped(remarked(written(l.pc == "end"), Set(), ""), p,
+        {...l, pc: if (l.pc == "end") "detach" else "seal"}, "")
     else if (l.pc == "detach")
       stepped({...ex, leaving: if (ex.gone.contains(l.gen)) ex.leaving else ex.leaving.union(Set(l.gen))},
         p, {...l, pc: "first"}, "")
@@ -201,6 +239,7 @@ module unfenced {
     else if (l.pc == "again")
       if (record.g != l.gen) rest(p, "past")
       else if (tenure.ck) rest(p, "served")
+      else if (marked("bare")) rest(p, "spare")
       else on(p, {...l, pc: "flip", sver: record.ver})
     else rest(p, "condition")
   }
@@ -212,12 +251,12 @@ module unfenced {
   def shardWritten(kind: str, gen: int): L::State = {
     val made = L::st.next
     if (kind == "raised")
-      {...L::st, shards: L::st.shards.set(SHARD, {...record, ver: record.ver + 1})}
+      {...L::st, shards: L::shardRecs.set(SHARD, {...record, ver: record.ver + 1})}
     else if (kind == "flipped")
       {...L::st,
-        shards: L::st.shards.set(SHARD, {g: gen + 1, active: made, spare: 0, ver: record.ver + 1}),
-        vols: L::st.vols.put(made, {shard: SHARD, health: L::AVAILABLE}),
-        vrecs: L::st.vrecs.put(made, {state: L::PROVISIONED, ver: 1, shard: SHARD}),
+        shards: L::shardRecs.set(SHARD, {g: gen + 1, active: made, spare: 0, ver: record.ver + 1}),
+        vols: L::volumes.put(made, {shard: SHARD, health: L::AVAILABLE}),
+        vrecs: L::volRecs.put(made, {state: L::PROVISIONED, ver: 1, shard: SHARD}),
         next: made + 1}
     else L::st
   }
@@ -228,11 +267,14 @@ module unfenced {
     ex' = {
       page: {fence: 0, entries: Set(), ver: 1}, ten: {g: 1, e: 0, ck: false},
       owners: GENS.mapBy(_ => IDLE), loops: LOOPS.mapBy(_ => REST), gone: Set(), leaving: Set(),
-      acked: Set(), fenced: Set(), activated: Set(), exits: Set(), note: noted("init", 0, "", "")
+      acked: Set(), fenced: Set(), activated: Set(), exits: Set(), note: noted("init", 0, "", ""),
+      marks: Set(), bar: 0
     }
   }
   /// The loss model's actions, which change nothing of this module's state.
   action lossLose(v: int): bool = all { L::lose(v), ex' = ex }
+  /// The control plane reports the record's active volume lost.
+  action lossLoseActive: bool = all { L::lose(record.active), ex' = ex }
   action lossHostLoss(h: int): bool = all { L::hostLoss(h), ex' = ex }
   action lossBegin(p: int, op: str, shard: int): bool = all { L::begin(p, op, shard), ex' = ex }
   action lossRequest(p: int): bool = all { L::request(p), ex' = ex }
@@ -289,11 +331,17 @@ module unfenced {
     stored({...ex, gone: ex.gone.union(Set(g)), leaving: ex.leaving.exclude(Set(g)),
       note: noted("leave", g, "", "")}, "kept", 0)
   }
-  /// An idle reconciler starts the step and reads whether the host of generation 2's owner is lost.
-  action loopBegin(p: int): bool = all {
+  /// An idle reconciler starts a step at the shard read `pc` and reads whether the host of generation 2's owner
+  /// is lost.
+  action began(p: int, pc: str): bool = all {
     LOOPS.contains(p), tick, loop(p).pc == "idle",
-    stored(stepped(ex, p, {...REST, pc: "shard", lost: ownerLost}, "begin"), "kept", 0)
+    stored(stepped(ex, p, {...REST, pc: pc, lost: ownerLost}, "begin"), "kept", 0)
   }
+  /// An idle reconciler starts the step.
+  action loopBegin(p: int): bool = began(p, "shard")
+  /// An idle reconciler that holds no release of the exit starts the step beside a lost active volume and an
+  /// exit's receipt, which stands only behind a lost owner.
+  action loopBeginLost(p: int): bool = all { activeLost, ownerLost, began(p, "lost") }
   /// The step's next request reaches the store or the provider and its reply returns. A listing returns once
   /// it is clean; a listing that shows the attachment is a wait and no step.
   action loopRequest(p: int): bool = {
@@ -320,6 +368,56 @@ module unfenced {
   action loopCrash(p: int): bool = all {
     LOOPS.contains(p), tick, loop(p).pc != "idle", stored(rest(p, "crash"), "kept", 0)
   }
+  /// `ex` with `add` among its marks and `drop` out of them, and the action's note.
+  def remarked(add: Set[str], drop: Set[str], act: str): World =
+    {...ex, marks: ex.marks.exclude(drop).union(add), note: noted(act, 0, "", "")}
+  /// A reconciler begins the withdrawal of the spare, once in a run: a rejection on its listing or a lost spare.
+  /// Ahead of a seal over the record's generation it replaces page 0 with the value it read, which raises the
+  /// page's version (the barrier); behind a seal or a fence of that generation it writes no page.
+  action withdraw: bool = {
+    val sealed = ex.page.fence == sealOver(record.g)
+    val settled = sealed or ex.page.fence > sealOver(record.g) or fencedAt(ex.page.fence, record.g)
+    val drawing = remarked(if (sealed) Set("drawing", "redrawn") else Set("drawing"), Set(), "withdraw")
+    all {
+      tick, not(marked("bare")), not(marked("drawing")), not(marked("drawn")),
+      stored(if (settled) drawing
+        else {...drawing, page: {...ex.page, ver: ex.page.ver + 1}, bar: ex.page.ver + 1}, "kept", 0)
+    }
+  }
+  /// The withdrawal retires the spare.
+  action retire: bool = all {
+    tick, marked("drawing"), stored(remarked(Set("drawn", "bare"), Set("drawing"), "retire"), "kept", 0)
+  }
+  /// The receipt's next attempt names another spare.
+  action respare: bool = all {
+    tick, marked("bare"),
+    stored(remarked(if (marked("redrawn")) Set("respared") else Set(), Set("bare"), "respare"), "kept", 0)
+  }
+  /// A reconciler begins a hold of the step's receipt, once in a run, over a page that reads unfenced in the
+  /// record's generation: it reads the receipt and replaces page 0 with the value it read, which raises the
+  /// page's version.
+  action holdBar: bool = {
+    val settled = ex.page.fence >= sealOver(record.g) or fencedAt(ex.page.fence, record.g)
+    all {
+      tick, record.g == 2, replaced, not(settled), not(marked("holding")), not(marked("held")),
+      stored({...remarked(Set("holding"), Set(), "hold"), page: {...ex.page, ver: ex.page.ver + 1}}, "kept", 0)
+    }
+  }
+  /// The hold writes the receipt at the version it read: the write commits where no seal wrote the receipt back
+  /// behind that read, and is refused otherwise.
+  action holdLand: bool = all {
+    tick, marked("holding"),
+    stored({...remarked(if (marked("outrun")) Set() else Set("held"), Set("holding", "outrun"), "hold"),
+      note: noted("hold", 0, "land", if (marked("outrun")) "condition" else "ok")}, "kept", 0)
+  }
+  /// A move takes the spare's host, once in a run, and ends.
+  action moveBegin: bool = all {
+    tick, not(marked("barred")), not(marked("moved")),
+    stored(remarked(Set("barred"), Set(), "move"), "kept", 0)
+  }
+  action moveEnd: bool = all {
+    tick, marked("barred"), stored(remarked(Set("moved"), Set("barred"), "moved"), "kept", 0)
+  }
 
   /// Every INVALIDATE an owner acknowledged stands in the entries of page 0. The statement refuses a page write
   /// that lands over a cover it did not read: a seal or a fence that commits behind a cover of an earlier version
@@ -338,16 +436,40 @@ module unfenced {
       or (not(ex.gone.contains(g)) and record.g == g and record.active == own(g).vol)))
   /// A step flips only beside a lost owner: its seal follows a start that read the host lost.
   val exitNeedsLoss = ex.exits.size() > 0 implies ownerLost
-  /// No step replaces a generation a session of which fenced page 0. The statement refuses a flip behind a fence
-  /// of the generation it replaces, whichever of the step's reads that fence followed.
-  val exitNeedsUnfenced = ex.exits.forall(x => not(ex.fenced.contains(x.over)))
+  /// No step replaces a generation a session of which fenced page 0, under a receipt that kept the exit's cause.
+  /// The statement refuses a flip behind a fence of the generation it replaces, whichever of the step's reads that
+  /// fence followed. Behind the write that ends the exit as a volume loss the flip is the loss road's.
+  val exitNeedsUnfenced = marked("ended") or ex.exits.forall(x => not(ex.fenced.contains(x.over)))
+  /// The write that ends the exit as a volume loss stands only where the active volume of the generation it ends
+  /// reads lost, and the loss road's flip stands behind the detach of that generation's volume. The statement
+  /// refuses an end beside a volume that still reads healthy.
+  val lossEndNeedsLost = marked("ended") implies (if (record.g == 2) activeLost else ex.gone.contains(2))
   /// Every committed flip of the step replaced a record of the generation its shard read showed. The statement
   /// refuses a flip behind another flip of the same read, and with it a second owner of one generation.
   val exitReplacesRead = ex.exits.forall(x => x.read == x.over)
-  /// A host loss creates nothing for a shard whose first volume the control plane never reported lost, and
-  /// replaces no generation that a session fenced.
+  /// No step asks for the detach of the generation's volume ahead of a seal over that generation or of the write
+  /// that ends the exit as a volume loss. The statement refuses a step that takes the loss road's detach where the
+  /// active volume reads lost and the receipt still holds the exit's cause.
+  val detachBehindSeal = ex.leaving.union(ex.gone) == Set() or marked("sealed") or marked("ended")
+  /// No seal whose step read page 0 ahead of a withdrawal's barrier commits behind it. The statement refuses a
+  /// withdrawal that leaves the page's version as it was.
+  val sealBehindBarrier = not(marked("late"))
+  /// No step goes on to its seal from a page read that showed a move on the spare's host.
+  val sealReadsNoMove = not(marked("blind"))
+  /// No step goes on to its seal from a page read over a record that names no spare.
+  val sealReadsSpare = not(marked("spareless"))
+  /// The order of the step's seal against its detach, a withdrawal of its spare and a move on the spare's host.
+  val SealOrder = detachBehindSeal and sealBehindBarrier and sealReadsNoMove and sealReadsSpare
+  /// Of a seal and a hold of the step's receipt, at most one commits. The statement refuses a seal that writes
+  /// no receipt back and a hold that writes no page back.
+  val SealOrHold = not(marked("sealed") and marked("held"))
+  /// A host loss creates nothing for a shard whose first volume the control plane never reported lost, replaces
+  /// no generation that a session fenced under a receipt of the exit, and ends an exit as a volume loss only
+  /// beside a lost volume.
   val HostLossCreatesNothing = L::HostLossCreatesNothing and exitNeedsLoss and exitNeedsUnfenced
+    and lossEndNeedsLost
   val safety = L::safety and HostLossCreatesNothing and AckedKept and ServesOwnVolume and exitReplacesRead
+    and SealOrder and SealOrHold
 
   val note = ex.note
   /// A step's seal commits.
@@ -386,14 +508,30 @@ module unfenced {
   /// A step refuses a shard whose record stands at its first generation beside a lost owner.
   val witnessNewShardWaits = note.act == "loop" and note.pc == "shard" and note.res == "outside"
     and record.g == 1 and ownerLost
+  /// The step's flip commits behind a withdrawal that began under the seal, its retirement and the next
+  /// attempt's naming: the next attempt's spare is the one it activates.
+  val witnessSealedRespared = witnessExit and marked("respared")
+  /// A step that reads a move on the spare's host ends ahead of its seal, and the first owner then serves.
+  val witnessOwnerReturnsUnderMove = marked("waited") and own(2).serving and not(marked("sealed"))
+  /// A step reads a held receipt ahead of its seal and ends with no seal written.
+  val witnessHoldStopsSeal = note.act == "loop" and note.pc == "back" and note.res == "held"
+  /// A hold's receipt write is refused behind a seal's write-back of the receipt, and the seal commits.
+  val witnessSealStopsHold = marked("sealed") and not(marked("held")) and note.act == "hold"
+    and note.res == "condition"
+  /// A step wrote the end of the exit as a volume loss, with no seal on page 0.
+  val witnessExitEnded = marked("ended") and not(marked("sealed"))
 
   action loops = {
     nondet p = LOOPS.oneOf()
-    any {loopBegin(p), loopRequest(p), loopUnknown(p), loopCrash(p)}
+    any {loopBegin(p), loopRequest(p), loopUnknown(p), loopCrash(p), loopBeginLost(p)}
   }
   action owners = {
     nondet g = GENS.oneOf()
     any {ownerStart(g), ownerRequest(g), ownerUnknown(g), ownerCrash(g), ownerCover(g), ownerName(g), leave(g)}
   }
   action step = any {loops, owners}
+  /// `step`, and the withdrawal of the spare, its replacement and a move on its host.
+  action spared = any {step, withdraw, retire, respare, moveBegin, moveEnd}
+  /// `step`, and a hold of the step's receipt.
+  action holding = any {step, holdBar, holdLand}
 }

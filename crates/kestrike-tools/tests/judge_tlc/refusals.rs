@@ -11,7 +11,8 @@ use kestrike_tools::judge_tlc::READ_BOUND;
 use kestrike_tools::python::hexdigest;
 
 use super::fixture::{
-    Fixture, Row, checkout, member, member_mut, object, parsed, put, refused_rows, text, texts,
+    Fixture, REVISION, Row, checkout, member, member_mut, object, parsed, put, refused_rows, text,
+    texts,
 };
 
 const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -186,7 +187,7 @@ fn a_link_loop_ahead_of_a_lone_surrogate_in_the_record_s_jar_is_malformed_eviden
 }
 
 /// The runner's exit 124, 130 or 143 is an interrupted run, incomplete with the completion `timeout`;
-/// another nonzero exit is an outcome mismatch.
+/// another nonzero exit but 120 is an outcome mismatch.
 #[test]
 fn an_interrupted_run_is_incomplete_and_another_failed_run_a_mismatch() {
     let mut fixture = Fixture::new();
@@ -200,6 +201,20 @@ fn an_interrupted_run_is_incomplete_and_another_failed_run_a_mismatch() {
         let judged = fixture.refused(1, &format!("the runner exited {exit}: it refused a case"));
         assert_eq!(member(&judged.receipt, "completion"), &text("completed"));
     }
+}
+
+/// The runner's exit 120 says that a write to one of its streams failed, which is no outcome of a
+/// case: a tool failure with the completion `tool failure`, whatever `results.json` holds. The
+/// runner's last such write is its closing line, behind a whole `results.json`, so the fixture's
+/// results name each case of the profile as passed. A judge that reads the exit as a refused case
+/// ends at code 1, and one that takes whole results in the place of the exit credits the run.
+#[test]
+fn a_failed_stream_write_of_the_runner_is_a_tool_failure_whatever_its_results_hold() {
+    let mut fixture = Fixture::new();
+    fixture.exit = 120;
+    let failed = "the runner exited 120: a write to one of its streams failed, which is no outcome of a case";
+    let judged = fixture.refused(2, failed);
+    assert_eq!(member(&judged.receipt, "completion"), &text("tool failure"));
 }
 
 /// The runner's Java version and jar digest in `results.json` must match the registry, and the results
@@ -297,13 +312,19 @@ fn each_result_is_held_to_the_runner_s_case() {
         let at = words.len() - 3;
         words.splice(at..at, [text("-lncheck"), text("final")]);
     };
+    let simulated = |fixture: &mut Fixture| {
+        let words = command(fixture, "put");
+        let at = words.len() - 3;
+        words.insert(at, text("-simulate"));
+    };
+    let another_jar = |fixture: &mut Fixture| command(fixture, "put")[4] = text("/opt/other.jar");
     let coverage =
         |fixture: &mut Fixture| set(fixture, "put", "coverage", Value::Array(Vec::new()));
     let tier = |fixture: &mut Fixture| {
         fixture.scheduled();
         set(fixture, "put", "tier", text("scheduled"));
     };
-    let rows: [Row<'_>; 9] = [
+    let rows: [Row<'_>; 11] = [
         (
             "another outcome",
             &outcome,
@@ -345,6 +366,18 @@ fn each_result_is_held_to_the_runner_s_case() {
             &adds,
             2,
             "put adds -lncheck final".into(),
+        ),
+        (
+            "a random simulation",
+            &simulated,
+            2,
+            "put ran ['java', ".into(),
+        ),
+        (
+            "a run of another jar",
+            &another_jar,
+            2,
+            "put ran ['java', ".into(),
         ),
         (
             "other coverage",
@@ -567,6 +600,55 @@ fn an_unreadable_receipt_input_is_a_tool_failure_with_no_case() {
         assert_eq!(member(bounds, "cases"), &object(Vec::new()));
         assert_eq!(member(&judged.receipt, "completion"), &text("tool failure"));
     }
+}
+
+#[test]
+fn a_commit_record_is_bound_by_its_digest_and_one_of_another_commit_credits_no_case() {
+    let mut fixture = Fixture::new();
+    fixture.write();
+    let record = fixture.evidence.join("commit.txt");
+    let bound = |judged: &super::fixture::Judged, digest: &str| {
+        let inputs = member(&judged.receipt, "inputs");
+        assert_eq!(member(inputs, "commit.txt"), &text(digest));
+    };
+    fs::write(&record, format!("{REVISION}\n")).expect("the lane's record");
+    let judged = fixture.judged();
+    assert_eq!(member(&judged.report, "credited"), &Value::Bool(true));
+    assert_eq!(member(&judged.receipt, "completion"), &text("completed"));
+    bound(
+        &judged,
+        "3ef4d655ed1629fe130e2db4fc2f8c81db29f4d724bcb84859139844e76e0df2",
+    );
+    let ran = "0123456789abcdef0123456789abcdef01234567";
+    for moved in [
+        format!("{ran}\n"),
+        REVISION.to_owned(),
+        String::new(),
+        format!("{REVISION}\n\n"),
+    ] {
+        fs::write(&record, &moved).expect("another record");
+        let judged = fixture.judged();
+        let reason = format!(
+            "commit.txt holds \"{}\", and the receipt's revision is '{REVISION}': the lane ran on another commit than the receipt would name",
+            moved.escape_default()
+        );
+        judged.refused(2, &reason);
+        assert_eq!(judged.reason(), reason);
+        assert_eq!(member(&judged.report, "cases"), &object(Vec::new()));
+        assert_eq!(member(&judged.receipt, "completion"), &text("tool failure"));
+        bound(&judged, &hexdigest(moved.as_bytes()));
+    }
+    let elsewhere = fixture.scratch("record");
+    fs::write(&elsewhere, format!("{REVISION}\n")).expect("the link's target");
+    fs::remove_file(&record).expect("the record leaves");
+    symlink(&elsewhere, &record).expect("the record is a link");
+    let judged = fixture.judged();
+    judged.refused(
+        2,
+        "a receipt input is unreadable: commit.txt is a symbolic link",
+    );
+    let inputs = member(&judged.receipt, "inputs");
+    assert!(matches!(inputs, Value::Object(inputs) if inputs.get("commit.txt").is_none()));
 }
 
 /// `planted` replaces the evidence file `below` with a link to a copy of its bytes, a directory, or a

@@ -18,7 +18,7 @@ use crate::paths;
 
 #[cfg(test)]
 #[path = "top_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 /// Git stops its search for a repository before it enters a directory this variable lists.
 pub(crate) const CEILING: &str = "GIT_CEILING_DIRECTORIES";
@@ -64,6 +64,14 @@ pub(crate) fn ceiling(top: &Path, environ: &Environ) -> Result<Option<OsString>,
         value.push(held);
     }
     Ok(Some(value))
+}
+
+pub(crate) fn bounded(top: &Path, environ: &Environ) -> Result<Environ, String> {
+    let mut given = environ.clone();
+    if let Some(value) = ceiling(top, environ)? {
+        environ::set(&mut given, CEILING, value);
+    }
+    Ok(given)
 }
 
 /// `below` reports a mismatch between `top` and the top level that `git -C <top>` with [`LEVEL`]

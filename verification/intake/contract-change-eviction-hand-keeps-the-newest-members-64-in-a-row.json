@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eviction-hand-keeps-the-newest-members-64-in-a-row",
+  "kind": "contract-change",
+  "changed": "The invariant of the record eviction-hand-keeps-the-newest-members, on what the hand does in a run of residents that a read marked. It cleared each mark and took no resident until it met an unread one, whatever the volume lacked. Now, where the volume owes more than one part in eight of its free-slot or its low-unit mark, with the slots being filled and the evictions in flight counted as done, the hand takes the 64th read resident in a row. A volume that owes one part in eight or less keeps the order it had. The record gains four cases of storage::maintain_tests and one of host::plan::tests.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eviction-hand-keeps-the-newest-members",
+    "reason": "A full volume whose residents were each read once refused fills while the hand cleared their marks. In the scene of the record's owner case, 1,780,000 keys at four fills a turn, a fill waited 1,118 turns without the rule and none with it, by the same scene on two builds, one run each. The calm mix of the record takes the same residents with the rule and without it. The rows run at the storage's own calls on a simulated device, one run each, with no store's delay behind a removal."
+  }
+}

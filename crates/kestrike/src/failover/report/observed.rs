@@ -1,20 +1,24 @@
 //! The values an owner's driver holds and the owner does not, which [`Owner::report_entry`] reads beside the owner's
 //! own state, and conversions into the entry's labels and counts from both: the driver's alarm, tally and enumeration
-//! check, and the owner's registrant judgment, hold, unit damage, recovery report, suffix backlog and read counts. A
+//! check, and the owner's registrant judgment, hold, unit damage, recovery report, suffix backlog, read counts and
+//! the volume domain's members, free slots and free units. A
 //! part the driver lacks reads unavailable (NO-INVENTED-VALUES).
 //!
 //! [`Owner::report_entry`]: crate::net::owner::Owner::report_entry
 
 use super::{
-    Backlog, Captures, Damage, Enumeration, Gauge, Hold, RecoveryStatus, RecoveryTimes,
-    Registrants, Retention, StoreOutcomes, Watermark,
+    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Exceeded, Gauge,
+    GetRefusals, Hold, Holdings, PutRefusals, RecoveryStatus, RecoveryTimes, Registrants,
+    Retention, StoreOutcomes, Watermark, wide_count,
 };
 use crate::failover::attachments::Mismatch;
+use crate::net::{ParkedReport, PressureRefusals, PutReport, ServeReport};
 use crate::storage::checkpoint::UnitDamage;
 use crate::storage::portable::{Absent, AbsentCounts};
 use crate::storage::store::{Alarm, Tallied, Tally};
 use crate::storage::{
-    HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment, SuffixBacklog, VolumeReport,
+    DomainReport, EbsCounters, HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment,
+    SuffixBacklog, VolumeReport,
 };
 
 /// The driver's part of one owner's entry.
@@ -32,6 +36,8 @@ pub struct Observed {
     /// owner's client at the tenure's activation, or the gain over a baseline the driver takes at the tenure's start
     /// (`Tally::since`).
     pub store: Option<Tally>,
+    /// `store_silent` measures the increase in `Client::silent` from the tenure baseline used for `store`.
+    pub store_silent: Option<u64>,
     /// The owner process's recovery status, its attempts started on the owner's microsecond turn clock, which
     /// `now_us` of [`Owner::report_entry`] ages: [`RecoveryStatus::NO_ATTEMPT`] before any attempt, which reads a known
     /// zero attempt count, and `None` when the driver holds no status, which reads every recovery field unavailable.
@@ -43,11 +49,16 @@ pub struct Observed {
     /// The tenure's possibly-named set, as [`super::Pressure::unresolved`] reads it.
     pub quarantine: Gauge,
     /// The tenure owes a checkpoint publication. True while the driver holds one due that no Publish has settled: a
-    /// suffix store step sampled the log's publication signal raised, or the tenure's suffix reservation was refused,
-    /// which leaves the log closed until a Publish commits. Otherwise the publication bit of the signal the last
-    /// suffix store step sampled before its writes. `None` when the driver holds neither: it holds no publication
-    /// due and no sampled signal, as before the first step and after a step that found the capture mutex held or
-    /// poisoned, or the storage in finalization.
+    /// suffix store step sampled the log's publication signal raised, the tenure's suffix reservation was refused,
+    /// which leaves the log closed until a Publish commits, the tenure opened cold, over a record that names no
+    /// checkpoint, and owes its first publication from that open, a capture start found the volume replacing a
+    /// lost unit, holding its fills for a Publish, or taking fills while the units its load left out stay held
+    /// until one settles, or that start's reading of the log ahead found one due while
+    /// the set held a spare slot. Otherwise the publication bit of the signal the
+    /// last suffix store step sampled before its writes. `None` when the driver holds neither, no publication due
+    /// and no sampled signal: before the first step of a tenure whose open set none due, between the settlement
+    /// of a cold tenure's first Publish and the first step behind it, and after a step that found the capture
+    /// mutex held or poisoned, or the storage in finalization.
     pub publication_due: Option<bool>,
     /// The tenure stands at a bound that asks for a planned same-host restart: the suffix handoff signal, no free
     /// checkpoint slot, or a stage refused for placement. The driver sets it for each cause.
@@ -65,6 +76,7 @@ impl Observed {
         enumeration: Enumeration::Unavailable,
         alarm: None,
         store: None,
+        store_silent: None,
         recovery: None,
         captures: Captures {
             refused: None,
@@ -166,19 +178,114 @@ impl Retention {
     /// restored.
     pub fn of(report: &RecoveryReport) -> Self {
         let warm = &report.warm;
+        let disputed = |count: u64| {
+            Some(u16::try_from(count).map_or(DISPUTED_MOST, |count| count.min(DISPUTED_MOST)))
+        };
+        let expired = warm.expired.min(EXPIRED_MOST);
         Self {
             first_damage: warm.first_damage.as_ref().map(Damage::from),
-            installed: warm.installed,
-            omitted: warm.left_out(),
+            installed: Some(warm.installed),
+            omitted: Some(warm.omitted),
+            expired: Some(expired),
             held_units: report.held_units,
             failed_units: warm.failed_units,
             unread_units: warm.unread_units,
+            disputed_units: disputed(warm.disputed_units.into()),
+            disputed_blocks: disputed(warm.disputed_blocks),
             suffix_damage: warm.suffix_damage,
             suffix_tails: warm.suffix_tails,
             suffix_dropped: warm.suffix_dropped,
             suffix_unread: warm.suffix_unread,
+            suffix_wide: Some(warm.suffix_wide.min(EXPIRED_MOST)),
             slot_superseded: warm.slot_superseded,
             slot_withheld: warm.slot_withheld,
+        }
+    }
+}
+
+impl Holdings {
+    pub fn of(domain: &DomainReport) -> Self {
+        let payload_units = domain.used_units.saturating_add(domain.free_units);
+        Self {
+            members: Some(wide_count(domain.members as u64)),
+            free_slots: Some(wide_count(domain.free_slots as u64)),
+            free_units: Gauge::known(domain.free_units, payload_units),
+            slots_floor: Some(domain.free_slots <= domain.min_free_slots),
+        }
+    }
+}
+
+impl Exceeded {
+    pub fn of(counters: &EbsCounters) -> Self {
+        Self {
+            volume_iops_us: counters.volume_exceeded_iops_us,
+            volume_throughput_us: counters.volume_exceeded_throughput_us,
+            instance_iops_us: counters.instance_exceeded_iops_us,
+            instance_throughput_us: counters.instance_exceeded_throughput_us,
+        }
+    }
+}
+
+impl GetRefusals {
+    pub fn of(serve: &ServeReport, parked: &ParkedReport) -> Self {
+        let PressureRefusals {
+            busy,
+            peer,
+            table,
+            reads,
+        } = serve.refused_pressure;
+        let count = |refusals| Some(wide_count(refusals));
+        Self {
+            busy: count(busy),
+            peer: count(peer),
+            table: count(table),
+            reads: count(reads),
+            deadline: count(serve.refused_deadline),
+            followers: count(parked.refused()),
+        }
+    }
+}
+
+impl PutRefusals {
+    pub fn of(puts: &PutReport) -> Self {
+        let sum = |counts: &[u64]| {
+            counts
+                .iter()
+                .fold(0, |sum: u64, count| sum.saturating_add(*count))
+        };
+        let journal = sum(&[puts.refused_journal, puts.reserve_refused_history_full]);
+        let class = puts.refused_class;
+        let slots = puts.reserve_refused_slots;
+        let payload = puts.reserve_refused_payload;
+        let retired = puts.reserve_refused_retired;
+        let named = sum(&[journal, class, slots, payload, retired]);
+        let other = sum(&[
+            puts.refused_live.saturating_sub(puts.refused_peer_share),
+            puts.refused_namespace,
+            puts.refused_fill_slots,
+            puts.refused_in_progress,
+            puts.refused_other,
+            puts.reserve_refused.saturating_sub(named),
+        ]);
+        let runs = sum(&[payload, puts.run_wait_refused]);
+        let [journal, class, slots, runs, retired, client, other] = [
+            journal,
+            class,
+            slots,
+            runs,
+            retired,
+            puts.refused_peer_share,
+            other,
+        ]
+        .map(|count| Some(wide_count(count)));
+        Self {
+            journal,
+            class,
+            slots,
+            runs,
+            retired,
+            client,
+            other,
         }
     }
 }

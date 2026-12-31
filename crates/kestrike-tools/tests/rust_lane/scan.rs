@@ -8,8 +8,8 @@ use kestrike_tools::json::{self, Value};
 
 use crate::pre_push_checks::push::top;
 use crate::restart::{executable, shell_word};
+use crate::rust_lane::Lane;
 use crate::rust_lane::fixture::{copy_with_cpu, git_env};
-use crate::rust_lane::{Lane, led_by};
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, native_pins, new_dir, new_file, uname};
 
 pub(crate) const LLVM: &str = "LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n";
@@ -24,6 +24,10 @@ pub(crate) struct Scan {
     pub evidence: PathBuf,
     pub exe: PathBuf,
     ci: (&'static str, &'static str, &'static str),
+    /// A scratch directory that holds the include root that the stand-in `pkg-config` prints:
+    /// the name of the scan's own directory holds spaces, and the lane reads an install's
+    /// include root as one word of `pkg-config`'s answer.
+    _pins: crate::scratch_support::Own,
 }
 
 enum Inspection<'a> {
@@ -68,7 +72,8 @@ impl Scan {
         let root = parent.join("root");
         let evidence = parent.join("evidence");
         copy_with_cpu(&lane, &root, cpuinfo, &[]);
-        native_pins(lane.dir(), &lane.bin());
+        let pins = crate::scratch_support::Own::new();
+        native_pins(&pins.0, &lane.bin());
         uname(&lane.bin(), machine);
         symlink(top().join("verification"), root.join("verification")).unwrap();
         symlink(lane.bin(), root.join("scan-bin")).unwrap();
@@ -148,6 +153,7 @@ impl Scan {
             evidence,
             exe,
             ci,
+            _pins: pins,
         }
     }
 
@@ -158,7 +164,7 @@ impl Scan {
             .lane(start, Path::new("scripts/rust-lane.sh"), &[kind]);
         git_env(&mut command);
         command
-            .env("PATH", led_by(Path::new("./scan-bin")))
+            .env("PATH", self.lane.led_by(Path::new("./scan-bin")))
             .env("HOME", self.lane.path("home"))
             .env("EVIDENCE", &self.evidence)
             .env("STUB_RUN", self.lane.path("build.json"))

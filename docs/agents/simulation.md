@@ -40,8 +40,8 @@ Thread timing needs separate evidence.
 | Safety bug | The cache serves or publishes bytes other than the object's, loses an object it published or an upload whose publication it acknowledged, admits one wire identity twice, releases custody a device still holds, or crosses a session or owner isolation boundary. | Critical |
 | Correctness bug | The cache breaks any other agreed property: an assertion in cache code fails, a frame states something false, a state machine reaches a state its invariant excludes, or a model invariant fails. | Critical |
 | Minor bug | An agreed property breaks and the effect stays in a report counter, a diagnostic, a status more conservative than the contract states, a document or comment that misstates a contract the code keeps, or the test harness. | Normal; fix it |
-| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | Owner decides |
-| Design question | The cache does what its agreed contract says, and you propose a different contract. | Owner decides |
+| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | The lead of the ticket decides |
+| Design question | The cache does what its agreed contract says, and you propose a different contract. | The lead of the ticket decides |
 | Harness result | The run ended `unsuccessful` or `inconclusive`, or the scenario's own goal or generator stopped it. | Fix when it costs coverage |
 
 Classify a violation by the effect its replay shows. When the effects with
@@ -103,12 +103,14 @@ observed makes that behavior the contract unless another of the six places
 forbids it, and your finding is then an observation or a design question.
 
 A bound, deadline or expectation that you introduce is a hypothesis. A run
-that exceeds it is an observation until the owner adopts the bound as a
-property. When two sources disagree, such as a comment and a merged pull
-request's notes, or a merged pull request's disclosure and an obligation
-record, report the disagreement, classify the finding against the source
-that forbids the behavior, and ask the owner which one holds. Correct the
-other text after the owner answers; that correction is a minor bug fix.
+that exceeds it is an observation until the lead of its ticket adopts the
+bound as a property, with the reason in `docs/DECISIONS.md`. When two
+sources disagree, such as a comment and a merged pull request's notes, or a
+merged pull request's disclosure and an obligation record, report the
+disagreement and classify the finding against the source that forbids the
+behavior. The lead of the ticket decides which one holds, behind one read by
+a reviewer of another model family, and records the reason. Correct the
+other text in the same change; that correction is a minor bug fix.
 
 ## Write a profile or scripted history
 
@@ -116,7 +118,9 @@ other text after the owner answers; that correction is a minor bug fix.
   history's documentation.
 - Judge through existing rule texts and cataloged bounds, such as a request's
   one deadline. A new rule text enters with the citation of the property it
-  states and with its catalog line, in the same change.
+  states and with its catalog line, in the same change. A check makes its
+  text with `rule!`; a text that arrives at run time goes through
+  `cataloged`.
 - Keep premises apart from judgments. A premise that fails to form ends the
   run `Unsuccessful` under the premise's name. Read each premise from state
   that exists with and without the defect.
@@ -200,8 +204,9 @@ minor bug in the harness, and give its run count. A `cluster-swarm-`
 control's run can end with no effect with every check working, as on a
 member of one owner, so a few such runs alone show no defect. A
 `cluster-order-` control is caught only on a root whose run forms its
-premise, about one run in a hundred at depth 3 (roots 1 to 300 at
-generator version 4 and the default counts), so give its run count and
+premise, about one run in 23 at depth 3 (13 of the roots 1 to 300 at
+generator version 5 and the default counts; about one in a hundred, 3 of
+those roots, at generator version 4), so give its run count and
 report none caught as a candidate minor bug in the harness only from
 about 1,000 finished runs at the default counts, a working value. Count
 the no-effect endings the supervisor lists as uncredited, leave out runs
@@ -358,8 +363,9 @@ contract run. When a defect escaped simulation because the two devices
 differ, add a row and a pin for each side in the fix's pull request. The
 guard `every_listed_difference_is_pinned` checks each pin against the
 obligation catalog, the test inventory and the hardware manifest, and names
-what is missing. The owner approves, in that pull request, each new
-or changed row whose treatment is `Outside`.
+what is missing. A reviewer of another model family than the author's
+approves, in that pull request, each new or changed row whose treatment is
+`Outside`.
 
 ### Replay a control run
 
@@ -577,7 +583,7 @@ toolchain files from the checkout's top and the directories above it, as
 every Cargo call made there does, and none from the directories above the
 merge base's tree; Cargo reads a `config.toml` at a tree's top as its home's
 configuration. The launcher builds the tools crate
-on a checkout's first call, which took 36 s on a host of 32 processors, and
+on a checkout's first call, which took 104 s on a host of 64 processors, and
 each later call starts the built tool. The plant's line says
 `Cargo names no root file for the test target`, with the target as JSON text,
 only where no changed path names the plant: where the change holds a file
@@ -633,7 +639,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
-the 36 modules a lane names in the library's target, which define their own,
+the 39 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
 commands that stand directly in the modules of those trees that define
@@ -641,8 +647,9 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client` and
-`owner`, which define their own and keep their tests in the library's
+`net/mod.rs` declares above its `unit_test!` and those of `client`,
+`owner` and `takeover_history_tests::preserve_replay`, which define
+their own and keep their tests in the library's
 target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
@@ -756,6 +763,72 @@ differing replay of any of its runs may be unlisted, so no suspect of that
 profile gives a catch. Classify each such suspect by
 [the class table](#classify-every-result) before you report it.
 
+## The takeover histories
+
+`net::takeover_history_tests` records histories of one shard across host loss
+and judges each with the history oracle. The Quint guide's section
+[Outcome witnesses through the implementation](../../quint/README.md#outcome-witnesses-through-the-implementation)
+names the model cases that these histories reach and describes what their
+tenures share: the reservation table, the Report table and the serving clocks.
+
+**The tenures.** Tenure A publishes objects whose bytes the oracle generates,
+captures them and writes its checkpoint through its own unit commands. The test
+drives each of these steps, and A's volume drops with no quiesce. A successor
+runs `Takeover::run` over the store double and a scripted reservation card,
+attaches the same media with the capability it reached, and serves a client
+through `Owner::poll`. The reconciler's own steps attach, enroll and designate a
+fresh host. In a suffix history (`suffixed`) the tenure before A is the one that
+captures, and its suffix holds one block, which the test places on the media. A,
+the owner that the record then names, runs no volume: the test records A's
+suffix through `checkpoint::reserve_unbound`, appends the removal records to a
+bare `SuffixLog`, and copies the sealed blocks to the media where the history
+says that they landed.
+
+**The fence.** Once a takeover's preempt has removed a tenure's registration, a
+script of the harness completes each read and write that the tenure's device has
+not executed with Reservation Conflict. The controls that let such a write land
+clear the script. A command that the device executed ahead of the preempt keeps
+its bytes. Where a test goes on stepping a tenure behind a preempt, it first
+asserts that no command waits on that tenure's device; the Quint guide's section
+names the two exceptions and the premise that the script supplies there. The
+held-write histories (`held_write`) kill an owner and never step it again. In
+their held arms a write whose completion has not been posted ends with the drop
+of the owner's device, and the script plays no part in it. Their obligation
+records name END-foreign and NEW-EXCLUSION as external assumptions of the
+product's fence and END-self as one of the preservation model alone, which
+[the storage assumptions](../storage-assumptions.md) record as measured false on
+`io2`. The held-write histories exercise none of the three.
+
+**Damage.** A damage row comes from the test's injector alone, and it names the
+device unit that the test changed or the whole volume. A successor's report of
+what it lost excuses nothing. A bootstrap read that the harness answers with
+success and other bytes (`Lie`) is such a fault with the media unchanged: its row
+names the unit that the read lied about and stands behind the activation of the
+tenure that took the lie, so it excuses no loss of an earlier tenure. Where a
+load refuses a whole cut on a damaged journal history, a refusal row for each
+journal block that the load read and a recorded fault names excuses the members
+of that cut (`report_match::Load::refused_on` states the conditions).
+
+**The judges.** `World::judged` runs four judgments in this order, and its
+documentation states what each returns and where it panics:
+
+1. The client's acceptances over the whole history (`check_clients`), since the
+   route's high-water spans every key of the shard.
+2. The oracle's preservation rule over each group of at most `MAX_KEYS` objects
+   (`World::key_groups`): each member of a retained set is served or lies on
+   damage that a row records. A row that names no object stands in every group.
+3. The ownership monitor over the steps that the volume's tenures emitted
+   (`World::ownership`).
+4. The two legs of `report_match`, which hold each load's own report to the
+   rows: its `installed` count to the restores, and its `failed_units` to the
+   damaged units that the load read.
+
+`World::judged_history` runs the first two alone, and `World::judged_group` the
+second over one group, so a history judged by either is held to no monitor and
+to no leg. A published cut whose entries were its tenure's at no point of its
+pass joins `World::off_walk`, which the fleet's retention check reads and
+`World::judged` does not.
+
 ## The fleet world
 
 `net::takeover_history_tests::fleet` runs several shards on several hosts
@@ -772,7 +845,7 @@ takeover and successive-owner cell tables. The other scenarios of
 `hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
 and their cases, the planned handoffs and their fault cells, `UnknownBump`,
 `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`,
-`ColdFallback` and the two
+`ColdFallback`, `Reaches`, `SingleLoss` and the two
 reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the
@@ -1142,10 +1215,10 @@ report it as a candidate.
    the defect fails the test or history again.
 4. Two read-only reviewers on different models judge it independently and
    agree. A split verdict keeps it a candidate at its class; report both
-   verdicts. A verdict that depends on the owner's intent makes it a design
-   question. When that intent is which of two disagreeing sources holds, the
-   finding keeps the class that disagreement gives it until the owner
-   answers.
+   verdicts. A verdict that depends on what is intended makes it a design
+   question, which the lead of the ticket decides. When the question is which
+   of two disagreeing sources holds, the finding keeps the class that
+   disagreement gives it until that decision is recorded.
 5. When a model under `tla/` or `quint/` covers the property, its model case
    passes.
 6. The effect is stated for builds with and without debug assertions, and the
@@ -1184,14 +1257,17 @@ requires.
   same pull request; the protocol contract case fails while a row's pin
   declares no violation. Delete a row when its issue closes for any reason.
 - **Observations and design questions.** Report the finding under its class
-  and state the current contract. A pull request may pin the current behavior
-  with tests and correct documentation.
+  and state the current contract. If a ticket's run gave the finding, its
+  lead decides; otherwise, if a ticket's change gave it, that ticket's lead
+  decides. Where no ticket did, preview and open one for the finding as for a
+  bug, and its lead decides. A pull request may pin the current behavior with
+  tests and correct documentation.
 - **Improvements.** A pull request that improves availability or performance
   proceeds when it preserves every agreed property. Title and describe it as
   an improvement. State each model or obligation-catalog edit it makes, and
   report its cost: memory per unit, work added to a hot path, and
-  model-checking time. A large cost goes to the owner for a decision before
-  the change continues.
+  model-checking time. The lead of the ticket decides on a large cost before
+  the change continues, and records the reason.
 - **Harness results.** Fix the profile, generator or goal when the result
   costs coverage, and report the lost coverage until then.
 
@@ -1234,7 +1310,7 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 36 modules that define their own
+`storage_unit`, but for those of the 39 modules that define their own
 `unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
@@ -1243,11 +1319,8 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 12
-minutes, the least whole minute that holds 1.8 times the step's 377 s in
-the lane's record of 2026-12-26 with 10 s added, the rule
-[the CI guide](ci.md) states for each build step; the
-lane's deadlines sum to 317 minutes, 14 above the workflow's 303-minute step. In
+builds the target in its step `build-storage`, whose deadline follows the rule
+[the CI guide](ci.md) states for each build step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
@@ -1260,11 +1333,11 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 35 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 55 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 11 minutes.
+step `build-cell`.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
@@ -1285,10 +1358,15 @@ A row's state is `reached` with the named run's
 count at the sites the tool can count (a lower bound; see the limits
 below), `unreached` with how far the run came (`measured`) and a reason row,
 `unplaced` when the mapping rules cannot place it, or `unmeasured` for a
-variant declared after the named run. The header names the run and keeps
+variant declared after the named run, and for one whose later site needs
+nothing that a profile lacks. The header names the run and keeps
 the live count of `unplaced` rows. The tool under `verification/reach/tool/`
-writes the register; `oracle::reach_guard_tests` in the workspace suite
-fails when register and source disagree.
+writes the register. `oracle::reach_guard_tests` in the workspace suite
+fails when the listed variants and the rows disagree or a row stands out of
+the order `sync` writes, and it reads the form alone of a row's `sites`. The
+cases `reach_paths` of the tools' test target compare them with the source
+through the tool's own parser, and fail on each row whose `sites` a `sync`
+would change and on each path the tool refuses.
 
 Each reason row that an `unreached` row names carries `kind` and
 `missing`. `kind` is `step` (a workload step no profile takes), `fault` (a
@@ -1326,8 +1404,17 @@ opens with that value and a colon, no empty `functions`, `kind` or
 fails a reason row that no `unreached` row names: `sync` and `measure` keep
 such a row, so delete it when the guard reports it.
 
-When the guard reports a variant without a row or a row without a variant,
-run the command it prints for the family that failed and commit the
+When `reach_paths` reports a path, the path names a variant that two
+or more enums of one name hold, one of them listed, and the tool's rule
+gives the path to no single one of them, so `sync`, `measure` and `compare`
+exit 2 on it. The tool follows no re-export: write the path from the crate
+root through the module that declares its enum, or through a parent of
+that module that holds no second enum of the name, as
+`crate::net::driver::Refusal::Busy`, or import the enum by such a path.
+
+When the guard reports a variant without a row, a row without a variant or
+a row out of order, or `reach_paths` reports a row that differs from the
+source, run this command for the family that failed and commit the
 register. The command parses the source alone and takes seconds:
 
 ```sh
@@ -1335,9 +1422,19 @@ cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml 
 ```
 
 `sync` adds an `unmeasured` row for each new variant, removes the row of
-each deleted one, and leaves every other row as it stands; it also keeps
-every reason row, so delete a reason row that no row names before you
-commit. `sync --status`
+each deleted one, and writes the source's `sites` into every other row. That
+row's state, count, `measured`, reason and cause stay those of the named run,
+so its `sites` can name a function that the run's commit did not hold. `sync`
+prints each row whose `sites` it changed as `moved`, with the sites that went
+and came and the row's reason. Read that reason against the new sites before
+you commit. Where its `missing` no longer says why each site is absent from
+the run, change `missing` on every reason row of the key, or point the row
+at a reason row of the same `measured` value that does; bring a function
+group's `functions` to its rows' sites. Where a new site needs nothing that
+a profile lacks, no `missing` holds: give the row the state `unmeasured`
+without its `count`, `measured` and `reason`. `sync`
+also keeps every reason row, so delete a reason row that no row names before
+you commit. `sync --status`
 prints the number of `unmeasured` rows and the rows. This line reads the
 date of the oldest `unmeasured` row of any family on `main`:
 
@@ -1357,10 +1454,11 @@ verification/reach/measure.sh storage /data/dst/reach-1 "$TMPDIR/reach-1"
 ```
 
 The second argument is a new directory that meets the supervisor's state
-requirements and receives the coverage-instrumented archive and three sweep
+requirements and receives the coverage-instrumented archive and four sweep
 roots that freeze the manifests: default counts, `restarts=20` for the
-profiles the worker's listing marks `class=recovery`, and `turns`,
-`records` and `bytes` raised for `cluster-long`. The third is a new
+profiles the worker's listing marks `class=recovery`, `turns`,
+`records` and `bytes` raised for `cluster-long`, and `same_time=800` for
+`cluster-extent`. The third is a new
 scratch directory, which the script creates with mode 0700, for the
 build, the profiles and the export. The named run is roots 1 to 50 of each live and
 recovery profile the worker lists. The script starts the batches of five
@@ -1473,3 +1571,10 @@ The tool's own checks run in no lane. After a change under
 cargo test --locked --manifest-path verification/reach/tool/Cargo.toml
 cargo clippy --locked --manifest-path verification/reach/tool/Cargo.toml --all-targets -- -D warnings
 ```
+
+`verification/reach/tool/src/cfg.rs` and
+`verification/reach/tool/src/source.rs` also compile in the test target
+`tools` of `kestrike-tools`, where
+`crates/kestrike-tools/tests/reach_paths.rs` runs them, so a change to
+either runs the workspace's check and clippy commands and
+`cargo test -p kestrike-tools --test tools -- reach_paths::` as well.

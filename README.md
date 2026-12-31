@@ -15,23 +15,31 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | learn why a rule or a design stands | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
 | link the hosted client into a service | [docs/agents/hosted-client.md](docs/agents/hosted-client.md), which states what a service may rely on |
+| call the cache from a C service | the header [crates/kestrike-c/include/kestrike.h](crates/kestrike-c/include/kestrike.h), which states the calls, and [docs/agents/c-interface.md](docs/agents/c-interface.md), which states what else a caller relies on |
+| write the contract of a deploy controller, or build one | [docs/agents/deploy-controller.md](docs/agents/deploy-controller.md), which states what a controller has to show and the rules that the rollout runbooks hold for it |
+| say how many owners, volumes and hosts a workload needs | [docs/sizing.md](docs/sizing.md), which states what one owner holds, what each owner and standby takes and what a zone cannot do |
 
 The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
-`kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
-is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
-`kestrike-record` and `kestrike-soak` answer `--help`, with the text of
-`crates/kestrike/help/kestrike-bind.md`, of
+`kestrike-measure`. `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
+is the file of `kestrike-owner`, and
+`crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs` is that of
+`kestrike-end-to-end`, the end-to-end benchmark's program, which runs the
+measuring driver over a hosted client. Of these programs, `kestrike-bind`,
+`kestrike-record` and `kestrike-soak` answer `--help` and exit 0, with the text
+of `crates/kestrike/help/kestrike-bind.md`, of
 `crates/kestrike/help/kestrike-record.txt` and of
-`crates/kestrike/help/kestrike-soak.txt`.
-Run with `--help` as its only argument, each of the others prints one line or
-its usage and exits 2. `kestrike-soak` reads its inputs from the environment,
-and `--help` on its command line prints the help text and starts no run, also
-while those variables are set. The header
-`crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
-[docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
-caller relies on.
+`crates/kestrike/help/kestrike-soak.txt`. `kestrike-soak` takes a run's inputs
+from environment variables and reads its command line ahead of them, so with
+`--help` or `-h` as its only argument it starts no run, whichever variables
+are set; `format-set` as its one word prints the format set its build declares,
+`clock-reading` as its one word prints one reading of the owner reader's
+clock, and every other word ends 2, except `--version` and `-V`, which answer
+the version at any place among the words.
+Run the same way, `kestrike-client`, `kestrike-end-to-end`, `kestrike-inspect`,
+`kestrike-measure` and
+`kestrike-owner` each print one line or their usage and exit 2.
 
 ## Build
 
@@ -45,7 +53,8 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
   reads it at `/usr/local`. For an install at another prefix, set
   `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig`. A build without the install
   stops at `spdk-sys` and names the prerequisite.
-- `cc`, `pkg-config`, and `ar`, `nm` and `objdump` of GNU binutils, which the
+- GCC as `cc`, whose form of a listing the header digest of `spdk-sys` reads,
+  `pkg-config`, and `ar`, `nm` and `objdump` of GNU binutils, which the
   build script of `spdk-sys` starts, along with Bash and the standard utilities
   of a base system.
 - The system libraries that the install's pkg-config metadata names, `libnuma`
@@ -57,8 +66,10 @@ SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
 4.4 or later. Before the command, the host needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
-`pyelftools`): without it the command ends in a Python traceback that names the
-module. Run the command as the user who owns the checkout. `PREFIX` is an
+`pyelftools`): `build` reads ahead of its clone whether the host holds it where
+a Python reads it with no variable set, and where it tells the module absent
+the command ends there with a line that names the module. Run the command as
+the user who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states
@@ -71,32 +82,69 @@ install already under `PREFIX`.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
-cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak
+cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-end-to-end, kestrike-inspect, kestrike-record, kestrike-soak
 cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
 ```
+
+Make a release build in an environment that carries neither the lab cfg
+`kestrike_lab` nor the marker `KESTRIKE_LAB_SETTER`: an exported flags
+variable, a compiler wrapper or a host's configuration can hand the compiler
+the cfg. The third command, which builds `kestrike-owner`, holds no refusal
+of the cfg. A build that inherits the cfg alone ends at the lab guard,
+LAB-GUARD in `crates/kestrike/src/host/gate.rs`. The guard authenticates no
+setter: a build whose environment carries the cfg and a marker that is not
+empty compiles the lab owner, under the same name. So check the file that
+the build wrote: run it with no argument. That file is
+`target/release/kestrike-owner` where neither the environment nor Cargo's
+configuration names a build target or another target directory, as
+`CARGO_BUILD_TARGET` and `CARGO_TARGET_DIR` do; where one is named, Cargo
+writes the file elsewhere, and a file at that path can be an older build's.
+A default build writes one line on the error stream and exits 2:
+
+```text
+kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store
+```
+
+A lab build writes that line at no command line. The first line it writes on
+the error stream opens
+`kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab`,
+and such a file stays on the lab host that built it and is no release
+artifact. `crates/kestrike-aws/src/bin/kestrike-owner/main.rs` holds the
+refusal's line as `REFUSAL` and the lab build's first line, up to the pair
+of digests that ends it, as `LAB`, and its head comment states when the
+program writes each.
+
+A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
+of this section, records no source revision, so each of the six programs of
+the second command answers `--version` with the word `unrecorded` and a
+receipt of `kestrike-soak` holds that word as its `revision`:
+`crates/kestrike/help/kestrike-bind.md` gives the build command that records
+the revision.
 
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
-so none of the commands above builds it; the command below does.
+so none of the commands above builds it; the command below does. Its
+subcommands are the device measurement harness: run none of them against a
+volume you keep.
 
 ```sh
 cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure
 ```
 
-This command leaves the five programs of the second command as that command
+This command leaves the six programs of the second command as that command
 built them. Run with no subcommand, `kestrike-measure` names its subcommands
 in one line on the error stream and exits 2.
 
 The commands above set no `KESTRIKE_SOURCE_REVISION`, the variable a build
-takes its source revision from. Run with `--version`, each of the five
+takes its source revision from. Run with `--version`, each of the six
 programs of the second command then prints on standard output
 `<program> unrecorded` and one line for each format it reads or writes, names
 the variable on the error stream and exits 1. The text on `--version` in
 `crates/kestrike/help/kestrike-bind.md` gives the command that sets the
 variable to the checkout's commit and builds `kestrike-bind`. Set the same
 way ahead of the second command above, the variable records that commit in
-all five, and each then prints it in the place of `unrecorded` and exits 0.
+all six, and each then prints it in the place of `unrecorded` and exits 0.
 
 A build runs on a CPU that has the features of the CPU it was made for: the
 install's code is compiled for the build host's core, and the C library and
@@ -114,8 +162,9 @@ targets x86-64-v2.
 ## A first result without a device
 
 `kestrike_version`, a call of the C library, returns the generation of the
-library's ABI. Save this program as `first.c` in the repository's root. It
-includes the library's header:
+library's ABI, and the header states its own as `KESTRIKE_ABI_VERSION`. Save
+this program as `first.c` in the repository's root. It includes the library's
+header and prints both:
 
 ```c
 #include <stdio.h>
@@ -123,7 +172,8 @@ includes the library's header:
 #include <kestrike.h>
 
 int main(void) {
-    printf("kestrike_version() = %u\n", (unsigned)kestrike_version());
+    printf("kestrike_version() = %u, KESTRIKE_ABI_VERSION = %u\n", (unsigned)kestrike_version(),
+           (unsigned)KESTRIKE_ABI_VERSION);
     return 0;
 }
 ```
@@ -132,8 +182,15 @@ Compile and run it there:
 
 ```sh
 cc first.c -o first -I crates/kestrike-c/include -L target/release -Wl,-rpath,'$ORIGIN/target/release' -lkestrike_c
-./first    # kestrike_version() = 2
+./first    # one number twice: the generation of the library it loaded and of the header it was compiled against
 ```
+
+A C caller goes on from here to
+[A first program](docs/agents/c-interface.md#a-first-program) in the C
+interface's guide, where a program calls `kestrike_start` with a whole
+configuration record. That program's file is named `first.c` as well,
+`crates/kestrike-c/tests/header/first.c`, and its command writes `first` in
+the repository's root, over the binary of the program above.
 
 `kestrike-client check --state DIR` reads the `end` record of a client's state
 directory and prints one `RESULT` line. `DIR` is an absolute path to a

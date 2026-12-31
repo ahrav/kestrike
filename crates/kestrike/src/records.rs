@@ -111,14 +111,28 @@ impl<T> Records<T> {
     /// Stores `value` in a free slot and returns its handle, or hands `value` back when every slot is live or retired.
     #[inline]
     pub(crate) fn insert(&mut self, value: T) -> Result<(u32, u64), T> {
-        let Some(slot) = self.free.pop() else {
+        let Some(&slot) = self.free.last() else {
             return Err(value);
         };
+        Ok(self.fill(slot, || value))
+    }
+
+    /// Builds a record in a free slot and returns its handle. When every slot is live or retired, it returns `None` and leaves `build` uncalled.
+    #[inline]
+    pub(crate) fn insert_with(&mut self, build: impl FnOnce() -> T) -> Option<(u32, u64)> {
+        let &slot = self.free.last()?;
+        Some(self.fill(slot, build))
+    }
+
+    #[inline]
+    fn fill(&mut self, slot: u32, build: impl FnOnce() -> T) -> (u32, u64) {
         let entry = &mut self.entries[slot as usize];
-        entry.value = Some(value);
+        debug_assert!(entry.value.is_none(), "a free slot holds no record");
+        entry.value = Some(build());
+        self.free.pop();
         self.live += 1;
         self.high_water = self.high_water.max(slot + 1);
-        Ok((slot, entry.generation))
+        (slot, entry.generation)
     }
 
     #[inline]
@@ -134,6 +148,11 @@ impl<T> Records<T> {
     pub(crate) fn get_mut(&mut self, slot: u32, generation: u64) -> Option<&mut T> {
         let (current, value) = self.slot_mut(slot)?;
         (current == generation).then_some(value)
+    }
+
+    #[inline]
+    pub(crate) fn slot(&self, slot: u32) -> Option<&T> {
+        self.entries.get(slot as usize)?.value.as_ref()
     }
 
     /// The generation of the live record in `slot`, if one is there.

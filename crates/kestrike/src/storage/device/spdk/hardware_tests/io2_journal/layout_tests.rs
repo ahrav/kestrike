@@ -5,7 +5,7 @@ use super::super::cell::ops::Class;
 use super::super::cell::owner::{Shape, cpus_of};
 use super::super::cell::shape::Record as Stated;
 use super::super::io2::tenure_tests::{block_commented, doubled, form_functions, signature_tokens};
-use super::layout::{Planned, arena, blocks};
+use super::layout::{Planned, arena, blocks, record};
 use super::tenure_tests::shape;
 use super::volume_form::{join_of, volume_on};
 use crate::storage::owner_fixture::TestPlatform;
@@ -476,7 +476,7 @@ fn the_blocks_of_a_count_hold_that_many_replace_records_as_the_product_packs_the
     assert_eq!(blocks(&shape, 4), Ok(2));
 }
 
-/// At the sizes of the workload of the binder's kind `ebs`, which the kind `io2` shares, and at the request rate of `ebs`, a tenure of the population and of both spans' misses is planned with journal blocks for the load's records and both spans': 600,000 objects on 64 GiB, and 18,000 misses a span, the mean count at 1,200 requests a second over 300 s with a miss share of 0.05. The kind `io2` takes its rate from a workload file of its own, which this case reads no line of. The plan is admitted, its prefix holds the cell's slots and the journal where the cell's layout holds 33 blocks, and its payload is the volume less that prefix.
+/// At the sizes of the workload of the binder's kind `ebs`, which the kind `io2` shares, and at the request rate of `ebs`, a tenure of the population and of both spans' misses is planned with journal blocks for the load's records and both spans': 600,000 objects on 64 GiB, and 18,000 misses a span, the mean count at 1,200 requests a second over 300 s with a miss share of 0.05. The kind `io2` takes its rate from a workload file of its own, which this case reads no line of. The plan is admitted, its prefix holds the cell's slots and the journal where the cell's layout holds 33 blocks, and its payload is the volume less that prefix. A fill's record takes 161 bytes of a block.
 #[test]
 fn the_workloads_population_and_both_spans_fit_one_journal() {
     const POPULATION: u64 = 600_000;
@@ -512,4 +512,5 @@ fn the_workloads_population_and_both_spans_fit_one_journal() {
     assert!(units * IO_UNIT as u64 * 100 < shape.bytes, "{units} units");
     let mean = shape.classes.iter().map(Class::staged).sum::<usize>() / shape.classes.len();
     assert!(payload / records > (mean + 2 * IO_UNIT) as u64);
+    assert_eq!(record(&shape).unwrap(), 16 + 57 + 72 + 8 * 2);
 }

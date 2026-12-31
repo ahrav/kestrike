@@ -34,7 +34,17 @@
 //! under the one key with the fewest `..`. A literal that
 //! holds a backslash and an inner attribute that names `path` are findings
 //! wherever they lead: the walk decodes no escape and applies no inner
-//! attribute, so it would take the path's text for a file under `src`. An
+//! attribute, so it would take the path's text for a file under `src`. So
+//! is a `path` below inline modules of which the outermost stands inside a
+//! brace, in a file `NAME.rs` that a declaration loads by its name, whose
+//! own modules stand in the directory `NAME`. The compiler resolves such a
+//! path below the file's directory where the brace is a block, a
+//! function's body among them, and below `NAME` where the brace holds a
+//! macro's input that the macro passes on at the file's top level. The
+//! walk cannot tell the two apart, and the file it did not take would go
+//! unread, with its attempts or its place outside `src`. A `mod.rs`, a
+//! target's root and a file that a `path` or an `include!` names own their
+//! directory: there the two are one, and the path is read. An
 //! import that renames `include` is a finding wherever it stands: the walk
 //! reads no call under the new name. A
 //! file whose first line opens with `#!` and opens no inner attribute is a
@@ -60,8 +70,8 @@
 //! another member's `src/bin`, which it still walks: the closed-gates rule
 //! knows one binary's own sources by that place and admits a lab item's
 //! name there, and a module of the library that took such a file by a
-//! followed path would compile it as library code. A path that stays under
-//! this crate's `src` is read as before. The
+//! followed path would compile it as library code. Any other path that
+//! stays under this crate's `src` is read as before. The
 //! library does not export the macro: a module of the library could expand
 //! it from such a file, and a source of a binary cannot. The scan of the
 //! built binaries searches each for the marks.
@@ -836,6 +846,18 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// An `include!` names a file relative to the file's directory, and the
 /// included file owns its own directory.
 ///
+/// A `path` attribute below an inline module is a finding where the file
+/// does not own its directory, so that `owned` is another directory than
+/// the file's, and the outermost enclosing inline module stands inside a
+/// brace. The compiler resolves such an attribute against the file's
+/// directory below the inline modules where the brace is a block, and
+/// against the owned directory below them where the brace holds a macro's
+/// input that the macro passes on at the file's top level, and the tokens
+/// do not tell a block from a macro's input. Where the file owns its
+/// directory the two are one, and where the outermost inline module stands
+/// at the file's top level the compiler takes the owned directory as the
+/// walk does, so in both the attribute is read.
+///
 /// A `path` attribute that leaves `src` resolves to a file where the
 /// closed-clients guard's reader of declarations
 /// (`clients_closed_tests::follows`) gives the declaration as one it
@@ -857,12 +879,14 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// for its paths, since the macro `chaos` fires in test builds and the
 /// catalog guard reads `src` alone: a `path` or an `include!` there that
 /// leaves `src` is a finding, in the followed form too, and so is each
-/// `path` the walk does not read and an `include!` with no string literal.
+/// `path` the walk does not read or does not place and an `include!` with
+/// no string literal.
 /// In a file outside `src` such a declaration is resolved as any other of
 /// that file and handed over as one that such a build leaves out, for
 /// [`compiled`] to read the file it names; where the walk cannot name that
-/// file, by a `path` it does not read or does not follow or an `include!`
-/// with no string literal, the declaration is a finding as under `src`.
+/// file, by a `path` it does not read, does not place or does not follow or
+/// an `include!` with no string literal, the declaration is a finding as
+/// under `src`.
 fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<(bool, Declaration)> {
     let (file, tokens) = (unit.file, &unit.tokens);
     let mut out = Vec::new();
@@ -896,6 +920,17 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<(bool, Declaration)> {
                         let dir = child(&below(), name);
                         let candidates = vec![format!("{dir}.rs"), format!("{dir}/mod.rs")];
                         Ok((label, dir, candidates))
+                    }
+                    // The outermost inline module stands inside a brace. The
+                    // compiler leaves the owned directory where the brace is a
+                    // block and keeps it where a macro passes the tokens on.
+                    ModulePath::Literal(_)
+                        if owned != parent(file)
+                            && inline.first().is_some_and(|&(_, at)| at > 0) =>
+                    {
+                        Err(format!(
+                            "{file}: {label} names a `path` below an inline module inside a brace, which the walk does not place"
+                        ))
                     }
                     ModulePath::Literal(path) => {
                         let base = if inline.is_empty() {
@@ -1006,8 +1041,10 @@ fn target_paths(manifest: &str) -> usize {
 /// The root files of the crate's targets in `sources`: the `[lib]` table's
 /// `path` or `lib.rs`, `main.rs`, each `bin/NAME.rs` and `bin/NAME/main.rs`,
 /// and each `[[bin]]` table's `path` in `manifest`, the crate's
-/// `Cargo.toml`; a finding for each target path that names no file of
-/// `sources` under `src`, one that leaves `src` through a `..` to a file
+/// `Cargo.toml`, under `src` or, written with no `..`, under the crate's own
+/// `benches`, whose files `sources` holds under `../benches/`; a finding for
+/// each other target path, one that names no file of `sources` and
+/// one that leaves `src` through a `..` to a file
 /// that `sources` holds among them; and a
 /// finding for the assignments [`target_paths`] counts beyond those
 /// `string_fields` reads.
@@ -1034,17 +1071,26 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
             "Cargo.toml: {unread} target paths in a form the walk does not read"
         ));
     }
-    let mut named = library;
+    let mut named: Vec<(&str, bool)> = library.into_iter().map(|path| (path, false)).collect();
     if named.is_empty() && sources.contains_key("lib.rs") {
-        named.push("src/lib.rs");
+        named.push(("src/lib.rs", false));
     }
-    named.extend(binaries);
-    for path in named {
+    named.extend(binaries.into_iter().map(|path| (path, true)));
+    for (path, binary) in named {
         // A target path that leaves `src` through `..` names no root: the walk reads a file
-        // outside `src` only where a followed attribute names it.
-        let file = path.trim_start_matches("./").strip_prefix("src/");
+        // outside `src` only where a followed attribute names it, or where a binary's table
+        // names it as its root under this crate's own `benches`, in a path with no `..`. The
+        // walk reads such a root as it reads each file reached outside `src`.
+        let spelled = path.trim_start_matches("./");
+        let file = spelled.strip_prefix("src/");
         let file = file.filter(|file| !outside(file));
-        match file.and_then(|file| sources.get_key_value(file)) {
+        let bench = spelled.strip_prefix("benches/");
+        let bench = bench.filter(|file| binary && !file.split('/').any(|part| part == ".."));
+        let bench = bench.map(|file| format!("../benches/{file}"));
+        let held = file
+            .and_then(|file| sources.get_key_value(file))
+            .or_else(|| sources.get_key_value(bench.as_deref()?));
+        match held {
             Some((&file, _)) => out.push(file),
             None => found.push(format!(
                 "Cargo.toml: target path {path}, which the walk does not read"
@@ -1059,7 +1105,8 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// the roots that `manifest`, the crate's `Cargo.toml`, gives
 /// ([`roots`]), and the walk's findings: a name two files share, a target
 /// path that names no file of `files` under `src`, a declaration that
-/// resolves to no file or that the walk does not read, a file whose first
+/// resolves to no file or that the walk does not read or does not place, a
+/// file whose first
 /// line the compiler drops (`clients_closed_tests::dropped_line`), a
 /// followed path out of `src` to a file outside `files`, a declaration
 /// inside a skipped range whose `path` leaves `src`, in a file the walk
@@ -1837,18 +1884,28 @@ fn a_function_is_named_behind_its_impl_type() {
     assert!(source[functions[0].offset..].starts_with("fn attempt"));
 }
 
-fn measure_table(scan: &str) -> String {
-    let prefix = "const MEASURE_TABLE: &str = \"";
-    assert_eq!(scan.matches(prefix).count(), 1);
-    let start = scan.find(prefix).expect("the scan's table") + prefix.len();
+/// The two tables that the scan of `tests/soak_cli.rs` admits in the manifest: the constant
+/// of the scan that states each, and the binary each names.
+const ADMITTED_TABLES: [(&str, &str); 2] = [
+    ("MEASURE_TABLE", "kestrike-measure"),
+    ("END_TO_END_TABLE", "kestrike-end-to-end"),
+];
+
+/// The text of the scan's constant `name`, with its escapes read.
+fn scan_table(scan: &str, name: &str) -> String {
+    let prefix = format!("const {name}: &str = \"");
+    assert_eq!(scan.matches(&prefix).count(), 1, "{name}");
+    let start = scan.find(&prefix).expect("the scan's table") + prefix.len();
     let literal = &scan[start..start + scan[start..].find("\";").expect("the table's end")];
     literal.replace("\\n", "\n").replace("\\\"", "\"")
 }
 
-fn measure_table_of(manifest: &str) -> String {
-    let head = "[[bin]]\nname = \"kestrike-measure\"\n";
-    assert_eq!(manifest.matches(head).count(), 1);
-    let at = manifest.find(head).expect("the measure binary's table");
+/// The whole table of the binary `name` in `manifest`: its `[[bin]]` header and each line up
+/// to the next header, less the blank lines and the comments that close it.
+fn table_of(manifest: &str, name: &str) -> String {
+    let head = format!("[[bin]]\nname = \"{name}\"\n");
+    assert_eq!(manifest.matches(&head).count(), 1, "{name}");
+    let at = manifest.find(&head).expect("the binary's table");
     let mut lines: Vec<&str> = manifest[at..].split_inclusive('\n').take(1).collect();
     let behind = manifest[at..].split_inclusive('\n').skip(1);
     lines.extend(behind.take_while(|line| !line.trim_start().starts_with('[')));
@@ -1859,10 +1916,20 @@ fn measure_table_of(manifest: &str) -> String {
     lines.concat()
 }
 
+/// Each of [`ADMITTED_TABLES`] as the scan's constant states it and as `manifest` holds it
+/// whole. The scan counts a constant's text in the manifest and takes it out, which a table
+/// with a key more behind that text passes; the two texts of a pair are equal only where the
+/// manifest's table ends where the constant does.
+fn admitted_tables(scan: &str, manifest: &str) -> [(String, String); 2] {
+    ADMITTED_TABLES
+        .map(|(constant, binary)| (scan_table(scan, constant), table_of(manifest, binary)))
+}
+
 #[test]
 fn the_measure_table_of_the_manifest_is_read_up_to_the_next_header() {
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let measure_table_of = |manifest: &str| table_of(manifest, "kestrike-measure");
     let table = measure_table_of(&manifest);
     assert!(
         table.starts_with("[[bin]]\n") && table.ends_with("test = false\n"),
@@ -1881,6 +1948,40 @@ fn the_measure_table_of_the_manifest_is_read_up_to_the_next_header() {
     }
     let ended = &manifest[..manifest.find(&table).expect("the table") + table.len()];
     assert_eq!(measure_table_of(ended), table);
+}
+
+/// Each table the scan admits is held whole, to the next header: the scan's two constants
+/// are the manifest's two tables, each as it is written out here. A manifest with a key more
+/// behind the lines of an admitted table, `test = false` behind the end-to-end program's
+/// `path`, or `harness = false` behind the measure binary's last line, still holds the
+/// constant's text once, so the scan's own count reads one and its take leaves a line that
+/// declares no binary; the whole table of that manifest is the constant's text with the key
+/// behind it, and it differs from the constant. A guard that held one of the two tables whole,
+/// or that looked for a constant's text as a part of the manifest, passes such a manifest.
+#[test]
+fn a_key_behind_the_lines_of_an_admitted_table_is_no_part_of_the_table_the_scan_admits() {
+    const MEASURE: &str = "[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\nrequired-features = [\"measure\"]\ntest = false\n";
+    const END_TO_END: &str = "[[bin]]\nname = \"kestrike-end-to-end\"\npath = \"benches/end_to_end/kestrike-end-to-end.rs\"\n";
+    let read = |file: &str| {
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap()
+    };
+    let (scan, manifest) = (read("tests/soak_cli.rs"), read("Cargo.toml"));
+    let whole = |table: &str| (table.to_owned(), table.to_owned());
+    assert_eq!(
+        admitted_tables(&scan, &manifest),
+        [whole(MEASURE), whole(END_TO_END)]
+    );
+    for (at, table, key) in [
+        (0, MEASURE, "harness = false\n"),
+        (1, END_TO_END, "test = false\n"),
+    ] {
+        let longer = format!("{table}{key}");
+        let planted = manifest.replacen(table, &longer, 1);
+        assert_eq!(planted.matches(table).count(), 1, "{key}");
+        let mut expected = [whole(MEASURE), whole(END_TO_END)];
+        expected[at].1 = longer;
+        assert_eq!(admitted_tables(&scan, &planted), expected, "{key}");
+    }
 }
 
 const REPOSITORY: &str = "repository = \"https://github.com/ahrav/kestrike\"";
@@ -2089,8 +2190,9 @@ fn each_manifest_form_that_enables_measure_is_a_gap_of_its_own() {
 /// reversal through the census of the binaries to the loop that refuses
 /// one holding the catalog's mark or the control mark. A copy of the scan with one step commented out,
 /// a forward needle, a loop over part of the list or a binary skipped
-/// fails this guard. This reads the code's shape; the scan's own run reads
-/// the binaries.
+/// fails this guard. Each table the scan admits is the manifest's whole
+/// table of that binary, read up to the next header. This reads the code's
+/// shape; the scan's own run reads the binaries.
 #[test]
 fn the_scans_search_for_the_mark() {
     let scan =
@@ -2103,12 +2205,19 @@ fn the_scans_search_for_the_mark() {
     assert_eq!(text, super::chaos::tests::REVERSED_MARK);
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    assert_eq!(measure_table(&scan), measure_table_of(&manifest));
+    for (stated, held) in admitted_tables(&scan, &manifest) {
+        assert_eq!(
+            stated, held,
+            "a table the scan admits, and the manifest's whole table"
+        );
+    }
     assert!(searches_for_the_mark(&scan));
     let refusal = "            assert!(\n                memchr::memmem::find(&bytes, needle.as_bytes()).is_none(),\n";
     let control = "            assert!(\n                memchr::memmem::find(&bytes, control.as_bytes()).is_none(),\n";
     let census = "        assert_eq!(\n            sources, names,\n";
-    let manifest = "            !declares_bin(&manifest)\n";
+    let manifest = "                && !declares_bin(&manifest)\n";
+    let count = "            admitted == 1\n";
+    let admission = "        let manifest = manifest.replacen(END_TO_END_TABLE, \"\", 1);\n";
     let list = "        let scanned = [\n";
     let each = "        for binary in scanned {\n";
     for (step, line) in [
@@ -2116,6 +2225,8 @@ fn the_scans_search_for_the_mark() {
         ("the control refusal", control),
         ("the census", census),
         ("the manifest check", manifest),
+        ("the count of the admitted table", count),
+        ("the admission of the one table", admission),
     ] {
         assert_eq!(scan.matches(line).count(), 1, "{step}");
         let indent = &line[..line.len() - line.trim_start().len()];
@@ -2151,8 +2262,9 @@ fn the_scans_search_for_the_mark() {
 
 /// Whether the code tokens of `scan` hold the scan's test once, whole: the
 /// reversals of the needle and the control needle and their checks, the
-/// five binaries, their census against the sources under `src/bin` and
-/// the manifest, and the loop that reads each binary whole and refuses it
+/// six binaries, their census against the sources under `src/bin`, the
+/// manifest and the one table it admits beside the measure binary's, and
+/// the loop that reads each binary whole and refuses it
 /// when it holds the catalog's mark or the control mark.
 fn searches_for_the_mark(scan: &str) -> bool {
     let code = tokens(scan).concat();
@@ -2161,15 +2273,19 @@ fn searches_for_the_mark(scan: &str) -> bool {
                     letcontrol:String=REVERSED_CONTROL_MARK.chars().rev().collect();\
                     assert!(needle.starts_with(\"\")&&needle.ends_with(\"\"),\"\");\
                     assert!(control.starts_with(\"\")&&control.ends_with(\"\"),\"\");";
-    let census = "letscanned=[env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),];\
+    let census = "letscanned=[env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),];\
                   letnames:Vec<String>=scanned.iter().map(|binary|name_of(Path::new(binary))).collect();\
                   letsources=bin_sources(Path::new(concat!(env!(\"\"),\"\"))).unwrap();\
                   letmeasure=sources.iter().filter(|name|*name==\"\").count();\
-                  letsources:Vec<String>=sources.into_iter().filter(|name|name!=\"\").collect();\
+                  letmutsources:Vec<String>=sources.into_iter().filter(|name|name!=\"\").collect();\
                   letmanifest=fs::read_to_string(concat!(env!(\"\"),\"\")).unwrap();\
                   assert!(measure==1&&manifest.matches(MEASURE_TABLE).count()==1,\"\");\
                   letmanifest=manifest.replacen(MEASURE_TABLE,\"\",1);\
-                  assert!(!declares_bin(&manifest)&&!Path::new(concat!(env!(\"\"),\"\")).exists(),\"\");\
+                  letadmitted=manifest.matches(END_TO_END_TABLE).count();\
+                  letmanifest=manifest.replacen(END_TO_END_TABLE,\"\",1);\
+                  assert!(admitted==1&&!declares_bin(&manifest)&&!Path::new(concat!(env!(\"\"),\"\")).exists(),\"\");\
+                  sources.push(\"\".to_owned());\
+                  sources.sort();\
                   assert_eq!(sources,names,\"\");";
     let body = "forbinaryinscanned{letbytes=artifact(Path::new(binary)).unwrap();\
                 assert!(memchr::memmem::find(&bytes,needle.as_bytes()).is_none(),\"\");\
@@ -2882,6 +2998,95 @@ fn each_attempt_fixture_fails_its_own_rule() {
         |source| format!("{source}#[path = \"x.rs\"]\nmod probe;\n"),
     );
     assert_eq!(guarded(&beside), [unnamed("storage/x.rs")]);
+    // Below an inline module the compiler resolves a `path` against the
+    // directory the file owns where the outermost inline module stands at
+    // the file's top level or in a macro's input that the macro passes on
+    // there, and against the file's own directory where that module stands
+    // in a block. The two differ in a file that does not own its directory,
+    // as `storage/gate.rs`, and the tokens do not tell a block from a
+    // macro's input. So there a `path` below an inline module inside a
+    // brace is a finding, wherever its text leads. In each row the attempt
+    // stands in the file the compiler reads, and the file of the other
+    // reading, where the row holds one, is empty.
+    let unplaced = "storage/gate.rs: module `x` names a `path` below an inline module inside a \
+                    brace, which the walk does not place";
+    let block = "fn f() { mod m { #[path = \"x.rs\"] mod x; } }\n";
+    // The findings over the small crate with `text` added to `file` and the
+    // `extra` files standing.
+    let planted = |file: &str, text: &str, extra: &[(&str, &str)]| {
+        guarded(&edited(attempt_crate("", extra), file, |source| {
+            format!("{source}{text}")
+        }))
+    };
+    let placed = [
+        // The compiler reads `storage/m/x.rs`. A walk that resolved the path
+        // below the owned directory reads the empty `storage/gate/m/x.rs`
+        // and passes the tree.
+        (
+            planted(
+                "storage/gate.rs",
+                block,
+                &[("storage/m/x.rs", PROBE), ("storage/gate/m/x.rs", "")],
+            ),
+            [unplaced.to_owned()],
+        ),
+        // With the compiler's file alone, that walk reports a module that
+        // resolves to no file, which names another fault than the tree's.
+        (
+            planted("storage/gate.rs", block, &[("storage/m/x.rs", PROBE)]),
+            [unplaced.to_owned()],
+        ),
+        // In a function that a test build alone compiles, the compiler's
+        // path leaves `src` for `../out.rs`, which the catalog guard does
+        // not read. From the owned directory the same text names `out.rs`
+        // under `src`, and a walk that resolved it there records nothing
+        // for a test-only path that stays.
+        (
+            planted(
+                "storage/gate.rs",
+                "#[cfg(test)]\nfn f() { mod m { #[path = \"../../../out.rs\"] mod x; } }\n",
+                &[("../out.rs", PROBE), ("out.rs", "")],
+            ),
+            [unplaced.to_owned()],
+        ),
+        // A macro that passes its input on at the file's top level: the
+        // compiler reads `storage/gate/m/x.rs`. The finding stands here as
+        // well, since the tokens do not say what a macro makes of its input.
+        // A walk that took every brace for a block reads the empty
+        // `storage/m/x.rs` and passes the tree.
+        (
+            planted(
+                "storage/gate.rs",
+                "wrap! { mod m { #[path = \"x.rs\"] mod x; } }\n",
+                &[("storage/gate/m/x.rs", PROBE), ("storage/m/x.rs", "")],
+            ),
+            [unplaced.to_owned()],
+        ),
+        // `storage/mod.rs` owns its directory, so both readings resolve
+        // below `storage/m` and the path is read. A walk that refused the
+        // shape in every file fails this row.
+        (
+            planted("storage/mod.rs", block, &[("storage/m/x.rs", PROBE)]),
+            [unnamed("storage/m/x.rs")],
+        ),
+        // An inline module at the file's top level takes the owned directory
+        // ahead of the block, so both readings resolve below
+        // `storage/gate/outer/m`. A walk that refused a `path` below any
+        // brace fails this row.
+        (
+            planted(
+                "storage/gate.rs",
+                "mod outer { fn f() { mod m { #[path = \"x.rs\"] mod x; } } }\n",
+                &[
+                    ("storage/gate/outer/m/x.rs", PROBE),
+                    ("storage/outer/m/x.rs", ""),
+                ],
+            ),
+            [unnamed("storage/gate/outer/m/x.rs")],
+        ),
+    ];
+    let (found, expected): (Vec<_>, Vec<_>) = placed.into_iter().unzip();
+    assert_eq!(found, expected);
     // A skipped last field ends before the brace that closes its literal,
     // so the inline module around it closes where it does.
     let last = attempt_crate(
@@ -3100,6 +3305,25 @@ fn each_attempt_fixture_fails_its_own_rule() {
             &away
         ),
         ["Cargo.toml: target path src/../benches/tool.rs, which the walk does not read"]
+    );
+    // A binary's table can name its root under the crate's own `benches`, in a path with no
+    // `..`. The walk takes the file the map holds there as a root and finds the attempt in it:
+    // a walk that kept the path's finding reads no attempt there, and neither does one that
+    // took the root and read nothing behind it.
+    let bench = "[[bin]]\nname = \"tool\"\npath = \"benches/tool.rs\"\n";
+    assert_eq!(built(bench, &away), [unnamed("../benches/tool.rs")]);
+    // The same table over a map that holds no such file keeps the finding, and so does a path
+    // that enters `benches` and leaves it through `..` for a file the map holds under `src`.
+    assert_eq!(
+        built(bench, &small()),
+        ["Cargo.toml: target path benches/tool.rs, which the walk does not read"]
+    );
+    assert_eq!(
+        built(
+            "[[bin]]\nname = \"tool\"\npath = \"benches/../src/tool.rs\"\n",
+            &added(small(), "tool.rs", PROBE)
+        ),
+        ["Cargo.toml: target path benches/../src/tool.rs, which the walk does not read"]
     );
     // The redirected library root leaves the gate file unreached, so the
     // fixture's tables are empty.

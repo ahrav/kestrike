@@ -3,13 +3,6 @@
 //! the preparation supports widths 1 and 8. So `Preparation` hashes ahead one key at a time on the scalar
 //! mechanism and a whole group of eight only on an AVX-512 mechanism.
 //!
-//! The tests run the production `Preparation` over a production indexed storage whose hasher is keyed with
-//! a fixed pair and set to one mechanism of `Lanes::available()`. The window holds seventeen distinct keys, so
-//! it spans two full groups of eight and a final group of one. The run primes the window, then for each
-//! position takes the position's lookup context and advances, as a batch lookup does. Around `prime` and around
-//! each `advance` it reads three thread-local counters of the index: route derivations (`DERIVATIONS`), runs of
-//! the AVX-512 kernel (`VECTOR_PASSES`) and scalar passes of the multi-key entry (`SCALAR_PASSES`).
-//!
 //! The expected counts are written in numbers for each mechanism. None is computed from `Lanes::width()` or
 //! `KeyHasher::lane_width()`, which a defect in the widths would change with the code under test.
 //!
@@ -82,7 +75,7 @@ fn since(before: Step) -> Step {
 /// storage and the preparation end with this call; the caller asserts on the plain values returned.
 fn run(lanes: Lanes) -> Observed {
     let keys = window();
-    let mut storage = storage(32, &index_config(&[16usize, 16], (1, 1), 1));
+    let mut storage = storage(32, &index_config(&[32usize, 32], (1, 1), 1));
     storage.install_hasher(
         KeyHasher::with_key_pair(0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908).with_lanes(lanes),
     );

@@ -89,7 +89,7 @@ pub(super) fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_it
     };
     assert_eq!(
         (wait.host, &wait.exit),
-        (H1, &Exit::Rerun(Rerun::RoleChanged))
+        (H1, &Exit::Rerun(Rerun::RoleUnsettled))
     );
     assert!(handed(&report).round <= wait.round, "{wait:?}");
     assert_eq!(report.hosts.role_changes, [(wait.round, S6, H1)]);
@@ -1460,22 +1460,28 @@ fn a_handoff_scripts_its_target_s_role_change_only_through_its_own_row_and_the_r
     let scripted = run_shared(&Config::handoff(1)).expect("a run inside the limits");
     let planned = run_shared(&Config::planned_handoff(1)).expect("a run inside the limits");
     let changed = Exit::Rerun(Rerun::RoleChanged);
-    for (report, cell, target) in [(&scripted, HANDOFF_CELL, H1), (&planned, HANDED, H5)] {
+    let unsettled = Exit::Rerun(Rerun::RoleUnsettled);
+    let ended = [
+        (&scripted, HANDOFF_CELL, H1, &unsettled),
+        (&planned, HANDED, H5, &changed),
+    ];
+    for (report, cell, target, exit) in ended {
         assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
         assert_eq!(hosts::unscripted_wait(report), None);
         let [wait] = &report.shards[cell].wait_exits[..] else {
             panic!("one ended period: {:?}", report.shards[cell].wait_exits);
         };
-        assert_eq!((wait.host, &wait.exit), (target, &changed));
+        assert_eq!((wait.host, &wait.exit), (target, exit));
     }
     // The rule's failure at the ended period of `cell`'s wait in `report`.
     let failure = |report: &Report, cell: usize| {
         let wait = &report.shards[cell].wait_exits[0];
         let place = format!(
-            "shard {} host {} round {} exit Rerun(RoleChanged)",
+            "shard {} host {} round {} exit {:?}",
             cell + 1,
             wait.host,
-            wait.round
+            wait.round,
+            wait.exit
         );
         Verdict::Fail(hosts::WAIT_EXIT, place)
     };
@@ -1597,10 +1603,11 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
     let failure = |report: &Report, cell: usize| {
         let wait = &report.shards[cell].wait_exits[0];
         let place = format!(
-            "shard {} host {} round {} exit Rerun(RoleChanged)",
+            "shard {} host {} round {} exit {:?}",
             cell + 1,
             wait.host,
-            wait.round
+            wait.round,
+            wait.exit
         );
         Some(Verdict::Fail(hosts::WAIT_EXIT, place))
     };
@@ -1851,4 +1858,146 @@ fn a_handoff_over_a_record_the_lane_refuses_issues_no_transfer() {
         assert_eq!(fleet.record_now(HANDOFF_CELL), record);
         assert!(live[HANDOFF_CELL].is_some(), "the outgoing owner stays");
     });
+}
+
+/// A restart that parks on a request to retire publishes no status in the fleet, and the fleet's rules on a
+/// parked restart read its run clean. The fleet calls `host::incarnation::begin` and never the blocking driver, so
+/// no fleet run reaches the driver's handover of the request: this case holds what the fleet does model of that
+/// park. The handoff commits its transfer to H1, and the volume's record then takes a modification record, so
+/// H1's restart refuses at its record reads with a flip request, `Exit::Retire`, and parks. The record names the
+/// outgoing owner's host standby, and every agent holds the handoff's scaled restart grace. Across that grace the
+/// park runs its view periods and the host log lists no status of the parked process: the park counts none, and
+/// the parked-status rule's list stays empty. H1's health bit reads true inside the grace and false past it, as
+/// silence behind a `Starting` status reads. The host rules read the run past both rules on a parked restart, to
+/// the lineage witness the parked target cannot give, and the same report with one status listed for the park
+/// fails the parked-status rule.
+#[test]
+fn a_restart_s_handover_publishes_no_status() {
+    use crate::failover::records::Modification;
+    let config = Config::handoff(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let grace = hosts::HANDOFF_GRACE_ROUNDS;
+    // Whether the fleet's log held H1's shard exempt as the restart parked, half a grace on and a grace behind
+    // that. The log exempts a shard in the first turn whose agent reads its holder's host unhealthy and keeps
+    // it, so the first two reads show that no turn up to them read H1 unhealthy.
+    let mut unhealthy = [false; 3];
+    // H1's health bit at the same three points, read from its agent at the detector time of the agent's own
+    // turn, and the round of the last stretch behind which it first reads false: the grace's end, which the
+    // samples on either side stand clear of by more than one round.
+    let mut healthy = [false; 3];
+    let mut ended = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let mut rounds = 0;
+        while !(hosts::booted(fleet) && fleet.cells[HANDOFF_CELL].waiting.is_some()) {
+            assert!(rounds < 4 * hosts::TAIL_ROUNDS, "the fleet boots");
+            fleet.turn(live);
+            rounds += 1;
+        }
+        fleet.hand_off(live, HANDOFF_CELL, false)?;
+        assert!(fleet.log.handoffs[0].committed, "{:?}", fleet.log.handoffs);
+        let (target, outgoing) = {
+            let placement = &fleet.cells[HANDOFF_CELL].placement;
+            (placement.standby, placement.owner)
+        };
+        let record = fleet.record_now(HANDOFF_CELL);
+        let held = fleet.volume_record(record.active);
+        let modified = VolumeRecord {
+            modification: Some(Modification::InProgress),
+            ..held.expect("the active volume's record")
+        };
+        super::host_tests::commit(fleet, Key::Volume(record.active), modified.encode());
+        let named = ShardRecord {
+            standby: Some(fleet.topology.members[outgoing].host),
+            ..record
+        };
+        super::host_tests::commit_shard(fleet, &named);
+        fleet.reread_hosts(HANDOFF_CELL);
+        fleet.grace_us = Some(grace * ROUND_US);
+        for host in &mut fleet.hosts {
+            if let Some(agent) = host.agent.as_mut() {
+                agent.set_restart_grace(grace * ROUND_US);
+            }
+        }
+        let mut rounds = 0;
+        while fleet.parks.is_empty() {
+            assert!(rounds < hosts::TAIL_ROUNDS, "the target parks");
+            match fleet.refused_due() {
+                Some(due) => fleet.rerun_refused(live, slots, due)?,
+                None => fleet.turn(live),
+            }
+            rounds += 1;
+        }
+        assert_eq!(fleet.parked_on(HANDOFF_CELL), [target]);
+        let health = |fleet: &Fleet<'_>| {
+            let agent = fleet.hosts[target].agent.as_ref();
+            let at = fleet.detector_now() + fleet.agent_phase(target);
+            agent.expect("the target's agent").healthy(at)
+        };
+        unhealthy[0] = fleet.log.exempt.contains(&S6);
+        healthy[0] = health(fleet);
+        for _ in 0..grace / 2 {
+            fleet.turn(live);
+        }
+        unhealthy[1] = fleet.log.exempt.contains(&S6);
+        healthy[1] = health(fleet);
+        for round in 0..grace {
+            fleet.turn(live);
+            if ended.is_none() && !health(fleet) {
+                ended = Some(round);
+            }
+        }
+        unhealthy[2] = fleet.log.exempt.contains(&S6);
+        healthy[2] = health(fleet);
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let [park] = &report.hosts.parks[..] else {
+        panic!("one park: {:?}", report.hosts.parks);
+    };
+    assert_eq!((park.shard, park.host), (S6, H1));
+    assert!(matches!(park.exit, Exit::Retire(_)), "{park:?}");
+    assert!(park.periods > 1, "{park:?}");
+    assert_eq!((park.published, park.left.clone()), (0, None), "{park:?}");
+    let published = &report.hosts.parked_published;
+    assert!(published.is_empty(), "{published:?}");
+    assert!(
+        !held(&report).contains(&(H1, S6)),
+        "{:?}",
+        report.hosts.held
+    );
+    assert_eq!(
+        healthy,
+        [true, true, false],
+        "H1 reads healthy as its restart parks and inside the grace, and unhealthy once its silence passed it"
+    );
+    let ended = ended.expect("the grace ends inside the last stretch");
+    assert!(
+        ended > 1 && ended + 2 < grace,
+        "the grace ends {ended} rounds into the last stretch of {grace}, more than a round from each sample"
+    );
+    assert_eq!(
+        unhealthy,
+        [false, false, true],
+        "the log exempts H1's shard in no turn up to the sample inside the grace, and holds it exempt past it"
+    );
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun("witness target-lineage-served missing"),
+        "{}",
+        report.lines().join("\n")
+    );
+    let mut listed = report.clone();
+    (listed.hosts.parked_published).push((park.round, park.host, park.shard));
+    assert_eq!(
+        hosts::expected(&listed),
+        Verdict::Fail(
+            hosts::PARKED_STATUS,
+            format!("shard {S6} host {H1} round {}", park.round)
+        )
+    );
 }

@@ -1,6 +1,6 @@
 use super::tests::{
-    Planted, commits, limit_volume, other_encoding_block, other_encoding_volume, overlong_volume,
-    owner,
+    Planted, capped_volume, commits, limit_volume, other_encoding_block, other_encoding_volume,
+    overlong_volume, owner,
 };
 use super::{Decided, Fallback, Held, Plant, Verdict, fall_back, verdict};
 use crate::failover::fresh::tests::registrant;
@@ -15,6 +15,7 @@ use crate::host::serve::tests::{
     warm_volume_with,
 };
 use crate::host::serve::{BringUp, Custody, bring_up};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::owner_tests::Mux;
 use crate::storage::device::sim::{Fault, Media, SimControl, Stage};
@@ -44,6 +45,7 @@ pub(crate) struct Host<'w> {
     failing: Option<u32>,
     physical: Box<dyn PhysicalClock>,
     change: fn(&Control),
+    owner: Option<crate::net::OwnerConfig>,
 }
 
 impl<'w> Host<'w> {
@@ -60,6 +62,7 @@ impl<'w> Host<'w> {
             failing: None,
             physical: ScriptedClock::trusted(),
             change: |_| {},
+            owner: None,
         }
     }
 
@@ -85,6 +88,14 @@ impl<'w> Host<'w> {
 
     fn changing(self, change: fn(&Control)) -> Self {
         Self { change, ..self }
+    }
+
+    /// `putless` sets the host owner's PUT cap to zero.
+    fn putless(self) -> Self {
+        Self {
+            owner: Some(crate::net::put_tests::PUTLESS),
+            ..self
+        }
     }
 
     pub(crate) fn run<R>(
@@ -128,15 +139,19 @@ impl<'w> Host<'w> {
             }
             ticks()
         };
+        let mut serving = endpoint(&wire, &receive);
+        if let Some(owner) = self.owner {
+            serving.config = owner;
+        }
         let mut brought = inline(|| {
             bring_up(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 tenure,
                 crate::host::Attachment {
                     clock: self.physical,
                     ..attachment(self.storage)
                 },
-                endpoint(&wire, &receive),
+                serving,
                 &mut budget,
                 None,
                 now_us,
@@ -177,7 +192,7 @@ impl<'w> Host<'w> {
     ) -> (u64, MetadataOutcome, Option<LoadCause>, Fallback) {
         let registry = own_holds();
         let host = Host::over((store, &registry, media), storage).clocked(clock);
-        host.run(|brought, _, _, given| {
+        host.putless().run(|brought, _, _, given| {
             let Err(unbrought) = brought else {
                 panic!("the load reached Live");
             };
@@ -205,7 +220,7 @@ impl<'w> Host<'w> {
     ) -> (bool, Readiness, u64, Vec<bool>, R) {
         let registry = own_holds();
         let host = Host::over((store, &registry, media), storage).clocked(clock);
-        host.run(|brought, _, _, given| {
+        host.putless().run(|brought, _, _, given| {
             let Ok(owner) = brought else {
                 panic!("the start ended short of an owner");
             };
@@ -430,6 +445,8 @@ fn a_fencing_that_a_later_fence_withdrew_holds_on_coverage_under_a_standing_auth
 
 #[test]
 fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
+    use crate::failover::report::Withdrawal;
+    use crate::net::ownership::ActivatedEpoch;
     let gate = HostGate::qualified();
     let (store, media, _) = warm_volume_with(true);
     let registry = own_holds();
@@ -446,6 +463,21 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         let target = Target::of(read.value());
         assert_eq!(unbrought.exit, Exit::Retire(target));
         assert!(matches!(unbrought.custody, Custody::Owner(_)));
+        // The parked status of the bring-up's request, read here ahead of the custody's release: it names the
+        // request's target, and its entry holds the acquired tenure's `(g, 2E)` and what the owner read of its
+        // authority behind the Report that withdrew it, the state `withdrawn`, the flip request and that
+        // withdrawal's cause.
+        let requested = unbrought.requested.expect("the request's parked status");
+        let entry = requested.entry.expect("the request's entry");
+        let epoch = ActivatedEpoch::new(2 * target.attempts).expect("the tenure's epoch");
+        assert_eq!(
+            (requested.target, entry.tenure),
+            (Some(target), Some((target.generation, epoch)))
+        );
+        assert_eq!(
+            (entry.serving, entry.flip, entry.withdrawal),
+            (Some(State::Withdrawn), true, Some(Withdrawal::Report))
+        );
         let at = requests(&store);
         let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
@@ -674,7 +706,8 @@ fn a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause
             owner.open_reason().to_string(),
             format!(
                 "LoadRefusal::Unreadable unread_units=0 first_unread_unit=- unread_blocks=1 \
-                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0"
+                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0 first_unit_read=- \
+                 first_lsn_read=Nvme(4)"
             ),
             "the one block of the suffix fails its read, which the load issues once"
         );
@@ -755,8 +788,8 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
     use crate::storage::warm_sim::{insertion_steps_left, storage_of};
     let gate = HostGate::qualified();
     let rows: [(LoadRefusal, Make); 3] = [
-        (LoadRefusal::Limits, || storage_of(64, [1, 32])),
-        (LoadRefusal::Limits, || storage_of(64, [32, 1])),
+        (LoadRefusal::Limits, || storage_of(64, [1, 0])),
+        (LoadRefusal::Limits, || storage_of(64, [0, 1])),
         (LoadRefusal::Slot, || {
             let storage = storage(1);
             insertion_steps_left(&storage, 1);
@@ -798,7 +831,7 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
         assert_eq!(shard_now(&store), bumped(before), "row {at}");
     }
     let controls: [Make; 2] = [
-        || storage_of(64, [2, 2]),
+        || storage_of(64, [4, 0]),
         || {
             let storage = storage(1);
             insertion_steps_left(&storage, 4);
@@ -826,7 +859,7 @@ fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_a
     let limit = Some(LoadCause::Limit);
     let rows: [(Volume, &str, Option<LoadCause>, &str); 3] = [
         (
-            || limit_volume(false),
+            limit_volume,
             "LoadRefusal::StaleWrite cause=Limit",
             limit,
             "LoadRefusal::StaleWrite cause=Limit",
@@ -838,7 +871,7 @@ fn under_an_untrusted_recovery_clock_a_limit_the_stage_selects_keeps_its_cause_a
             "LoadRefusal::OtherEncoding cause=Limit",
         ),
         (
-            || limit_volume(true),
+            capped_volume,
             "LoadRefusal::Unrestorable cause=Limit",
             Some(LoadCause::Clock),
             "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot",
@@ -958,10 +991,10 @@ fn a_stored_deadline_past_the_local_clocks_last_second_reads_clock_and_holds() {
 #[test]
 fn a_takeover_and_a_limit_drop_on_one_read_version_commit_exactly_one() {
     let gate = HostGate::qualified();
-    for several_extents in [false, true] {
+    {
         for takeover_first in [true, false] {
-            let row = format!("several extents {several_extents}, takeover first {takeover_first}");
-            let (store, media) = limit_volume(several_extents);
+            let row = format!("takeover first {takeover_first}");
+            let (store, media) = limit_volume();
             let registry = own_holds();
             let before = shard_now(&store);
             let volume = storage(1);

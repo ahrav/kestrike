@@ -2,17 +2,21 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE BUILD: [`build`] is the one place that forms a hosted [`Config`], by a literal that names every field of it and of the values it holds, so a later field of the handle's configuration stops the build here until the record holds its member.
-//! - CALLED, NOT COPIED: the build refuses only what it cannot form, a pointer, a count, a length, a node or an enumerator the record's own types rule out, and judges no value of the configuration: the handle's checks refuse those, each by its field.
+//! - ONE BUILD: [`build`] is the one place that forms a hosted [`Config`], by a literal that names every field of it and of the values it holds, so a later field of the handle's configuration stops the build here until the record holds its member or the literal names the one value every start through the boundary takes for it.
+//! - CALLED, NOT COPIED: the build refuses only what it cannot form, a pointer, a count, a length, a node or an enumerator the record's own types rule out, an endpoint's id that is no text and a descriptor that does not duplicate, and judges no value of the configuration: the handle's checks refuse those, each by its field.
 //! - BOUNDED AHEAD OF THE COPIES: each list and each path is read under its cap, and the slots' lists of endpoints, which the build copies, are held together under the lists' cap ahead of the first read through a slot's pointer, so the bytes one start copies are bounded by the caps and not by their product.
+//! - THE CALLER'S DESCRIPTORS STAY THE CALLER'S: the controller's channel is given as two open descriptors, and the build keeps a duplicate of each and neither of the caller's. A record that is refused, here or by the handle, closes the duplicates alone, so the caller's two stand as they stood behind every answer of the start.
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::net::Ipv4Addr;
+use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::{Config, Dataplane, PrincipalKey, Slot};
+use super::super::{Config, Controller, Dataplane, PrincipalKey, Slot, Supervision};
 use super::abi::{self, LIST_CAP, PATH_CAP};
 use super::reads::{key, list};
 use crate::native::dma::DmaPolicy;
@@ -30,11 +34,35 @@ unsafe fn path(pointer: *const u8, len: u32) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
-/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a list pointer off its element's alignment beside such a count, a null credential, a count above [`LIST_CAP`], the slots' counts of endpoints together above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, or an enumerator that numbers nothing.
+/// A file over a duplicate of the open descriptor `caller`, or `None` for a number that names no open descriptor and where the process can open no further one. THE CALLER'S DESCRIPTORS STAY THE CALLER'S: the duplicate is this build's own, closed with the file, and `caller` is neither kept nor closed.
+fn duplicated(caller: i32) -> Option<File> {
+    // SAFETY: the call passes three integers and reads no memory of a caller's; the kernel refuses a number that names no open descriptor. The third is the least number the duplicate may take, which keeps it off the three standard streams.
+    let own = unsafe { libc::fcntl(caller, libc::F_DUPFD_CLOEXEC, 3) };
+    // SAFETY: a result that is not negative is a descriptor this call opened, which no other value owns.
+    (own >= 0).then(|| unsafe { File::from_raw_fd(own) })
+}
+
+/// The controller supervisor's channel that `record` gives: the endpoint's id and a duplicate of each of the two descriptors. `None` for an id whose pointer and length are refused as a path's are or whose bytes are no UTF-8, and for a descriptor [`duplicated`] refuses.
 ///
 /// # Safety
 ///
-/// Each list of `record` whose count is neither zero nor above its cap is null, off its element's alignment, or points to its count of initialized elements in one allocation, each slot's endpoints likewise, each path likewise for its length of bytes, and the credential is null or points to 32 initialized bytes; all of them stay allocated, and nothing writes them, for this call.
+/// As [`list`], for the `controller_endpoint_len` bytes at `controller_endpoint`.
+unsafe fn controller(record: &abi::Config) -> Option<Controller> {
+    let (id, len) = (record.controller_endpoint, record.controller_endpoint_len);
+    // SAFETY: the caller's contract.
+    let endpoint = unsafe { list(id, len, PATH_CAP) }?;
+    Some(Controller {
+        endpoint: String::from_utf8(endpoint.to_vec()).ok()?,
+        requests: Arc::new(duplicated(record.controller_requests)?),
+        acknowledgements: Arc::new(duplicated(record.controller_acknowledgements)?),
+    })
+}
+
+/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a list pointer off its element's alignment beside such a count, a null credential, a count above [`LIST_CAP`], the slots' counts of endpoints together above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, an enumerator that numbers nothing, or, where the record names the controller supervisor, an endpoint's id that is no UTF-8 or a descriptor that does not duplicate.
+///
+/// # Safety
+///
+/// Each list of `record` whose count is neither zero nor above its cap is null, off its element's alignment, or points to its count of initialized elements in one allocation, each slot's endpoints likewise, each path and the controller's endpoint id likewise for its length of bytes, and the credential is null or points to 32 initialized bytes; all of them stay allocated, and nothing writes them, for this call.
 pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
     // SAFETY: the caller's contract, for each of the seven reads.
     let (pools, nodes, peers, clients, slots, hugepage_dir, mappings) = unsafe {
@@ -94,6 +122,12 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
         bootstrap_attempts: client.bootstrap_attempts,
         batch: client.batch,
     };
+    // The channel's members are read only where the record names the controller supervisor.
+    let supervisor = |controlled: bool| match controlled {
+        false => Some(Supervision::Parking),
+        // SAFETY: the caller's contract, for the endpoint's id.
+        true => unsafe { controller(record) }.map(Supervision::Controller),
+    };
     Some(Config {
         dataplane: Dataplane {
             pools: pools.iter().map(pool).collect::<Option<_>>()?,
@@ -127,5 +161,6 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
         idle_sleep_us: record.idle_sleep_us,
         backoff_ceiling_us: record.backoff_ceiling_us,
         silence_floor_us: record.silence_floor_us,
+        supervisor: supervisor(abi::supervisor_of(record.supervisor)?)?,
     })
 }

@@ -122,7 +122,8 @@ fn a_restart_whose_host_never_names_a_build_lets_the_wave_go_on_within_the_host_
         world.hosts.get_mut(&host(1)).unwrap().digest = None;
         let next = tick(&mut gate, &mut world, Vec::new());
         judged(&gate, &mut world);
-        let waiting = (State::Verifying, Some(Reason::Busy), vec![], None, false);
+        let waits = |alarm| (State::Verifying, Some(Reason::Busy), vec![], None, alarm);
+        let waiting = waits(false);
         if cap == 1 {
             assert_eq!(left(&gate, &next), waiting, "cap {cap}");
         } else {
@@ -145,7 +146,7 @@ fn a_restart_whose_host_never_names_a_build_lets_the_wave_go_on_within_the_host_
         world.later(unverified.admitted_us + 10_000 - world.now_us);
         let at_bound = tick(&mut gate, &mut world, Vec::new());
         judged(&gate, &mut world);
-        assert_eq!(left(&gate, &at_bound), waiting, "cap {cap}");
+        assert_eq!(left(&gate, &at_bound), waits(true), "cap {cap}");
         world.later(1);
         let past = tick(&mut gate, &mut world, Vec::new());
         judged(&gate, &mut world);
@@ -279,6 +280,7 @@ fn two_restored_restarts_of_one_host_are_each_refused_for_the_other_and_neither_
                 "{digest:?}"
             );
         }
+        resumed_in_place(&mut world, &restored, restored.id);
         let abandoned = tick(
             &mut gate,
             &mut world,
@@ -318,7 +320,7 @@ fn restored_beside_a_host_with_no_build(hosts: u32) -> (World, Gate, [Action; 2]
 /// long as the row: once host 1's row is abandoned, host 2's row is refused `Stale` for host 1's build.
 #[test]
 fn a_rebuilt_gate_s_restored_rows_exempt_their_hosts_within_the_host_cap_and_the_progress_bound() {
-    let (mut world, gate, [other, unverified]) = restored_beside_a_host_with_no_build(1);
+    let (mut world, mut gate, [other, unverified]) = restored_beside_a_host_with_no_build(1);
     let answers = [other, unverified].map(|row| gate.deliverable(row.id, &world.observation()));
     assert_eq!(answers, [Err(Reason::HostCap), Err(Reason::Stale)]);
 
@@ -356,10 +358,6 @@ fn a_rebuilt_gate_s_restored_rows_exempt_their_hosts_within_the_host_cap_and_the
     );
 }
 
-/// An unreleased transfer exempts neither of its hosts, since a transfer replaces no process on its outgoing owner
-/// and the gate reads no report of its target for a build. With every host naming its build the wave's restart
-/// beside the transfer is deliverable and the next candidate, the transfer's outgoing owner, waits `Busy`. With the
-/// outgoing owner or the target naming none, the delivery is refused `Stale` and the wave holds `Stale`.
 #[test]
 fn an_unreleased_transfer_exempts_neither_its_outgoing_owner_nor_its_target() {
     for silent in [None, Some(2), Some(4)] {
@@ -421,7 +419,7 @@ fn a_resumed_restart_on_a_host_that_never_names_a_build_holds_stale_under_the_ho
         |reason: Reason, alarm: bool| -> Left { (State::Held, Some(reason), vec![], None, alarm) };
     let backoff = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(left(&gate, &backoff), held(Reason::Resumed, false));
-    for (later_us, alarm) in [(100, false), (4_899, false), (1, true), (6_000, true)] {
+    for (later_us, alarm) in [(100, false), (4_898, false), (1, true), (6_000, true)] {
         world.later(later_us);
         let waiting = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(left(&gate, &waiting), held(Reason::Stale, alarm));

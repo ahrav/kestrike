@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-loss-unfenced-trace-correspondence-receipt-write-back",
+  "kind": "contract-change",
+  "changed": "loss-unfenced-trace-correspondence: the model's step makes one request more ahead of its seal, the write-back of its receipt, and the replay maps that request onto the same call of Reconciler::seal as the shard read and the first page read. The two traces are written again from the changed quint/unfenced.qnt, each one state longer, and the comparison after each step is unchanged: page 0's fence, entry count and version, the shard record's generation and attempt counter, and the count of flips.",
+  "property_action": {
+    "action": "none",
+    "reason": "The replay compares what it compared: the receipt's version is no part of it, and the order that the write-back holds is the statement SealOrHold of loss-unfenced-generation-model, searched there and run over the simulated store by a case of failover/unfenced_exit_tests.rs."
+  }
+}

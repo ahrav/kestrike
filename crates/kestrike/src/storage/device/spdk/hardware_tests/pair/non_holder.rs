@@ -20,8 +20,8 @@
 //! - WAITS-FOR-A-KILL: a kill run prints, behind its check, that the controller is attached and the process waits,
 //!   and then waits. On a device the wait never returns. Over a scripted layer it returns, and the run goes on to
 //!   its stop, so the scripted layer ends every run detached. A kill run whose verdict already failed at the
-//!   wait, by a counted command or a conversion that made a native call, does not wait: it stops, detaches and
-//!   fails, so no `waiting` line asks for a kill of a run that has already failed.
+//!   wait does not wait: it stops, detaches and fails, so no `waiting` line asks for a kill of a run that has
+//!   already failed.
 //! - ONE-REGISTRATION: the registration run is a standing attach under the state directory's records, as the
 //!   production attach makes it, and then one Register of the pair's key. Its seam admits one Get Features, the
 //!   attach's confirmation of the host identifier the library set inside the connect, and one Register; every
@@ -155,8 +155,8 @@ fn verdict(console: &mut Console<'_>, judged: Result<(), String>) -> Result<(), 
 ///
 /// # Panics
 ///
-/// Where the attach refuses, the registration does not map, verify or undo, the check refuses, or the stopped
-/// controller's detach is refused. A caller on a device aborts on such an unwind.
+/// Where the attach refuses, the registration does not undo, or the stopped controller's detach is refused. A
+/// caller on a device aborts on such an unwind.
 pub(super) fn withheld<'a, 'l, N: Native>(
     station: Station<'_, 'a, 'l>,
     found: &Found,
@@ -185,18 +185,21 @@ pub(super) fn withheld<'a, 'l, N: Native>(
     let at = console.ms();
     let attached = attached_fields(pending.acceptance().identity());
     console.say(format!("non-holder attached: at-ms {at} {attached}"));
-    registration.map().expect("the registration maps its arena");
-    registration
-        .verify()
-        .expect("the registration verifies its pages");
-    pending
-        .check(&registration)
-        .expect("the stage's check passes over the verified registration");
-    let at = console.ms();
-    console.say(format!("non-holder checked: at-ms {at}"));
+    let checked = (registration.map())
+        .and_then(|()| registration.verify().map(drop))
+        .map_err(|error| format!("the registration did not map and verify: {error:?}"))
+        .and_then(|()| {
+            let checked = pending.check(&registration);
+            checked.map_err(|refusal| format!("the stage's check refused: {refusal:?}"))
+        });
+    if checked.is_ok() {
+        let at = console.ms();
+        console.say(format!("non-holder checked: at-ms {at}"));
+    }
     counted(console);
     let mut converted = Ok(());
     let handed = match form {
+        _ if checked.is_err() => Handed::Pending(pending),
         Form::Pending => {
             console.say(
                 "non-holder unread: this form makes no driver, so it reads neither the witness nor the \
@@ -236,9 +239,10 @@ pub(super) fn withheld<'a, 'l, N: Native>(
             Handed::Driver(disk)
         }
     };
-    // A kill run waits only where its verdict still stands at the wait: one that already handed the seam a counted
-    // command, or whose conversion made a native call, goes on to its stop and fails behind its detach.
-    let clean = converted.is_ok() && seam::tally().judged(Counts::default()).is_ok();
+    // A kill run waits only where its verdict still stands at the wait: any other goes on to its stop and fails
+    // behind its detach.
+    let clean =
+        checked.is_ok() && converted.is_ok() && seam::tally().judged(Counts::default()).is_ok();
     if end == End::Kill && clean {
         let (at, pid) = (console.ms(), std::process::id());
         console.say(format!(
@@ -287,7 +291,7 @@ pub(super) fn withheld<'a, 'l, N: Native>(
     let at = console.ms();
     console.say(format!("non-holder detached: at-ms {at}"));
     counted(console);
-    let judged = converted.and_then(|()| seam::tally().judged(Counts::default()));
+    let judged = (checked.and(converted)).and_then(|()| seam::tally().judged(Counts::default()));
     Ok(verdict(console, judged))
 }
 
@@ -312,8 +316,8 @@ pub(super) const REGISTRATION: Counts = Counts {
 ///
 /// # Panics
 ///
-/// Where the attach refuses, the registration does not map or verify, the table stays unquiesced, or the stop or
-/// the teardown fails. A caller on a device aborts on such an unwind.
+/// Where the attach refuses, the registration does not map or verify, or the stop or the teardown fails. A caller
+/// on a device aborts on such an unwind.
 pub(super) fn register<N: Native>(
     station: Station<'_, '_, '_>,
     found: &Found,
@@ -335,12 +339,11 @@ pub(super) fn register<N: Native>(
             SpdkDisk::<Seam<N>>::attach(host, lock, metadata, registration, config, limits)
         })
         .unwrap_or_else(|error| panic!("the registration's attach refused: {error}"));
-    registration.map().expect("the registration maps its arena");
-    registration
-        .verify()
-        .expect("the registration verifies its pages");
-    disk.enable_reservations(&registration)
-        .expect("the verified registration enables the reservation commands");
+    if let Err(unready) = super::super::super::connect::ready(&mut registration, &mut disk) {
+        // If `stop` cannot prove the controller disabled within `PATIENCE`, it parks with the registration live.
+        let stop = super::super::super::connect::stop(disk, registration, PATIENCE).map(drop);
+        panic!("the registration's driver did not turn ready: {unready:?}; its stop: {stop:?}");
+    }
     let own = disk.own();
     let at = console.ms();
     console.say(format!(
@@ -396,10 +399,13 @@ pub(super) fn register<N: Native>(
         if matches!(progress, QuiesceProgress::Quiesced(_)) {
             break;
         }
-        assert!(
-            (console.clock)().saturating_sub(started) <= PATIENCE,
-            "the registration's table stayed unquiesced: {progress:?}"
-        );
+        if (console.clock)().saturating_sub(started) > PATIENCE {
+            // The controller may write the buffer of a command the table still owns, so the thread parks with
+            // the table and the registration live.
+            super::super::super::connect::hold(&format!(
+                "the registration's table stayed unquiesced: {progress:?}"
+            ));
+        }
     }
     let Ok(disk) = table.release_idle() else {
         panic!("a quiesced table holds no command");
@@ -500,7 +506,8 @@ fn parked() {
 /// `KESTRIKE_PAIR_RUN` names. `pending-stop` and `driver-stop` are [`withheld`] in its two forms; `pending-kill`
 /// and `driver-kill` are the same with the wait for a kill behind the check, which on a device never returns;
 /// `register` is [`register`], behind the state directory's records for the second attach entry of the volume,
-/// which the case writes where they are absent and refuses where they are another entry's. Every line goes to
+/// which the case writes where they are absent and refuses where they are another entry's, or of another
+/// volume or instance than the run's. Every line goes to
 /// standard error as it is formed, and the case judges behind the detach, where a line whose write failed fails
 /// it as well. A stop that stays unproven gives no verdict: the case then waits with its controller, as a kill
 /// run waits, and on a host with no IOMMU that process is not killed before the host is contained.
@@ -509,16 +516,16 @@ fn parked() {
 /// test binding; `register` needs the binding's state directory outside `/run`. A withheld run writes nothing to
 /// the volume and registers nothing. It attaches under the bound claim of the mapped entry, which the case takes
 /// ahead of the environment's initialization and of its read of the function ([`ahead`]), as the owner's stage
-/// takes it. The mappings file's format holds no
-/// mark of the instance its bind bound, so that claim is refused for an entry read from the file and a withheld
-/// run ends there, ahead of every lock and native call, until a bind records a mark. The registration leaves
+/// takes it. The claim rejects entries lacking the instance mark recorded at bind time before acquiring a device
+/// lock or making a native call. The registration leaves
 /// this host's pair registered, holding nothing: the driver binds no command that ends a registration.
 #[test]
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the holder's host, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_RUN of the module documentation"]
 fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     use super::super::super::native::Spdk;
+    use super::super::fence_premise::start_behind;
     use super::super::{
-        AbortOnUnwind, CONFIG, arena_on, bound, held_to_entry, locked_as_read, mapped, recorded,
+        AbortOnUnwind, CONFIG, arena_on, locked, locked_as_read, mapped, recorded_as,
     };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
@@ -531,18 +538,21 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     let host = Host::system();
     let read = mapped();
     let function = (read.nvme.clone()).expect("the mappings record a volume");
-    // Ahead of the environment's initialization and of every open of the function: a withheld run's bound claim
-    // and, only behind it, the read of the function. An entry read from the mappings file carries no mark.
-    let (claim, found) = ahead(&host, &function, run, None)
+    // `ahead` acquires the withheld run's bound claim before reading the PCI function.
+    let (claim, found) = ahead(&host, &function, run, read.marks.nvme)
         .unwrap_or_else(|error| panic!("the run refused ahead of its environment: {error}"));
-    let (mut lock, env) = bound();
+    let (mut lock, mappings) = locked();
     // The claim and `found` are of the entry the owner lock holds: mappings that changed between this case's
     // read and the lock's end the case here, ahead of every attach.
-    locked_as_read(&lock, &read).unwrap_or_else(|why| panic!("{why}"));
-    if run == Run::Register {
-        recorded(&mut lock, &host, &Imds::connect(60).unwrap(), 1);
-        held_to_entry(&lock, 1).unwrap_or_else(|why| panic!("{why}"));
-    }
+    let check = || {
+        locked_as_read(&lock, &read, None)?;
+        if run == Run::Register {
+            recorded_as(&mut lock, &host, 1, || Imds::connect(60).unwrap())?;
+        }
+        Ok(())
+    };
+    let behind = start_behind(check, || super::super::started(&mappings));
+    let ((), env) = behind.unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let registration = ArenaRegistration::register(&env, &arena, dma(run)).unwrap();
     // Declared behind the registration, so an unwind aborts before the arena unmaps under a controller that may

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-superseded-get-that-sent-every-fragment-is-counted-apart",
+  "kind": "contract-change",
+  "changed": "One item that the row Supersede of verification/models/links.json cites. ServeCore::supersede in crates/kestrike/src/net/serve.rs counts a GET it ends under ServeReport::superseded_whole as well where the GET had sent every fragment of a nonempty manifest. The rule itself stands as it was: which request is ended, that its binding is freed and that no frame is sent.",
+  "property_action": {
+    "action": "none",
+    "reason": "The change adds a count and moves no state the model of the identity states: the action Supersede, its guard and its effect on the binding are unchanged, and the row's note names the second count as one the model lacks. A client frees its wire slot at a hit's last byte and its next request on the slot stands in for the final ACK, so a hit under load ends at the owner as a superseded GET that sent every fragment, and the split tells such a hit from a GET its client gave up."
+  }
+}

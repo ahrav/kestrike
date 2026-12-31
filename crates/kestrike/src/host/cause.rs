@@ -14,13 +14,23 @@
 //!   the connect returned, and the volume attach's error. Two kinds of refusal carry no value of their own. A
 //!   bring-up's other setup refusals (the facade's issue, its registration, the owner's start and the coverage's
 //!   install) reach the result as the text of their [`Exit::Fault`], which [`Cause::Exit`] holds; and a connect
-//!   that attached and then failed a readiness step leaves only its sequence's `Check::Ready`, the fresh path's
-//!   `Check::HostId`, or `SingleReachCheck::Ready` inside [`Cause::Open`] for a record of single reach. The ends
-//!   an incarnation adds around these steps are listed where it states this rule (`incarnation`'s CAUSE-KEPT).
+//!   that attached and then failed a readiness step other than an install's attach error leaves only its
+//!   sequence's `Check::Ready`, the fresh path's `Check::HostId`, or `SingleReachCheck::Ready` inside
+//!   [`Cause::Open`] for a record of single reach. An install that refused with an attach error is a cause as the
+//!   connect's own attach error is: a Host Identifier command that did not end in the driver's admin timeout
+//!   reads `SpdkAttachError::HostIdUnconfirmed failure=Timeout`. The ends an incarnation adds around these steps
+//!   are listed where it states this rule (`incarnation`'s CAUSE-KEPT).
+//! - DEADLINE-NAMED: a refusal whose fencer timed a command out at its step's deadline is [`Cause::Late`] over
+//!   the refusal's own cause, and prints ` deadline=passed` behind that cause's text. A self Preempt-and-Abort
+//!   that passed its deadline reads `restart::Check::Preempt failed=Failed(None) deadline=passed`, and the same
+//!   check behind a refused submit reads `restart::Check::Preempt failed=Failed(None)`.
 
 use std::fmt;
 
 use super::exit::Exit;
+use super::time_namespace::Refused;
+use crate::failover::admission::AdmissionError;
+use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::{fresh, restart, takeover};
 use crate::storage::Coded;
 use crate::storage::OpenReason;
@@ -38,8 +48,24 @@ pub enum Cause {
     /// ([`OpenReason::Driver`]), a refused volume attach ([`OpenReason::Attach`]), a single-reach sequence's check,
     /// and the metadata outcome or load refusal of a bring-up that ended short of `Live`.
     Open(OpenReason),
+    /// The process failed the check of its time namespace at a phase's start (CHECK-FIRST of `time_namespace`).
+    TimeNamespace(Refused),
     /// An end that carries no check and no open reason: the exit, or the fault, that ended the open stands for it.
     Exit(Exit),
+    /// The cause of a refusal whose fencer timed a command out at its step's deadline (DEADLINE-NAMED).
+    Late(Box<Cause>),
+}
+
+impl Cause {
+    pub(crate) fn file(&self) -> Option<&'static str> {
+        match self {
+            Self::Fresh(fresh::Check::Persist(AdmissionError::DurableWrite(unwritten)))
+            | Self::Open(OpenReason::SingleReach(SingleReachCheck::Persist(
+                AdmissionError::DurableWrite(unwritten),
+            ))) => unwritten.entry.file(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Cause {
@@ -49,6 +75,7 @@ impl fmt::Display for Cause {
             Self::Restart(check) => check.write_code(f),
             Self::Takeover(check) => check.write_code(f),
             Self::Open(reason) => write!(f, "{reason}"),
+            Self::TimeNamespace(refused) => write!(f, "{refused}"),
             Self::Exit(Exit::Stopped) => f.write_str("Exit::Stopped"),
             Self::Exit(Exit::Deposed) => f.write_str("Exit::Deposed"),
             Self::Exit(Exit::Retired) => f.write_str("Exit::Retired"),
@@ -57,6 +84,7 @@ impl fmt::Display for Cause {
             Self::Exit(Exit::Retire(target)) => write!(f, "Exit::Retire target={target:?}"),
             Self::Exit(Exit::Refused(refusal)) => write!(f, "Exit::Refused refusal={refusal:?}"),
             Self::Exit(Exit::Fault(text)) => write!(f, "Exit::Fault {text}"),
+            Self::Late(cause) => write!(f, "{cause} deadline=passed"),
         }
     }
 }

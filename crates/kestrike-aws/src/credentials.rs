@@ -18,16 +18,10 @@
 //! A refresh that fails names what its metadata request met by its error
 //! kind (`kind`): the service's refusals read by their status, and every
 //! other failure keeps the kind of its own error.
-//!
-//! The refresh runs on one of the role's helper threads, of which a role
-//! keeps at most `REFRESHERS`. A refresh that finds each of them still
-//! inside a request of an earlier refresh is refused with `WouldBlock`,
-//! and so is one that needs a new helper while the process's orphans are
-//! at their bound (`kept_threads::LIVE_ORPHANS`).
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use kept_threads::Workers;
@@ -54,10 +48,29 @@ pub const REFRESH_SPACING: Duration = Duration::from_secs(5);
 /// Each refresh opens its own session with this lifetime in seconds.
 const TOKEN_TTL: u32 = 60;
 
-/// The helper threads a role keeps. A helper whose request outlives its
-/// refresh's wait stays in that request for up to one wait more, so the
-/// next refresh takes the second helper.
 pub(crate) const REFRESHERS: usize = 2;
+
+const REFRESH_BOUND: Duration = Duration::from_millis(1500);
+
+/// `Role::at` gives each role `BOUNDS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Bounds {
+    /// The longest a call waits for a refresh.
+    wait: Duration,
+    limits: Limits,
+    /// A refresh starts each metadata request within this time of its own start.
+    starts: Duration,
+}
+
+const BOUNDS: Bounds = Bounds {
+    wait: REFRESH_WAIT,
+    limits: Limits {
+        io: REFRESH_WAIT,
+        total: REFRESH_WAIT,
+        bytes: LIMITS.bytes,
+    },
+    starts: REFRESH_BOUND.saturating_sub(REFRESH_WAIT),
+};
 
 const LISTING: &str = "iam/security-credentials/";
 
@@ -66,11 +79,13 @@ const LISTING: &str = "iam/security-credentials/";
 #[derive(Debug)]
 pub struct Role {
     endpoint: SocketAddr,
+    bounds: Bounds,
     held: Option<Held>,
     /// The deadline of the last refresh attempted.
     attempted: Option<Instant>,
     /// The clock reading at which the last refresh began.
     begun: Option<SystemTime>,
+    running: Option<Receiver<Refreshed>>,
     /// The threads that read the metadata service for this role.
     helpers: Workers,
 }
@@ -100,9 +115,11 @@ impl Role {
     pub(crate) fn at(endpoint: SocketAddr) -> Self {
         Self {
             endpoint,
+            bounds: BOUNDS,
             held: None,
             attempted: None,
             begun: None,
+            running: None,
             helpers: Workers::new("credential refresh", REFRESHERS),
         }
     }
@@ -118,6 +135,11 @@ impl Role {
     /// past the spacing. After a refresh it reads `clock` again and checks
     /// the credentials against that reading.
     ///
+    /// A refresh whose wait is zero under `deadline` fails as `TimedOut`
+    /// and leaves the last refresh's deadline and start in place: the
+    /// deadline check compares against that deadline and the spacing
+    /// check measures from that start.
+    ///
     /// # Errors
     ///
     /// `keys` returns the refresh's error kind, `InvalidData` for a fetched
@@ -130,6 +152,7 @@ impl Role {
         deadline: Instant,
     ) -> Result<(&Keys, SystemTime), io::ErrorKind> {
         let mut now = clock.now();
+        self.take_late(now);
         if self
             .held
             .as_ref()
@@ -144,9 +167,16 @@ impl Role {
         });
         let attempted = left.is_some() && (self.attempted == Some(deadline) || spaced);
         if left.is_none_or(|left| left < REFRESH_MARGIN) && !attempted {
-            self.attempted = Some(deadline);
-            self.begun = Some(now);
-            let refreshed = fetch(self.endpoint, deadline, left.is_some(), &self.helpers);
+            let start = Instant::now();
+            let time_left = deadline.saturating_duration_since(start);
+            let wait = refresh_wait(time_left, left.is_some(), self.bounds.wait);
+            let refreshed = if wait.is_zero() {
+                Err(io::ErrorKind::TimedOut)
+            } else {
+                self.attempted = Some(deadline);
+                self.begun = Some(now);
+                self.refresh(start + wait)
+            };
             now = clock.now();
             match refreshed.and_then(|held| {
                 if held.remaining(now).is_zero() {
@@ -174,69 +204,72 @@ impl Role {
             .expect("a successful refresh or an unexpired fallback leaves credentials held");
         Ok((&held.keys, now))
     }
+
+    fn take_late(&mut self, now: SystemTime) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        let late = match running.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            late => late,
+        };
+        self.running = None;
+        if let Ok(Ok(held)) = late
+            && !held.remaining(now).is_zero()
+        {
+            self.held = Some(held);
+        }
+    }
+
+    fn refresh(&mut self, cutoff: Instant) -> Refreshed {
+        if let Some(running) = self.running.take() {
+            match collect(&running, cutoff) {
+                None => {
+                    self.running = Some(running);
+                    return Err(io::ErrorKind::TimedOut);
+                }
+                Some(Ok(fresh)) => return Ok(fresh),
+                Some(Err(_)) => {}
+            }
+        }
+        let running = begin(self.endpoint, &self.helpers, self.bounds)?;
+        collect(&running, cutoff).unwrap_or_else(|| {
+            self.running = Some(running);
+            Err(io::ErrorKind::TimedOut)
+        })
+    }
 }
 
-/// `fetch` reads the role name and then its credential document through
-/// one IMDSv2 session on a thread of `helpers`, and waits for the helper's
-/// result until a cutoff `refresh_wait` after the call to `fetch`. Each of
-/// the helper's three requests, the session token, the listing and the
-/// document, may take the whole wait, and the helper checks the cutoff
-/// before it starts each one. A request already started can run on for up
-/// to one wait after `fetch` returns, and its helper is busy until then.
-///
-/// # Errors
-///
-/// `TimedOut` when no time is left or the cutoff passes first,
-/// `WouldBlock` when every helper is busy or none may start, the operating
-/// system's error kind for a helper that cannot start, `Other` for a
-/// helper that ended without a result, and otherwise the kind of the
-/// read's own error.
-fn fetch(
+type Refreshed = Result<Held, io::ErrorKind>;
+
+fn begin(
     endpoint: SocketAddr,
-    deadline: Instant,
-    held: bool,
     helpers: &Workers,
-) -> Result<Held, io::ErrorKind> {
-    let start = Instant::now();
-    let wait = refresh_wait(deadline.saturating_duration_since(start), held);
-    if wait.is_zero() {
-        return Err(io::ErrorKind::TimedOut);
-    }
-    let cutoff = start + wait;
-    let limits = Limits {
-        io: wait,
-        total: wait,
-        bytes: LIMITS.bytes,
-    };
+    bounds: Bounds,
+) -> Result<Receiver<Refreshed>, io::ErrorKind> {
+    let cutoff = Instant::now() + bounds.starts;
     let (sender, receiver) = mpsc::sync_channel(1);
     helpers
         .run(move || {
-            let _ = sender.send(read(endpoint, limits, cutoff));
+            let _ = sender.send(read(endpoint, bounds.limits, cutoff));
         })
         .map_err(|error| error.kind())?;
-    collect(&receiver, cutoff)
+    Ok(receiver)
 }
 
-/// `refresh_wait` is `REFRESH_WAIT` clipped to `left`, the time before the
+/// `refresh_wait` is `most` clipped to `left`, the time before the
 /// call's deadline, or to half of `left` when `held` says unexpired
 /// credentials remain, so the send keeps the other half.
-fn refresh_wait(left: Duration, held: bool) -> Duration {
-    if held { left / 2 } else { left }.min(REFRESH_WAIT)
+fn refresh_wait(left: Duration, held: bool, most: Duration) -> Duration {
+    if held { left / 2 } else { left }.min(most)
 }
 
-/// `collect` waits for the helper's result until `cutoff`. It returns
-/// `TimedOut` when the cutoff passes first and `Other` when the helper
-/// ends without sending a result.
-fn collect(
-    receiver: &mpsc::Receiver<Result<Held, io::ErrorKind>>,
-    cutoff: Instant,
-) -> Result<Held, io::ErrorKind> {
-    receiver
-        .recv_timeout(cutoff.saturating_duration_since(Instant::now()))
-        .map_err(|error| match error {
-            RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
-            RecvTimeoutError::Disconnected => io::ErrorKind::Other,
-        })?
+fn collect(receiver: &Receiver<Refreshed>, cutoff: Instant) -> Option<Refreshed> {
+    match receiver.recv_timeout(cutoff.saturating_duration_since(Instant::now())) {
+        Ok(refreshed) => Some(refreshed),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => Some(Err(io::ErrorKind::Other)),
+    }
 }
 
 /// The kind a failed metadata request gives its refresh. A response of a
@@ -317,6 +350,10 @@ fn parse(document: &str) -> Option<Held> {
 
 #[cfg(test)]
 impl Role {
+    fn under(self, bounds: Bounds) -> Self {
+        Self { bounds, ..self }
+    }
+
     /// `holding` holds `keys` until `expiry` and refreshes from the service
     /// at `endpoint`. A call whose clock reads at least `REFRESH_MARGIN`
     /// before `expiry` signs with `keys` and sends no metadata request.

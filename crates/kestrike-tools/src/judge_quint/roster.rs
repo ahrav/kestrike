@@ -125,12 +125,16 @@ pub(super) fn case_of(listed: &Value) -> Result<Case, Error> {
 ///
 /// # Errors
 ///
-/// `roster` returns [`Error::Value`] with the runner's sentence for a listing the runner refuses
-/// and for one whose read of a model found no room, [`Error::Os`] for a listing that fails, and
-/// the errors of `case_of`.
+/// `roster` returns [`Error::Value`] with the runner's sentence for a listing the runner refuses,
+/// [`Error::Os`] of kind `OutOfMemory` with that sentence for a listing whose read of a model
+/// found no room, which says nothing of the runner's cases, [`Error::Os`] for a listing that
+/// fails, and the errors of `case_of`.
 pub fn roster(top: &Path) -> Result<Vec<Case>, Error> {
     let cases = listed_fields(top).map_err(|unlisted| match unlisted {
-        Unlisted::Refused(sentence) | Unlisted::NoRoom(sentence) => Error::Value(sentence),
+        Unlisted::Refused(sentence) => Error::Value(sentence),
+        Unlisted::NoRoom(sentence) => {
+            Error::Os(io::Error::new(io::ErrorKind::OutOfMemory, sentence))
+        }
         Unlisted::Failed(reason) => Error::Os(io::Error::other(reason)),
     })?;
     cases.iter().map(case_of).collect()

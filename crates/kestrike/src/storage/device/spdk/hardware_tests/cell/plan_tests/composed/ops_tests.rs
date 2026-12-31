@@ -3,11 +3,11 @@ use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
-use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request};
+use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, Work};
 use super::cell::owner::{Cut, ENGINE_BUDGET, Storages, open, stop};
 use super::cell::owner_tests::{Scratch, shape};
 use super::cell::sim::Sim;
-use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, counted};
+use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted};
 use super::ops::{Counted, Ended, Reporting, Word, taken};
 use super::rig::substitute;
 use super::rig_tests::member;
@@ -26,7 +26,13 @@ struct Scripted {
     answers: HashMap<u64, VecDeque<Answer>>,
     flights: Vec<(u64, u32, Outcome)>,
     log: Rc<RefCell<Vec<String>>>,
+    hits: Vec<(u64, u64)>,
     closes: Option<&'static Storage<TestPlatform>>,
+    settles: u64,
+}
+
+thread_local! {
+    static REPORTED: RefCell<HashMap<u64, VecDeque<u64>>> = RefCell::new(HashMap::new());
 }
 
 impl Scripted {
@@ -37,7 +43,9 @@ impl Scripted {
                 .collect(),
             flights: Vec::new(),
             log: Rc::clone(log),
+            hits: Vec::new(),
             closes: None,
+            settles: 0,
         }
     }
 }
@@ -55,6 +63,13 @@ impl Ops for Scripted {
             storage.close();
         }
         let scripted = (self.answers.get_mut(&request.key)).and_then(VecDeque::pop_front);
+        let reported = REPORTED.with_borrow_mut(|reported| {
+            let of_the_key = reported
+                .get_mut(&request.key)
+                .filter(|_| request.op == Op::Get);
+            of_the_key.and_then(VecDeque::pop_front)
+        });
+        self.hits.extend(reported.map(|version| (id, version)));
         match scripted.unwrap_or(Answer::Later(1, Outcome::Acked)) {
             Answer::Now(outcome) => Some(outcome),
             Answer::Later(settles, outcome) => {
@@ -68,7 +83,15 @@ impl Ops for Scripted {
         self.log.borrow_mut().push("poll".to_owned());
     }
 
+    fn work(&self) -> Work {
+        Work {
+            writes_submitted: self.settles,
+            ..Work::default()
+        }
+    }
+
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.settles += 1;
         self.log.borrow_mut().push("settle".to_owned());
         for flight in &mut self.flights {
             flight.1 -= 1;
@@ -82,6 +105,10 @@ impl Ops for Scripted {
 impl Reporting for Scripted {
     fn writes_failed(&self) -> u64 {
         0
+    }
+
+    fn hit_versions(&mut self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut self.hits)
     }
 }
 
@@ -137,6 +164,7 @@ fn bounds(filling: bool, cut_us: u64) -> Bounds {
 
 struct Looped {
     ran: Result<u64, Cut>,
+    turns: Option<Turns>,
     samples: Vec<(Word, Sample)>,
     calls: Vec<(u64, u64)>,
     /// Each pair holds the count of `INTERPOSE_BEFORE_STAGE` calls at a maintenance call's two clock readings.
@@ -182,7 +210,8 @@ fn over(
     late: Option<(usize, Option<u64>)>,
     closed: Closed,
 ) -> Looped {
-    let storage = substitute(&shape(), false, member(ENGINE_BUDGET).retired_units).unwrap();
+    let marks = (member(ENGINE_BUDGET).retired_units, 0);
+    let storage = substitute(&shape(), false, marks, (None, None)).unwrap();
     let log = Rc::new(RefCell::new(Vec::new()));
     let now = Cell::new(0u64);
     let tick = || {
@@ -238,6 +267,7 @@ fn over(
     let readings = readings.into_inner();
     let stages = stages.into_inner();
     Looped {
+        turns: ran.as_ref().ok().map(|&(_, turns)| turns),
         ran: ran.map(|(end_us, _)| end_us),
         samples,
         calls: (readings.as_chunks().0.iter())
@@ -318,6 +348,17 @@ fn a_maintenance_call_stands_outside_the_span_of_each_operation_that_ends_in_the
     );
     let first = ran.log.iter().position(|event| event == "read").unwrap();
     assert!(ran.log[..first].contains(&"settle".to_owned()));
+}
+
+#[test]
+fn the_wrapper_passes_the_wrapped_operations_work_on_to_the_loop() {
+    let third: [(u64, &[Answer]); 1] = [(1, &[Answer::Later(3, Outcome::Acked)])];
+    let turned = |filling: bool| {
+        let turns = looped(&[fill(1, 1)], &third, filling).turns;
+        turns.map(|turns| (turns.busy, turns.idle, turns.fills))
+    };
+    assert_eq!(turned(true), Some((3, 0, 1)));
+    assert_eq!(turned(false), Some((0, 3, 1)));
 }
 
 #[test]
@@ -532,6 +573,102 @@ fn two_pending_writes_of_one_key_that_settle_in_reverse_order_each_keep_their_wo
     let (first, second) = (&ran.samples[0].1, &ran.samples[1].1);
     assert!(first.start_us > second.start_us && first.end_us < second.end_us);
     assert_eq!(ran.tally.issued, [0, 1, 0, 1]);
+}
+
+#[test]
+fn a_hit_of_an_older_version_than_the_key_s_last_acknowledged_write_ends_mismatched() {
+    let get = |key: u64| row(Op::Get, key, 1);
+    let rows = [
+        fill(0, 7),
+        get(0),
+        get(0),
+        get(1),
+        fill(2, 9),
+        get(2),
+        fill(3, 8),
+        get(3),
+        fill(4, 7),
+        fill(4, 1),
+        get(4),
+        fill(5, 7),
+        get(5),
+        fill(5, 1),
+    ];
+    let hit: &[Answer] = &[Answer::Later(1, Outcome::Hit)];
+    let acked = Answer::Now(Outcome::Acked);
+    let answers: [(u64, &[Answer]); 6] = [
+        (0, &[Answer::Now(Outcome::Acked), hit[0], hit[0]]),
+        (1, hit),
+        (
+            2,
+            &[Answer::Now(Outcome::Refused), Answer::Now(Outcome::Hit)],
+        ),
+        (3, &[Answer::Later(3, Outcome::Acked), hit[0]]),
+        (4, &[acked, acked, hit[0]]),
+        (5, &[acked, Answer::Later(3, Outcome::Hit), acked]),
+    ];
+    let reported = [
+        (0, vec![1, 7]),
+        (1, vec![1]),
+        (2, vec![1]),
+        (3, vec![1]),
+        (4, vec![1]),
+        (5, vec![1]),
+    ];
+    REPORTED.set(
+        reported
+            .into_iter()
+            .map(|(key, versions)| (key, versions.into()))
+            .collect(),
+    );
+    let ran = looped(&rows, &answers, false);
+    let unread = REPORTED.take();
+    assert!(
+        unread.values().all(VecDeque::is_empty),
+        "each get took its version: {unread:?}"
+    );
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let gets = |key: u64| -> Vec<Outcome> {
+        let of_the_key = |(word, sample): &&(Word, Sample)| *word == Word::Get && sample.key == key;
+        (ran.samples.iter().filter(of_the_key))
+            .map(|(_, sample)| sample.outcome)
+            .collect()
+    };
+    assert_eq!(
+        gets(0),
+        [Outcome::Mismatched, Outcome::Hit],
+        "behind an acknowledged replace"
+    );
+    assert_eq!(gets(1), [Outcome::Hit], "a key with no replace");
+    assert_eq!(gets(2), [Outcome::Hit], "behind a refused replace");
+    assert_eq!(
+        gets(3),
+        [Outcome::Hit],
+        "a get started ahead of the replace's acknowledgment"
+    );
+    assert_eq!(
+        gets(4),
+        [Outcome::Hit],
+        "behind a fill of version 1 that follows the replace"
+    );
+    assert_eq!(
+        gets(5),
+        [Outcome::Hit],
+        "a fill of version 1 acknowledged while the get is in flight"
+    );
+    let ended = ran.tally.ended[Word::Get as usize];
+    let count = |outcome: Outcome| {
+        ended[super::ops::OUTCOMES
+            .iter()
+            .position(|&of| of == outcome)
+            .unwrap()]
+    };
+    assert_eq!((count(Outcome::Hit), count(Outcome::Mismatched)), (6, 1));
+
+    let silent = looped(&rows, &answers, false);
+    assert_eq!(silent.ran.as_ref().err(), None);
+    let hits = silent.tally.ended[Word::Get as usize][0];
+    assert_eq!(hits, 7, "a hit with no reported version stays a hit");
 }
 
 #[test]
@@ -820,6 +957,206 @@ enum Step {
     Hold,
     Release { fail: usize },
     Drain,
+}
+
+struct Waited {
+    log: Vec<String>,
+    samples: Vec<(Word, Sample)>,
+    tally: super::ops::Tally,
+}
+
+fn waited(until_us: u64, answers: &[(u64, &[Answer])]) -> Waited {
+    waited_of(until_us, answers, 1)
+}
+
+fn waited_of(until_us: u64, answers: &[(u64, &[Answer])], first_class: usize) -> Waited {
+    use super::rig::{Composed, Opening};
+    let classes = [
+        Class {
+            metadata: 8,
+            body: 64,
+        },
+        Class {
+            metadata: 8,
+            body: 1 << 40,
+        },
+    ];
+    let (shape, scratch) = (shape(), Scratch::new());
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    let mut rig = Composed::over(&mut sim, &shape, member(ENGINE_BUDGET));
+    rig.opening(false);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let storage = tenure.volume().storage();
+    let domain = storage.domain_report().expect("a watermarked storage");
+    assert!(domain.free_slots > 0 && domain.longest_run >= 1);
+    assert!(domain.longest_run < (1 << 40) / 4096);
+
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let now = Cell::new(0u64);
+    let tick = || {
+        now.set(now.get() + 1);
+        log.borrow_mut().push(format!("at {}", now.get()));
+        Some(now.get())
+    };
+    let mut call_clock = tick;
+    let mut turn_clock = tick;
+    let ended = Ended::default();
+    let scripted = Scripted::over(answers, &log);
+    let of = (storage, classes.as_slice(), u64::MAX);
+    let ops = Counted::over(scripted, of, &mut call_clock, &ended, true).unwrap();
+    let mut ops = ops.waiting_until(until_us);
+    let large = Request {
+        class: first_class,
+        ..fill(1, 1).request
+    };
+    let rows = [
+        Row {
+            offset_us: None,
+            request: large,
+        },
+        fill(2, 1),
+    ];
+    let mut samples = Vec::new();
+    let mut take = |sample: Sample| {
+        let word = taken(&ended, sample.op, sample.key).ok_or_else(|| Cut::new("no word"))?;
+        samples.push((word, sample));
+        Ok(())
+    };
+    let tape = (rows.as_slice(), classes.as_slice());
+    let bounds = bounds(false, u64::MAX);
+    let ran = counted(
+        &mut ops,
+        &mut turn_clock,
+        tape,
+        Mode::Closed,
+        bounds,
+        &mut take,
+    );
+    let tally = ops.tally.clone();
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+    assert_eq!(ran.as_ref().err(), None);
+    let log = log.borrow().clone();
+    Waited {
+        log,
+        samples,
+        tally,
+    }
+}
+
+#[test]
+fn a_waiting_fill_asks_again_where_a_free_run_holds_it_or_its_wait_is_due_and_ends_refused_at_the_phase_s_end()
+ {
+    use super::ops::ASK_AGAIN_US;
+    const UNTIL_US: u64 = 25_000;
+    let refusals = [Answer::Now(Outcome::Refused); 8];
+    let answers: [(u64, &[Answer]); 2] = [(1, &refusals), (2, &refusals[..2])];
+    let Waited {
+        log,
+        samples,
+        tally,
+    } = waited(UNTIL_US, &answers);
+    let starts = |started: &str| -> Vec<usize> {
+        let at = |(at, event): (usize, &String)| (event == started).then_some(at);
+        log.iter().enumerate().filter_map(at).collect()
+    };
+    let polls = |from: usize, to: usize| log[from..to].iter().filter(|event| *event == "poll");
+    let small = starts("start fill 2 v1 c0");
+    assert_eq!(
+        small.len(),
+        3,
+        "two refusals, each asked again, and the fill"
+    );
+    for pair in small.windows(2) {
+        assert_eq!(
+            polls(pair[0], pair[1]).count(),
+            1,
+            "asked again in the next turn"
+        );
+    }
+    let waited = starts("start fill 1 v1 c1");
+    assert_eq!(
+        waited.len(),
+        1 + (UNTIL_US / ASK_AGAIN_US) as usize,
+        "one ask at the start and one for each wait that came due ahead of the phase's end"
+    );
+    for pair in waited.windows(2) {
+        let turns = polls(pair[0], pair[1]).count();
+        assert!(turns > 100, "{turns} turns pass between two asks");
+    }
+    let outcomes: Vec<(u64, Outcome)> = (samples.iter())
+        .map(|(_, sample)| (sample.key, sample.outcome))
+        .collect();
+    assert_eq!(outcomes, [(2, Outcome::Acked), (1, Outcome::Refused)]);
+    let refused = &samples[1].1;
+    assert!(refused.end_us >= UNTIL_US && refused.end_us < UNTIL_US + 100);
+    assert_eq!(tally.ended[1], [0, 0, 1, 1, 0, 0]);
+    assert_eq!(tally.restarted, 2 + 2);
+    let caused: u64 = tally.refused.values().sum();
+    assert_eq!(caused, tally.restarted + 1, "{:?}", tally.refused);
+}
+
+#[test]
+fn no_waiting_fill_starts_again_at_or_behind_the_phase_s_end() {
+    let refusals = vec![Answer::Now(Outcome::Refused); 4096];
+    let answers: [(u64, &[Answer]); 2] = [(1, &refusals), (2, &refusals)];
+    for until_us in 2_000..2_008 {
+        let Waited {
+            log,
+            samples,
+            tally,
+        } = waited(until_us, &answers);
+        let mut reading = 0u64;
+        let mut starts = 0;
+        for event in &log {
+            if let Some(at) = event.strip_prefix("at ") {
+                reading = at.parse().unwrap();
+            }
+            if event == "start fill 2 v1 c0" {
+                starts += 1;
+                assert!(
+                    reading < until_us,
+                    "{until_us}: a start behind the reading {reading}"
+                );
+            }
+        }
+        assert!(
+            starts > 100,
+            "{until_us}: {starts} starts of the fill a free run holds"
+        );
+        let outcomes: Vec<Outcome> = samples.iter().map(|(_, sample)| sample.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Refused; 2], "{until_us}");
+        let caused: u64 = tally.refused.values().sum();
+        assert_eq!(caused, tally.restarted + 2, "{until_us}");
+    }
+}
+
+#[test]
+fn no_waiting_fill_is_prepared_behind_a_reading_at_or_past_the_phase_s_end() {
+    let refusals = vec![Answer::Now(Outcome::Refused); 4096];
+    let answers: [(u64, &[Answer]); 2] = [(1, &refusals), (2, &refusals)];
+    for until_us in 2_000..2_008 {
+        let Waited { log, samples, .. } = waited_of(until_us, &answers, 0);
+        let (mut reading, mut prepared) = (0u64, 0);
+        for event in &log {
+            if let Some(at) = event.strip_prefix("at ") {
+                reading = at.parse().unwrap();
+            }
+            if event.starts_with("prepare ") {
+                prepared += 1;
+                assert!(
+                    reading < until_us,
+                    "{until_us}: {event} behind the reading {reading}"
+                );
+            }
+        }
+        assert!(prepared > 200, "{until_us}: {prepared} preparations");
+        let outcomes: Vec<Outcome> = samples.iter().map(|(_, sample)| sample.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Refused; 2], "{until_us}");
+    }
 }
 
 struct Phase {

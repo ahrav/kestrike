@@ -25,6 +25,7 @@
 //! | `request` | `read`, `write` | the pending request under [`Arm::Pass`] |
 //! | `unknown` | `commit`, `lost`, `hold` | the pending write under `Arm::Timeout { commit: true }`, `Arm::Timeout { commit: false }` or [`Arm::Hold`] |
 //! | `deliver` | `deliver` | `Shared::release`, whose outcome must equal the step's result |
+//! | `touch` | `touch` | another client's read of the shard record and [`Client::replace`] of it with its own value, which moves its version alone |
 //! | `bind` | `bind` | the driver's own read of the volume record and [`Client::replace`] of it with the entry's kind and instance changed, which `VolumeRecord::succeeds` admits or refuses |
 //!
 //! # Comparison
@@ -74,11 +75,31 @@ use crate::failover::reconcile::{
 };
 use crate::failover::records::{ERA, EventKind, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::sim::{host, instance_of_host};
+use crate::replay_trace;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog};
 use crate::storage::store::{Client, Key, Outcome, Refusal, Store, StoreError, Write};
 use crate::storage::store_tests::{OWNER, SPARE, client, record, shard as sid};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/endbind.qnt");
+/// The model's `step`, whose six choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = any {
+    nondet p = PROCS.oneOf()
+    nondet op = OPS.oneOf()
+    nondet h = HOSTS.oneOf()
+    nondet lookup = LOOKUPS.oneOf()
+    begin(p, op, h, lookup),
+    nondet p = PROCS.oneOf()
+    request(p),
+    nondet p = PROCS.oneOf()
+    nondet fault = FAULTS.oneOf()
+    unknown(p, fault),
+    deliver,
+    touch,
+    nondet e = st.entries.indices().oneOf()
+    nondet kind = KINDS.oneOf()
+    nondet inst = LOOKUPS.oneOf()
+    bind(e, kind, inst),
+  }";
 const STATE: &str = "endbindCase::endbind::st";
 
 /// Each named trace beside its committed text.
@@ -312,8 +333,9 @@ type Step = (String, String, String, String, bool);
 ///     other failure of the driver's own read or write;
 ///   - `entry <event>` when a stored entry has no model counterpart: a forced detach, a host or an instance
 ///     outside the model, or a number other than its place;
-///   - `stored <seen>, modeled <seen>` when the [`Seen`] tuples differ, and `the shard record moved` when the
-///     shard record's commit count differs from the one the trace began on.
+///   - `stored <seen>, modeled <seen>` when the [`Seen`] tuples differ, and `<n> shard writes, modeled version
+///     <version>` when the commits of the shard record since the trace began, plus one, are not the version the
+///     step records.
 fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
     let (states, meta) = states(json, MODEL, "endbind")?;
     let store = seeded_with(seeded(meta["root"].as_str().ok_or("fixture root")?)?);
@@ -386,7 +408,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                                     target,
                                     seq,
                                     &super::row(target, bound),
-                                    &[], crate::failover::reconcile::Judged::Exempt),
+                                    &[],
+                                    &[],
+                                    crate::failover::reconcile::Judged::Exempt,
+                                ),
                             };
                             let witnessed = seq + u32::from(driver == Driver::OtherWitness);
                             let named = format!(
@@ -415,7 +440,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                                     instance_of_host(target),
                                 )
                             } else {
-                                match reconciler.detachable(super::ZONE, &tenure, volume, target, &[]) {
+                                match reconciler.detachable(super::ZONE, &tenure, volume, target, &[], &[]) {
                                     Ok(witness) => witness,
                                     Err(error) => return failure(error, "nowitness"),
                                 }
@@ -427,7 +452,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             };
                             let gate = StandbyGate::qualified();
                             let listings = [clean(1), clean(2)];
-                            match reconciler.release_attach(&gate, &tenure, &witness, &listings, timing, &[], || Err(crate::failover::attachments::Unlisted)) {
+                            match reconciler.release_attach(&gate, &tenure, tenure.standby, &witness, &listings, timing, &[], &[], || Err(crate::failover::attachments::Unlisted)) {
                                 Ok(()) => match modeled_instance(Some(witness.instance())) {
                                     Some(instance) => format!("ok {instance}"),
                                     None => format!("{witness:?}"),
@@ -607,7 +632,7 @@ fn fixture(name: &str) -> &'static str {
 }
 
 /// Every committed trace replays with each request, each result and the stored volume record equal to the model's
-/// at every state. The directed traces alone reach `init` and every event `act` the five actions of the model's
+/// at every state. The directed traces alone reach `init` and every event `act` the six choices of the model's
 /// `step` record, `request` as `read` and `write` and `unknown` as `commit`, `lost` and `hold`; they end each
 /// operation with every result the committed traces hold for it, the four refusals of an end among them; an end's write
 /// gives an entry its first instance (the binding end) and ends one as it stands; a held write of each operation
@@ -625,24 +650,9 @@ fn committed_endbind_traces_replay_and_reach_every_step_choice() {
             reached.extend(steps);
         }
     }
-    let model = std::str::from_utf8(MODEL).unwrap();
-    let step = model.split_once("  action step = any {\n").unwrap().1;
-    let chosen: Vec<&str> = step
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.ends_with(',') && !line.starts_with("nondet"))
-        .collect();
     assert_eq!(
-        chosen,
-        [
-            "begin(p, op, h, lookup),",
-            "request(p),",
-            "unknown(p, fault),",
-            "deliver,",
-            "touch,",
-            "bind(e, kind, inst),"
-        ],
-        "the model's step chooses among other actions than the replay drives"
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let actions: BTreeSet<&str> = reached.iter().map(|(act, ..)| act.as_str()).collect();
     assert_eq!(
@@ -713,6 +723,13 @@ fn record_of(entries: &[(u64, &str, u64)], version: u64) -> Seen {
         .map(|&(h, kind, instance)| (h, kind.to_owned(), instance))
         .collect();
     (entries, version)
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_an_endbind_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver changes one row of the action map, and the replay refuses it at the first state the row

@@ -30,34 +30,39 @@
 //!
 //! REFUSED-REPORT: After each tick's status line, the run prints `tick <number>: <change>` for each
 //! [`RefusedChange`](kestrike::failover::zone_loop::observe::RefusedChange) of the tick's observation.
+//!
+//! UNDECODED-LOOKUP: the run reports decoding failures for looked-up records on standard error after the tick's
+//! status line and any refused-report lines. Each undecoded-lookup line names at most [`NAMED_MAX`] records.
 
 use std::fmt;
-use std::fs::File;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::reconcile::Reconciler;
+use kestrike::failover::records::{CodecError, Namespace};
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
+use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::RefusedReports;
+use kestrike::failover::zone_loop::observe::{RefusedReports, Source, UndecodedLookups};
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
-use kestrike::storage::store::dynamo::{Dynamo, Exchange};
-use kestrike::storage::store::{Client, WatermarkLog};
+use kestrike::storage::store::dynamo::{Dynamo, Exchange, text};
+use kestrike::storage::store::{Client, Key};
 use kestrike_aws::CallFaults;
 
 use crate::change::{self, Keyed};
-use crate::config::{ConfigError, GuardError, Service};
+use crate::config::{ConfigError, GuardError, Service, Target};
 use crate::directory::SUCCESSION;
-use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources};
+use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources, Timed};
 use crate::state::{LockedState, StateError, Watermarks};
 use crate::status::DirectoryRead;
-use crate::{check, cli, directory, signal, status};
+use crate::{base, check, cli, directory, signal, status};
 
 /// How a run ended.
 #[derive(Debug)]
@@ -111,6 +116,51 @@ fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
+/// The count measures store reads the tick sent a second time.
+struct SecondSends(u32);
+
+impl fmt::Display for SecondSends {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            0 => Ok(()),
+            count => write!(f, ", second sends: {count}"),
+        }
+    }
+}
+
+const NAMED_MAX: usize = 3;
+
+/// `Undecoded` identifies each named record by its item's `pk`, the key `kestrike-record` takes.
+struct Undecoded<'a>(&'a [(Key, CodecError)]);
+
+impl fmt::Display for Undecoded<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some((first, error)) = self.0.first() else {
+            return Ok(());
+        };
+        let first = text(first);
+        if self.0.len() == 1 {
+            return write!(
+                f,
+                "looked-up record {first} does not decode ({error:?}); read it with kestrike-record '{first}'"
+            );
+        }
+        write!(f, "{} looked-up records do not decode: ", self.0.len())?;
+        for (at, (key, error)) in self.0.iter().take(NAMED_MAX).enumerate() {
+            let gap = if at == 0 { "" } else { ", " };
+            write!(f, "{gap}{} ({error:?})", text(key))?;
+        }
+        match self.0.len().saturating_sub(NAMED_MAX) {
+            0 => {}
+            more => write!(f, " and {more} more")?,
+        }
+        write!(
+            f,
+            "; read each with kestrike-record, the first as kestrike-record '{first}'"
+        )
+    }
+}
+
 /// Microseconds since the Unix epoch on the wall clock, 0 for a clock before the epoch.
 pub fn wall_us() -> u64 {
     SystemTime::now()
@@ -118,7 +168,7 @@ pub fn wall_us() -> u64 {
         .map_or(0, micros)
 }
 
-fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, check::Unread> {
+fn read_directory(path: &Path, zone: Zone) -> (Option<String>, Result<Keyed, check::Unread>) {
     check::read(path, zone)
 }
 
@@ -148,8 +198,57 @@ fn name_admitted(
     }
 }
 
-/// The longest deadline of one read of a tick, a zone listing's, in microseconds.
-const READ_US: u64 = kestrike_aws::EC2.deadline.as_secs() * 1_000_000;
+fn name_cap(
+    held: &mut Option<CapBelowShards>,
+    next: Option<CapBelowShards>,
+    capped: bool,
+    tick: u64,
+) {
+    if *held == next {
+        return;
+    }
+    match next {
+        Some(CapBelowShards { cap, shards }) if capped => cli::report(format_args!(
+            "tick {tick}: the directory lists {shards} shards, above the configuration's `population_cap` of {cap}: \
+             the census adds no shard once it lists {cap}"
+        )),
+        Some(CapBelowShards { cap, shards }) => cli::report(format_args!(
+            "tick {tick}: the directory lists {shards} shards and the census cap stays {cap}, the shard count of the \
+             directory this run loaded at its start: the configuration holds no `population_cap`, and the next \
+             start takes the directory's count"
+        )),
+        None => cli::report(format_args!(
+            "tick {tick}: the directory's shard count is at or below the census cap again"
+        )),
+    }
+    *held = next;
+}
+
+/// `READ_US` bounds the deadline, in microseconds, for a single zone listing or store read within a tick.
+const READ_US: u64 = {
+    let listing = kestrike_aws::EC2.deadline.as_micros();
+    let store = kestrike_aws::DYNAMODB.deadline.as_micros();
+    let longest = if listing > store { listing } else { store };
+    assert!(longest <= u64::MAX as u128);
+    longest as u64
+};
+
+/// Clock readings count as tick progress when their interval is at most two read deadlines and one tick period.
+fn late_us(tick_us: u64) -> u64 {
+    READ_US.saturating_mul(2).saturating_add(tick_us)
+}
+
+fn table_id(instance: Namespace) -> String {
+    let id = u128::from_be_bytes(instance.bytes());
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        id >> 96,
+        (id >> 80) & 0xffff,
+        (id >> 64) & 0xffff,
+        (id >> 48) & 0xffff,
+        id & 0xffff_ffff_ffff
+    )
+}
 
 /// Microseconds on `clock` since `origin`.
 ///
@@ -204,15 +303,15 @@ where
         Ok(log) => log,
         Err(error) => return Exit::State(error),
     };
-    if let Err(error) = log.load() {
-        return Exit::State(StateError::log(error));
-    }
-    if let Err(error) = log.unshared() {
+    if let Err(error) = log.looked() {
         return Exit::State(error);
     }
     let (exchange, faults) = match table() {
         Ok(opened) => opened,
-        Err(error) => return Exit::Open(error),
+        Err(error) => {
+            let (table, host) = (&service.table, service.dynamodb.host());
+            return Exit::Open(format!("store table {table:?} at {host}: {error}"));
+        }
     };
     let (failures, marks) = (Failures::default(), Marks::new(clock));
     let exchange = Noted::new(exchange, &failures, &marks);
@@ -222,7 +321,7 @@ where
         volumes,
         failures,
         marks,
-        late_us: (READ_US.saturating_mul(2)).saturating_add(service.bounds.config().tick_us),
+        late_us: late_us(service.bounds.config().tick_us),
     };
     run(
         service,
@@ -237,15 +336,15 @@ where
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory
 /// `state` holds open, and reports a tick on standard error if its start follows the previous tick's
 /// [`gap_origin`] by more than `LISTING_GAP_TICKS` tick periods, its duration exceeds one tick period, its publish
-/// and print take longer than one tick period, two of its clock readings stand further apart than [`READ_US`]
-/// and one tick period, or the loop refused its directory by succession. The loop reports a tick's end to the
+/// and print take longer than one tick period, the interval between tick clock readings exceeds the limit returned
+/// by [`late_us`], or the loop refused its directory by succession. The loop reports a tick's end to the
 /// zone loop unless two of the tick's clock readings stand that far apart. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads. Behind each tick's reads the loop takes `sources.failures`, and behind the tick's publish it
 /// reports one line for each source in it (READ-FAULT).
 fn run<X, F, I, V, C>(
     service: &Service,
-    state: &File,
+    state: &HeldDirectory,
     log: Watermarks,
     (exchange, mut faults): (X, F),
     sources: &mut Sources<NoReports, I, V, C>,
@@ -260,7 +359,8 @@ where
 {
     let marks = Rc::clone(&sources.marks);
     let mut clock = || marks.mark();
-    let client = match Client::open(Dynamo(exchange), log) {
+    let instance = exchange.namespace();
+    let client = match Client::open(Dynamo(exchange), Timed::new(log, &marks)) {
         Ok(client) => client,
         Err(error) => return Exit::State(StateError::log(error)),
     };
@@ -273,6 +373,7 @@ where
         Err(error) => return Exit::Open(format!("the status writer's nonce draw: {error:?}")),
     };
     let mut announced = false;
+    let mut foreign = false;
     let directory_path = config.directory.clone();
     let facts = status::Run::of(config, std::env::var_os(status::INVOCATION).as_deref());
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), service.bounds.clone());
@@ -282,9 +383,40 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
+    let (mut left, unkept) = match base::left(&Target {
+        zone,
+        directory: directory_path.clone(),
+        state: service.state.clone(),
+        capped: service.capped,
+        tick_us,
+    }) {
+        Ok(left) => (left, None),
+        Err(unkept) => (None, Some(unkept)),
+    };
+    let mut held = left.as_ref().map(|left| left.held.clone());
+    let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
+    cli::report(format_args!(
+        "store table {:?} at {}: opened, TableId {}, state {}",
+        service.table,
+        service.dynamodb.host(),
+        table_id(instance),
+        service.state.display()
+    ));
+    if let Some(unkept) = unkept {
+        cli::report(format_args!("{unkept}"));
+    }
+    let (last_us, mut unstamped) =
+        match status::sealed_stamp(state, service.writer, service.status_key) {
+            Ok(last_us) => (Some(last_us), None),
+            Err(unstamped) => (None, Some(unstamped)),
+        };
+    let floor_us = last_us.map_or(0, |last_us| last_us.saturating_add(1));
+    let mut stamped_us = 0;
+    let mut lifted = false;
     let mut unread = status::Unread::default();
     let mut refused = RefusedReports::default();
+    let mut undecoded = UndecodedLookups::default();
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -293,7 +425,7 @@ where
             Ok(now_us) => now_us,
             Err(exit) => return exit,
         };
-        marks.take();
+        let _ = marks.take();
         marks.spans();
         if let Some(previous) = previous
             && now_us.saturating_sub(previous) > gap_us
@@ -306,17 +438,39 @@ where
             ));
         }
         let wall_us = wall();
-        let (read, keys, rejected) = match read_directory(&directory_path, zone) {
+        let (read_sha256, read) = read_directory(&directory_path, zone);
+        let refused_before = (left.as_ref())
+            .filter(|left| read.is_ok() && read_sha256.as_deref() == Some(left.sha256.as_str()));
+        let (read, keys, rejected) = match read {
+            Ok(_) if refused_before.is_some() => (Err(Unreachable), None, None),
             Ok((directory, keys)) => (Ok(directory), Some(keys), None),
             Err(unread) => (Err(Unreachable), None, Some(unread)),
         };
-        let tick = zone_loop.tick(read, sources, now_us);
+        let version = read.as_ref().ok().map(Directory::version);
+        let mut tick = zone_loop.tick(read, sources, now_us);
+        if let Some(before) = refused_before {
+            before.count(&mut tick.part);
+        }
+        // The loop admits the directory before reading the stores, so a store read failure still updates `held`
+        // with the admitted directory's version and SHA-256.
+        let unadmitted = matches!(
+            tick.survey.observation().zone,
+            Err(Source::Directory | Source::Succession(_))
+        );
+        if let (false, Some(version), Some(sha256)) = (unadmitted, version, &read_sha256) {
+            let sha256 = sha256.clone();
+            held = Some(status::Held { version, sha256 });
+        }
         let (failed, lost) = (sources.failures.take(), faults());
         let spans = marks.spans();
-        let directory_read = match &rejected {
-            Some(unread) => DirectoryRead::failed(unread),
-            None => DirectoryRead::observed(tick.survey.observation()),
+        let directory_read = match (&rejected, refused_before) {
+            (Some(unread), _) => DirectoryRead::failed(unread),
+            (None, Some(before)) => DirectoryRead::Left(before.succession.clone()),
+            (None, None) => DirectoryRead::observed(&tick.survey.observation().zone),
         };
+        if !unadmitted {
+            left = None;
+        }
         let report_failed = || {
             let number = tick.survey.status().tick;
             if let Some(rejected) = &rejected {
@@ -335,24 +489,44 @@ where
                     None => cli::report(format_args!("tick {number}: {failed}")),
                 }
             }
-            if let Some(lost) = lost {
-                cli::report(format_args!("tick {number}: {lost}"));
+        };
+        let report_refused = || {
+            if let DirectoryRead::Succession(refusal) = &directory_read {
+                cli::report(format_args!(
+                    "tick {}: directory file {}: refused by succession ({refusal:?}) over the directory last admitted, \
+                     so the tick read no store record; {SUCCESSION}",
+                    tick.survey.status().tick,
+                    directory_path.display()
+                ));
+            }
+            if let (DirectoryRead::Left(rule), Some(held)) = (&directory_read, &held) {
+                cli::report(format_args!(
+                    "tick {}: directory file {}: refused by succession ({rule}) in the run before this one, which held \
+                     version {}, so the tick read no store record; {SUCCESSION}",
+                    tick.survey.status().tick,
+                    directory_path.display(),
+                    held.version
+                ));
             }
         };
         let fault = (failed.iter().find(|failed| failed.source == STORE))
             .and_then(|failed| failed.fault.as_deref());
-        let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
-        if let Err(error) = &sealed {
-            cli::report(format_args!("the tick's status did not seal: {error:?}"));
+        let stamp_us = wall_us.max(floor_us);
+        let sealed = writer.seal(std::slice::from_ref(&tick.part), stamp_us, now_us);
+        match &sealed {
+            Ok(_) => stamped_us = stamped_us.max(stamp_us),
+            Err(error) => cli::report(format_args!("the tick's status did not seal: {error:?}")),
         }
         let ended_us = match loop_us(&mut clock, origin) {
             Ok(ended_us) => ended_us,
             Err(exit) if tick.part.store.alarm == StoreAlarm::Clear => {
                 report_failed();
+                report_refused();
                 return exit;
             }
             Err(exit) => {
                 report_failed();
+                report_refused();
                 cli::report(format_args!("the tick's status did not publish: {exit}"));
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
@@ -364,6 +538,8 @@ where
             alarm: tick.part.store.alarm,
             run: &facts,
             read: &directory_read,
+            read_sha256: read_sha256.as_deref(),
+            held: held.as_ref(),
             now_us,
             ended_us,
             tick_us,
@@ -377,6 +553,24 @@ where
         let published = status::publish(state, &document, sealed.as_deref().ok());
         let _ = marks.mark();
         report_failed();
+        if let Some(unstamped) = unstamped.take() {
+            cli::report(format_args!(
+                "{unstamped}, so this run's seals carry the wall clock's reading"
+            ));
+        }
+        if let Some(last_us) = last_us
+            && sealed.is_ok()
+            && wall_us <= last_us
+            && stamped_us == floor_us
+            && !std::mem::replace(&mut lifted, true)
+        {
+            cli::report(format_args!(
+                "tick {}: the wall clock reads {wall_us} us, {} us below the last seal stamp this state directory \
+                 held at the start ({last_us} us), so each seal carries {floor_us} us until the clock passes it",
+                tick.survey.status().tick,
+                last_us - wall_us
+            ));
+        }
         match published {
             Ok(()) => {
                 if sealed.is_ok() && !std::mem::replace(&mut announced, true) {
@@ -384,39 +578,67 @@ where
                 }
                 let _ = writeln!(std::io::stdout(), "{}", status::line(status, &context));
             }
-            Err(error) if alarm == StoreAlarm::Clear => return Exit::State(StateError::Io(error)),
+            Err(error) if alarm == StoreAlarm::Clear => {
+                report_refused();
+                return Exit::State(StateError::Io(error));
+            }
             Err(error) => cli::report(format_args!("the tick's status did not publish: {error}")),
         }
+        report_refused();
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
         }
+        let warming = tick.survey.status().holds.warm_up;
+        if !foreign && warming && tick.survey.observation().records_foreign() == Some(true) {
+            foreign = true;
+            cli::report(format_args!(
+                "tick {}: no live attach entry in store table {:?} names an instance of this zone in directory file \
+                 {}, so the loop holds every step",
+                tick.survey.status().tick,
+                service.table,
+                directory_path.display()
+            ));
+        }
+        let cap_below = tick.survey.status().cap_below;
+        name_cap(
+            &mut below,
+            cap_below,
+            service.capped,
+            tick.survey.status().tick,
+        );
         for change in refused.changes(tick.survey.observation()) {
             cli::report(format_args!("tick {}: {change}", tick.survey.status().tick));
+        }
+        let records = undecoded.changes(tick.survey.observation(), NAMED_MAX);
+        if !records.is_empty() {
+            cli::report(format_args!(
+                "tick {}: {}",
+                tick.survey.status().tick,
+                Undecoded(&records)
+            ));
         }
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);
         }
-        if let DirectoryRead::Succession(refusal) = &directory_read {
-            cli::report(format_args!(
-                "tick {}: directory file {}: refused by succession ({refusal:?}) over the directory last admitted, \
-                 so the tick read no store record; {SUCCESSION}",
-                tick.survey.status().tick,
-                directory_path.display()
-            ));
-        }
         if context.overran() {
             cli::report(format_args!(
                 "tick {} took {} us, longer than tick_us ({tick_us} us): instances {} us, volumes {} us, store {} us in \
-                 {} reads",
+                 {} reads, watermark {} us in {} raises{}, store calls: {}",
                 tick.survey.status().tick,
                 context.duration_us(),
                 spans.instances_us,
                 spans.volumes_us,
                 spans.store_us,
-                spans.store_reads
+                spans.store_reads,
+                spans.watermark_us,
+                spans.watermark_raises,
+                SecondSends(tick.resent),
+                spans.store_calls
             ));
         }
         let number = tick.survey.status().tick;
+        let observed = tick.survey.observation().id.clone();
+        drop((tick, document, sealed));
         let mut done_us = loop_us(&mut clock, origin);
         if let Ok(printed_us) = done_us
             && printed_us.saturating_sub(ended_us) > tick_us
@@ -431,16 +653,21 @@ where
             Ok(done_us) => done_us,
             Err(exit) => return exit,
         };
-        let (still_us, bound_us) = (marks.take(), sources.late_us);
+        let bound_us = sources.late_us;
         previous = Some(now_us);
-        if still_us > bound_us {
-            cli::report(format_args!(
+        match marks.take() {
+            Err(error) => cli::report(format_args!(
+                "tick {number}: a reading of the boot clock failed at a mark of the tick's progress ({error}), so \
+                 its listings count from its start"
+            )),
+            Ok(still_us) if still_us > bound_us => cli::report(format_args!(
                 "tick {number} made no progress for {still_us} us, longer than two reads' deadlines and one tick \
                  period ({bound_us} us), so its listings count from its start"
-            ));
-        } else {
-            zone_loop.ended(number, done_us);
-            previous = Some(gap_origin(now_us, done_us, tick_us));
+            )),
+            Ok(_) => {
+                zone_loop.ended(&observed, done_us);
+                previous = Some(gap_origin(now_us, done_us, tick_us));
+            }
         }
         let deadline = zone_loop
             .deadline()
@@ -452,3 +679,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;
