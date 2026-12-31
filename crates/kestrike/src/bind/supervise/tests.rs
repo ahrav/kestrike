@@ -7303,39 +7303,68 @@ fn a_report_counts_each_range_of_a_drive_from_the_third_start_in_a_row_that_send
         "bind::supervise::tests::a_report_counts_each_range_of_a_drive_from_the_third_start_in_a_row_that_sends_no_status",
         CHILD_DEADLINE,
         || {
-            let stage = Stage::keyed("supervise-unstarted-ranges");
             let two = ["vol-0a20", "vol-0a21"].map(|range| VolumeId::new(range).unwrap());
-            let read = OnceLock::new();
             let acts = [
                 "b,w=go-0,x=10",
                 "b,w=go-1,x=10",
                 "b,w=go-2,x=10",
                 "t,b,w=go-3,i",
             ];
-            let staging = Staging {
-                ahead: &|_| (),
-                cell: &StatusCell::default(),
-                exited: &exited,
-                laid: &|_, _| Vec::new(),
-                policy: policy(),
-                ranges: &two,
-                said: &|_| (),
-            };
-            let (ended, _) = ran(&stage, &acts, &staging, |stage| {
-                let mut counted = Vec::new();
-                for at in 0..acts.len() {
-                    until("a start", || stage.starts().get(at).cloned());
-                    let ahead = sealed(stage).map_or(0, |report| report.sequence);
-                    let behind = |report: &HostReport| report.sequence > ahead + 1;
-                    let report = until("a report of that start", || sealed(stage).filter(behind));
-                    counted.push(report.host.unstarted_owners);
-                    stage.make(&format!("go-{at}"));
-                }
-                read.set(counted).unwrap();
-            });
-            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
-            let counted = read.into_inner().expect("the counts the script read");
+            let counted = counted_at_each_start("supervise-unstarted-ranges", &acts, &two);
             assert_eq!(counted, [Some(0), Some(0), Some(0), Some(2)]);
+        },
+    );
+}
+
+fn counted_at_each_start(tag: &str, acts: &[&str], ranges: &[VolumeId]) -> Vec<Option<u64>> {
+    let stage = Stage::keyed(tag);
+    let read = OnceLock::new();
+    let laid = |child: Incarnation, _: Option<Ended>| {
+        vec![(
+            "first",
+            of_range(ranges, 0, child.get() + 5, Phase::Starting),
+        )]
+    };
+    let staging = Staging {
+        ahead: &|_| (),
+        cell: &StatusCell::default(),
+        exited: &exited,
+        laid: &laid,
+        policy: policy(),
+        ranges,
+        said: &|_| (),
+    };
+    let (ended, _) = ran(&stage, acts, &staging, |stage| {
+        let mut counted = Vec::new();
+        for at in 0..acts.len() {
+            until("a start", || stage.starts().get(at).cloned());
+            let ahead = sealed(stage).map_or(0, |report| report.sequence);
+            let behind = |report: &HostReport| report.sequence > ahead + 1;
+            let report = until("a report of that start", || sealed(stage).filter(behind));
+            counted.push(report.host.unstarted_owners);
+            stage.make(&format!("go-{at}"));
+        }
+        read.set(counted).unwrap();
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    read.into_inner().expect("the counts the script read")
+}
+
+#[test]
+fn a_frame_that_cannot_be_read_and_so_names_no_range_leaves_the_count_of_each_range_as_it_stood() {
+    exact_child::run(
+        "bind::supervise::tests::a_frame_that_cannot_be_read_and_so_names_no_range_leaves_the_count_of_each_range_as_it_stood",
+        CHILD_DEADLINE,
+        || {
+            let acts = [
+                "b,w=go-0,x=10",
+                "b,w=go-1,x=10",
+                "f=later,b,w=go-2,x=10",
+                "b,w=go-3,x=10",
+                "t,b,w=go-4,i",
+            ];
+            let counted = counted_at_each_start("supervise-later-ranges", &acts, &the_ranges());
+            assert_eq!(counted, [Some(0), Some(0), Some(0), Some(0), Some(2)]);
         },
     );
 }

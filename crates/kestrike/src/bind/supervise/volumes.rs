@@ -172,9 +172,9 @@ impl Volumes {
     }
 
     pub(super) fn start_sent(&self) {
-        self.each
-            .iter()
-            .for_each(|relayed| relayed.cell.start_sent());
+        if let [only] = &self.each[..] {
+            only.cell.start_sent();
+        }
     }
 
     pub(super) fn start_ended_unsent(&self) {
