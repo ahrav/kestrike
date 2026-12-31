@@ -97,12 +97,19 @@ fn prepare(root: &Path) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// A member of the lineage is shared, `member` has an unmapped owner, or a status cannot be read.
+/// A member of the lineage is shared, [`overflow_id`] gives an error, `member` has an unmapped
+/// owner, or a status cannot be read.
 fn private(member: &Path) -> Result<(), String> {
+    private_under(member, overflow_id())
+}
+
+/// `private_under` is [`private`] with `overflow` in the place of what [`overflow_id`] gives.
+fn private_under(member: &Path, overflow: Result<Option<u32>, String>) -> Result<(), String> {
     let mut shared = shared_directories(member).map_err(|error| error.to_string())?;
     if shared.is_empty() {
+        let overflow = overflow?;
         match fs::metadata(member) {
-            Ok(status) if unmapped(status.uid(), overflow_id()) => shared.push(member.into()),
+            Ok(status) if unmapped(status.uid(), overflow) => shared.push(member.into()),
             Err(error)
                 if ![Some(libc::ENOENT), Some(libc::ENOTDIR)].contains(&error.raw_os_error()) =>
             {
@@ -116,46 +123,69 @@ fn private(member: &Path) -> Result<(), String> {
     ))
 }
 
-/// `unmapped` holds for an owner that reads as the kernel's overflow id, `overflow`. An account
-/// that the process's user namespace maps to no id reads so, and so does the account whose own id
-/// that is. The read tells no two of them apart, so `unmapped` holds for this user and for root as
-/// well where they read as that id.
+/// `unmapped` holds for an owner that reads as the kernel's overflow id, `overflow`, and for none
+/// on a host that has no such id. An account that the process's user namespace maps to no id reads
+/// so, and so does the account whose own id that is. The read tells no two of them apart, so
+/// `unmapped` holds for this user and for root as well where they read as that id.
 fn unmapped(owner: u32, overflow: Option<u32>) -> bool {
     overflow == Some(owner)
 }
 
 /// `overflow_id` is the id as which the kernel shows an owner that this process's user namespace
 /// maps to none, as [`overflow_id_at`] reads it at `/proc/sys/kernel/overflowuid`.
+///
+/// # Errors
+///
+/// The error of [`overflow_id_at`].
 #[cfg(target_os = "linux")]
-fn overflow_id() -> Option<u32> {
-    overflow_id_at(Path::new("/proc/sys/kernel/overflowuid"))
+fn overflow_id() -> Result<Option<u32>, String> {
+    overflow_id_at(Path::new("/proc/sys/kernel/overflowuid")).map(Some)
 }
 
-/// `overflow_id_at` is the id that [`push::overflow_id`] reads of the file at `path`, and `None`
-/// where that is no regular file that opens or stands on another file system than procfs. The
-/// open waits at no FIFO. The check reads the file system and not which file of it was opened: a
-/// mount that puts another procfs file at the path has that file's text read as the id.
+/// `overflow_id_at` is the id that [`push::overflow_id`] reads of the file at `path`. The open
+/// waits at no FIFO. The check of procfs reads the file system and not which file of it was
+/// opened: a mount that puts another procfs file at the path has that file's text read as the id.
+///
+/// # Errors
+///
+/// The text, with which [`private`] refuses, names `path` and the cause: the system's error where
+/// the file does not open or read, and else that it is absent, is no regular file, stands on
+/// another file system than procfs or holds a text that states no id.
 #[cfg(target_os = "linux")]
-fn overflow_id_at(path: &Path) -> Option<u32> {
+fn overflow_id_at(path: &Path) -> Result<u32, String> {
     use std::io::Read;
     // The largest id is one below `u32::MAX`, ten digits and a line feed.
     const LONGEST: u64 = 11;
-    let Ok(Opened::File(file)) = open_regular(path) else {
-        return None;
+    let unread = |cause: &dyn std::fmt::Display| {
+        format!(
+            "the kernel's overflow id is not read at {}: {cause}; an owner that the user \
+             namespace maps to no id could pass as this user or root, so run where /proc shows \
+             that file",
+            path.display()
+        )
     };
-    let system = rustix::fs::fstatfs(&file).ok()?;
+    let file = match open_regular(path).map_err(|error| unread(error.error()))? {
+        Opened::File(file) => file,
+        Opened::Absent => return Err(unread(&"it is absent")),
+        Opened::Other => return Err(unread(&"it is no regular file")),
+    };
+    let system = rustix::fs::fstatfs(&file).map_err(|error| unread(&error))?;
     if system.f_type != rustix::fs::PROC_SUPER_MAGIC {
-        return None;
+        return Err(unread(&"it stands on another file system than procfs"));
     }
     let mut text = Vec::new();
-    file.take(LONGEST + 1).read_to_end(&mut text).ok()?;
-    push::overflow_id(&text)
+    let read = file.take(LONGEST + 1).read_to_end(&mut text);
+    read.map_err(|error| unread(&error))?;
+    push::overflow_id(&text).ok_or_else(|| {
+        let text = String::from_utf8_lossy(&text);
+        unread(&format!("it opens with {text:?}, which states no id"))
+    })
 }
 
-/// A host that is not Linux serves no such file.
+/// A host that is not Linux serves no such file and has no such id.
 #[cfg(not(target_os = "linux"))]
-fn overflow_id() -> Option<u32> {
-    None
+fn overflow_id() -> Result<Option<u32>, String> {
+    Ok(None)
 }
 
 /// `private_as_spelled` judges each directory in which resolving the absolute `path` as it is
@@ -203,9 +233,9 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 ///   serves, can report this user's id or root's over a directory of another account, and the id 0
 ///   is the root of the process's user namespace, which need not be the host's. The judgment rests
 ///   on that read. An owner with no mapping in that namespace reads as the kernel's overflow id,
-///   and the judgment refuses each owner that reads so, also where this user or root does. Where
-///   [`overflow_id`] reads no id, as on a host with no `/proc`, the judgment refuses nothing by it,
-///   and an unmapped owner passes where this user or root reads as the same id.
+///   and the judgment refuses each owner that reads so, also where this user or root does. A host
+///   that is not Linux has no such id: there the judgment refuses nothing by it, and an unmapped
+///   owner passes where this user or root reads as the same id.
 /// - The mode bits are read, and no access control list. A POSIX access list on Linux shows its
 ///   mask in the group bits, which the judgment reads. A list kept in another model passes where
 ///   the mode bits pass: an allow entry on macOS, and a list that an NFSv4 server keeps.
@@ -215,7 +245,8 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 /// belongs to the run's user or to root and is writable by neither its group nor others, sticky or
 /// not. The root and its holder must read so behind the clearing of [`scratch_root`], and so must
 /// each directory that the root's spelling leads through, which the preparation judges beside
-/// this walk.
+/// this walk. On Linux the case also runs only where the kernel's overflow id reads: where
+/// [`overflow_id`] gives an error, the judgment refuses every root.
 ///
 /// # Errors
 ///
@@ -226,8 +257,9 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 /// directory of this user or of root whose owner reads as the overflow id: that takes a run in
 /// which the owner reads as another id, by a user namespace that maps it, by another value of
 /// `kernel.overflowuid` where it is mapped, or, where this user alone reads so, by another
-/// account. The other texts name a root that does not resolve, a member whose status cannot be
-/// read, and a resolved root that resolves to another path behind the walk.
+/// account. The other texts name the file that gives no overflow id with the cause, a root that
+/// does not resolve, a member whose status cannot be read, and a resolved root that resolves to
+/// another path behind the walk.
 pub fn judgment(root: &Path) -> Result<PathBuf, String> {
     judgment_between(root, &mut |_| {})
 }
@@ -723,7 +755,7 @@ fn a_root_that_is_gone_behind_its_judgment_is_named_by_its_resolved_path() {
 
 /// A directory whose owner reads as the kernel's overflow id is refused, also where that id is
 /// this user's or root's, which the library's clause trusts. Another overflow id refuses no
-/// owner, and neither does a host whose id was not read. The owner 7 stands for this user.
+/// owner, and neither does a host that has no such id. The owner 7 stands for this user.
 #[test]
 fn an_owner_that_reads_as_the_overflow_id_is_unmapped_and_no_other_owner_is() {
     for (owner, overflow, refused) in [
@@ -741,26 +773,54 @@ fn an_owner_that_reads_as_the_overflow_id_is_unmapped_and_no_other_owner_is() {
     }
 }
 
-/// The read gives the id that the host's file states, no id from a regular file off procfs whose
-/// text states one, and none from a FIFO with no writer. An open that waits at the FIFO would not
-/// return, so that read has a thread of its own and a limit.
+/// The read gives the id that the host's file states. [`private_under`] passes a private directory
+/// beside another id and on a host that has none, and refuses it by itself where its owner reads
+/// as the id. It refuses the same directory by the file's path and the cause where that file gives
+/// no id: one that is absent, a directory, a regular file off procfs whose text states an id, a
+/// file of procfs with another text, and a FIFO with no writer. An open that waits at the FIFO
+/// would not return, so each read has a thread of its own and a limit.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
-    let stated = fs::read_to_string("/proc/sys/kernel/overflowuid").ok();
-    let stated = stated.and_then(|text| text.trim_end().parse().ok());
-    assert_eq!(overflow_id(), stated, "the host's file");
     let own = Own::new();
-    let file = own.0.join("overflowuid");
-    fs::write(&file, "65534\n").expect("the file is written");
-    assert_eq!(overflow_id_at(&file), None, "a file off procfs");
-    let fifo = own.0.join("fifo");
+    let stated = fs::read_to_string("/proc/sys/kernel/overflowuid").expect("the host's file reads");
+    let stated = stated
+        .trim_end()
+        .parse()
+        .expect("the host's file states an id");
+    assert_eq!(overflow_id(), Ok(Some(stated)), "the host's file");
+    let status = fs::metadata(&own.0).expect("the directory's status reads");
+    for (overflow, judged) in [
+        (Some(status.uid() + 1), Ok(())),
+        (None, Ok(())),
+        (Some(status.uid()), Err(refusal(&own.0))),
+    ] {
+        assert_eq!(private_under(&own.0, Ok(overflow)), judged, "{overflow:?}");
+    }
+    let [absent, off, fifo] = ["absent", "overflowuid", "fifo"].map(|name| own.0.join(name));
+    fs::write(&off, "65534\n").expect("the file is written");
     let made = Command::new("mkfifo").arg(&fifo).status();
     assert!(made.expect("mkfifo starts").success(), "mkfifo");
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sender.send(overflow_id_at(&fifo)));
-    let read = receiver.recv_timeout(std::time::Duration::from_secs(20));
-    assert_eq!(read, Ok(None), "a FIFO with no writer");
+    let other = PathBuf::from("/proc/sys/kernel/ostype");
+    for (file, cause) in [
+        (absent, "it is absent"),
+        (own.0.clone(), "it is no regular file"),
+        (off, "it stands on another file system than procfs"),
+        (other, r#"it opens with "Linux\n", which states no id"#),
+        (fifo, "it is no regular file"),
+    ] {
+        let unread = format!(
+            "the kernel's overflow id is not read at {}: {cause}; an owner that the user \
+             namespace maps to no id could pass as this user or root, so run where /proc shows \
+             that file",
+            file.display()
+        );
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(overflow_id_at(&file)));
+        let read = receiver.recv_timeout(std::time::Duration::from_secs(20));
+        let read = read.expect("the read returns inside its limit").map(Some);
+        assert_eq!(private_under(&own.0, read), Err(unread));
+    }
 }
 
 /// [`prepare`] judges each directory on the way to the root's holder ahead of any write. Under a
