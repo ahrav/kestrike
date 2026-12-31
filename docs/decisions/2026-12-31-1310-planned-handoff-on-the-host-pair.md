@@ -27,6 +27,10 @@ states a cycle.
   A key whose last row is a fill hits with its exact bytes and every other
   key misses. Reason: a former that ended by itself leaves no pending act
   to excuse.
+- `handoff` states the store that the owner left, file by file, and the
+  check holds the second host's start to that list. Reason: the first
+  tenure of every cycle has the same session, so a session tells no copy of
+  an earlier cycle.
 
 Each seam in the gated owner is one read of a thread-local that is empty
 unless `handoff_owner` filled it.

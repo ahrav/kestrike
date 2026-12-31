@@ -3974,24 +3974,29 @@ pass behind its first Publish until the transfer's own, so the drain finds a fre
   `cell-handoff-ask.<ordinal>`. A's own process then plays the zone's four acts on the store that it holds open: B's
   attach record, B's enrollment, its slot and its designation. It publishes `cell-handoff.<ordinal>`, which holds the run,
   the cycle, the start, its session, B's instance, the boundary and the tries of each act, and delivers the sealed request
-  to its own inbox. That record stands ahead of the request, so it states no outcome. `handoff` exits 0 behind one line
-  `HANDOFF`, once A's end record is final and clean, A's unit is gone and the shard record names B at the next attempt
-  with no standby. The line states `outcome` as `landed`, the start, its session, B's instance, the boundary and the tries,
-  and the owner, the generation and the attempt of the shard record. It exits 2 for a word or a state directory that it
-  cannot take. It exits 1 with no line where that state does not come inside the limit, where the owner ended otherwise or
-  refused the ask, for a second ask of one start, and where a `fill` holds the ledger.
+  to its own inbox. That record stands ahead of the request, so it states no outcome, and its `store` is null. `handoff`
+  exits 0 behind one line `HANDOFF`, once A's unit is gone, its end record is final and clean and the shard record names B
+  at the next attempt with no standby. It then has published the record again, with A's `soak-store` file by file in
+  `store`, so the caller copies the record and the store behind that exit alone. The line states `outcome` as `landed`,
+  the start, its session, B's instance, the boundary and the tries, and the owner, the generation and the attempt of the
+  shard record. It exits 2 for a word or a state directory that it cannot take. It exits 1 with no line where that state
+  does not come inside the limit, where the owner ended otherwise or refused the ask, for a second ask of one start, and
+  where a `fill` holds the ledger.
 - **`handoff_successor`** is the gated `start` of B over the copy, the product's restart of the host that the shard record
   names. B's owner refuses with the code `carried`, ahead of every device step, a store that names no transfer of its own
   checkpoint's tenure to B, a store of another volume and one that enrolls no pair of B's instance. It leaves
   `cell-successor.<ordinal>` with `start` as `handoff`, the copy's files with their digests, and the former's instance
   and session.
-- **`handoff_check`** on B takes the copied `cell-open.<n>` in `KESTRIKE_CELL_PEER_OPEN` and the copied ledger in
-  `KESTRIKE_CELL_PEER_LEDGER`, and finds the record of the handoff beside the first. It takes no event: a value in
-  `KESTRIKE_CELL_EVENT` or `KESTRIKE_CELL_BOUNDARY` exits 2, as do records of another tenure than B's start names. It asks
-  B for each key of the pattern once. A key whose last row up to the boundary is a fill has to hit with that version's
-  exact bytes, and every other key has to miss. An answer that is neither ends the check with exit 1, and so does a
-  pattern record or a ledger of B's own, since a `fill` on B can have put B's value in the place of A's. On A it takes
-  neither variable and judges A's owner by its whole ledger.
+- **`handoff_check`** under the event arm runs on B. It takes the copied `cell-open.<n>` in `KESTRIKE_CELL_PEER_OPEN` and
+  the copied ledger in `KESTRIKE_CELL_PEER_LEDGER`, and finds the record of the handoff beside the first. It exits 2
+  without them, and for a value in `KESTRIKE_CELL_EVENT` or `KESTRIKE_CELL_BOUNDARY`. It exits 2 as well where the three
+  are not of this run and cycle and of the one tenure that B's start names, and where the record's `store` differs from the
+  files that B started over: a session does not tell the store of an earlier cycle, whose first tenure has the same one. It
+  asks B for each key of the pattern once. A key whose last row up to the boundary is a fill has to hit with that
+  version's exact bytes, and every other key has to miss. An answer that is neither ends the check with exit 1. So does a
+  pattern record or a ledger of B's own, ahead of the first read or behind the last, since a `fill` on B can have put B's
+  value in the place of A's. Under the control arm it runs on A, takes neither variable and judges A's owner by its whole
+  ledger.
 
   It exits 0 behind `RESULT`, which has the six members of [the gated check](#the-case-check), with both spans null, and
   on B `inherited` with `owed`, `hit`, `missed` and an empty `excused`. `reason_code` names the first rule that fails:
