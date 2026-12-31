@@ -1863,6 +1863,11 @@ fn read_bits(ordered: bool) -> u64 {
 }
 
 #[inline(always)]
+pub(super) fn takes_at_once(current: u64, ordered: bool) -> bool {
+    matches!(visit(current & read_bits(ordered)), Visit::Candidate(_))
+}
+
+#[inline(always)]
 fn visit(current: u64) -> Visit {
     if current & (ABANDONED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits() {
         return match word::refs(current) {

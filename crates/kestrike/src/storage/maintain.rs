@@ -496,7 +496,7 @@ impl DomainReport {
 
     /// The score accounts for shortfalls against `low_units` and `min_free_slots` after `slots` more evictions,
     /// of `units` units in all, join the evictions in flight.
-    fn lacks(&self, units: u64, slots: usize) -> u64 {
+    pub(super) fn lacks(&self, units: u64, slots: usize) -> u64 {
         let slots = self.free_slots + self.filling_slots + self.in_flight + slots;
         let units = self.counted_units().saturating_add(units);
         self.low_units.saturating_sub(units) + self.min_free_slots.saturating_sub(slots) as u64
