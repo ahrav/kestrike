@@ -108,7 +108,9 @@ pub fn runner() -> ExitCode {
     let started = Instant::now();
     println!("\nrunning {} tests", chosen.len());
     let environment = std::env::var("RUST_TEST_THREADS").ok();
-    let threads = side_by_side(threads, environment.as_deref());
+    // A worker takes cases from the queue until it is empty, so a run of
+    // fewer cases than the count starts one worker for each case.
+    let threads = side_by_side(threads, environment.as_deref()).min(chosen.len());
     let queue = Mutex::new(chosen.iter());
     let failed = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
