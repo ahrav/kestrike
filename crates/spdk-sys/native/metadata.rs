@@ -475,8 +475,9 @@ pub fn absent_patches(listings: &[(&str, &str)]) -> Vec<&'static str> {
 const DEBUG: &str = "debug";
 
 /// `absent` lists missing patch files. For a nonempty `absent`, only a build-script `PROFILE`
-/// of [`DEBUG`] yields `Ok`. The line ends with the remedy of the patch checks: a build from
-/// this checkout into another prefix, with the options of the refused install's own build.
+/// of [`DEBUG`] yields `Ok`. The line ends with `rebuilt`, the remedy of the checks of the
+/// patches `0004` to `0007` and `0012`: a build from this checkout into another prefix, with
+/// the options of the refused install's own build.
 pub fn lacking(absent: &[&str], profile: &str, prefix: &str) -> Result<Option<String>, String> {
     if absent.is_empty() {
         return Ok(None);
