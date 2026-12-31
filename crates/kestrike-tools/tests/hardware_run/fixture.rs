@@ -31,6 +31,8 @@ const ROLE: &str = "HARDWARE_RUN_LANE_START";
 pub const STATE: &str = "HARDWARE_RUN_LANE_STATE";
 const ROLE_TEST: &str = "hardware_run::fixture::lane_role";
 const LIMIT: Duration = Duration::from_secs(120);
+/// The file of a state whose presence makes [`lane_role`] refuse each unlock of a file's lock.
+const UNLOCKS: &str = "unlocks-refused";
 pub const ROW: &str = "x86_64-nitro-ebs";
 pub const FUNCTION: &str = "0000:00:1e.0";
 const BOOT: &str = "0123abcd-0000-4000-8000-00000000beef";
@@ -315,6 +317,12 @@ impl State {
         fs::write(self.at("plan.err"), lines).expect("the plan's errors are written");
     }
 
+    /// `refuse_unlocks` makes each role that [`State::lane`] starts from here on run with every
+    /// unlock of a file's lock failing, as [`unlocks_refused`] states.
+    pub fn refuse_unlocks(&self) {
+        fs::write(self.at(UNLOCKS), "").expect("the setting is written");
+    }
+
     /// `manifest_path` writes the state's manifest and a `rows.json` entry for each distinct
     /// string-valued case `id`, and returns the manifest's path.
     pub fn manifest_path(&mut self) -> PathBuf {
@@ -447,6 +455,22 @@ impl State {
     }
 }
 
+/// `unlocks_refused` makes each `flock` of this thread and of its children that unlocks fail
+/// with `ENOLCK`, and leaves each `flock` that locks to the kernel: [`fs::File::unlock`] is
+/// that call with `LOCK_UN` as its operation, the call's second argument. A lock whose unlock
+/// failed ends with its descriptor's close. The function then takes a lock on a file of its
+/// own under `state` and panics where the unlock of it does not fail so: a filter that
+/// refuses nothing would leave a role under it showing nothing of a failed unlock.
+fn unlocks_refused(state: &Path) {
+    let unlock = u32::try_from(libc::LOCK_UN).expect("the operation is positive");
+    let operation = Some((1, (u32::MAX, unlock)));
+    crate::bounded_start::support::refused_at(libc::SYS_flock, operation, libc::ENOLCK);
+    let probe = fs::File::create(state.join("unlock-probe")).expect("the probe is made");
+    probe.try_lock().expect("the probe's lock is free");
+    let refused = probe.unlock().expect_err("the filter refuses the unlock");
+    assert_eq!(refused.raw_os_error(), Some(libc::ENOLCK), "{refused}");
+}
+
 /// `lane_role` runs the role only in the child that claims the start token from [`State::lane`].
 #[test]
 fn lane_role() {
@@ -468,6 +492,9 @@ fn lane_role() {
         })
         .collect();
     let rows = parsed(&read("rows.json"));
+    if state.join(UNLOCKS).exists() {
+        unlocks_refused(&state);
+    }
     let kernel = kernel();
     let host = RoleHost {
         proc_root: &state.join("proc"),
