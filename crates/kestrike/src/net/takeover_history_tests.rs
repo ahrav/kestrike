@@ -1914,6 +1914,8 @@ impl World {
     ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and, behind the
     ///   lies, a witness ([`Event::Untrusted`]) with no `Publish` of its object behind it, or with a second
     ///   witness ahead of that `Publish`.
+    /// - Behind the client judgment, which returns first where it fails, and ahead of every group's verdict: when
+    ///   the world lists one object number more than once ([`World::key_groups`]).
     /// - Behind the client judgment and every group's verdict, each of which returns first where it fails: when
     ///   two groups' accounts of one activation name different tenures, as [`World::judged_history`] sums the
     ///   groups' accounts.
@@ -1942,10 +1944,21 @@ impl World {
     /// [`World::judged_history`] judges one history for each. The group of no key gives a world of no object its
     /// one history, of the rows that name no key: the activations, the drop rows, the refusal rows, the damage rows
     /// and the cut records. The retention rules that need no key are judged there.
+    ///
+    /// # Panics
+    ///
+    /// When the world lists one object number more than once: a number that stands in two groups would be judged in
+    /// both, and its accounts would be summed twice.
     fn key_groups(&self) -> Vec<Vec<u8>> {
         let numbers: Vec<u8> = self.objects.iter().map(|object| object.n).collect();
         if numbers.is_empty() {
             return vec![Vec::new()];
+        }
+        for (at, n) in numbers.iter().enumerate() {
+            assert!(
+                !numbers[..at].contains(n),
+                "a history is judged with object {n} listed more than once"
+            );
         }
         numbers.chunks(MAX_KEYS).map(<[u8]>::to_vec).collect()
     }
@@ -1963,7 +1976,8 @@ impl World {
     /// read of such an object found a label ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a
     /// read of an unlisted object that missed or was refused passes, and no key group's history holds its row.
     /// When a damage row breaks the premise of the grouped judgment ([`World::damage_outside_reads`]). When the
-    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). When
+    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). Behind
+    /// the client judgment, when the world lists one object number more than once ([`World::key_groups`]). When
     /// two groups' accounts of one activation name different tenures ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
         self.only_missed_or_refused_reads_name_unlisted_objects();

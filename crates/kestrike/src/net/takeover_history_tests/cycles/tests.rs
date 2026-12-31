@@ -1,7 +1,9 @@
 //! The pull-request fixtures of the cycle histories: short seeded runs that pass, each control failing through
 //! its declared rule, and the tape, ledger and census rules on their own inputs.
 
-use super::super::{Answer, CUT, answers_behind_damage, content, first, hold_replies, refusal};
+use super::super::{
+    Answer, CUT, Object, answers_behind_damage, content, first, hold_replies, refusal,
+};
 use super::census::{REQUIRED, Refused, Status, census};
 use super::ledger::{Accounted, Limits, Sample, UNPUBLISHED, crossing_floor, judge};
 use super::tape::{Arrival, Buckets, Kind, Mix, PhaseReport, Tape};
@@ -2179,6 +2181,29 @@ fn a_cycle_judgment_of_a_world_of_no_object_judges_one_key_group_of_no_key() {
     let failed = (judgment.other, judgment.retained, judgment.uncaptured);
     assert_eq!(failed, (None, None, None));
     assert!(!judgment.inconclusive && !judgment.unjudged);
+}
+
+/// A roster that lists one object number more than once is refused by the whole-history judgment and by the cycles'
+/// judgment, which read the same key groups. The second listing of object 1 stands in its first listing's group
+/// where the world lists one object, and in a second group where it lists `MAX_KEYS`. Without that listing each
+/// world passes both judgments with no account, since it holds no activation.
+#[test]
+fn a_roster_that_repeats_an_object_number_is_refused_by_both_judgments() {
+    use crate::oracle::MAX_KEYS;
+    for objects in [1, MAX_KEYS as u8] {
+        let mut world = World::new(objects, false);
+        assert_eq!(world.judged_history(), Ok(Vec::new()), "{objects} objects");
+        assert!(judged(&world).accounts.is_empty(), "{objects} objects");
+        world.objects.push(Object {
+            n: 1,
+            units: None,
+            later: None,
+        });
+        let whole = refusal(|| drop(world.judged_history()));
+        let cycles = refusal(|| drop(judged(&world)));
+        let repeated = "a history is judged with object 1 listed more than once";
+        assert_eq!([whole, cycles], [repeated; 2], "{objects} objects");
+    }
 }
 
 fn small(seed: u64) -> Config {

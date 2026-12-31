@@ -2905,8 +2905,8 @@ const UNSERVED: &str = "a retained entry outside every damage set was never serv
 ///
 /// When an event names an object the world does not list otherwise than as a read that missed or was refused
 /// ([`World::only_missed_or_refused_reads_name_unlisted_objects`]): no key group's window holds a row of such
-/// an object, so the judgment would pass over each entry a cut captured of it. When a damage row lies between
-/// two reads of one tenure.
+/// an object, so the judgment would pass over each entry a cut captured of it. When the world lists one object
+/// number more than once ([`World::key_groups`]). When a damage row lies between two reads of one tenure.
 fn judged(world: &World) -> Judgment {
     world.only_missed_or_refused_reads_name_unlisted_objects();
     let mut judgment = Judgment {
