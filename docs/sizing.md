@@ -1181,7 +1181,10 @@ rate and with one client or two; [Under a stated rate](#under-a-stated-rate)
 gives a rated owner's, and the sections on `nvme` and on `hdd` below give
 those kinds' own.
 The session of an owner's one client gets 10 request slots, that of each of two
-clients 8 and that of each of four 6. A client that asks more slots keeps the owner's count: its further
+clients 8 and that of each of four 6. An owner that holds small puts adds a slot for each that one
+client can hold: from 581,568 keys on a session of one client gets 136 slots on `ebs` and that of
+each of two 134, and from 196,544 keys on 200 and 198 on `hdd`.
+A client that asks more slots keeps the owner's count: its further
 operations wait at the client, and each ends by its deadline. The owner holds a client's gets
 and its puts on places apart: 2 places for the gets of each of two
 clients beside 4 common ones, 8 for the gets of an owner's one client, and 2 for a client's
@@ -3351,14 +3354,16 @@ behind such a write:
   an NVMe device and a rotating disk, 10 on an EBS volume. A block that is full, a pass's
   cut and a planned exit seal at once, and an INVALIDATE is acknowledged
   behind its stored page as before. By the paced writes of its units alone,
-  an owner of 8,000,000 keys, whose pass of 195,122 units is counted at
-  7.99 s, is charged 1,387 microseconds a block, and one of 20,000,000 keys,
-  487,805 units and 19.98 s, is charged 3,468: 720 and 288 blocks a second,
-  where the age of 250 microseconds seals 4,000. An owner of 4,096 keys or
-  more whose pass is counted under 1.44 s is charged less than the kind's
-  age and seals as before.
-  On an EBS volume, whose age is two milliseconds, an owner of 4,096 keys
-  or more whose pass is counted under 11.52 s is charged less than that age
+  over a region of 65,539 blocks an owner of 8,000,000 keys, whose pass of
+  195,122 units is counted at 7.99 s, is charged 330 microseconds a block,
+  and one of 20,000,000 keys, 487,805 units and 19.98 s, is charged 825:
+  3,027 and 1,210 blocks a second, where the age of 250 microseconds seals
+  4,000. Over the 262,147 blocks that a new volume of 64 GiB or more lays
+  out for either, both are charged less than the age. An owner whose pass is
+  counted under 6.04 s over the shorter region, or under 24.48 s over the
+  longer, is charged less than the kind's age and seals as before.
+  On an EBS volume, whose age is two milliseconds, an owner over 16,387
+  blocks whose pass is counted under 11.52 s is charged less than that age
   and seals as before, and one whose pass is counted at 57.61 s is charged
   the cap of 10 milliseconds. From that pass on the charge is longer than
   the cap, and a block that is not full seals at the cap: the tenure seals
@@ -3481,8 +3486,8 @@ behind such a write:
   table. It counts a pass's units at the kind's pressed share, on `ebs` at an
   eighth of the stated bytes a second where that is more, and nothing beside
   them, so a device carries less. A pass has half of the region to fill. On
-  `ebs` with no stated rate it takes the first half of that room at half of
-  the pressed share, and the line counts it so: 8,194 blocks a second for
+  `ebs` it takes the first half of that room at half of the pressed share,
+  and the line counts it so: with no stated rate, 8,194 blocks a second for
   1,000,000 keys on 64 GiB. The walk of the slots and the wait for each unit
   command come on top: for 14,500,000 keys it gives 18,087 on `nvme` over
   262,147 blocks, where the passes above leave room for 1,929 over 65,539.

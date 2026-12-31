@@ -2188,6 +2188,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
          each of four {}.",
         owner.caps.slots, pair.owner.caps.slots, fullest.owner.caps.slots
     ));
+    let sessions = |kind, keys| {
+        let entry = crate::host::recover_reach_tests::mapped(kind);
+        let config = configured(64 * GIB, keys, 1_024, None).expect("the sizing configures");
+        [1, 2].map(|clients| {
+            let plan = Plan::of(&listing(&config, clients), CpuSet::empty(), Some(&entry));
+            plan.expect("the clients plan").owner.caps.slots
+        })
+    };
+    let ([ebs_one, ebs_two], [hdd_one, hdd_two]) = (
+        sessions(DeviceKind::Ebs, 581_568),
+        sessions(DeviceKind::Hdd, 196_544),
+    );
+    page.states(&format!(
+        "An owner that holds small puts adds a slot for each that one client can hold: from 581,568 keys on a \
+         session of one client gets {ebs_one} slots on `ebs` and that of each of two {ebs_two}, and from 196,544 keys \
+         on {hdd_one} and {hdd_two} on `hdd`."
+    ));
     page.states(&format!(
         "The owner holds a client's gets and its puts on places apart: {} places for the gets of each of two \
          clients beside {} common ones, {} for the gets of an owner's one client, and {} for a client's puts. The owner holds {} puts in all, so two clients that each hold {} fill \
@@ -3367,23 +3384,35 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (paced_unit, _) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
     let paced_unit = super::super::unit_ns(paced_unit);
     let blocks = delta - margin;
-    let charged = |keys: u64| {
+    let laid = |bytes| {
+        let config = configured(bytes, 8_000_000, 1_024, 8 * GIB).expect("the sizing configures");
+        crate::failover::records::delta_blocks(&mapped_plan(&config, Nvme).layout())
+    };
+    let (kept, long) = (laid(63 * GIB), laid(64 * GIB));
+    let charged = |keys: u64, region: u64| {
         let units = keys.div_ceil(UNIT_ENTRIES);
         let pass_ns = units * paced_unit;
-        (units, pass_ns / 10_000_000, 8 * pass_ns / (3 * blocks))
+        let charge = 8 * pass_ns / (3 * (region - margin));
+        (units, pass_ns / 10_000_000, charge)
     };
-    let (mid, large) = (charged(8_000_000), charged(20_000_000));
-    let unpaced = wait * 1_000 * 3 * blocks / 8 / 10_000_000;
+    let (mid, large) = (charged(8_000_000, kept), charged(20_000_000, kept));
+    let over = [8_000_000, 20_000_000].map(|keys| charged(keys, long).2);
+    assert!(over.iter().all(|charge| *charge < wait * 1_000));
+    let unpaced = |region: u64| wait * 1_000 * 3 * (region - margin) / 8 / 10_000_000;
+    let (unpaced, longer) = (unpaced(kept), unpaced(long));
     page.states(&format!(
         "A tenure that turns takes its region's blocks, less the {} that a pass starts ahead, over the time of \
          two passes",
         grouped(margin)
     ));
     page.states(&format!(
-        "an owner of 8,000,000 keys, whose pass of {} units is counted at {}.{:02} s, is charged {} microseconds \
-         a block, and one of 20,000,000 keys, {} units and {}.{:02} s, is charged {}: {} and {} blocks a second, \
-         where the age of {wait} microseconds seals {}. An owner of 4,096 keys or more whose pass is counted \
-         under {}.{:02} s is charged less than the kind's age and seals as before.",
+        "over a region of {} blocks an owner of 8,000,000 keys, whose pass of {} units is counted at {}.{:02} s, \
+         is charged {} microseconds a block, and one of 20,000,000 keys, {} units and {}.{:02} s, is charged {}: {} \
+         and {} blocks a second, where the age of {wait} microseconds seals {}. Over the {} blocks that a new \
+         volume of 64 GiB or more lays out for either, both are charged less than the age. An owner whose pass is \
+         counted under {}.{:02} s over the shorter region, or under {}.{:02} s over the longer, is charged less than \
+         the kind's age and seals as before.",
+        grouped(kept),
         grouped(mid.0),
         mid.1 / 100,
         mid.1 % 100,
@@ -3392,11 +3421,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         large.1 / 100,
         large.1 % 100,
         grouped(large.2 / 1_000),
-        1_000_000_000 / mid.2,
-        1_000_000_000 / large.2,
+        grouped(1_000_000_000 / mid.2),
+        grouped(1_000_000_000 / large.2),
         grouped(1_000_000 / wait),
+        grouped(long),
         unpaced / 100,
-        unpaced % 100
+        unpaced % 100,
+        longer / 100,
+        longer % 100
     ));
     let (rest_ns, most_ns) = (
         u64::from(ebs.limits.rest_ns),
@@ -3412,9 +3444,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let counted = |charge_ns: u64| charge_ns * 3 * blocks / 8 / 10_000_000;
     let (aged, capped) = (counted(gather), counted(rest_ns));
     page.states(&format!(
-        "On an EBS volume, whose age is two milliseconds, an owner of 4,096 keys or more whose pass is counted \
-         under {}.{:02} s is charged less than that age and seals as before, and one whose pass is counted at \
-         {}.{:02} s is charged the cap of {} milliseconds.",
+        "On an EBS volume, whose age is two milliseconds, an owner over {} blocks whose pass is counted under \
+         {}.{:02} s is charged less than that age and seals as before, and one whose pass is counted at {}.{:02} \
+         s is charged the cap of {} milliseconds.",
+        grouped(delta),
         aged / 100,
         aged % 100,
         capped / 100,
@@ -4249,8 +4282,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let by_hand = filled(61_036) + filled(30_518);
     assert!(ebs_count.abs_diff(by_hand) < 4, "{ebs_count} {by_hand}");
     page.states(&format!(
-        "On `ebs` with no stated rate it takes the first half of that room at half of the pressed share, and the line \
-         counts it so: {} blocks a second for 1,000,000 keys on 64 GiB.",
+        "On `ebs` it takes the first half of that room at half of the pressed share, and the line counts it so: with \
+         no stated rate, {} blocks a second for 1,000,000 keys on 64 GiB.",
         grouped(ebs_count)
     ));
     let large =
