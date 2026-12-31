@@ -16,6 +16,6 @@
   {"case": "a_committed_zone_hold_bounds_a_build_that_takes_out_the_owners_its_hosts_stand_by_for",
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"section": "## What the code does"}],
-   "in": ["three unhealthy owner hosts no standby nominates an owner any more, so only a shard whose owner bears the mark of a",
+   "in": ["An owner that falls silent is outside that rule: a standby that gathers its quorum still nominates it, and its shard is taken over under the hold.",
           "give the next one only once the color before it has served as long as a fault should have had to show."]}
 ]}
