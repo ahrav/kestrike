@@ -683,6 +683,8 @@ struct Scripted {
     supervisor: Option<Arc<dyn Supervisor>>,
     /// The made kernel and library each start's pin runs over, where a case sets them: the scripted host then stands in the physical-address posture, with no guest IOMMU.
     made: Option<Made>,
+    /// The acquisition stage whose scripted step each start's polling thread pauses at, and the pause, where a case sets them: the pause stands behind the completion of the stage before it and ahead of the stage's own.
+    paused: Option<(bringup::Stage, Duration)>,
 }
 
 impl Scripted {
@@ -701,6 +703,7 @@ impl Scripted {
             unwritable: false,
             supervisor: None,
             made: None,
+            paused: None,
         }
     }
 
@@ -767,6 +770,7 @@ impl Scripted {
         let (driver, unopenable) = (self.driver, self.unopenable);
         let (staged, unwritable) = (self.staged, self.unwritable);
         let (supervisor, made) = (self.supervisor.clone(), self.made.clone());
+        let paused = self.paused;
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
@@ -786,6 +790,14 @@ impl Scripted {
             script.supervisor.replace(supervisor);
             script.physical.set(made.is_some());
             script.made.replace(made);
+            if let Some((stage, pause)) = paused {
+                let pauses = move |step| {
+                    if step == bringup_tests::Step::Up(stage) {
+                        thread::sleep(pause);
+                    }
+                };
+                script.watch.replace(Some(Box::new(pauses)));
+            }
             PLANT.set(plant);
             on_polling_thread();
             Box::new(move |_| gate.pass())
@@ -1115,6 +1127,33 @@ fn a_start_returns_with_no_owner_reachable_and_its_request_ends_owner_unavailabl
         "the row stays readable behind the stop"
     );
     assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
+}
+
+/// A stage's time holds what the stage took: it runs to the stage's completion from the completion of the stage before it. The case pauses its polling thread for 20 milliseconds at the scripted step of the stage that maps the registration, which stands behind the registration's completion and ahead of the map's own, and the time the start gives for the map is at least that pause. The bound is from below alone, so a host that holds the thread longer fails nothing.
+///
+/// The case rejects a start that gives every stage a time of zero, which the cases that read a start's stages by their names pass.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stage_s_time_holds_a_pause_made_between_the_completion_before_it_and_its_own() {
+    const PAUSE: Duration = Duration::from_millis(20);
+    let paused = bringup::Stage::Map;
+    let scene = Scripted {
+        paused: Some((paused, PAUSE)),
+        ..Scripted::new()
+    };
+    let runtime = dark_start(&scene, None);
+    let stages = runtime.stages();
+    let at = stages.iter().position(|(stage, _)| *stage == paused);
+    let at = at.expect("the start completed the map");
+    assert!(at > 0, "a stage completed ahead of the map: {stages:?}");
+    assert!(
+        u128::from(stages[at].1) >= PAUSE.as_micros(),
+        "the map's time holds the pause made inside it: {stages:?}"
+    );
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// The control of `b-start-needs-no-owner-and-runs-once`: a start that waits for its first READY gives no runtime while every owner is dark.
