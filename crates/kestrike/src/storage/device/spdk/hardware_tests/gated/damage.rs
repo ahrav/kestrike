@@ -261,6 +261,19 @@ pub(super) struct Damaged {
     pub(super) volume: String,
 }
 
+/// The step's attempt: the damage that it is about to write, ahead of start `ordinal`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Attempt {
+    form: u64,
+    run: String,
+    cycle: u64,
+    ordinal: u64,
+    word: Word,
+    target: Target,
+    range: [u64; 2],
+}
+
 impl Damaged {
     fn of(
         base: &Base,
@@ -282,6 +295,19 @@ impl Damaged {
             shard: shard.shard.get(),
             volume: shard.active.as_str().to_owned(),
         }
+    }
+
+    /// The attempt that the step left ahead of this record's write, and `None` for a record of no damage.
+    fn attempt(&self) -> Option<Attempt> {
+        self.damage.as_ref().map(|damage| Attempt {
+            form: self.form,
+            run: self.run.clone(),
+            cycle: self.cycle,
+            ordinal: self.ordinal,
+            word: self.word,
+            target: damage.target,
+            range: damage.range,
+        })
     }
 
     /// Whether the members are ones that the step writes together over `pattern`.
@@ -1270,15 +1296,15 @@ pub(super) fn stepped<U: Units>(
         word,
         attempt: &|target, range| {
             let name = record_name(ATTEMPT, ordinal);
-            let attempt = json!({
-                "form": FORM,
-                "run": base.run,
-                "cycle": base.cycle,
-                "ordinal": ordinal,
-                "word": word,
-                "target": target,
-                "range": range,
-            });
+            let attempt = Attempt {
+                form: FORM,
+                run: base.run.clone(),
+                cycle: base.cycle,
+                ordinal,
+                word,
+                target,
+                range,
+            };
             state::lodged_first(dir, &name, line(&attempt).as_bytes())
                 .map_err(|error| format!("{name}: {:?}", error.kind()))?;
             state::publish(dir, commands::LIFECYCLE, mark.as_bytes())
@@ -2007,7 +2033,7 @@ impl Judging<'_> {
 /// The reason why the cycle gets no verdict: a cycle that is not [`plain`], too few starts for the word, a start ahead
 /// of the step with no [`accepted`] open, a record of the step that is absent, that [`Damaged::read`] refuses or that
 /// does not stand ahead of the starts its word asks for, another record of the step in the cycle, an attempt of the
-/// step other than the one of a record that states damage, a start whose open record does not read, and
+/// step other than the one that its record states, a start whose open record does not read, and
 /// a warm start over a reading of the clock by which the cache holds no entry of an earlier process.
 fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -2034,10 +2060,11 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
         ));
     }
     let attempts = listed(ATTEMPT)?;
-    if attempts.as_slice() != record.damage.as_ref().map_or(&[][..], |_| &steps) {
+    let attempt: Option<Attempt> = recorded(dir, ATTEMPT, first, base)?;
+    if attempts.iter().any(|&other| other != first) || attempt != record.attempt() {
         return Err(format!(
-            "attempts of the step stand ahead of the starts {attempts:?}, which the record of {} beside them does \
-             not leave",
+            "the attempts of the step ahead of the starts {attempts:?} are not what the record of {} beside them \
+             leaves",
             word.word()
         ));
     }

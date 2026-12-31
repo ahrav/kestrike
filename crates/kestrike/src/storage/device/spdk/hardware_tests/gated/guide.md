@@ -3863,7 +3863,8 @@ starts it judges:
   sums of 64 lower-case digits, and lists of the pattern's fills in the form that the table above gives. A damaged unit
   also needs a second data unit in the slot, and a refill of one a suffix. It cannot
   hold the range to the device's layout, or the lists to the device;
-- an attempt stands beside a record of `none`, or another attempt than its own beside a record of damage;
+- an attempt stands beside a record of `none`, or another attempt than its own beside a record of damage: the check
+  reads the attempt and holds its word, target and range to the record's;
 - the cycle has an event or a peer, is a takeover's, or holds the armed record of a start or a writes record, which a
   start with an instant leaves;
 - the cycle holds another record of the step, too few starts for the word, or a start ahead of the step that opened

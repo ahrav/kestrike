@@ -1604,9 +1604,11 @@ fn a_cycle_whose_last_start_has_the_last_ordinal_is_judged() {
 }
 
 /// P-DM-5. A record that names the cycle and its start gives no verdict where no step writes its members together, and
-/// none where the step's attempt is not the one that such a step leaves.
+/// none where the step's attempt is not the one that such a step leaves: an absent one, one that states nothing, and one
+/// of another word, target or range.
 ///
-/// Rejects a check that takes a record by its rendering, its scope and its word alone.
+/// Rejects a check that takes a record by its rendering, its scope and its word alone, and one that takes an attempt by
+/// its name.
 #[test]
 fn a_record_that_no_step_writes_gets_no_verdict() {
     type Edit = fn(&mut Struck);
@@ -1679,10 +1681,29 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
     assert_eq!(refilled(None), (2, None), "a refill beside no suffix");
     let unattempted = unit.changed(&[("struck", 2, &|_| None)], &unit.served);
     assert_eq!(unattempted, (2, None), "damage with no attempt");
+    let otherwise = |behind: &Behind, from: &str, to: &str| {
+        let other = |text: &str| {
+            assert_eq!(text.matches(from).count(), 1, "{from}: {text}");
+            Some(text.replacen(from, to, 1))
+        };
+        let judged = behind.changed(&[("struck", 2, &other)], &behind.served);
+        assert_eq!(judged, (2, None), "an attempt of {to} beside {from}");
+    };
+    let emptied = unit.changed(&[("struck", 2, &|_| Some(String::new()))], &unit.served);
+    assert_eq!(emptied, (2, None), "an attempt that states nothing");
+    otherwise(&unit, "{\"unit\":1}", "{\"unit\":2}");
+    let [start, end] = unit.record.damage.as_ref().unwrap().range;
+    let next = [end, end + (end - start)];
+    otherwise(
+        &unit,
+        &format!("[{start},{end}]"),
+        &format!("[{},{}]", next[0], next[1]),
+    );
     let attempt = unit.cycle.dir().join("cell-struck.2");
     let attempt = std::fs::read_to_string(attempt).unwrap();
 
     let block = Behind::of(Left::Suffix, Word::JournalUncertified);
+    otherwise(&block, "journal-uncertified", "journal-certified");
     unformed(&block, "a refill", &|record| {
         let damage = record.damage.as_mut().unwrap();
         damage.refilled.push(damage.takes[0]);
