@@ -1,1 +1,1 @@
-{"boot": "6f2a9a1c-0000-4000-8000-000000000001", "custody": "exclusive use of this host for the kill of kestrike-owner@lab.service", "pgid": null, "profile": "owner-standby-takeover", "release": "the host has booted; the case that wrote it removes it itself behind a release that gave its devices back", "role": "owner"}
+{"boot": "6f2a9a1c-0000-4000-8000-000000000001", "custody": "exclusive use of this host for the kill of kestrike-owner@lab.service", "pgid": null, "profile": "owner-standby-takeover", "release": "the host has booted", "role": "owner"}

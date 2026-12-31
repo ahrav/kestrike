@@ -852,11 +852,7 @@ fn the_exercise_s_kill_marker_holds_its_host_to_the_boot_under_the_lane_s_custod
             "exclusive use of this host for the kill of kestrike-owner@lab.service",
         ),
         ("profile", "owner-standby-takeover"),
-        (
-            "release",
-            "the host has booted; the case that wrote it removes it itself behind a release that gave \
-             its devices back",
-        ),
+        ("release", "the host has booted"),
         ("role", "owner"),
     ];
     let mut record = Object::new();
@@ -872,8 +868,7 @@ fn the_exercise_s_kill_marker_holds_its_host_to_the_boot_under_the_lane_s_custod
     let held: Vec<String> = held.iter().map(ToString::to_string).collect();
     let line = format!(
         "an unknown group of owner-standby-takeover/owner (episode None): exclusive use of this host \
-         for the kill of kestrike-owner@lab.service; remove {} once the host has booted; the case that \
-         wrote it removes it itself behind a release that gave its devices back",
+         for the kill of kestrike-owner@lab.service; remove {} once the host has booted",
         marker.display()
     );
     assert_eq!(held, [line]);

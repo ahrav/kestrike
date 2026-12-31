@@ -552,14 +552,15 @@
 //! leaves on the owner's host is what the section on the takeover states. Neither case has run on a
 //! host.
 //!
-//! # Exclusive use ahead of a kill
+//! # Exclusive use and retained state ahead of a kill
 //!
 //! The two cases that kill an owner, the second owner-side case and the owner's case of a takeover,
-//! verify and reserve exclusive use of their host right ahead of the kill, in a fixed order: the check's
-//! reads, then the marker's write, confirmed, then the signal; in the takeover's case the mask stands
-//! with the signal, behind both. The kill is sent only behind a boot id that read.
+//! verify two things and reserve their host right ahead of the kill, in a fixed order: the reads of
+//! exclusive use; the reads of retained state; the running boot's id; the marker's write, confirmed;
+//! then the signal. In the takeover's case the mask stands with the signal, behind all four. A refusal
+//! at one of the first three writes no marker, and no kill is sent with no boot id for its marker.
 //!
-//! The check reads, in this order: the running boot's id, as the bind tool reads it; the lane's
+//! The reads of exclusive use, in this order: the lane's
 //! reservation of the host; the lane's custody directory; the instances of the owner's unit; the host's
 //! processes; and the hugepage directory. The reservation is the exclusive lock of `fis.lock` in the
 //! lane's custody directory, `/var/tmp/kestrike-hardware-custody`, which a sweep or a controller of the
@@ -575,24 +576,45 @@
 //! configuration names. That directory holds no held pages of another state directory. The check prints
 //! one line, `observe: exclusive use: ...`.
 //!
+//! The reads of retained state show that the kill, and a next start that is refused behind it, alter
+//! no state that is retained: each place they read holds this cycle's state alone. They are of the
+//! owner's state directory, each file read as a bounded regular file with no wait. The supervisor's
+//! record holds one child, the readiness line's: the cycle's reset emptied the record, and this child
+//! is the cycle's first start. The open file names that child and reads `opened fresh` at tenure 1.2,
+//! the first tenure of the seed's generation: the child loaded nothing that an earlier tenure or cycle
+//! wrote, so the volume's cache state is this cycle's. The registrant file names that child, and its
+//! `holder=` digest is its `own=` digest: the reservation's holder is the child's own pair. No kill
+//! file stands, and the file store's directory links nothing or is empty. So a kill is sent once in a
+//! cycle, to the cycle's first owner, behind the cycle's own seed: behind a warm or a cold open the
+//! kill is skipped. The check prints one line, `observe: retained state: none: ...`, which names what
+//! it did not read: the bytes of the watermark log and of the local record, which stand behind the
+//! same reset as the record's one child; the store's table; and what the volume held ahead of the
+//! fresh open, which stays the premise of the profile and of the run's own evidence.
+//!
 //! The case then writes the marker `kill-<unit>.json` into the custody directory, in the form of the
 //! lane's own custody markers: one JSON object with the running boot's id, a null `pgid`, the profile,
 //! the role and two texts. It makes the file itself, syncs it with its directory, reads it back, and
-//! prints `observe: exclusive use reserved: <marker>`. Each sweep and controller of the lane reads such a
-//! marker as a host that is held and starts no role beside it; behind the host's boot it removes the
-//! marker as another boot's. The case removes the marker behind a release that gave its devices back,
-//! and prints `observe: exclusive use ended: <marker> removed`. At the takeover's end with custody kept
-//! to the host's boot it prints `observe: exclusive use kept to the host's boot: <marker>`, and there and
-//! behind every failure from the kill on the marker stays.
+//! prints `observe: exclusive use reserved: <marker> boot=<id>`. Each sweep and controller of the lane
+//! reads such a marker as a host that is held and starts no role beside it; behind the host's boot it
+//! removes the marker as another boot's. The second owner-side case removes its marker behind a release
+//! that gave its devices back, and prints `observe: exclusive use ended: <marker> removed`: its
+//! successor's start made the proof under the mark where the killed owner had laid one. The owner's case
+//! of a takeover keeps its marker at both of its ends, since no start makes a proof on that host in the
+//! cycle and the host is restored by a boot, and prints
+//! `observe: exclusive use kept to the host's boot: <marker>`. Behind every failure from the kill on the
+//! marker stays.
 //!
-//! Where a read does not show exclusive use, or the marker's write is not confirmed, the case prints
-//! `kill skipped: exclusive use of this host is not shown: <reason>`, masks nothing, sends no signal and
-//! fails with that line: the run is no pass, and the host stands as a case that ends ahead of its kill
-//! leaves it, with its unit serving and its binding held.
+//! Where a read does not show exclusive use, the boot's id does not read or the marker's write is not
+//! confirmed, the case prints `kill skipped: exclusive use of this host is not shown: <reason>`; where a
+//! read of retained state refuses, `kill skipped: the kill could alter state that is retained: <what
+//! the read found>`, or `kill skipped: the state the kill could alter is not shown to be this cycle's
+//! alone: <what did not read>`. It masks nothing, sends no signal and fails with that line: the run is
+//! no pass, and the host stands as a case that ends ahead of its kill leaves it, with its unit serving
+//! and its binding held.
 //!
 //! The reads are of one instant. The reservation binds the lane's sweeps and controllers: a program that
 //! takes no lock of the lane and reads no marker is not excluded by it, and a process that starts behind
-//! the walk of the process table is not read. Nothing of the check has run on a host.
+//! the walk of the process table is not read. Nothing of either check has run on a host.
 
 use std::io::Write as _;
 
@@ -3689,7 +3711,7 @@ fn supervised(beside: Beside) {
         std::thread::sleep(serve / 2);
         // Exclusive use of the host, verified and reserved right ahead of the kill: a refusal sends
         // no signal.
-        reserve_exclusive("owner-supervised-sigkill", &binary, &config);
+        reserve_exclusive("owner-supervised-sigkill", &binary, &config, serving);
         let (status, note) = ran(&binary, &["kill", "--config", &config]);
         assert_eq!(status, Some(0), "kill: {note}");
         let (status, restart) = ran(&binary, &["supervised-restart", "--config", &config]);
@@ -4161,8 +4183,6 @@ fn reservation(
 /// What the check of exclusive use read of its host, ahead of a kill.
 #[derive(Clone, Copy)]
 struct Exclusive<'x> {
-    /// The running boot's id, `None` where it did not read.
-    boot: Option<&'x str>,
     /// How the case holds the lane's reservation, or why it holds none ([`reservation`]).
     reserved: Result<&'x Reserved, &'x str>,
     /// The entries of the custody directory, and the case's own process group.
@@ -4177,8 +4197,8 @@ struct Exclusive<'x> {
 }
 
 impl Exclusive<'_> {
-    /// The line of a check that shows exclusive use of the host, by its reads in their order. The boot's
-    /// id read: the marker of the reservation needs it, so no kill is sent with none. The case holds the
+    /// The line of a check that shows exclusive use of the host, by its reads in their order. The case
+    /// holds the
     /// lane's reservation. The custody directory holds no marker beside the one of the case's own
     /// process group. No instance of the owner's unit beside the case's own stands in another state
     /// than `inactive` or `failed`. No other process executes the case's test executable, and outside
@@ -4190,7 +4210,6 @@ impl Exclusive<'_> {
     ///
     /// The first read that does not show it, with what it found: the kill is then skipped.
     fn shown(&self) -> Result<String, String> {
-        let boot = self.boot.ok_or("the running boot's id does not read")?;
         let reserved = match self.reserved? {
             Reserved::Inherited => "held through the lane's descriptor",
             Reserved::Taken(_) => "taken by this case",
@@ -4249,10 +4268,122 @@ impl Exclusive<'_> {
             ));
         }
         Ok(format!(
-            "observe: exclusive use: boot {boot}; the lane's reservation {reserved}; no marker of \
+            "observe: exclusive use: the lane's reservation {reserved}; no marker of \
              another run; no other instance of the owner's unit; no other process of this case's \
              executable, and outside {unit} none of the owner program and no holder of a VFIO node or \
              of the hugepage directory; no held pages of another state directory"
+        ))
+    }
+}
+
+/// What the check of retained state read of the owner's state directory, ahead of a kill.
+#[derive(Clone, Copy)]
+struct Retained<'r> {
+    /// The readiness line of the child to be killed.
+    serving: &'r str,
+    /// The children of the supervisor's record, in the record's order, `None` for a record that did not
+    /// read.
+    runs: Option<&'r [crate::bind::supervise::Run]>,
+    /// The bytes of the state directory's open file and of its registrant file, `None` for one that did
+    /// not read.
+    files: [Option<&'r [u8]>; 2],
+    /// Whether a kill file stands in the state directory, `None` where the look at it failed.
+    kill: Option<bool>,
+    /// How many entries the state directory's file store holds, 0 where its name links nothing, `None`
+    /// where it did not list.
+    stored: Option<usize>,
+}
+
+impl Retained<'_> {
+    /// The line of a check that shows the kill, and a next start that is refused behind it, to alter no
+    /// state that is retained: each place the check reads holds this cycle's state alone. The
+    /// supervisor's record holds one child, the readiness line's: the cycle's reset emptied the record,
+    /// and this child is the cycle's first start. The open file names that child and reads `opened fresh`
+    /// at tenure 1.2, the first tenure of the seed's generation: the child loaded nothing that an
+    /// earlier tenure wrote, so the volume's cache state is this cycle's. The registrant file names that
+    /// child, and its holder is the child's own pair. No kill file and no entry of a file store stand.
+    /// The line names what the check did not read.
+    ///
+    /// # Errors
+    ///
+    /// The clause of the first read that does not show it, for the line of a skipped kill: that the kill
+    /// could alter state that is retained, with what the read found, or that a place which did not read
+    /// is not shown to be this cycle's alone.
+    fn shown(&self) -> Result<String, String> {
+        let altered =
+            |found: String| format!("the kill could alter state that is retained: {found}");
+        let unshown = |unread: &str| {
+            format!(
+                "the state the kill could alter is not shown to be this cycle's alone: {unread}"
+            )
+        };
+        let named = |key: &str| {
+            let mut words = self.serving.split_whitespace();
+            words.find_map(|word| word.strip_prefix(key))
+        };
+        let child = named("volume=").zip(named("incarnation=").and_then(|n| n.parse().ok()));
+        let (volume, incarnation): (&str, u64) =
+            child.ok_or_else(|| unshown("the readiness line names no child"))?;
+        let own = |named: &str, number: u64| (named, number) == (volume, incarnation);
+        let runs = self
+            .runs
+            .ok_or_else(|| unshown("the supervisor's record does not read"))?;
+        match runs {
+            [only] if own(only.start.volume.as_str(), only.start.incarnation.get()) => {}
+            runs => {
+                let children = runs.len();
+                return Err(altered(format!(
+                    "the supervisor's record holds another child than the one of the readiness \
+                     line, or more than one ({children})"
+                )));
+            }
+        }
+        let [open, registrant] = self.files;
+        let open = open.ok_or_else(|| unshown("the open file does not read"))?;
+        let first = OpenLine::Accepted(Opened::Fresh, (1, FIRST_EPOCH));
+        let opened = opened_as(open).filter(|(named, number)| own(named, *number));
+        if opened.is_none() || OpenLine::of(open) != Some(first) {
+            return Err(altered(format!(
+                "the open of the child to be killed is not a fresh one at tenure 1.2: {}",
+                String::from_utf8_lossy(open).trim_end()
+            )));
+        }
+        let registrant = registrant.ok_or_else(|| unshown("the registrant file does not read"))?;
+        let text = String::from_utf8_lossy(registrant);
+        let word = |key: &str| {
+            text.split_whitespace()
+                .find_map(|word| word.strip_prefix(key))
+        };
+        let held = registered(registrant).filter(|(named, number, _)| own(named, *number));
+        let holder = held.and(word("holder=")).filter(|holder| *holder != "none");
+        if holder.is_none() || holder != word("own=") {
+            return Err(altered(format!(
+                "the reservation's holder is not the own pair of the child to be killed: {}",
+                text.trim_end()
+            )));
+        }
+        match self.kill {
+            Some(false) => {}
+            Some(true) => return Err(altered("a kill file of another kill stands".to_owned())),
+            None => return Err(unshown("the look for a kill file failed")),
+        }
+        match self.stored {
+            Some(0) => {}
+            Some(entries) => {
+                return Err(altered(format!(
+                    "the state directory's file store holds {entries} entries"
+                )));
+            }
+            None => return Err(unshown("the file store's directory does not list")),
+        }
+        Ok(format!(
+            "observe: retained state: none: the supervisor's record holds the one child of the \
+             readiness line, volume={volume} incarnation={incarnation}; its open is a fresh one at \
+             tenure 1.2; the reservation's holder is its own pair; no kill file and no file store \
+             stand; not read: the bytes of the watermark log and of the local record, which stand \
+             behind the same reset as the record's one child, the store's table, and what the volume \
+             held ahead of the fresh open, which stays the premise of the profile and of the run's \
+             own evidence"
         ))
     }
 }
@@ -4269,8 +4400,7 @@ fn marker_name(unit: &str) -> String {
 fn marker_line(boot: &str, profile: &str, unit: &str) -> String {
     let text = |value: &str| serde_json::to_string(value).expect("a JSON string");
     let custody = format!("exclusive use of this host for the kill of {unit}");
-    let release = "the host has booted; the case that wrote it removes it itself behind a release \
-                   that gave its devices back";
+    let release = "the host has booted";
     format!(
         "{{\"boot\": {}, \"custody\": {}, \"pgid\": null, \"profile\": {}, \"release\": {}, \"role\": \"owner\"}}\n",
         text(boot),
@@ -4309,39 +4439,49 @@ fn skipped(reason: &str) -> String {
     format!("kill skipped: exclusive use of this host is not shown: {reason}")
 }
 
-/// The two acts ahead of a kill's signal, in their fixed order: the check, whose line or refusal is
-/// `shown`, and then the marker's write through `mark`, which is called only behind a check that showed
-/// exclusive use. Gives the two lines of the run's record: the check's, and the reservation's with the
-/// marker's path.
+/// The acts ahead of a kill's signal, in their fixed order: the reads of exclusive use, whose line or
+/// refusal is `exclusive`; the reads of retained state, whose line or refusal is `retained`; the running
+/// boot's id, `boot`, which the marker holds, so that no kill is sent with none; and then the marker's
+/// write through `mark`, which is called only behind the three and is given that id. Gives the three
+/// lines of the run's record: the two checks', and the reservation's with the marker's path and the
+/// boot's id.
 ///
 /// # Errors
 ///
-/// The reason for which the kill is skipped: the check's, with no marker written, or that of a marker
-/// whose write was not confirmed. Its caller sends no signal behind an error.
+/// The line of the skipped kill, with the reason of the first of the four that refused: a refusal at
+/// one of the first three writes no marker. Its caller sends no signal behind an error.
 fn reserved_ahead(
-    shown: Result<String, String>,
-    mark: impl FnOnce() -> Result<std::path::PathBuf, String>,
-) -> Result<[String; 2], String> {
-    let shown = shown?;
-    let marker = mark()?;
-    let reserved = format!("observe: exclusive use reserved: {}", marker.display());
-    Ok([shown, reserved])
+    exclusive: Result<String, String>,
+    retained: Result<String, String>,
+    boot: Option<&str>,
+    mark: impl FnOnce(&str) -> Result<std::path::PathBuf, String>,
+) -> Result<[String; 3], String> {
+    let exclusive = exclusive.map_err(|reason| skipped(&reason))?;
+    let retained = retained.map_err(|clause| format!("kill skipped: {clause}"))?;
+    let boot = boot.ok_or_else(|| skipped("the running boot's id does not read"))?;
+    let marker = mark(boot).map_err(|unwritten| skipped(&unwritten))?;
+    let marker = marker.display();
+    let reserved = format!("observe: exclusive use reserved: {marker} boot={boot}");
+    Ok([exclusive, retained, reserved])
 }
 
 /// Verifies and reserves exclusive use of this host right ahead of the kill of the owner whose unit reads
-/// the configuration `config`, for the kill form of `profile`, in this order: the check's reads
-/// ([`Exclusive::shown`]), whose line it prints; then the marker's write, confirmed ([`marked`]), whose
-/// line it prints ([`reserved_ahead`]). Its caller sends its signal only behind this call's return. The lane's reservation,
+/// the configuration `config` and whose readiness line is `serving`, for the kill form of `profile`, in
+/// this order ([`reserved_ahead`]): the reads of exclusive use ([`Exclusive::shown`]) and the reads of
+/// retained state ([`Retained::shown`]), whose lines it prints; the running boot's id; then the marker's
+/// write, confirmed ([`marked`]), whose line it prints. Its caller sends its signal only behind this
+/// call's return. The lane's reservation,
 /// which the case holds or takes, stands to the end of the case's process; the marker stands until
 /// [`exclusive_ended`] removes it, and behind every other end from the kill on it stays, to the host's
 /// boot.
 ///
 /// # Panics
 ///
-/// With the line `kill skipped: exclusive use of this host is not shown: ...` and its reason, printed
-/// first ([`skipped`]), where a read does not show exclusive use or the marker's write is not confirmed. No signal
-/// was sent, and the host stands as a case that ends ahead of its kill leaves it.
-fn reserve_exclusive(profile: &str, binary: &str, config: &str) {
+/// With the line `kill skipped: ...` and its reason, printed first, where a read does not show exclusive
+/// use ([`skipped`]), where a read shows state that is retained or does not show the state to be this
+/// cycle's alone, where the boot's id does not read, or where the marker's write is not confirmed. No
+/// signal was sent, and the host stands as a case that ends ahead of its kill leaves it.
+fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str) {
     let skip = |reason: &str| -> ! {
         let line = skipped(reason);
         eprintln!("{line}");
@@ -4399,25 +4539,45 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str) {
     let program = std::path::Path::new(binary).file_name();
     let program = program.unwrap_or_else(|| skip("KESTRIKE_OWNER_BINARY names no file"));
     let check = Exclusive {
-        boot: boot.as_deref(),
         reserved: reserved.as_ref().map_err(String::as_str),
         markers: (&markers, group.as_deref().and_then(group_of)),
         units: (&units, unit),
         processes: (&table, pid, program),
         pool: (&loaded.hugepages, &pools, &held),
     };
-    let mark = || -> Result<std::path::PathBuf, String> {
-        let boot = boot
-            .as_deref()
-            .ok_or("the running boot's id does not read")?;
+    // The state directory's own files, each read as a bounded regular file with no wait.
+    let state = loaded.state.as_path();
+    let read = |name: &str| crate::bind::Host::bytes_of(&state.join(name), OPEN_BYTES);
+    let files = [
+        read(crate::bind::supervise::OPEN_NAME),
+        read(crate::bind::supervise::REGISTRANT_NAME),
+    ];
+    let runs = crate::bind::supervise::recorded(state).ok();
+    let stored = match std::fs::read_dir(state.join(crate::soak::store::STORE_DIR)) {
+        Ok(entries) => Some(entries.count()),
+        Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    };
+    let kept = Retained {
+        serving,
+        runs: runs.as_deref(),
+        files: files.each_ref().map(Option::as_deref),
+        kill: (crate::bind::supervise::killed(state).ok()).map(|note| note.is_some()),
+        stored,
+    };
+    let mark = |boot: &str| {
         marked(
             custody,
             &marker_name(unit),
             &marker_line(boot, profile, unit),
         )
     };
-    let lines = reserved_ahead(check.shown(), mark);
-    for line in lines.unwrap_or_else(|reason| skip(&reason)) {
+    let lines = reserved_ahead(check.shown(), kept.shown(), boot.as_deref(), mark);
+    let lines = lines.unwrap_or_else(|line| {
+        eprintln!("{line}");
+        panic!("{line}");
+    });
+    for line in lines {
         eprintln!("{line}");
     }
     // A lock that this case took stands to the end of its process.
@@ -4438,6 +4598,18 @@ fn exclusive_ended(config: &str) {
     let removed = std::fs::remove_file(&marker);
     removed.unwrap_or_else(|error| panic!("the marker {}: {error}", marker.display()));
     eprintln!("observe: exclusive use ended: {} removed", marker.display());
+}
+
+/// The line of a kill's reservation that stays behind the case's end, to the host's boot: the marker of
+/// the unit that reads the configuration `config` stands, and the lane's next sweep behind that boot
+/// removes it as another boot's.
+fn exclusive_kept(config: &str) {
+    let unit = unit_of(config).expect("the unit that the reservation named");
+    let marker = std::path::Path::new(CUSTODY_DIR).join(marker_name(&unit));
+    eprintln!(
+        "observe: exclusive use kept to the host's boot: {}",
+        marker.display()
+    );
 }
 
 /// Which owner host of a takeover's cycle a case runs on.
@@ -4512,7 +4684,7 @@ fn succeeded(side: Side) {
             killed_child(&recorded(), serving, false).unwrap_or_else(|other| panic!("{other}"));
             // Exclusive use of the host, verified and reserved right ahead of the hold and the kill: a
             // refusal masks nothing and sends no signal.
-            reserve_exclusive("owner-standby-takeover", &binary, &config);
+            reserve_exclusive("owner-standby-takeover", &binary, &config, serving);
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
             // behind it.
             let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
@@ -4571,11 +4743,7 @@ fn succeeded(side: Side) {
                 for line in kept.lines().unwrap_or_else(|failed| panic!("{failed}")) {
                     eprintln!("{line}");
                 }
-                let marker = std::path::Path::new(CUSTODY_DIR).join(marker_name(&unit));
-                eprintln!(
-                    "observe: exclusive use kept to the host's boot: {}",
-                    marker.display()
-                );
+                exclusive_kept(&config);
                 return;
             }
             serving
@@ -4608,8 +4776,9 @@ fn succeeded(side: Side) {
     let witness = release_witnessed(status, &out, absent());
     eprintln!("{}", witness.unwrap_or_else(|failed| panic!("{failed}")));
     if matches!(side, Side::Owner) {
-        // The kill's reservation ends behind the release's verdict.
-        exclusive_ended(&config);
+        // No start makes a proof on the killed owner's host in the cycle: the kill's reservation
+        // stays to the host's boot behind a release that gave the devices back as well.
+        exclusive_kept(&config);
     }
 }
 
@@ -4900,7 +5069,6 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
                    kestrike-owner@bad.service loaded failed failed Kestrike owner supervisor\n";
     let (inherited, program) = (Reserved::Inherited, std::ffi::OsStr::new("kestrike-owner"));
     let shown = Exclusive {
-        boot: Some(boot),
         reserved: Ok(&inherited),
         markers: (&markers, Some(4_242)),
         units: (listing, unit),
@@ -4908,9 +5076,8 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         pool: (Path::new("/dev/hugepages"), &pools, "kestrike-held-fd01-2a"),
     };
     let line = shown.shown().expect("exclusive use");
-    let opening =
-        format!("observe: exclusive use: boot {boot}; the lane's reservation held through ");
-    assert!(line.starts_with(&opening), "{line}");
+    let opening = "observe: exclusive use: the lane's reservation held through ";
+    assert!(line.starts_with(opening), "{line}");
     let beside = |other: Process| {
         let mut table = alone.to_vec();
         table.push(other);
@@ -4944,13 +5111,6 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         format!("{listing}kestrike-owner@two.service loaded activating start Kestrike\n");
     let held = "another run holds this host through /var/tmp/kestrike-hardware-custody/fis.lock";
     let rows = [
-        (
-            Exclusive {
-                boot: None,
-                ..shown
-            },
-            "the running boot's id does not read",
-        ),
         (
             Exclusive {
                 reserved: Err(held),
@@ -5079,33 +5239,63 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     assert_eq!(marker, include_str!("fixtures/kill-marker.json"));
     let name = marker_name(unit);
     assert_eq!(name, "kill-kestrike-owner@lab.service.json");
-    let sent = |shown: Result<String, String>, custody: &Path| {
-        reserved_ahead(shown, || marked(custody, &name, &marker)).map(|lines| (lines, "signal"))
+    let kept = "observe: retained state: none: the record's one child".to_owned();
+    type Line = Result<String, String>;
+    let sent = |exclusive: Line, retained: Line, boot: Option<&str>, custody: &Path| {
+        let mark = |boot: &str| {
+            marked(
+                custody,
+                &name,
+                &marker_line(boot, "owner-standby-takeover", unit),
+            )
+        };
+        reserved_ahead(exclusive, retained, boot, mark).map(|lines| (lines, "signal"))
     };
-    let refused = sent(
-        Err("the running boot's id does not read".to_owned()),
-        &custody,
-    );
-    assert_eq!(
-        refused,
-        Err("the running boot's id does not read".to_owned())
-    );
-    assert!(
-        !custody.join(&name).exists(),
-        "a refused check writes no marker"
-    );
-    let unwritten = sent(Ok(line.clone()), &dir.join("absent"));
-    let unwritten = unwritten.expect_err("a marker whose write is not confirmed");
-    assert!(unwritten.starts_with("the marker "), "{unwritten}");
     let written = custody.join(&name);
-    let reserved = format!("observe: exclusive use reserved: {}", written.display());
+    let skip = "kill skipped: exclusive use of this host is not shown: ";
+    let unshown = Err("process 60 executes the owner program outside the unit".to_owned());
+    let altered = Err("the kill could alter state that is retained: a kill file stands".to_owned());
+    let refusals = [
+        (
+            sent(unshown, Ok(kept.clone()), Some(boot), &custody),
+            format!("{skip}process 60 executes the owner program outside the unit"),
+        ),
+        (
+            sent(Ok(line.clone()), altered, Some(boot), &custody),
+            "kill skipped: the kill could alter state that is retained: a kill file stands"
+                .to_owned(),
+        ),
+        (
+            sent(Ok(line.clone()), Ok(kept.clone()), None, &custody),
+            format!("{skip}the running boot's id does not read"),
+        ),
+    ];
+    for (refused, line) in refusals {
+        assert_eq!(refused, Err(line));
+        assert!(!written.exists(), "a refused check writes no marker");
+    }
+    let unwritten = sent(
+        Ok(line.clone()),
+        Ok(kept.clone()),
+        Some(boot),
+        &dir.join("absent"),
+    );
+    let unwritten = unwritten.expect_err("a marker whose write is not confirmed");
+    assert!(
+        unwritten.starts_with(&format!("{skip}the marker ")),
+        "{unwritten}"
+    );
+    let reserved = format!(
+        "observe: exclusive use reserved: {} boot={boot}",
+        written.display()
+    );
     assert_eq!(
-        sent(Ok(line.clone()), &custody),
-        Ok(([line.clone(), reserved], "signal"))
+        sent(Ok(line.clone()), Ok(kept.clone()), Some(boot), &custody),
+        Ok(([line.clone(), kept.clone(), reserved], "signal"))
     );
     assert_eq!(std::fs::read_to_string(&written).unwrap(), marker);
-    let again = sent(Ok(line), &custody).expect_err("a marker that stood");
-    assert!(again.starts_with("the marker "), "{again}");
+    let again = sent(Ok(line), Ok(kept), Some(boot), &custody).expect_err("a marker that stood");
+    assert!(again.starts_with(&format!("{skip}the marker ")), "{again}");
 
     // The lane's reservation, on this host's kernel.
     let pid = std::process::id();
@@ -5171,6 +5361,207 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     );
     assert_eq!(walked, [listed, ended]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The check of retained state ahead of a kill ([`Retained::shown`]): the kill, and a next start that is
+/// refused behind it, alter no state that is retained where each place the check reads holds this
+/// cycle's state alone. The first row is the cycle's first owner behind the cycle's own seed: the
+/// supervisor's record holds its one child, its open file reads `opened fresh` at tenure 1.2, its
+/// registrant file names its own pair as the reservation's holder, and neither a kill file nor an entry
+/// of a file store stands; the line names what the check did not read. Each other row changes one
+/// reading and gives the clause of a skipped kill: state that is retained, for a record with an earlier
+/// child, with another child or with none, an open that is warm, cold, of a later generation's first
+/// tenure, of another child, refused or absent from the file, a holder that is another pair or none, a
+/// registrant of another child, a kill file, and a file store that holds entries; and state that is not
+/// shown to be this cycle's alone, for each file, record or look that did not read and for a readiness
+/// line that names no child. A check that held the open file to `opened fresh` alone admits the first
+/// tenure behind a flip, and one that took a file that did not read for an empty one admits a host
+/// whose records it never saw.
+#[test]
+fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_alone() {
+    let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
+    let start = |n: u64| {
+        format!(
+            "start volume=vol-0a incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n"
+        )
+    };
+    let served = |n: u64| {
+        format!(
+            "{}status volume=vol-0a incarnation={n} at_us=110 phase=Serving\n",
+            start(n)
+        )
+    };
+    let children = |record: &str| crate::bind::supervise::runs(record.as_bytes());
+    let one = children(&served(2));
+    let earlier = format!(
+        "{}end volume=vol-0a incarnation=1 at_us=120 exit=0 label=stopped\n{}",
+        served(1),
+        served(2)
+    );
+    let (earlier, other, none) = (children(&earlier), children(&served(3)), children(""));
+    let open = |words: &str| format!("open volume=vol-0a incarnation=2 {words}\n").into_bytes();
+    let fresh = open("opened fresh tenure=1.2");
+    let digest = |digit: &str| digit.repeat(64);
+    let registrant = |own: &str, holder: &str| {
+        let local = digest("a");
+        format!("registrant volume=vol-0a incarnation=2 local={local} own={own} holder={holder}\n")
+            .into_bytes()
+    };
+    let own = registrant(&digest("a"), &digest("a"));
+    let shown = Retained {
+        serving,
+        runs: Some(&one),
+        files: [Some(&fresh), Some(&own)],
+        kill: Some(false),
+        stored: Some(0),
+    };
+    let line = shown.shown().expect("this cycle's state alone");
+    let opening = "observe: retained state: none: the supervisor's record holds the one child of the \
+                   readiness line, volume=vol-0a incarnation=2; its open is a fresh one at tenure 1.2; ";
+    assert!(line.starts_with(opening), "{line}");
+    let unread = "not read: the bytes of the watermark log and of the local record, which stand behind \
+                  the same reset as the record's one child, the store's table, and what the volume held \
+                  ahead of the fresh open";
+    assert!(line.contains(unread), "{line}");
+
+    let altered = "the kill could alter state that is retained: ";
+    let unshown = "the state the kill could alter is not shown to be this cycle's alone: ";
+    let record = "the supervisor's record holds another child than the one of the readiness line, or \
+                  more than one";
+    let opened = "the open of the child to be killed is not a fresh one at tenure 1.2: ";
+    let holder = "the reservation's holder is not the own pair of the child to be killed: ";
+    let with_runs = |runs| Retained { runs, ..shown };
+    let with_open = |file| Retained {
+        files: [file, Some(&own)],
+        ..shown
+    };
+    let with_registrant = |file| Retained {
+        files: [Some(&fresh), file],
+        ..shown
+    };
+    let (warm, cold) = (
+        open("opened warm tenure=1.4"),
+        open("opened cold tenure=1.4"),
+    );
+    let (flipped, refused) = (
+        open("opened fresh tenure=2.2"),
+        open("refused restart::Check::Held"),
+    );
+    let later = b"open volume=vol-0a incarnation=3 opened fresh tenure=1.2\n".to_vec();
+    let elsewhere = b"open volume=vol-0b incarnation=2 opened fresh tenure=1.2\n".to_vec();
+    let another = registrant(&digest("a"), &digest("b"));
+    let unheld = registrant(&digest("a"), "none");
+    let unlisted = registrant("none", "none");
+    let third = String::from_utf8(own.clone())
+        .unwrap()
+        .replace("incarnation=2", "incarnation=3");
+    let rows = [
+        (
+            with_runs(None),
+            format!("{unshown}the supervisor's record does not read"),
+        ),
+        (with_runs(Some(&earlier)), format!("{altered}{record} (2)")),
+        (with_runs(Some(&other)), format!("{altered}{record} (1)")),
+        (with_runs(Some(&none)), format!("{altered}{record} (0)")),
+        (
+            with_open(None),
+            format!("{unshown}the open file does not read"),
+        ),
+        (
+            with_open(Some(&warm)),
+            format!("{altered}{opened}open volume=vol-0a incarnation=2 opened warm tenure=1.4"),
+        ),
+        (
+            with_open(Some(&cold)),
+            format!("{altered}{opened}open volume=vol-0a incarnation=2 opened cold tenure=1.4"),
+        ),
+        (
+            with_open(Some(&flipped)),
+            format!("{altered}{opened}open volume=vol-0a incarnation=2 opened fresh tenure=2.2"),
+        ),
+        (
+            with_open(Some(&refused)),
+            format!(
+                "{altered}{opened}open volume=vol-0a incarnation=2 refused restart::Check::Held"
+            ),
+        ),
+        (
+            with_open(Some(&later)),
+            format!("{altered}{opened}open volume=vol-0a incarnation=3 opened fresh tenure=1.2"),
+        ),
+        (
+            with_open(Some(&elsewhere)),
+            format!("{altered}{opened}open volume=vol-0b incarnation=2 opened fresh tenure=1.2"),
+        ),
+        (with_open(Some(b"")), format!("{altered}{opened}")),
+        (
+            with_registrant(None),
+            format!("{unshown}the registrant file does not read"),
+        ),
+        (
+            with_registrant(Some(&another)),
+            format!(
+                "{altered}{holder}{}",
+                String::from_utf8_lossy(&another).trim_end()
+            ),
+        ),
+        (
+            with_registrant(Some(&unheld)),
+            format!(
+                "{altered}{holder}{}",
+                String::from_utf8_lossy(&unheld).trim_end()
+            ),
+        ),
+        (
+            with_registrant(Some(&unlisted)),
+            format!(
+                "{altered}{holder}{}",
+                String::from_utf8_lossy(&unlisted).trim_end()
+            ),
+        ),
+        (
+            with_registrant(Some(third.as_bytes())),
+            format!("{altered}{holder}{}", third.trim_end()),
+        ),
+        (
+            Retained {
+                kill: Some(true),
+                ..shown
+            },
+            format!("{altered}a kill file of another kill stands"),
+        ),
+        (
+            Retained {
+                kill: None,
+                ..shown
+            },
+            format!("{unshown}the look for a kill file failed"),
+        ),
+        (
+            Retained {
+                stored: Some(3),
+                ..shown
+            },
+            format!("{altered}the state directory's file store holds 3 entries"),
+        ),
+        (
+            Retained {
+                stored: None,
+                ..shown
+            },
+            format!("{unshown}the file store's directory does not list"),
+        ),
+        (
+            Retained {
+                serving: "start volume=vol-0a",
+                ..shown
+            },
+            format!("{unshown}the readiness line names no child"),
+        ),
+    ];
+    for (read, clause) in rows {
+        assert_eq!(read.shown(), Err(clause));
+    }
 }
 
 /// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
