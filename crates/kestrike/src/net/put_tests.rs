@@ -2608,6 +2608,13 @@ fn a_configuration_over_the_put_caps_refuses_start() {
         ),
         (
             OwnerConfig {
+                request_slots: 1 << 16,
+                ..OWNER
+            },
+            OwnerError::Puts,
+        ),
+        (
+            OwnerConfig {
                 put: PutConfig {
                     commands: 0,
                     ..OWNER.put

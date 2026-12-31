@@ -106,16 +106,25 @@ pub(crate) struct ClientWrites {
 }
 
 impl ClientWrites {
-    /// The most tags a count takes. Each stands below [`UNTAGGED`], so the commands of a set that no upload has named are charged to no client.
+    /// The most uploads a count can name: each tag stands below [`UNTAGGED`].
     pub(crate) const TAGS_MOST: u32 = UNTAGGED as u32;
 
-    pub(crate) const fn bytes(clients: u16, tags: u32) -> usize {
-        tags as usize * size_of::<u16>() + clients as usize * size_of::<u32>()
+    /// The entries over a table of `slots`: at most [`TAGS_MOST`](Self::TAGS_MOST), so `UNTAGGED` finds none and the commands of a set that no upload has named are charged to no client.
+    const fn entries(slots: u32) -> usize {
+        if slots < Self::TAGS_MOST {
+            slots as usize
+        } else {
+            Self::TAGS_MOST as usize
+        }
     }
 
-    pub(crate) fn new(clients: u16, tags: u32) -> Self {
+    pub(crate) const fn bytes(clients: u16, slots: u32) -> usize {
+        Self::entries(slots) * size_of::<u16>() + clients as usize * size_of::<u32>()
+    }
+
+    pub(crate) fn new(clients: u16, slots: u32) -> Self {
         Self {
-            of: vec![0; tags as usize].into_boxed_slice(),
+            of: vec![0; Self::entries(slots)].into_boxed_slice(),
             held: vec![0; usize::from(clients)].into_boxed_slice(),
             writing: 0,
         }
