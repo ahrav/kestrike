@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-renewed-tenure-that-lost-its-saved-set-halts-the-rollout-a-restart-s-retry",
+  "kind": "contract-change",
+  "changed": "The clause of a-renewed-tenure-that-lost-its-saved-set-halts-the-rollout on a logged retry that reads false under a parent that reads true speaks of a restart's retry, and of its reading in the staged rows. It spoke of every logged retry. A transfer's logged row that reads false is refused Malformed by itself, ahead of the reading of its parent, as the deploy gate's own record states. No other clause changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-renewed-tenure-that-lost-its-saved-set-halts-the-rollout",
+    "reason": "A logged retry that repeats a held row whose reading is set keeps that reading in the staged rows, so the refusal reads the staged row and not the logged one. The listed case a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent holds a restart's retry to Conflict in either log order and under a parent held from the record, and holds a transfer's row that reads false, the retry and the parent alike, to Malformed by its own identity."
+  }
+}

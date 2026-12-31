@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-the-flags-check-ahead-of-the-label-s-pair",
+  "kind": "contract-change",
+  "changed": "The clause of host-report-schema-3-bounds-labels-and-readers on a withdrawal label's serving state and flip bit says where its refusal is Field: where the entry passed the checks ahead of the pair, that of its first flags byte among them. That check refuses with Flag an entry with no serving state beside a set bit of withheld, quarantine, flip or spent, so such an entry with a label reads Flag, where the clause gave it Field. The clause also says that its rule is of an entry's own label and not of the label of its ended exit. The code stands as it was, and no other clause changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "The decoder checks an entry in wire order (take_fields in crates/kestrike/src/failover/report.rs): the first flags byte stands ahead of the withdrawal label, and the label of the ended exit is read behind both with no such pair. The encoder and the writer's seal give the decoder's refusal. This stands by reading of that order."
+  }
+}
