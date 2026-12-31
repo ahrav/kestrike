@@ -1327,6 +1327,63 @@ fn a_transport_whose_recovery_is_due_is_called_once_for_each_datagram_and_keeps_
     assert!(sent(&net).is_empty(), "no CANCEL left");
 }
 
+/// A poll whose one frame is a GET makes the one inline call of `send_batch`. A transport whose recovery is due refuses
+/// that call, and the client reads the refusal there as it reads a failed call: one call, none sent, the input-output
+/// error, `blocked` unset, and the GET not kept due. A poll behind the reclaim and ahead of the retry makes no call,
+/// and the GET is resent one retry interval behind the refused poll.
+#[test]
+fn a_lone_get_refused_by_a_transport_whose_recovery_is_due_is_lost_and_retried() {
+    let (pool, releases) = (wide_pool(), wide_releases());
+    let mut owner = Owner::wide(vec![]);
+    let (mut client, limits, _owner_end, net, turn) =
+        throttled(&pool, &releases, Box::default(), &mut owner, 34);
+    let now = turn * 100;
+    gets(&mut client, 1, now);
+    limits.offered.borrow_mut().clear();
+    limits.recovery_due.set(true);
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, false, Some(Some(libc::EIO)))
+    );
+    assert_eq!(
+        *limits.offered.borrow(),
+        [vec![192]],
+        "one call for the one datagram"
+    );
+    assert!(sent(&net).is_empty(), "the transport took none");
+    assert!(
+        !limits.recovery_due.get(),
+        "the poll's reclaim ran the recovery"
+    );
+    assert_eq!(
+        client.next_deadline_us(),
+        Some(now + WIDE.fetch.retry_us),
+        "the next work is the retry of the lost GET"
+    );
+    limits.offered.borrow_mut().clear();
+    let report = client.poll(now + 100);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, false, None)
+    );
+    assert!(
+        limits.offered.borrow().is_empty(),
+        "the GET is not due behind the recovery, so no call is made"
+    );
+    let report = client.poll(now + WIDE.fetch.retry_us);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (1, false, None)
+    );
+    assert_eq!(
+        sent(&net),
+        [(192, vec![(Kind::Get, 0, 2)])],
+        "the same request, resent under the next sequence"
+    );
+    assert_eq!(client.fetch_report().get_retries, 1);
+}
+
 /// A poll whose hand-out is GET, 22 CANCELs of other requests, GET holds the 22 CANCELs and sends them after the two
 /// GETs, packed, in hand-out order, each under the sequence it took when staged, and allocates nothing: the 24 frames
 /// fill the batch, and the hold scratch holds every CANCEL. The hand-out starts at the cursor, slot 23, where the

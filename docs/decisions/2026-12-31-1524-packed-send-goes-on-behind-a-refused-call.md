@@ -73,7 +73,11 @@ The case
 of `crates/kestrike/src/net/client_tests/packed.rs` gives the packed
 send a transport that answers `RecoveryDue` until its reclaim and holds
 the numbers above. It rejects either stop built for that error alone,
-which every case that stood before it passes. The test transport
+which every case that stood before it passes. The case
+`a_lone_get_refused_by_a_transport_whose_recovery_is_due_is_lost_and_retried`
+holds the send of one datagram to the same reading: one call, the
+input-output error, no frame kept due, and the GET resent by its
+retry. The test transport
 `Throttled` of `crates/kestrike/src/net/client_tests.rs` gains the
 limit that makes its recovery due.
 
