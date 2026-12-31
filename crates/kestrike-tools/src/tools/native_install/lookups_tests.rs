@@ -51,10 +51,10 @@ fn asked(environ: &Environ, file: &Path) -> Vec<String> {
 }
 
 /// Each probe is one start with the words and the text of its kind, in the operands' order: a
-/// header is preprocessed from `#include <NAME>` with the words of `CFLAGS`, the library is
-/// linked into FILE from a program of no statement with the words of `CFLAGS` and `LDFLAGS`,
-/// and the package is asked of `pkg-config --exists`. The lines are written out by hand. A word
-/// that handed `LDFLAGS` to a header's probe, linked without the program's text or asked
+/// header is preprocessed from `#include <NAME>`, the library is linked into FILE from a program
+/// of no statement, and the package is asked of `pkg-config --exists`. No probe takes a word of
+/// `CFLAGS` or of `LDFLAGS`, which the case sets. The lines are written out by hand. A word
+/// that handed either variable to a probe, linked without the program's text or asked
 /// `pkg-config` ahead of the compiler writes other lines.
 #[test]
 fn each_probe_starts_with_the_words_and_the_text_of_its_kind_in_the_operands_order() {
@@ -70,10 +70,10 @@ fn each_probe_starts_with_the_words_and_the_text_of_its_kind_in_the_operands_ord
     ];
     assert_eq!(asked(&environ(&bin, &log, &flags), &file), [""; 0]);
     let expected = format!(
-        "cc -O1 -g -E -x c - <#include <numaif.h>\n\
-         cc -O1 -g -E -x c - <#include <execinfo.h>\n\
-         cc -O1 -g -E -x c - <#include <linux/userfaultfd.h>\n\
-         cc -O1 -g -L/lib/one -L/lib/two -x c -o {} - -lnuma <int main(void) {{ return 0; }}\n\
+        "cc -E -x c - <#include <numaif.h>\n\
+         cc -E -x c - <#include <execinfo.h>\n\
+         cc -E -x c - <#include <linux/userfaultfd.h>\n\
+         cc -x c -o {} - -lnuma <int main(void) {{ return 0; }}\n\
          pkg-config --exists openssl\n",
         file.display()
     );
@@ -115,10 +115,42 @@ fn a_failed_probe_is_named_by_its_kind_in_the_operands_order() {
     }
 }
 
-/// The compiler is the first word of `CC` with its further words ahead of the flags, and `cc`
-/// where `CC` holds no word. A compiler that does not start lacks each header and the library,
-/// and the package is still asked: a word that read a failed start as an answered probe lacks
-/// nothing on a host with no compiler.
+/// A compiler of a host that holds each header under `-I/only/here` and each library under
+/// `-L/only/here` alone: a start exits 0 where one of its words is either and 1 where none is.
+const ELSEWHERE: &str = "cat > /dev/null\n\
+    for word; do case $word in -I/only/here | -L/only/here) exit 0 ;; esac; done\n\
+    exit 1\n";
+
+/// A header or a library that the host reaches through `CFLAGS` or `LDFLAGS` alone is one the
+/// host lacks: the configuration the probes stand for gets its compile and link arguments from
+/// SPDK's own call and reads neither variable, so it does not find them either. The same
+/// directories among the words of `CC`, which that configuration does get, answer each probe. A
+/// word that took the words of the two variables back into its probes lacks nothing in the
+/// first run.
+#[test]
+fn a_file_the_host_reaches_through_cflags_or_ldflags_alone_is_one_it_lacks() {
+    let scratch = Scratch::new("lookups-flags");
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    fs::create_dir(&bin).unwrap();
+    program(&bin, "cc", ELSEWHERE);
+    program(&bin, "pkg-config", PKG_CONFIG);
+    let file = scratch.0.join("probe");
+    let flags = [("CFLAGS", "-I/only/here"), ("LDFLAGS", "-L/only/here")];
+    let compiler = [
+        "the header numaif.h",
+        "the header execinfo.h",
+        "the header linux/userfaultfd.h",
+        "the library numa",
+    ];
+    assert_eq!(asked(&environ(&bin, &log, &flags), &file), compiler);
+    let words = [("CC", "cc -I/only/here -L/only/here")];
+    assert_eq!(asked(&environ(&bin, &log, &words), &file), [""; 0]);
+}
+
+/// The compiler is the first word of `CC` with its further words ahead of the probe's own, and
+/// `cc` where `CC` holds no word. A compiler that does not start lacks each header and the
+/// library, and the package is still asked: a word that read a failed start as an answered
+/// probe lacks nothing on a host with no compiler.
 #[test]
 fn the_compiler_is_the_first_word_of_cc_and_one_that_does_not_start_lacks_each_of_its_probes() {
     let scratch = Scratch::new("lookups-compiler");
@@ -127,14 +159,10 @@ fn the_compiler_is_the_first_word_of_cc_and_one_that_does_not_start_lacks_each_o
     program(&bin, "own-cc", COMPILER);
     program(&bin, "pkg-config", PKG_CONFIG);
     let file = scratch.0.join("probe");
-    let named = environ(
-        &bin,
-        &log,
-        &[("CC", "own-cc --sysroot=/s"), ("CFLAGS", "-g")],
-    );
+    let named = environ(&bin, &log, &[("CC", "own-cc --sysroot=/s")]);
     assert_eq!(asked(&named, &file), [""; 0]);
     let started = fs::read_to_string(&log).unwrap();
-    let first = "own-cc --sysroot=/s -g -E -x c - <#include <numaif.h>\n";
+    let first = "own-cc --sysroot=/s -E -x c - <#include <numaif.h>\n";
     assert!(started.starts_with(first), "{started}");
     let compiler = [
         "the header numaif.h",

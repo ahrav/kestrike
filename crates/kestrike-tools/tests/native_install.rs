@@ -1209,17 +1209,20 @@ fn lookup_stand_in(bin: &Path, name: &str) {
 }
 
 /// `lookups` starts each probe under the kept variables of its own environment alone, as
-/// `cleared` starts its command: a variable of the caller outside that list reaches no probe.
-/// Where each probe exits 0 the word prints nothing at exit 0. Where each exits 1 it prints
-/// what the host lacks on standard output, by its kind and in the operands' order, parted by
-/// `, ` with no line feed, at exit 1 and with nothing on standard error. A word that started
-/// its probes in its own environment hands them `PKG_CONFIG_PATH` and the caller's functions.
+/// `cleared` starts its command: a variable of the caller outside that list reaches no probe,
+/// and each of the six kept ones reaches every probe. The compiler stands under a name of its
+/// own and `bin` holds no `cc`, so a word that dropped `CC` starts no compiler. Where each probe
+/// exits 0 the word prints nothing at exit 0. Where each exits 1 it prints what the host lacks
+/// on standard output, by its kind and in the operands' order, parted by `, ` with no line
+/// feed, at exit 1 and with nothing on standard error. A word that started its probes in its
+/// own environment hands them `PKG_CONFIG_PATH` and the caller's functions. The case compares
+/// the variables' names and not their values.
 #[test]
 fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_host_lacks() {
     let case = Case::new();
     let bin = case.0.join("bin");
     fs::create_dir(&bin).unwrap();
-    lookup_stand_in(&bin, "cc");
+    lookup_stand_in(&bin, "own-cc");
     lookup_stand_in(&bin, "pkg-config");
     let path = crate::rust_lane::led_by(&bin);
     let file = case.0.join("probe");
@@ -1240,12 +1243,14 @@ fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_h
         ("LIBRARY_PATH", "/elsewhere/lib"),
         ("PKG_CONFIG_PATH", "/elsewhere"),
     ];
-    let run = |flags: &str| {
+    let run = |compiler: &str| {
         let mut variables = vec![
             ("PATH", path.as_os_str()),
             ("HOME", OsStr::new("/home of the caller")),
             ("TMPDIR", case.0.as_os_str()),
-            ("CFLAGS", OsStr::new(flags)),
+            ("CC", OsStr::new(compiler)),
+            ("CFLAGS", OsStr::new("-O1")),
+            ("LDFLAGS", OsStr::new("-L/elsewhere/lib")),
         ];
         variables.extend(
             beside
@@ -1254,10 +1259,10 @@ fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_h
         );
         started(&case.0, &variables, &words, Stdio::null())
     };
-    assert_eq!(run("-O1"), (Some(0), String::new(), String::new()));
+    assert_eq!(run("own-cc"), (Some(0), String::new(), String::new()));
     let starts = fs::read_to_string(case.0.join("starts")).unwrap();
-    // Each start holds the four kept variables the case set and no other of the caller.
-    let kept = "CFLAGS HOME PATH TMPDIR \n";
+    // Each start holds the six kept variables and no other of the caller.
+    let kept = "CC CFLAGS HOME LDFLAGS PATH TMPDIR \n";
     assert_eq!(
         starts,
         kept.repeat(4),
@@ -1267,7 +1272,7 @@ fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_h
     let lacking = "the header one.h, the header sys/two.h, the library three, \
                    the pkg-config metadata of four";
     assert_eq!(
-        run("-DREFUSED"),
+        run("own-cc -DREFUSED"),
         (Some(1), lacking.to_owned(), String::new())
     );
 }

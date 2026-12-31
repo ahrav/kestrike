@@ -254,8 +254,12 @@
 #       (RTE_HAS_OPENSSL).
 #
 #   The word `lookups` of the tool runs the probes, each started as
-#   `configure` is, under the fixed list of variables, with the words of CC,
-#   CFLAGS and LDFLAGS. Where one fails, `build` exits 1 with one line that
+#   `configure` is, under the fixed list of variables, with the words of CC
+#   and no word of CFLAGS or LDFLAGS: SPDK starts DPDK's configuration with
+#   CC and with compile and link arguments of its own, so that configuration
+#   reads neither variable. `build` starts the word from a directory of its
+#   scratch tree, where a probe's compiler writes each output it names by a
+#   relative path. Where a probe fails, `build` exits 1 with one line that
 #   names each header, library and package the host lacks.
 #   The five libraries the configuration also looks up and no build needs
 #   (libfdt, libarchive, libbsd, jansson, libpcap) are held to "not found"
@@ -642,15 +646,19 @@ module_absent() {
   [ -n "$told" ]
 }
 
-# Rows H1 to H3. `host_lacks FILE` exits 0 where the build host holds each lookup the records' hosts answer with
-# "found", and where it lacks one it prints what it lacks, parted by `, `, and exits 1. The word `lookups` of
-# the tool runs the probes, each under the fixed list of variables, as `configure` starts, with the words of
-# CC, CFLAGS and LDFLAGS as that list hands them on. The link probe writes its program to FILE, a name of the
-# build's scratch tree.
-host_lacks() {
-  "${TOOL[@]}" lookups "$1" "${HOST_HEADERS[@]}" --libraries "${HOST_LIBRARIES[@]}" \
+# Rows H1 to H3. `host_lacks DIRECTORY` exits 0 where the build host holds each lookup the records' hosts answer
+# with "found", and where it lacks one it prints what it lacks, parted by `, `, and exits 1. The word `lookups` of
+# the tool runs the probes, each under the fixed list of variables, as `configure` starts, with the words of CC
+# as that list hands them on. The subshell stands in DIRECTORY, a directory of the build's scratch tree, while
+# the probes run: a compiler writes there what its words name by a relative path, as a coverage or a dependency
+# file, and the link probe writes its program to DIRECTORY/probe. An output that a word of CC names by an
+# absolute path, or by a path that leaves DIRECTORY, lands where that path names. Where the change of directory
+# fails, the subshell exits 1 with no answer, which `build` reads as probes that did not run.
+host_lacks() (
+  cd -P -- "$1" || exit 1
+  "${TOOL[@]}" lookups "$1/probe" "${HOST_HEADERS[@]}" --libraries "${HOST_LIBRARIES[@]}" \
     --packages "${HOST_PACKAGES[@]}"
-}
+)
 
 build() {
   local spelled=$1 answer resolved of judged prefix part stage spdk dpdk option variable variables=() name here
@@ -715,8 +723,9 @@ build() {
     || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
   # Rows H1 to H3, ahead of the clone: a host that lacks one of the lookups would build headers no record holds.
   # The word exits 1 with the names of what the host lacks, and any other status means that the probes did not
-  # run, as where the launcher does not start.
-  lacking=$(host_lacks "$tree/probe") || status=$?
+  # run, as where the launcher does not start. The probes run in a directory of their own in the scratch tree.
+  mkdir -- "$tree/probes"
+  lacking=$(host_lacks "$tree/probes") || status=$?
   [ "$status" -eq 0 ] || [[ $status -eq 1 && -n $lacking ]] \
     || die "the probes of what the build host holds of DPDK's lookups did not run (exit $status)"
   [ "$status" -eq 0 ] \

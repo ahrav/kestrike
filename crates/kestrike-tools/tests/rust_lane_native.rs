@@ -2023,7 +2023,9 @@ fn the_controlled_build_refuses_a_host_without_its_python_module_ahead_of_its_cl
 /// A stand-in `cc` that answers the probes of the build host's lookups itself: a preprocessing
 /// of `#include <NAME>` from standard input exits 1 for each NAME of `headers` and 0 for every
 /// other, and a link that names `-lnuma` exits 0 where `library` holds and 1 where it does not.
-/// Every other start goes to `cc`, the host's compiler.
+/// Each probe first writes the file `side-output` into the directory it starts in, as a
+/// compiler writes an output that its words name by a relative path. Every other start goes to
+/// `cc`, the host's compiler.
 fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
     let patterns: Vec<String> = headers.iter().map(|name| format!("*'<{name}>'*")).collect();
     let refused = match patterns.is_empty() {
@@ -2035,8 +2037,8 @@ fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
         concat!(
             "#!/usr/bin/env bash\n",
             "case \" $* \" in\n",
-            "  *' -E -x c - ') text=$(cat); {refused}exit 0 ;;\n",
-            "  *' -lnuma '*) {linked} ;;\n",
+            "  *' -E -x c - ') echo probed > side-output; text=$(cat); {refused}exit 0 ;;\n",
+            "  *' -lnuma '*) echo probed > side-output; {linked} ;;\n",
             "esac\n",
             "exec {cc} \"$@\"\n",
         ),
@@ -2057,8 +2059,11 @@ fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
 /// that knows the package or does not. Where the host lacks one, `build` exits 1 with one line
 /// of its own that names each missing header, library and package, in that order, and no other:
 /// it makes no clone, the scratch directory holds no tree, no entry stands at the prefix and the
-/// record keeps its bytes. Where the host holds each, the build reaches its clone. The script's
-/// three lists are read as text.
+/// record keeps its bytes. Where the host holds each, the build reaches its clone. Each probe's
+/// compiler writes a file by a relative name, and the crate holds a file of that name: behind
+/// every row, the refused ones and the one that fails at its clone, the crate's file keeps its
+/// bytes and the scratch directory holds no tree, which a build that started its probes in the
+/// crate's directory fails. The script's three lists are read as text.
 #[test]
 fn the_controlled_build_refuses_a_host_without_a_lookup_of_the_records_hosts_ahead_of_its_clone() {
     let lane = Lane::new();
@@ -2092,6 +2097,8 @@ fn the_controlled_build_refuses_a_host_without_a_lookup_of_the_records_hosts_ahe
         (&[], true, true, None),
     ];
     let none: Vec<OsString> = Vec::new();
+    let side = krate.join("side-output");
+    written(&side, "the crate's own\n");
     for (headers, library, package, lacking) in rows {
         executable(&lane.bin().join("cc"), &lacking_cc(&cc, headers, library));
         stand_in_pkg_config(&lane);
@@ -2105,9 +2112,15 @@ fn the_controlled_build_refuses_a_host_without_a_lookup_of_the_records_hosts_ahe
             None => &[("STUB_CLONE_FAILS", OsStr::new("1"))],
         };
         let step = patched.build(lane.dir(), env);
+        assert_eq!(
+            read(&side),
+            "the crate's own\n",
+            "{lacking:?}: a probe's output"
+        );
         let Some(lacking) = lacking else {
             assert!(!absent(&marker), "no clone: {}", step.stderr);
             assert_ne!(step.code, Some(0), "{}", step.stdout);
+            assert_eq!(entries(&patched.scratch), none, "a scratch tree");
             continue;
         };
         assert_eq!(step.code, Some(1), "{lacking}: {}", step.stderr);

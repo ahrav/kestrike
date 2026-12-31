@@ -12,8 +12,13 @@
 //!
 //! Each probe starts under the variables of [`KEPT`] alone, as the word `cleared` starts
 //! `configure`. The compiler is the first word of `CC`, or `cc` where `CC` is unset or holds no
-//! word. The further words of `CC` follow it, then the words of `CFLAGS` and, for a link, of
-//! `LDFLAGS`; a value's words are parted at spaces, tabs and line feeds. The compiler reads a
+//! word, and the further words of `CC` follow it. The value's words are parted at spaces, tabs
+//! and line feeds and no quoting is read, as the pinned SPDK's `scripts/detect_cc.sh` and
+//! `configure` expand `$CC`. A probe takes no word of `CFLAGS` or of `LDFLAGS`: the probes stand
+//! for the lookups of the bundled DPDK's configuration, which SPDK's `dpdkbuild/Makefile` starts
+//! with `CC` and with compile and link arguments of its own (`-Dc_args`, `-Dc_link_args`), so
+//! that configuration reads neither variable, and a header or a library that the host reaches
+//! through one of them alone is one the configuration does not find. The compiler reads a
 //! probe's text on standard input, `pkg-config` reads nothing there, and what a probe prints
 //! goes nowhere.
 //!
@@ -85,10 +90,8 @@ pub(crate) fn lacking(
     if compiler.is_empty() {
         compiler.push("cc".into());
     }
-    let (flags, link) = (parted(environ, "CFLAGS"), parted(environ, "LDFLAGS"));
     let compiled = |more: &[&[OsString]], text: &str| {
         let mut arguments = compiler[1..].to_vec();
-        arguments.extend(flags.iter().cloned());
         arguments.extend(more.iter().flat_map(|words| words.iter().cloned()));
         passes(environ, &compiler[0], &arguments, Some(text))
     };
@@ -105,7 +108,7 @@ pub(crate) fn lacking(
         let mut named = OsString::from("-l");
         named.push(library);
         let output = [OsString::from("-x"), "c".into(), "-o".into(), file.into()];
-        if !compiled(&[&link, &output, &words(&["-"]), &[named]], PROGRAM) {
+        if !compiled(&[&output, &words(&["-"]), &[named]], PROGRAM) {
             lacking.push(format!("the library {}", library.to_string_lossy()));
         }
     }
