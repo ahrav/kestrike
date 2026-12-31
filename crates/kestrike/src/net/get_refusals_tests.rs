@@ -97,7 +97,8 @@ fn refused(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) {
 fn refused_at_its_repeat(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) {
     assert_eq!(answers(scene, peer, get), []);
     stated(scene, Causes::default());
-    refused(scene, peer, get);
+    let again = scene.get(peer, get.request, HELD);
+    refused(scene, peer, &again);
 }
 
 #[test]
