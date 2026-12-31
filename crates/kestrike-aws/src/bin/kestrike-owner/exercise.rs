@@ -685,8 +685,11 @@ impl Exercise<'_> {
                 Ok((unit, _)) => self.stop(&unit),
                 Err(status) => status,
             },
-            Asked::Proven | Asked::Kept => match self.placed(word, file) {
-                Ok((unit, config)) if word == "stop-proven" => self.stop_proven(&config, &unit),
+            Asked::Proven => match self.placed(word, file) {
+                Ok((unit, config)) => self.stop_proven(&config, &unit),
+                Err(status) => status,
+            },
+            Asked::Kept => match self.placed(word, file) {
                 Ok((unit, config)) => self.start_kept(&config, &unit),
                 Err(status) => status,
             },
