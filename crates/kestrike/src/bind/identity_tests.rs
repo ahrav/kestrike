@@ -7498,6 +7498,42 @@ fn within_five_seconds<T: Send + 'static>(
     answer.expect("the read returned within five seconds")
 }
 
+/// The look for a controller reads each attribute of its namespace and of its PCI function as a regular file, up to
+/// the bound of an attribute. A file one byte over the bound is unreadable, though it states the value ahead of
+/// blanks, and one at the bound reads. A plain read to the end of the file takes both.
+#[test]
+fn an_attribute_over_its_bound_is_unreadable_to_the_look_and_one_at_it_reads() {
+    let namespace = |attribute| ("class/nvme/nvme1/nvme1n1", attribute);
+    let function = |attribute| ("bus/pci/devices/0000:00:1f.0", attribute);
+    let unread = IdentityError::KindPci {
+        kind: DeviceKind::Ebs,
+        read: None,
+    };
+    for ((directory, attribute), refusal) in [
+        (namespace("nsid"), IdentityError::Attribute("nsid")),
+        (namespace("size"), IdentityError::Attribute("size")),
+        (
+            namespace("queue/logical_block_size"),
+            IdentityError::Attribute("queue/logical_block_size"),
+        ),
+        (function("vendor"), unread.clone()),
+        (function("device"), unread),
+    ] {
+        let fixture = Fixture::new(4096);
+        let file = fixture.host.sys.join(directory).join(attribute);
+        let stated = fs::read_to_string(&file).unwrap();
+        let stated = stated.trim();
+        let resolved = |bytes: usize| {
+            let blanks = " ".repeat(bytes - stated.len());
+            fs::write(&file, format!("{stated}{blanks}")).unwrap();
+            let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+            found.map(drop)
+        };
+        assert_eq!(resolved(65_537), Err(refusal), "{attribute} over the bound");
+        assert_eq!(resolved(65_536), Ok(()), "{attribute} at the bound");
+    }
+}
+
 #[test]
 fn a_fifo_in_a_bounded_read_s_place_reads_as_unreadable_without_blocking() {
     let fixture = Fixture::new(512);

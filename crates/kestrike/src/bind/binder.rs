@@ -468,8 +468,9 @@ pub enum BindError {
     },
     /// A release that named the identity of its record
     /// ([`Binder::release_identified`]) read a record of another one: of
-    /// another device, of one more or of one less. The refusal stands where
-    /// `OtherVolume` does and keeps the record.
+    /// another device, of one more or of one less. The refusal stands behind
+    /// the checks of the record's instance, boot, manifest and original
+    /// drivers and ahead of every device lock, and keeps the record.
     OtherIdentity {
         expected: Box<RecordIdentity>,
         recorded: Box<RecordIdentity>,
@@ -3239,9 +3240,9 @@ impl<K: Kernel> Binder<K> {
     }
 
     /// [`release_kept`](Self::release_kept) for a caller that names the identity of the record it was
-    /// licensed for. The release compares `identity` with the record's own where `release_expecting`
-    /// compares the volume, and refuses a record that differs in any part: one that holds a device which
-    /// `identity` leaves out is another record.
+    /// licensed for. The release compares `identity` with the record's own, letter for letter, behind the checks
+    /// of the record's instance, boot, manifest and original drivers and ahead of every device lock. It refuses
+    /// a record that differs in any part: one that holds a device which `identity` leaves out is another record.
     ///
     /// THE LIVE IDENTITY: over a record of the running boot, the release asks more of each recorded device
     /// that it is to restore, and nothing of one that left its address or whose address a function of
@@ -3274,9 +3275,9 @@ impl<K: Kernel> Binder<K> {
     ///
     /// # Errors
     ///
-    /// The errors of `release_kept`, and two more, each with the record kept. `OtherIdentity` stands where
-    /// `OtherVolume` does and touches as little. `Unidentified` follows every other refusal of the release
-    /// ahead of its restore and precedes its first driver write.
+    /// The errors of `release_kept`, and two more, each with the record kept. `OtherIdentity` precedes every
+    /// device lock, as `OtherVolume` does, and touches as little. `Unidentified` follows every other refusal of
+    /// the release ahead of its restore and precedes its first driver write.
     pub fn release_identified(
         &self,
         others: &[PathBuf],
@@ -3428,15 +3429,6 @@ impl<K: Kernel> Binder<K> {
                 });
             }
         }
-        if let Some(Named::Record(identity)) = named {
-            let recorded = RecordIdentity::of(&mappings);
-            if recorded != *identity {
-                return Err(BindError::OtherIdentity {
-                    expected: Box::new(identity.clone()),
-                    recorded: Box::new(recorded),
-                });
-            }
-        }
         if !earlier {
             self.host
                 .check_wc_running(&mappings.wc)
@@ -3462,6 +3454,15 @@ impl<K: Kernel> Binder<K> {
             return Err(BindError::Mappings(MappingsError::Format(
                 "original_driver",
             )));
+        }
+        if let Some(Named::Record(identity)) = named {
+            let recorded = RecordIdentity::of(&mappings);
+            if recorded != *identity {
+                return Err(BindError::OtherIdentity {
+                    expected: Box::new(identity.clone()),
+                    recorded: Box::new(recorded),
+                });
+            }
         }
         let marks = mappings.marks;
         let mut left = Vec::new();

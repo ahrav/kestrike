@@ -1875,12 +1875,9 @@ impl Host {
     /// [covers](Self::kernel) it.
     pub(crate) fn pci_id(&self, bdf: &str) -> Option<(u16, u16)> {
         let hex = |file| {
-            u16::from_str_radix(
-                self.kernel_text(&self.pci(bdf).join(file))?
-                    .strip_prefix("0x")?,
-                16,
-            )
-            .ok()
+            let attribute = self.pci(bdf).join(file);
+            let text = Self::read_within(self.kernel(&attribute).ok()?, ATTRIBUTE_BYTES)?;
+            u16::from_str_radix(text.strip_prefix("0x")?, 16).ok()
         };
         Some((hex("vendor")?, hex("device")?))
     }

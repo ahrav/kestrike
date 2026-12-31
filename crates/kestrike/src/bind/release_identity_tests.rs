@@ -8,23 +8,23 @@
 //! mark. A record of format 4 states no mark, so the release refuses it there. An ENI on `ena` is held to its
 //! MAC, as in every release, which `attachment_change_tests` holds.
 //!
-//! No case binds a volume, so no process walk runs: a controller's record is written through the record's own
-//! writer (`recorded_on_vfio`), and an ENI's by a bind of the ENI alone.
+//! One case binds volumes, and its binds walk the processes of the host. In every other one a controller's
+//! record is written through the record's own writer (`recorded_on_vfio`), and an ENI's by a bind of the ENI
+//! alone, so no walk runs.
 
 use std::cell::Cell;
 use std::fmt::Debug;
-use std::fs;
-use std::io;
-use std::os::unix::fs::{OpenOptionsExt, symlink};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::thread;
-use std::time::Duration;
 
 use super::binder::{BindError, Binder, DeviceState, Left, Released, Unshown, mappings_path};
 use super::binder_tests::{
-    ENI_REPLAY, LATER_BOOT, aged, bind_eni, kernel_logs, new_binder, observed, rewritten, standing,
+    ALLOWLISTED, ENI_REPLAY, LATER_BOOT, aged, bind_eni, bind_volume, kernel_logs, new_binder,
+    observed, rewritten, standing,
 };
 use super::expected_identity_tests::recorded_on_vfio;
 use super::fixture::{
@@ -129,6 +129,13 @@ fn restarted(fixture: &Fixture) {
     fixture.file("proc/sys/kernel/random/boot_id", &format!("{LATER_BOOT}\n"));
 }
 
+const BOTH_OF_ANOTHER_VOLUME: &str =
+    "nvme.volume=vol-0fedcba9876543210,nvme.bdf=0000:00:1f.0,eni.id=eni-0123456789abcdef0";
+const BOTH_AT_ANOTHER_ADDRESS: &str =
+    "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1d.0,eni.id=eni-0123456789abcdef0";
+const BOTH_OF_ANOTHER_ENI: &str =
+    "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0,eni.id=eni-0fedcba9876543210";
+
 type Swap = fn(&mut Mappings);
 
 /// Each row lays a record, swaps it for another behind the read that licensed the release, and calls the
@@ -157,6 +164,9 @@ fn a_release_with_an_identity_refuses_another_record_ahead_of_every_device_lock(
             INTERFACE,
             "eni.id=eni-0fedcba9876543210",
         ),
+        (BOTH, replaced, BOTH, BOTH_OF_ANOTHER_VOLUME),
+        (BOTH, moved, BOTH, BOTH_AT_ANOTHER_ADDRESS),
+        (BOTH, renamed, BOTH, BOTH_OF_ANOTHER_ENI),
         (BOTH, same, INTERFACE, BOTH),
         (BOTH, same, CONTROLLER, BOTH),
         (CONTROLLER, same, BOTH, CONTROLLER),
@@ -229,10 +239,35 @@ fn a_record_swapped_between_a_refused_release_and_its_retry_is_refused() {
     assert_eq!(own, Ok(Released::Restored), "control: its own identity");
 }
 
-/// The record that the identity names stands when the release starts, and another takes its place ahead of the
+/// Binds leave the two records of this case. A release is licensed for the record of the first, that binding ends,
+/// and the next bind in the directory records another volume. The release refuses the record of that bind: its
+/// bytes stay, and its controller stays on `vfio-pci`.
+#[test]
+fn a_release_licensed_for_one_bind_refuses_the_record_that_the_next_bind_left() {
+    let fixture = Fixture::new(4096);
+    fixture.controller("nvme7", OTHER_BDF, OTHER_SERIAL, 4096);
+    let binder = new_binder(&fixture);
+    let record = mappings_path(&binder.state_dir);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    binder.release(&[]).unwrap();
+    bind_volume(&binder, OTHER_VOLUME, ALLOWLISTED).unwrap();
+    aged(&record);
+    let before = left(&fixture, &binder, &record);
+    let stands = "nvme.volume=vol-0fedcba9876543210,nvme.bdf=0000:00:1d.0";
+    let refused = ended(release(&binder, CONTROLLER));
+    assert_eq!(refused, Err(other(CONTROLLER, stands)));
+    assert_eq!(left(&fixture, &binder, &record), before);
+    let driver = observed(&fixture, OTHER_BDF).0;
+    assert_eq!(driver.as_deref(), Some("vfio-pci"), "the bound controller");
+    let own = ended(release(&binder, stands));
+    assert_eq!(own, Ok(Released::Restored), "control: its own identity");
+}
+
+/// The record that the identity names stands when the release starts, and another file takes its name ahead of the
 /// read under the owner lock. The release compares the record that it acts on: it refuses the other one, leaves
-/// its bytes and writes nothing. A release that compared an earlier read would act on the other record. At the
-/// read a second acquisition of the owner lock finds it held, so a read ahead of the lock fails the case.
+/// its bytes and writes nothing. A release that compared an earlier read, or read a file that it opened earlier,
+/// would act on the other record. At the read a second acquisition of the owner lock finds it held, so a read
+/// ahead of the lock fails the case.
 #[test]
 fn a_record_swapped_ahead_of_the_locked_read_is_the_one_that_is_compared() {
     let fixture = Fixture::new(4096);
@@ -241,13 +276,14 @@ fn a_record_swapped_ahead_of_the_locked_read_is_the_one_that_is_compared() {
     let swapped = own.replace("eni-0123456789abcdef0", "eni-0fedcba9876543210");
     assert_ne!(own, swapped, "premise: another record");
     let binder = new_binder(&fixture);
-    let (at, bytes) = (record.clone(), swapped.clone());
+    let (at, beside) = (record.clone(), fixture.root.join("beside"));
+    record_at(&beside, &swapped).unwrap();
     let state = binder.state_dir.clone();
     let lock = Rc::new(Cell::new(None));
     let second = lock.clone();
     let swap = ahead_of("readRecord", move || {
         second.set(OwnerLock::acquire(&state).err().map(|error| error.kind()));
-        fs::write(&at, bytes).unwrap();
+        fs::rename(&beside, &at).unwrap();
     });
     let refused = ended(release(&binder, INTERFACE));
     drop(swap);
@@ -264,25 +300,31 @@ fn a_record_swapped_ahead_of_the_locked_read_is_the_one_that_is_compared() {
     assert_eq!(same, Ok(Released::Restored), "control: the record named");
 }
 
-/// A record of another instance refuses for its instance, whatever identity the release names: the comparison of
-/// the identity stands behind that check.
+/// A record of another instance, one of another manifest and one that names another original driver each refuse for
+/// that, whatever identity the release names: the comparison of the identity stands behind these checks.
 #[test]
-fn a_record_of_another_instance_is_refused_ahead_of_the_comparison_of_its_identity() {
-    let fixture = Fixture::new(4096);
-    let record = recorded(&fixture, CONTROLLER, true);
-    let binder = new_binder(&fixture);
-    rewritten(&binder, |record| {
-        record.instance = "i-0fedcba9876543210".into();
-    });
-    aged(&record);
-    let before = left(&fixture, &binder, &record);
-    for identity in [INTERFACE, CONTROLLER] {
-        let refused = release(&binder, identity);
-        assert!(
-            matches!(refused, Err(BindError::Mappings(MappingsError::Instance))),
-            "{identity}: {refused:?}"
-        );
-        assert_eq!(left(&fixture, &binder, &record), before, "{identity}");
+fn a_record_that_an_earlier_check_refuses_is_refused_ahead_of_the_comparison_of_its_identity() {
+    let instance: Swap = |record| record.instance = "i-0fedcba9876543210".into();
+    let manifest: Swap = |record| record.wc.kernel = "6.1.0-another".into();
+    let driver: Swap = |record| record.nvme.as_mut().unwrap().original_driver = "uio".into();
+    for (change, answer) in [
+        (instance, "Mappings(Instance)"),
+        (manifest, "Wc(Kernel)"),
+        (driver, "Mappings(Format(\"original_driver\"))"),
+    ] {
+        let fixture = Fixture::new(4096);
+        let record = recorded(&fixture, CONTROLLER, true);
+        let binder = new_binder(&fixture);
+        rewritten(&binder, change);
+        aged(&record);
+        let before = left(&fixture, &binder, &record);
+        for identity in [INTERFACE, CONTROLLER] {
+            let refused = ended(release(&binder, identity));
+            let refused = refused.expect_err(answer);
+            assert!(refused.starts_with(answer), "{identity}: {refused}");
+            let after = left(&fixture, &binder, &record);
+            assert_eq!(after, before, "{answer}: {identity}");
+        }
     }
 }
 
@@ -313,6 +355,29 @@ fn a_release_with_an_identity_consults_the_other_owners_it_was_given() {
     assert_eq!(left(&fixture, &binder, &record), before);
     let alone = ended(release(&binder, INTERFACE));
     assert_eq!(alone, Ok(Released::Restored), "control: no other directory");
+}
+
+/// More bytes than an attribute's bound, so a bounded read of a pipe that holds them takes some and waits for none.
+const PIPE_BYTES: libc::c_int = 1 << 17;
+
+/// Puts a pipe at `path` that holds [`PIPE_BYTES`] bytes. An open of it for reading returns at once while the
+/// returned end lives, and [`unread`] tells whether anything read from it.
+fn full_pipe(path: &Path) -> File {
+    make_fifo(path);
+    let pipe = File::options().read(true).write(true).open(path).unwrap();
+    // SAFETY: `F_SETPIPE_SZ` takes an integer and touches no memory of the caller.
+    let size = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_BYTES) };
+    assert_eq!(size, PIPE_BYTES, "premise: the pipe's size");
+    (&pipe).write_all(&vec![b'v'; 1 << 17]).unwrap();
+    pipe
+}
+
+fn unread(pipe: &File) -> libc::c_int {
+    let mut bytes = 0;
+    // SAFETY: `FIONREAD` stores the pipe's unread byte count in `bytes`.
+    let asked = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut bytes) };
+    assert_eq!(asked, 0, "{}", io::Error::last_os_error());
+    bytes
 }
 
 /// The serial file of the controller that the fixture shows at [`BDF`].
@@ -403,8 +468,8 @@ fn a_release_with_an_identity_refuses_a_controller_on_nvme_that_does_not_show_th
 /// - The entry's directory is another one by the time that its serial is read, with the recorded serial and the
 ///   held function below it. The two reads stand below the directory that the release opened, so they see the
 ///   other serial there.
-/// - A pipe stands in the place of the serial's file. It supplies no serial, and the release does not wait for
-///   a writer while it holds its locks.
+/// - A pipe stands in the place of the serial's file. It supplies no serial, and nothing reads from it: the second
+///   read takes a regular file alone, as the look does. A plain open reads the pipe.
 #[test]
 fn a_serial_that_changes_behind_the_look_is_read_on_the_function_that_the_release_holds() {
     let changes = [
@@ -427,6 +492,8 @@ fn a_serial_that_changes_behind_the_look_is_read_on_the_function_that_the_releas
         );
         let (held, other) = (fixture.host.pci(BDF), fixture.host.pci(OTHER_BDF));
         let shown = format!("{OTHER_SERIAL:<20}\n");
+        let pipe = Rc::new(Cell::new(None));
+        let laid = pipe.clone();
         let taken = ahead_of("serialRead", move || match change {
             "another function" => {
                 fs::remove_file(entry.join("device")).unwrap();
@@ -434,7 +501,9 @@ fn a_serial_that_changes_behind_the_look_is_read_on_the_function_that_the_releas
             }
             "another serial" => fs::write(entry.join("serial"), shown).unwrap(),
             "a pipe" => {
-                make_fifo(&entry.join("serial"));
+                let serial = entry.join("serial");
+                fs::remove_file(&serial).unwrap();
+                laid.set(Some(full_pipe(&serial)));
             }
             _ => {
                 let named = entry.clone();
@@ -460,47 +529,32 @@ fn a_serial_that_changes_behind_the_look_is_read_on_the_function_that_the_releas
             _ => Some(OTHER_SERIAL.to_owned()),
         };
         assert_eq!(refused, (BDF.to_owned(), Unshown::Serial(read)), "{change}");
+        let pipe = pipe.take();
+        assert_eq!(pipe.is_some(), change == "a pipe", "premise: {change}");
+        assert!(
+            pipe.is_none_or(|pipe| unread(&pipe) == PIPE_BYTES),
+            "{change}"
+        );
         assert_eq!(left(&fixture, &binder, &record), before, "{change}");
     }
 }
 
-/// Runs `act` and fails where it still ran behind five seconds. Writers come to `pipe` from then on, so an open of
-/// it that waits for one ends and the case reports it.
-fn without_a_wait_on<T>(pipe: &Path, act: impl FnOnce() -> T) -> T {
-    let (running, ended) = channel::<()>();
-    let pipe = pipe.to_owned();
-    let watch = thread::spawn(move || {
-        let mut bound = Duration::from_secs(5);
-        while ended.recv_timeout(bound) == Err(RecvTimeoutError::Timeout) {
-            bound = Duration::from_millis(10);
-            let writer = fs::File::options()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&pipe);
-            drop(writer);
-        }
-        bound == Duration::from_secs(5)
-    });
-    let result = act();
-    drop(running);
-    assert!(watch.join().unwrap(), "the run ends within five seconds");
-    result
-}
-
-/// A pipe stands at the serial's name from the start, so the look over every controller meets it ahead of the
-/// read on the held function. The release holds its locks there: it ends at the look, with nothing written, and
-/// waits for no writer. A look that waited fails the case at five seconds.
+/// The look over every controller takes a regular file alone for a serial, so it opens nothing that could hold the
+/// release under its locks. A pipe stands at the serial's name from the start. The look ends there and reads
+/// nothing from it. A plain open reads the pipe.
 #[test]
-fn a_pipe_at_the_serial_s_name_from_the_start_ends_the_look_and_holds_no_release() {
+fn a_pipe_at_a_serial_s_name_ends_the_look_and_is_not_read() {
     let fixture = Fixture::new(4096);
     let (record, _, serial) = on_nvme_as_another(&fixture, false);
     let file = serial_file(&fixture);
-    make_fifo(&file);
+    fs::remove_file(&file).unwrap();
+    let pipe = full_pipe(&file);
     let binder = new_binder(&fixture);
     let before = left(&fixture, &binder, &record);
-    let refused = unshown(without_a_wait_on(&file, || release(&binder, CONTROLLER)));
+    let refused = unshown(release(&binder, CONTROLLER));
     let end = Unshown::Look(IdentityError::Attribute("serial"));
     assert_eq!(refused, (BDF.to_owned(), end));
+    assert_eq!(unread(&pipe), PIPE_BYTES, "the look read the pipe");
     assert_eq!(left(&fixture, &binder, &record), before);
     fs::remove_file(&file).unwrap();
     fs::write(&file, serial).unwrap();
@@ -598,32 +652,30 @@ fn a_record_with_one_address_for_both_devices_is_refused_and_kept() {
     assert_eq!(left(&fixture, &binder, &record), before);
 }
 
-/// A bind records a volume in its `vol-` form. A record that holds the bare form, which no bind writes, is one of
-/// another identity under both spellings, and the refusal prints its volume as the record holds it.
+/// The option compares the volume letter for letter with the record's own. A bind records the `vol-` form, and a
+/// record can hold the bare form as well: each is named by the form that it holds, and the other form names another
+/// record. A release that takes the two forms for one restores under both.
 #[test]
-fn a_record_that_holds_the_bare_form_of_its_volume_is_named_by_neither_spelling() {
-    let fixture = Fixture::new(4096);
-    let record = recorded(&fixture, CONTROLLER, true);
-    let binder = new_binder(&fixture);
+fn a_record_is_named_by_the_form_of_the_volume_that_it_holds() {
     let bare = "nvme.volume=vol0123456789abcdef0,nvme.bdf=0000:00:1f.0";
-    let spelled = ended(release(&binder, bare));
-    assert_eq!(
-        spelled,
-        Ok(Released::Restored),
-        "control: the bare form names it"
-    );
-    let laid = recorded(&fixture, CONTROLLER, true);
-    assert_eq!(laid, record, "premise: one directory");
-    rewritten(&binder, |record| {
-        record.nvme.as_mut().unwrap().volume = "vol0123456789abcdef0".into();
-    });
-    aged(&record);
-    let before = left(&fixture, &binder, &record);
-    for identity in [CONTROLLER, bare] {
-        let refused = ended(release(&binder, identity));
-        assert_eq!(refused, Err(other(CONTROLLER, bare)), "{identity}");
+    for (volume, holds, another) in [
+        ("vol-0123456789abcdef0", CONTROLLER, bare),
+        ("vol0123456789abcdef0", bare, CONTROLLER),
+    ] {
+        let fixture = Fixture::new(4096);
+        let record = recorded(&fixture, CONTROLLER, true);
+        let binder = new_binder(&fixture);
+        rewritten(&binder, |record| {
+            record.nvme.as_mut().unwrap().volume = volume.into();
+        });
+        aged(&record);
+        let before = left(&fixture, &binder, &record);
+        let refused = ended(release(&binder, another));
+        assert_eq!(refused, Err(other(another, holds)));
+        assert_eq!(left(&fixture, &binder, &record), before, "{holds}");
+        let own = ended(release(&binder, holds));
+        assert_eq!(own, Ok(Released::Restored), "{holds}");
     }
-    assert_eq!(left(&fixture, &binder, &record), before);
 }
 
 /// A record of format 4 holds both devices. One shows its identity on its kernel driver, and the other stands on

@@ -2257,11 +2257,11 @@ record's own line of that key at the read on which the release was approved,
 and give the same values at every retry: an identity copied from the record
 that stands at the retry names whatever record that is. A volume's ID is
 `vol-`, or `vol`, and hexadecimal digits, an address is `dddd:bb:dd.f` in
-lowercase, and an ENI's ID is `eni-` and hexadecimal digits. The digits of an
-ID keep their case. The bare `vol` form is another spelling of the `vol-`
-form, which a bind records, and names no record that holds the bare form. A
-record can hold a volume or an ENI by a text outside these forms, and no
-`--record` names it. A record of a controller alone is named by
+lowercase, and an ENI's ID is `eni-` and hexadecimal digits. Each value is
+compared letter for letter with the one that the record holds: a bind
+records the `vol-` form, and a record that holds the bare `vol` form is
+named by that form alone. A record can hold a volume or an ENI by a text
+outside these forms, and no `--record` names it. A record of a controller alone is named by
 the first two, which stand together or not at all, and a record of an ENI
 alone by the last. The parts stand in any order, each once. Another text
 exits 2 with the usage line. `--record` beside `--volume`, `--detached`, an
@@ -2270,8 +2270,9 @@ option of a bind or `--move-kept` exits 2 with `choose one action`.
 Where the record differs from the identity in any part, the release
 refuses with `OtherIdentity { expected: .., recorded: .. }`. A record that
 holds a device which the command leaves out, or lacks one which the
-command names, is another record. The refusal stands where that of
-`OtherVolume` does and touches as little: it keeps the record byte for
+command names, is another record. The refusal stands behind the checks of
+the record's instance, boot, manifest and original drivers, and ahead of
+every device lock, so it touches as little as that of `OtherVolume`: it keeps the record byte for
 byte, takes no device lock, writes no driver file and runs no command. The
 release takes the state directory's lock ahead of its read, and where that
 read finds no `mappings` it refuses with `Mappings(Io(..))` of kind

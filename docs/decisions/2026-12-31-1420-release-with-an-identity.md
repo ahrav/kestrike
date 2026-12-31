@@ -9,14 +9,19 @@ controller alone is named by the first two, and one of an ENI alone by the
 last. The option stands beside no `--volume` and no `--detached`: a detached
 volume keeps its own form, since no PCI function is left there whose identity
 could be shown. That form compares the volume alone and no ENI, so it is
-another release with an approval of its own, and no remedy of the tool offers
-it behind a release that names an identity.
+another release with an approval of its own. No remedy of the tool offers it
+behind a release that names an identity, and none tells its caller to drop
+the identity.
 
 A release without `--record` keeps each behavior it had, over a record of
 either format, but for one record: one that gives the controller and the ENI
 one PCI address. Every reader that binds, starts, releases or writes refuses
 it now. The stop of the hardware tests' cell, which only reads the record,
-still takes it.
+still takes it. The look that finds a controller by its serial, which every
+bind and other checks share with this release, now opens each attribute that it
+reads as a regular file and reads it up to a bound. For the kernel's attribute
+files nothing changes by that, and every caller of the look refuses another
+kind of file now.
 
 This narrows the entry of 2026-12-27 in [Decisions](../DECISIONS.md) on the
 release that names a volume. What that entry says of a release with no
@@ -26,11 +31,13 @@ none, and over a record of another format its remedy can name another build's
 release. A release with `--record` refuses in the first two cases, and in the
 third its remedy names no build.
 
-**The record.** The release compares the identity with the record's own, and
-exactly both ways: a record that holds a device which the identity leaves
-out is another record, and so is one that lacks a device which it names. The
+**The record.** The release compares the identity with the record's own, letter
+for letter and exactly both ways: a record that holds a device which the identity leaves
+out is another record, and so is one that lacks a device which it names. A
+volume in its bare form and one in its `vol-` form are two texts, and name two
+records. The
 comparison stands under the owner lock, behind the checks of the record's
-instance and boot and ahead of every device lock. The refusal,
+instance, boot, manifest and original drivers and ahead of every device lock. The refusal,
 `OtherIdentity`, takes no device lock, writes no driver file and no record,
 and leaves the record's bytes. The owner lock's sweep of staging files stands
 ahead of it, as it does in every release that takes that lock, and a release

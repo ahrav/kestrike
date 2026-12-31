@@ -251,10 +251,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             parts.push((
                 format!("--move-kept came with {named}, which a bind or a release takes"),
                 match given.record {
-                    true => format!(
-                        "drop {named} from the move, or, to release, give --release in the place of \
-                         --move-kept"
-                    ),
+                    true => "give --release in the place of --move-kept".to_owned(),
                     false => format!("drop {named} from the move, or drop --move-kept"),
                 },
             ));
@@ -287,21 +284,20 @@ fn choose_one(given: &Given) -> Option<Slip> {
                 _ => "options of a bind",
             };
             let named = named.join(", ");
-            let release = match (given.record, given.detached) {
-                (true, true) => "--release, --record and --detached",
-                (true, false) => "--release and --record",
-                (false, true) => "--release and --detached",
-                (false, false) => "--release",
+            let bind = match (given.record, given.detached) {
+                (true, _) => "",
+                (false, true) => ", or drop --release and --detached to bind",
+                (false, false) => ", or drop --release to bind",
             };
             parts.push((
                 format!("--release came with {named}, {options}"),
-                format!("drop {named} from the release, or drop {release} to bind"),
+                format!("drop {named} from the release{bind}"),
             ));
         }
         if given.record && (given.volume || given.detached) {
             parts.push((
                 "--record came with --volume or --detached".to_owned(),
-                format!("give --release --record <identity> alone; {DETACHED_RELEASE}"),
+                DETACHED_RELEASE.to_owned(),
             ));
         } else if given.detached && !given.volume {
             parts.push((
@@ -309,17 +305,16 @@ fn choose_one(given: &Given) -> Option<Slip> {
                 "give --volume the ID of the detached volume, or drop --detached".to_owned(),
             ));
         }
+    } else if given.record {
+        parts.push((
+            "--record came with no --release".to_owned(),
+            "give --release".to_owned(),
+        ));
     } else {
         if given.detached {
             parts.push((
                 "--detached came with no --release".to_owned(),
                 "give --detached with --release --volume <id> alone, or drop --detached".to_owned(),
-            ));
-        }
-        if given.record {
-            parts.push((
-                "--record came with no --release".to_owned(),
-                "give --record with --release alone, or drop --record".to_owned(),
             ));
         }
         if !given.volume && !given.eni {
@@ -1868,10 +1863,10 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
                 remedy = format!(
                     "where the record's volume was detached from the instance and stays \
                      detached, {detached}; where that volume is attached to the instance and \
-                     stands at another address, bind it again with --earlier-boot, this \
-                     directory, each device that the record names and --other-state-dir for each \
-                     other owner's state directory, which binds it where it stands over this \
-                     record; {remedy}"
+                     stands at another address, a bind with --earlier-boot, this directory, each \
+                     device that the record names and --other-state-dir for each other owner's \
+                     state directory binds it where it stands over this record: that is another \
+                     act and needs an approval of its own; {remedy}"
                 );
             }
             format!(
@@ -6289,10 +6284,11 @@ mod tests {
                     give this release --volume with that volume's ID and --detached, which clears \
                     the record where no PCI function stands at the recorded address and no \
                     controller on nvme carries the recorded serial; where that volume is \
-                    attached to the instance and stands at another address, bind it again with \
+                    attached to the instance and stands at another address, a bind with \
                     --earlier-boot, this directory, each device that the record names and \
-                    --other-state-dir for each other owner's state directory, which binds it \
-                    where it stands over this record; where the binding meant";
+                    --other-state-dir for each other owner's state directory binds it where it \
+                    stands over this record: that is another act and needs an approval of its own; \
+                    where the binding meant";
         assert!(unread[2].contains(told), "{unread:#?}");
         let named = device("0000:00:1f.0", "nvme", None, None);
         let named = bind_lines(&named, &release_request(&["--record", WHOLE]), None);
@@ -6560,11 +6556,12 @@ mod tests {
         let controller = "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0";
         let interface = "eni.id=eni-0123456789abcdef0";
         let moved = format!("{interface},nvme.bdf=0000:00:1f.0,nvme.volume=vol0123456789abcdef0");
+        let bare = WHOLE.replace("vol-", "vol");
         for (given, text) in [
             (WHOLE, WHOLE),
             (controller, controller),
             (interface, interface),
-            (moved.as_str(), WHOLE),
+            (moved.as_str(), bare.as_str()),
         ] {
             let identity = release_request(&["--record", given]).identity;
             let identity = identity.expect("the release names its record");
@@ -6617,9 +6614,8 @@ mod tests {
                     ..release
                 },
                 "--record came with --volume or --detached",
-                "give --release --record <identity> alone; a release of a detached volume compares \
-                 the volume alone and no ENI: it is another release and needs an approval of its \
-                 own; stop here and escalate",
+                "a release of a detached volume compares the volume alone and no ENI: it is another \
+                 release and needs an approval of its own; stop here and escalate",
             ),
             (
                 Given {
@@ -6627,9 +6623,8 @@ mod tests {
                     ..release
                 },
                 "--record came with --volume or --detached",
-                "give --release --record <identity> alone; a release of a detached volume compares \
-                 the volume alone and no ENI: it is another release and needs an approval of its \
-                 own; stop here and escalate",
+                "a release of a detached volume compares the volume alone and no ENI: it is another \
+                 release and needs an approval of its own; stop here and escalate",
             ),
             (
                 Given {
@@ -6639,7 +6634,7 @@ mod tests {
                     ..Given::default()
                 },
                 "--record came with no --release",
-                "give --record with --release alone, or drop --record",
+                "give --release",
             ),
             (
                 Given {
@@ -6649,8 +6644,7 @@ mod tests {
                     ..Given::default()
                 },
                 "--move-kept came with --record, which a bind or a release takes",
-                "drop --record from the move, or, to release, give --release in the place of \
-                 --move-kept",
+                "give --release in the place of --move-kept",
             ),
             (
                 Given {
@@ -6658,7 +6652,7 @@ mod tests {
                     ..release
                 },
                 "--release came with --earlier-boot, an option of a bind",
-                "drop --earlier-boot from the release, or drop --release and --record to bind",
+                "drop --earlier-boot from the release",
             ),
         ];
         for (given, cause, remedy) in slips {

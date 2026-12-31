@@ -37,7 +37,8 @@ use super::canonical_number;
 use super::changes::{Changes, Pass};
 use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_regular};
 use super::host::{
-    Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of, volume_id_of,
+    ATTRIBUTE_BYTES, Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of,
+    volume_id_of,
 };
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
@@ -554,7 +555,10 @@ impl Host {
                 false => IdentityError::Unverifiable("controllers"),
             }
         };
-        let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
+        let shown = |entry: &Path| {
+            let shown = self.shown(&mounts, entry).ok()?;
+            Self::read_within(shown, ATTRIBUTE_BYTES)
+        };
         let identity =
             |entry: &Path| (self.shown(&mounts, entry).ok()).and_then(Self::identity_field);
         let controllers = match self.listing(&mounts, &class) {
