@@ -58,7 +58,7 @@ const LATER: [(&str, &str); 18] = [
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/overlay.rs",
-        "ba38a3a0bd4f55fec4ff07d9f501485ba79927f0c16c58a77b99e6f7ea4f5390",
+        "b021ebe625d621c707996eb11565f5f4caf3f795877a41c6e72b2837890fcae3",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
