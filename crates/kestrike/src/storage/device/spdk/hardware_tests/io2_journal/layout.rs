@@ -25,8 +25,14 @@ const INSERT_BYTES: usize = 72;
 /// The payload bytes of a block that [`blocks`] counts for no record: the block's ten bytes ahead of its first part, one more part's header where a record continues into the block, and a tail too short for a part's header and a byte.
 const BLOCK_SPARE: usize = 10 + 2 * PART_HEADER;
 
-/// The flush interval of the tenure's log, in nanoseconds of the storage's clock. The tenure's storage reads a clock that stands still, so no open block reaches this age: a block seals when it is full or at a capture pass's start. The volume's writer looks at the log when a block write's end waits to be counted, or when the journal cell is empty and the clock has reached the log's due time and the writer's retry time. A stage that finds the journal cell empty and a sealed block waiting takes the block only with the checkpoint unit's authorization, a maintenance buffer and the recovery I/O share's room for it; a stage that lacks one of the three takes no block and sets the retry one interval ahead, a reading this clock never gives. A stage whose one try of the capture mutex does not take it takes no block either and sets no retry, so a later poll stages the block at the same reading once the mutex is free. That sealed block and each block behind it then stay unwritten for the rest of the tenure, and the log refuses each append whose last block would pass [`QUEUE_BLOCKS`] unwritten blocks, the open block counted once. A stage that finds the journal cell holding a command sets no retry, and a block whose write failed is staged again with no wait, up to the volume's retries. A working value.
-const FLUSH_NS: u64 = 1;
+/// The reading of its clock that a tenure's storage is built at.
+pub(super) const FIRST_NS: u64 = 1;
+
+/// The flush interval of the tenure's log, in nanoseconds of the storage's clock: the largest value the limits hold in both trees, which no open block reaches on the tenure's clock, so a block seals when it is full or at a capture pass's start and never by its age. The clock stands still at [`FIRST_NS`] but under the paced rig of `pass`, whose step moves it by one nanosecond ahead of each poll and stops it one reading short of [`AGED_NS`]. The volume's writer looks at the log when a block write's end waits to be counted, or when the journal cell is empty and the clock has reached the log's due time and the writer's retry time. A stage that finds the journal cell empty and a sealed block waiting takes the block only with the checkpoint unit's authorization, a maintenance buffer and the recovery I/O share's room for it; a stage that lacks one of the three takes no block and sets the retry ahead of its sample, by the lower of this interval and the device kind's own retry time, which is one nanosecond for the kind `ebs`, and over the storage of the kind's start commit by this interval. Under the paced rig the next poll gives that nanosecond. On a clock that stands still no poll gives it: that sealed block and each block behind it then stay unwritten for the rest of the tenure, and the log refuses each append whose last block would pass [`QUEUE_BLOCKS`] unwritten blocks, the open block counted once. A stage whose one try of the capture mutex does not take it takes no block either and sets no retry, so a later poll stages the block at the same reading once the mutex is free. A stage that finds the journal cell holding a command sets no retry, and a block whose write failed is staged again with no wait, up to the volume's retries. A working value.
+const FLUSH_NS: u64 = u32::MAX as u64;
+
+/// The reading at which a block that opened at [`FIRST_NS`] would reach [`FLUSH_NS`] of age. The tenure's clock never gives it: the one step that moves the clock leaves it one reading short, so no block of a tenure seals by its age, however many polls the tenure takes.
+pub(super) const AGED_NS: u64 = FIRST_NS + FLUSH_NS;
 
 /// The most blocks of the tenure's log that stand unwritten at once: each sealed block until the volume's writer has counted its write's end as written, so a block whose write a device holds counts, and the open block, counted once. The log refuses an append whose last block would pass that count; a record that fits the room of the last allowed block passes this bound, and the log's other refusals still hold for it. A working value.
 const QUEUE_BLOCKS: usize = 64;
@@ -200,7 +206,7 @@ impl Planned {
         Ok((validated, index))
     }
 
-    /// The storage of one tenure, on a clock that stands still at one reading. The tenure's open builds it into the holder it is handed: neither the open nor the frame takes a storage that its caller built.
+    /// The storage of one tenure, on a clock that stands still at [`FIRST_NS`]: it stands until a step of the paced rig of `pass` moves it, by one nanosecond a poll and short of [`AGED_NS`], and no other road of the module moves it. The tenure's open builds it into the holder it is handed: neither the open nor the frame takes a storage that its caller built.
     ///
     /// # Errors
     ///
@@ -215,7 +221,7 @@ impl Planned {
         let storage =
             Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
                 .map_err(|failure| format!("storage: {:?}", failure.error))?;
-        storage.platform.ticks(&[Some(1)]);
+        storage.platform.ticks(&[Some(FIRST_NS)]);
         Ok(storage)
     }
 }

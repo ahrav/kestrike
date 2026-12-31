@@ -18,7 +18,7 @@ use super::super::cell::owner::{
 };
 use super::super::cell::state;
 use super::super::io2::tenure::held_form;
-use super::layout::Planned;
+use super::layout::{AGED_NS, FIRST_NS, Planned};
 use super::tenure_form;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
@@ -66,6 +66,25 @@ pub(super) enum Journal {
 pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<Journal> {
     let capture = tenure_form::membership(storage.live_pool()?).ok()?;
     Some(read(&capture.suffix).0)
+}
+
+/// What ends a span whose tenure's clock has moved as far as it may: one reading short of [`AGED_NS`].
+pub(super) const AGED: &str =
+    "clock: the tenure's clock stands one reading short of its log's flush interval";
+
+/// Moves the clock of a tenure's `storage` by one nanosecond: every later sample of that clock reads one above its last sample, until a later call. The clock stops one reading short of [`AGED_NS`], the reading at which a block that opened at the storage's first reading would reach the flush interval: a call at that reading changes nothing, and [`aged`] reads the stop.
+///
+/// The storage of a tenure is built on a clock that stands still, and each road of the module that calls this nowhere keeps it so. Its one caller is the step of the paced rig of `pass`, once ahead of that step's poll of the volume. On a clock that moves by this nanosecond the volume's writer tries again, at the next poll, a stage that took no block for want of a buffer or of the share's room, where the standing clock leaves that block and each block behind it unwritten for the rest of the tenure. No block reaches its age on it: the flush interval of the plan's bounds lies above every reading the clock gives.
+pub(super) fn tick(storage: &Storage<TestPlatform>) {
+    let next = (storage.platform.last_sample()).map_or(FIRST_NS, |last| last.saturating_add(1));
+    if next < AGED_NS {
+        storage.platform.ticks(&[Some(next)]);
+    }
+}
+
+/// Whether the clock of `storage` stands where [`tick`] moves it no further. A tenure takes fewer polls than the flush interval holds nanoseconds, so a clock that reads so has been set there by another hand than the paced rig's steps or has polled past any run's length; the paced rig reports it as a failure of its own, with [`AGED`], which ends the span that polls.
+pub(super) fn aged(storage: &Storage<TestPlatform>) -> bool {
+    (storage.platform.last_sample()).is_some_and(|last| last.saturating_add(1) >= AGED_NS)
 }
 
 /// The state of `log` beside its reading where it is open, for a caller that holds the capture mutex: one take of the mutex reads both.
@@ -127,6 +146,8 @@ pub(crate) struct Tenure<'s, 'a, D: Disk> {
     /// The classes of the plan's shape, in the shape's order: a request of the tenure's operations names a class by its place here.
     classes: Vec<Class>,
     record: Option<ShardRecord>,
+    /// The tenure's one possibly-named set, kept once the opening of the log returned `Ok`: the set that the first Publish settled, with that checkpoint's slot named. A pass over the tenure stages its units through it.
+    set: Option<PossiblyNamed>,
     dir: PathBuf,
     /// The owner lock the open was handed, borrowed for as long as the tenure lives: under it `dir` leads through the lock's descriptor.
     _lock: Option<&'s OwnerLock>,
@@ -152,6 +173,12 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     /// The tenure's volume beside the classes of its plan's shape in the shape's order, for the operations over the tenure.
     pub(super) fn parts(&mut self) -> (&mut RigVolume<'s, 'a, D>, &[Class]) {
         (&mut self.volume, &self.classes)
+    }
+
+    /// The tenure's volume beside its one possibly-named set, for a capture pass over the tenure; `None` ahead of the log's opening and behind an opening that did not return `Ok`.
+    pub(crate) fn pass_parts(&mut self) -> Option<(&mut RigVolume<'s, 'a, D>, &mut PossiblyNamed)> {
+        let set = self.set.as_mut()?;
+        Some((&mut self.volume, set))
     }
 }
 
@@ -351,6 +378,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             bounds: plan.bounds,
             classes: plan.shape.classes.clone(),
             record: None,
+            set: None,
             dir,
             _lock: lock,
         })
@@ -581,6 +609,9 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         // The tenure's store takes no step behind the opening, so the volume counts every durable block of the
         // log as certified: a replaced slot returns once the block of its record is written.
         tenure_form::certified(&mut self.volume);
+        if opened {
+            self.set = Some(store.possible);
+        }
         match opened {
             true => Ok(()),
             false => Err(Cut::new("suffix: the log reads not open")),

@@ -28,7 +28,7 @@ use crate::storage::{
     RefusalReason, Storage, SubmitRefusal,
 };
 
-const SEED: u64 = 6;
+pub(super) const SEED: u64 = 6;
 
 /// The request of `op` for `key` at `version`, in the class of the key's parity.
 fn request(op: Op, key: u64, version: u64) -> Request {
@@ -40,11 +40,11 @@ fn request(op: Op, key: u64, version: u64) -> Request {
     }
 }
 
-fn fill(key: u64, version: u64) -> Request {
+pub(super) fn fill(key: u64, version: u64) -> Request {
     request(Op::Fill, key, version)
 }
 
-fn get(key: u64) -> Request {
+pub(super) fn get(key: u64) -> Request {
     request(Op::Get, key, 1)
 }
 
@@ -72,7 +72,7 @@ fn stepped(ops: &mut impl Ops, requests: &[Request]) -> (Vec<Outcome>, usize) {
     (outcomes.collect(), steps)
 }
 
-fn sent(ops: &mut impl Ops, requests: &[Request]) -> Vec<Outcome> {
+pub(super) fn sent(ops: &mut impl Ops, requests: &[Request]) -> Vec<Outcome> {
     stepped(ops, requests).0
 }
 
@@ -262,7 +262,7 @@ fn the_helpers_refuse_an_end_behind_its_batch() {
 }
 
 /// Runs `run` over a tenure of `plan` with its log open, on a rig and in a state directory of its own, and holds the frame to exit 0.
-fn over(
+pub(super) fn over(
     plan: &Planned,
     run: impl for<'s, 'a> FnOnce(&mut Sim<'a>, &mut Tenure<'s, 'a, <Sim<'a> as Rig<'a>>::Disk>),
 ) {

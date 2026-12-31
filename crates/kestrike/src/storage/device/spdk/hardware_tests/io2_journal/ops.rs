@@ -123,8 +123,18 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         tenure: &'t mut Tenure<'s, 'a, R::Disk>,
         seed: u64,
     ) -> Option<Self> {
-        let storage = tenure.volume.storage();
         let (volume, classes) = tenure.parts();
+        Self::over(rig, volume, seed, classes)
+    }
+
+    /// The operations over `volume`, the volume of an open tenure, with the pattern of `seed` and with `classes`, the size classes of the shape the tenure was planned for in that shape's order, as [`Journaled::new`] takes them from the tenure: for a caller that holds the tenure's set beside its volume, as a capture pass over the tenure does. `None` as [`Journaled::new`] states.
+    pub(crate) fn over(
+        rig: &'t mut R,
+        volume: &'t mut RigVolume<'s, 'a, R::Disk>,
+        seed: u64,
+        classes: &'t [Class],
+    ) -> Option<Self> {
+        let storage = volume.storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
             class.staged() > 0 && !matches!(decision, Decision::Ineligible(_))

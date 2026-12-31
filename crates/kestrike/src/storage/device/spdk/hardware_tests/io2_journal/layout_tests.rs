@@ -5,7 +5,7 @@ use super::super::cell::ops::Class;
 use super::super::cell::owner::{Shape, cpus_of};
 use super::super::cell::shape::Record as Stated;
 use super::super::io2::tenure_tests::{block_commented, doubled, form_functions, signature_tokens};
-use super::layout::{Planned, arena, blocks, record};
+use super::layout::{AGED_NS, FIRST_NS, Planned, arena, blocks, record};
 use super::tenure_tests::shape;
 use super::volume_form::{join_of, volume_on};
 use crate::storage::owner_fixture::TestPlatform;
@@ -430,15 +430,23 @@ fn a_shape_that_states_its_cpu_pair_plans_with_no_read_of_the_threads_affinity()
     });
 }
 
-/// The suffix's opening reserves the layout's journal blocks in one step and the uncertified bound is as many. The flush value is 1, above the age any block reaches on the tenure's clock, and the log holds 64 blocks unwritten at the most.
+/// The suffix's opening reserves the layout's journal blocks in one step and the uncertified bound is as many. The flush value is the largest the limits hold in both trees, 4,294,967,295 nanoseconds, above the age any block reaches on the tenure's clock, which moves by a nanosecond a poll at the most and stops short of that age, and the log holds 64 blocks unwritten at the most.
 #[test]
 fn the_bounds_reserve_the_whole_journal_in_one_step() {
     let plan = Planned::new(&shape(), 40).unwrap();
     let (journal, bounds) = (plan.journal(), plan.bounds);
     assert_eq!((bounds.step, bounds.limits.uncertified), (journal, journal));
     assert!(bounds.limits.bounded());
-    let working = (bounds.limits.flush_ns, bounds.limits.queue_blocks);
-    assert_eq!(working, (1, 64));
+    let working = (
+        u64::from(bounds.limits.flush_ns),
+        bounds.limits.queue_blocks,
+    );
+    assert_eq!(working, (4_294_967_295, 64));
+    assert_eq!(
+        AGED_NS - FIRST_NS,
+        working.0,
+        "the age the clock stops short of"
+    );
 }
 
 /// For a shape whose widest class fills four extents, the four extent words of its entry counted here from the class's bytes: at each sampled count, `blocks` is at or above the larger of the block counts the product's packer fills with that many REPLACE records of that entry under the two block encodings, and above that larger count by no more than one block and a tenth of the count, rounded down. For a class of 103 extents, four REPLACE records fill one block of the wider encoding and pass into a second of the narrower, and `blocks` counts the two: a count by the wider encoding's room alone would plan one. A count of none takes one block, and a count whose bytes pass `u64` is refused.
