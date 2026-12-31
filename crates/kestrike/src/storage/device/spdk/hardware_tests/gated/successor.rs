@@ -1611,16 +1611,23 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
 }
 
 /// `behind` is the last start of `base`'s directory, behind which a start of the form `form` is about to be launched.
+/// `session` is the word for the former's session.
 ///
 /// # Errors
 ///
 /// A start history that does not read, and in the form `joined` a directory that shows no hold of a former
-/// ([`takeover::witnessed`]): the second host takes no volume over there.
-pub(super) fn behind(base: &Base, form: Option<Form>) -> Result<u64, String> {
+/// ([`takeover::witnessed`]) or one of another session than the word names: the second host takes no volume over there.
+pub(super) fn behind(base: &Base, form: Option<Form>, session: Option<u64>) -> Result<u64, String> {
     let before = last_start(&base.state);
     let before = before.map_err(|error| format!("the start history: {:?}", error.kind()))?;
     if form == Some(Form::Joined) {
-        takeover::witnessed(base, before.saturating_add(1))?;
+        let held = takeover::witnessed(base, before.saturating_add(1))?;
+        if session != Some(held) {
+            let name = Reader::name(FORMER_SESSION);
+            return Err(format!(
+                "{name} names another session than the carried hold, which is of session {held}"
+            ));
+        }
     }
     Ok(before)
 }
@@ -1640,11 +1647,11 @@ pub(super) fn start_over<U: Units>(
     let read = match takes {
         true => {
             let words: Var<'_> = &once_each(var, Words::names());
-            Words::read(words).and_then(|_| Words::passed(words))
+            Words::read(words).and_then(|read| Ok((Some(read.session), Words::passed(words)?)))
         }
-        false => Ok(Vec::new()),
+        false => Ok((None, Vec::new())),
     };
-    let passed = match read {
+    let (session, passed) = match read {
         Ok(passed) => passed,
         Err(why) => return usage(&why),
     };
@@ -1662,7 +1669,7 @@ pub(super) fn start_over<U: Units>(
                 case,
                 passed,
             };
-            let before = match behind(&exercise.base, form) {
+            let before = match behind(&exercise.base, form, session) {
                 Ok(before) => before,
                 Err(why) => return usage(&why),
             };

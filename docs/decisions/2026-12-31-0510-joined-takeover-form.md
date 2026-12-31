@@ -21,11 +21,21 @@ The caller lays the killed start's records into the second host's state
 directory under their own names, beside the copied store. Reason: that
 directory then reads as one cell whose start was interrupted, so `reuse` and
 `check` of the outstanding-writes cases judge the two hosts by the rules that
-stand, and `gated/crash.rs` changes in no line. A second place for the
-former's records would need a second reader of each.
+stand. A second place for the former's records would need a second reader of
+each.
+
+`gated/crash.rs` changes in two places for the form. The record of a `reuse`
+whose pass ended on an error states `cut`, in every form, and a pass of
+`joined` asks for one that ended whole: an empty tally would else stand as a
+reading of the second host. And in this form alone a missed fill is told ahead
+of a recorded range that no refill covered, as behind `late`: where every key
+missed, no key is refilled, and the loss of all fills would read as no result.
+The check of the form also takes no event, and refuses a directory with no
+ledger, in whose place the standing check would make an empty one.
 
 `witnessed` of `gated/takeover/joined.rs` is the one reader of the former's
-hold. The second host's start asks it ahead of its launch, and `successor` and
+hold. The second host's start asks it ahead of its launch and holds the word
+for the former's session to it, and `successor` and
 `check` ask it again. Reason: a takeover with no record of the hold is one of
 no form, and it would spend the cycle's one preempt.
 

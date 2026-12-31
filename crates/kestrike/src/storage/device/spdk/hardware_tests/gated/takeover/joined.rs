@@ -9,14 +9,43 @@
 //! - HELD-FORMER: nothing of this form is a result, and the second host's start is not launched, unless that directory
 //!   shows the former's hold: a device write was outstanding as its owner parked. No pending record is asked.
 //! - PLAYED-MARK: the takeover's record states the played mark, so its start had the provider's own readings.
+//! - FIRST-HOST: the first Report of the second host's open shows the former's pair alone holding, and the check takes that
+//!   pair for the first host's fixed one alone.
 
-use super::super::super::cell::exercise::{opening, record_name};
-use super::super::super::cell::inputs::Base;
+use super::super::super::cell::exercise::{Exercise, opening, record_name};
+use super::super::super::cell::inputs::{Base, Reader};
+use super::super::super::cell::rules::Event;
+use super::super::crash::ledger_named;
 use super::super::instants::{Armed, Instant, Record};
 use super::commands::{Cut, former, overtaken, unmet};
-use super::fence::Issuer;
+use super::fence::{Fence, Issuer};
 use super::form::{Form, matched};
 use crate::failover::evidence::Pair;
+
+/// Whether the record of the start `ordinal` states this form.
+pub(crate) fn kills(base: &Base, ordinal: u64) -> bool {
+    matched(base, ordinal, Some(Form::Joined)).is_ok()
+}
+
+/// `admits` holds the check of a cycle of this form, and of no other, to what it judges by, ahead of the standing check:
+/// the plain event, whose rules are those of a cell behind its own interruption, and the ledger that the caller carried.
+/// The standing check makes an empty ledger where none stands and would then read each kept key as one that nobody filled.
+///
+/// # Errors
+///
+/// The variable of the event for another one, and [`ledger_named`]'s error.
+pub(crate) fn admits(exercise: &Exercise, form: Option<Form>) -> Result<(), String> {
+    if form != Some(Form::Joined) {
+        return Ok(());
+    }
+    if exercise.event != Event::Plain {
+        let name = Reader::name("EVENT");
+        return Err(format!(
+            "{name} is set: the check of the form joined takes no event"
+        ));
+    }
+    ledger_named(&exercise.base.state)
+}
 
 /// `witnessed` is the session of the former that the start `ordinal` takes over, as the record of that former's hold in
 /// `base`'s directory states it. The start `ordinal` itself need not stand yet.
@@ -67,5 +96,25 @@ pub(super) fn displaced(base: &Base, ordinal: u64, own: Pair) -> Result<Issuer, 
         false => Err(unmet(format!(
             "start {ordinal} took over from another session than session {session} of the carried hold"
         ))),
+    }
+}
+
+/// `took` holds the fence of the second host's start to a takeover by `own` from the killed `former` ([`Fence::took`]). Its
+/// first command is the Report that the takeover's record states first, and shows the former holding too: a registration
+/// that came back behind a first Report without it is none that the detach left.
+///
+/// # Errors
+///
+/// [`Fence::took`]'s, and a first command that is no such Report.
+pub(super) fn took(fence: &Fence, own: Pair, former: &Issuer) -> Result<(), String> {
+    fence.took(own, former)?;
+    let first = fence.commands.first();
+    let first = first.and_then(|command| command.report.as_ref());
+    match first.is_some_and(|report| report.held_by(former)) {
+        true => Ok(()),
+        false => Err(format!(
+            "the fence of start {} opens with no Report that shows the former's pair alone holding",
+            fence.of.ordinal
+        )),
     }
 }

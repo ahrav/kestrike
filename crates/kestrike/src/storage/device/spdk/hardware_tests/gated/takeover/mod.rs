@@ -101,6 +101,6 @@ pub(super) use commands::{
 };
 pub(super) use desk::{Armed, PATIENCE_US, turned};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, judges, lodged, matched, next, same, shortened};
-pub(super) use joined::witnessed;
+pub(super) use joined::{admits, kills, witnessed};
 pub(super) use marked::mark;
 pub(super) use verdict::{Taken, Taking};

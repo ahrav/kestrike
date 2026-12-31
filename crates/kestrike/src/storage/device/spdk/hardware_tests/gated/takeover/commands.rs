@@ -45,7 +45,7 @@ use super::block::{Ranges, ranges};
 use super::desk::PATIENCE_US;
 use super::fence::{Fence, Issuer};
 use super::form::{Form, TAKEOVER, matched};
-use super::joined::displaced;
+use super::joined::{displaced, took};
 use super::late::Late;
 use super::pairing::own_ledger;
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
@@ -485,6 +485,7 @@ pub(super) fn successor(
         };
         let fence = asked.ask::<Fence>(Act::Fence, timing)?;
         let shown = match &overtaken {
+            Some(killed) if by.1 == Form::Joined => took(&fence, own, killed),
             Some(issuer) => fence.took(own, issuer),
             None => fence.preempted(own),
         };

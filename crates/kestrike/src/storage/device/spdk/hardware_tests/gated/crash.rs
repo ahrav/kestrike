@@ -98,6 +98,8 @@
 //!   the two counts of missed fills differ.
 //!   The cycle also yields no result if a start that stopped cleanly before the latest interruption
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
+//!   In a cycle of the takeover's form `joined` a failing judgment stands ahead of what the event lacks, a recorded range
+//!   that the reuse left uncovered among it ([`ruled_by`]).
 //! - LATE-ORDER: the late order is one branch of [`ruled`], taken where the interrupted start that the judged
 //!   start stands behind was armed with `late`; for every other instant no line of the order above changes. A
 //!   hit with other bytes and a standing failure of rule 2 stand first, as for every cycle. Then the rules on
@@ -1372,7 +1374,9 @@ impl Interrupted {
 /// with no member `keys` is no reuse record: its reader refuses it. A `reuse`
 /// behind a start that was armed with `late` also names the keys whose read the owner answered with an error
 /// and those whose refill it answered with no acknowledgment, and counts in `acked` the refills the owner
-/// acknowledged; the record of every other `reuse` holds none of the three members.
+/// acknowledged; the record of every other `reuse` holds none of the three members. `cut` stands, as true, where the
+/// pass ended on an error, a connection that was never made among them: its counts are then a part of a pass, and a hit
+/// with other bytes among them stays one. The record of a pass that ended whole holds no such member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reused {
@@ -1394,6 +1398,8 @@ pub(crate) struct Reused {
     pub(crate) unacked: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) acked: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) cut: bool,
 }
 
 impl Reused {
@@ -1708,6 +1714,7 @@ pub(crate) fn reusing<C: Call>(
         unanswered: Vec::new(),
         unacked: Vec::new(),
         acked: late.then_some(0),
+        cut: false,
     };
     let standing: Option<Reused> = match Reused::read(exercise, last) {
         Ok(standing) => standing,
@@ -1748,6 +1755,7 @@ pub(crate) fn reusing<C: Call>(
         tried((&mut call, &mut book), over, &mut tally, late, covering)
     });
     let name = record_name("reuse", last);
+    tally.cut = passed.is_err();
     let published = state::publish(dir, &name, instants::line(&tally).as_bytes());
     drop(hold);
     if let Err(error) = published {
@@ -3562,7 +3570,8 @@ pub(super) fn judged(
             .or_else(|| owing(&pattern, ledger, &interrupted).map(Lacking::Owed));
         let read = (ledger, stream_of(&pattern, ledger), lacking);
         let opens = accepted_opens(dir, base, last)?;
-        let (report, verdict) = ruled(
+        let (report, verdict) = ruled_by(
+            takeover::kills(base, last),
             (&interrupted, &opens),
             reused.as_ref(),
             read,
@@ -3922,6 +3931,20 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// start was not armed with `late`. A record that [`unrecorded`] refuses gives the report none of these
 /// members, so no count of another ask stands beside the form that `settle` stated.
 pub(super) fn ruled(
+    of: (&[Interrupted], &[(u64, u64)]),
+    reused: Option<&Reused>,
+    read: (&Ledger, Stream, Option<Lacking>),
+    missed: &BTreeSet<u64>,
+    standing: (Value, Value),
+) -> (Value, Result<Value, String>) {
+    ruled_by(false, of, reused, read, missed, standing)
+}
+
+/// `ruled_by` is [`ruled`], with the late order's place of a failing judgment also where `killed` says that the second host
+/// took over in the form `joined` behind the interrupted start. Where every owed key missed, the `reuse` refilled none and so
+/// covered no recorded range: the order of the other instants would tell the loss of the fills as no result.
+fn ruled_by(
+    killed: bool,
     (interrupted, opens): (&[Interrupted], &[(u64, u64)]),
     reused: Option<&Reused>,
     (ledger, stream, lacking): (&Ledger, Stream, Option<Lacking>),
@@ -3967,14 +3990,16 @@ pub(super) fn ruled(
         // The late order: the rules on the records cut, as `withheld` holds them and with what the late rules
         // name of the owner's record and the settle record behind them; then a failing judgment that read a
         // valid record stands, uncut; then the rules of the event cut.
-        false if late => foreign
+        false if late || killed => foreign
             .or_else(|| withheld_by((interrupted, opens), (ledger, stream), |_| None))
             .or(unsettled)
             .or(differ)
             .or_else(|| {
                 let fails = result["ok"].as_bool() != Some(true) || failing > 0;
-                let event =
-                    || unreached(latest, reused, stream, ledger).or_else(|| unfilled(reused));
+                let event = || {
+                    unreached(latest, reused, stream, ledger)
+                        .or_else(|| late.then(|| unfilled(reused)).flatten())
+                };
                 (!fails).then(event).flatten()
             }),
         false => foreign
@@ -4267,7 +4292,9 @@ pub(crate) fn checking<C: Call>(
         Ok(start) => start,
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
-    if let Err(why) = takeover::judges(&exercise.base, start, form) {
+    if let Err(why) = takeover::judges(&exercise.base, start, form)
+        .and_then(|()| takeover::admits(&exercise, form))
+    {
         return usage(&why);
     }
     let launch = super::reading::launched(&exercise.base.state, start);

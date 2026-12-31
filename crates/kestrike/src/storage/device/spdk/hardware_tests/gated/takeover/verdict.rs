@@ -39,10 +39,11 @@
 //!
 //! In the form `joined` the former is the interrupted start whose records the caller laid into this directory, so the
 //! crash's rules judge it as this cell's own. The prerequisites are the carried record of its hold and a fence that shows
-//! the second host's preempt of it ([`joined::displaced`]). The former ran no stream, so no pending record and no readback
-//! is asked: the held write stands in the place of the stream. The record of a `reuse` is asked, since the two commands
-//! give one verdict. The arm `control` gives no verdict that holds, and a failing verdict stands ahead of each reason that
-//! withholds a pass, as in the two forms above.
+//! the second host's preempt of it ([`joined::displaced`], [`joined::took`]), whatever the arm. The former ran no stream, so
+//! no pending record and no readback is asked: the held write stands in the place of the stream. The record of a `reuse`
+//! that ended whole is asked, since the two commands give one verdict. The arm `control` gives no verdict that holds,
+//! whatever the records show, and a failing verdict stands ahead of each reason that withholds a pass, as in the two forms
+//! above.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -54,7 +55,7 @@ use super::super::super::cell::owner::Opened;
 use super::super::super::cell::rules::{Arm, Event};
 use super::super::super::cell::state;
 use super::super::check::failed_as;
-use super::super::crash::{Verdict, stood};
+use super::super::crash::{Reused, Verdict, stood};
 use super::super::instants::{self, recorded};
 use super::super::reading::launched;
 use super::super::successor as overtaking;
@@ -77,7 +78,8 @@ type Listed<T> = Result<Vec<Result<T, String>>, String>;
 /// What a check of a takeover's cycle is given beside its exercise: the form, the owner's byte bound, below which the
 /// named extents lie, and the pair that the serving host issues its reservation commands as. The bound and the pair come
 /// from outside the records, so a record that agrees with itself alone is none of the cycle's. In the forms whose
-/// successor is the second host's the pair is that host's fixed one, and [`Pairing`] takes it from there.
+/// successor is the second host's the pair is that host's fixed one, and [`Pairing`] takes it from there. In the form
+/// `joined` the pair given here is the killed former's.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Taking {
     pub(crate) form: Form,
@@ -88,8 +90,8 @@ pub(crate) struct Taking {
 /// The records of one cycle's takeover as the check of the start `ordinal` reads them. `fence` is that start's own, and
 /// `former` the start that it took over on its own host. `pairing` holds the former of the other host, in the forms that
 /// have one, and is `None` for the arm `control` of another event than `successor`: that is the check of one tenure.
-/// `joined` is the pair of the killed former in the form `joined`, and `None` where `pairing` would be. `reused` is whether
-/// an entry stands at the name of that start's reuse record, which the crash's rules read.
+/// `joined` is the pair of the killed former, in the form `joined` alone. `reused` is the refusal where the start left no
+/// reuse record of a pass that ended whole.
 pub(crate) struct Taken {
     taking: Taking,
     arm: Arm,
@@ -97,7 +99,7 @@ pub(crate) struct Taken {
     former: Result<u64, String>,
     pairing: Option<Pairing>,
     joined: Option<Result<Issuer, String>>,
-    reused: bool,
+    reused: Option<String>,
     fence: Result<Option<Fence>, String>,
     pending: Listed<Pending>,
     overwrite: Listed<Overwrite>,
@@ -168,6 +170,20 @@ fn absent(kind: &str, ordinal: u64, step: &str) -> String {
     format!("{name} does not stand: the step {step} asks for it")
 }
 
+/// `unreused` is why the reuse record of the start `ordinal` shows no whole pass: none stands or reads, or its pass was cut.
+fn unreused(exercise: &Exercise, ordinal: u64) -> Option<String> {
+    match Reused::read(exercise, ordinal) {
+        Ok(None) => Some(absent(REUSE, ordinal, REUSE)),
+        Ok(Some(reused)) => reused.cut.then(|| {
+            format!(
+                "{} states a pass that ended on an error",
+                record_name(REUSE, ordinal)
+            )
+        }),
+        Err(why) => Some(why),
+    }
+}
+
 impl Taken {
     pub(crate) fn of(exercise: &Exercise, ordinal: u64, taking: Taking) -> Self {
         let (base, bound) = (&exercise.base, taking.bound);
@@ -178,19 +194,16 @@ impl Taken {
         let displaced = matches!(&fence, Ok(Some(fence)) if fence.displaces());
         let alone = exercise.arm == Arm::Control && exercise.event != Event::Successor;
         let form = taking.form;
-        let crossed = form.crosses() && !(alone && matches!(took, Ok(None)) && !displaced);
+        let paired = form.made() && !(alone && matches!(took, Ok(None)) && !displaced);
         let killed = || joined::displaced(base, ordinal, issuing(form)).map_err(|(_, why)| why);
         Self {
             taking,
             arm: exercise.arm,
             ordinal,
             former: former(base, ordinal),
-            pairing: (crossed && form.made()).then(|| Pairing::of(exercise, ordinal, form)),
-            joined: (crossed && form == Form::Joined).then(killed),
-            reused: !matches!(
-                state::read(&base.state, &record_name(REUSE, ordinal)),
-                Ok(None)
-            ),
+            pairing: paired.then(|| Pairing::of(exercise, ordinal, form)),
+            joined: (form == Form::Joined).then(killed),
+            reused: unreused(exercise, ordinal),
             fence,
             pending: listed(base, ordinal, bound),
             overwrite: listed(base, ordinal, bound),
@@ -314,7 +327,8 @@ impl Taken {
     /// # Errors
     ///
     /// The refusal of the fence or of a pending record, [`Fence::preempted`]'s error, the record that does not stand,
-    /// [`former`]'s error, and in the form `joined` [`joined::displaced`]'s and [`Fence::took`]'s.
+    /// [`former`]'s error, and in the form `joined` [`joined::displaced`]'s and [`joined::took`]'s, and another former than
+    /// the first host's fixed pair.
     fn placed(&self) -> Result<(), String> {
         let ordinal = self.ordinal;
         let fence = self.fence.as_ref().map_err(String::clone)?;
@@ -326,7 +340,12 @@ impl Taken {
         }
         if let Some(joined) = &self.joined {
             let killed = joined.as_ref().map_err(String::clone)?;
-            return fence.took(issuing(self.taking.form), killed);
+            if *killed != self.taking.own.into() {
+                return Err(format!(
+                    "start {ordinal} took over from another pair than the first host's"
+                ));
+            }
+            return joined::took(fence, issuing(self.taking.form), killed);
         }
         fence.preempted(self.taking.own)?;
         let former = *self.former.as_ref().map_err(String::clone)?;
@@ -362,7 +381,7 @@ impl Taken {
     }
 
     /// Why a cycle of the form `joined` gets no pass whatever its records prove: under the arm `control`, which is the arm of
-    /// one tenure, and with no `reuse`. The crash's rules ask for one only behind a hold that names a range.
+    /// one tenure, and with no `reuse` that ended whole. The crash's rules ask for one only behind a hold that names a range.
     fn unjudged(&self) -> Option<String> {
         self.joined.as_ref()?;
         if self.arm == Arm::Control {
@@ -371,7 +390,7 @@ impl Taken {
                 "{name} is control: that arm judges no former of the form {form}"
             ));
         }
-        (!self.reused).then(|| absent(REUSE, self.ordinal, REUSE))
+        self.reused.clone()
     }
 
     /// The refusal of the first readback, of any start, that began ahead of its asked wait ([`Readback::early`]).

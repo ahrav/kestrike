@@ -988,6 +988,7 @@ holds no registration of an earlier cycle. Every start and command takes `KESTRI
 
 1. H1: `wipe`, `prepare`, and `start` with the instant. H2: `wipe`.
 2. H1: the crash exercise's `fill` with the same instant, until its line `INSTANT` stands, and then its `kill`, which exits 0.
+   The caller keeps the unit that its line `KILL` names and its exit status beside the `RESULT` of step 9.
 3. The provider: a listing that names both instances, and then the detach of H1's. The caller keeps the detach's answer and
    the reading at its return.
 4. The provider: a first listing at least the settle time, 300 seconds, behind that return, and a second at least as far
@@ -997,10 +998,11 @@ holds no registration of an earlier cycle. Every start and command takes `KESTRI
    its own name. That is each entry `cell-<kind>.<start>`: `cell-start.<start>`, `cell-tenure.<start>`,
    `cell-takeover.<start>`, `cell-armed.<start>`, `cell-took.<start>`, `cell-gated.<start>`, `cell-loaded.<start>`,
    `cell-open.<start>`, `cell-ready.<start>`, `cell-instant.<start>`, `cell-ask.<start>`, `cell-endings.<start>`,
-   `cell-status.<start>` and `cell-end.<start>`, as far as they stand, with `ledger` and `cell-pattern`. The first four,
-   `cell-open.<start>`, `cell-instant.<start>`, `ledger` and `cell-pattern` always stand, and without one of them no cycle
-   passes. An interrupted start leaves no end record. Where one stands and reads a clean stop, the cycle is no accepted one:
-   `successor_start` and `successor` exit 2, and `check` gives no result.
+   `cell-status.<start>` and `cell-end.<start>`, as far as they stand, with `ledger`, `cell-pattern` and, where H1's owner
+   wrote one, `cell-clock`. The first four, `cell-open.<start>`, `cell-instant.<start>`, `ledger` and `cell-pattern` always
+   stand, and without one of them no cycle passes. `cell-clock` stands where the starts take the clock word `segment`, and
+   without it `successor_start` exits 2 there. An interrupted start leaves no end record. Where one stands and reads a clean
+   stop, the cycle is no accepted one: `successor_start` and `successor` exit 2, and `check` gives no result.
    Each host's own entries stay where they are: `authority`, `mappings`, `cell-identity`, the lock files, the custody
    records and the socket.
 6. H2: `successor_prepare`, and `successor_start` with no instant and with the provider's readings as its five words.
@@ -1014,18 +1016,25 @@ holds no registration of an earlier cycle. Every start and command takes `KESTRI
 
 **The refusals.** The former's hold is its `cell-instant.<start>` with a null `ask`, at the instant of its
 `cell-armed.<start>` and under the session of its accepted open, beside its `cell-takeover.<start>` of the form and with no
-clean end record. Where H2's directory shows no such hold, `successor_start` exits 2 ahead of its launch, and `successor`
-exits 2, asks for nothing and leaves no fence record. `successor` exits 2 as well where no `cell-successor.<start>` stands,
+clean end record. Where H2's directory shows no such hold, or the word for the former's session names another session than
+the hold, `successor_start` exits 2 ahead of its launch. `successor` exits 2 with no such hold, asks for nothing and leaves
+no fence record. It exits 2 as well where no `cell-successor.<start>` stands,
 as on H1. It exits 1 with no line where that record states a made mark or names another session of the former than the
-hold, or where the fence does not show the takeover: the rule on the fence is that of `foreign` and `refused`. A first
-Report that does not show the former's pair holding fails it. Such a cycle is not accepted, and it is a finding on the
-premise that a detach keeps the registration.
+hold, or where the fence does not show the takeover: the rule on the fence is that of
+`foreign` and `refused`, and its first command is a Report that shows the former's pair alone holding too. A cycle whose
+first Report does not show that is not accepted. It is a finding on the premise that the registration stays behind the kill
+and the detach together: the provider's listings speak of attachments and of no registration, so only a Report between
+the `kill` and the detach tells which of the two took it.
 
-**The check.** With no such fence, or no such hold, it gives no result: exit 1 with no `RESULT`, but `check:1` and
-`check:2` stand ahead of that. It gives none either with no `cell-reuse` record of the start that took over, whether the
-hold names a range or not. It asks no pending record and no readback record; an `overwrite` or `readback` record that
+**The check.** It exits 2 with a word for the event, and with no `ledger`, which it would else find empty. With no such
+fence, with one that preempted another pair than H1's fixed one, or with no such hold, it gives no result: exit 1 with no
+`RESULT`, but `check:1` and
+`check:2` stand ahead of that. It gives none either with no `cell-reuse` record of a pass that ended whole, of the start that
+took over, whether the hold names a range or not: a `reuse` that ended on an error states `cut` in its record, and may run
+again. It asks no pending record and no readback record; an `overwrite` or `readback` record that
 stands is held to its rules as in the form `self`. Behind the fence each failing verdict is told ahead of a reason that
-withholds a pass. A fill that the killed former owed and that misses is `check:missed-fill`; one that its journal had not
+withholds a pass. A fill that the killed former owed and that misses is `check:missed-fill`, also where the reuse so covered
+no range of the hold; one that its journal had not
 persisted at the hold is not owed, as behind every kill. The arm `control` gives no pass.
 
 **What an accepted cycle holds.** The former served up to its held instant and was killed there, and its detach by the
@@ -1060,9 +1069,12 @@ write of the dead owner that lands late. It rests on the caller for the detach's
 shows no second fence. The cases over the simulated pair show the order of the commands and the refusal without the carried
 instant record, and nothing of a device.
 
-Two things stay the caller's. The hold's record names no host and no digest of its start's record, so one that another launch of
-the same run, cycle, number and session left is not told: a run's name is used once. And a clean end record that was not
-copied is not told either.
+Four things stay the caller's. The hold's record names no host and no digest of its start's record, and the reuse record names
+neither a digest nor the successor's session, so one that another launch of the same run, cycle, number and session left is
+not told: a run's name is used once. A clean end record that was not copied is not told. The check cannot show the step
+`kill`: the same records stand behind an owner that died of another cause at its hold, so the unit and the exit status that
+the caller keeps are all that says it. And no `wipe` runs on H2 while the cycle stands: the start reads the carry ahead of
+its launch and not again.
 
 **The judge files.** A cycle's verdict rests on these files under `crates/kestrike/src/storage/device/spdk/hardware_tests/`:
 `binding.rs`, `channel.rs`, `commands.rs`, `exercise.rs`, `inputs.rs`, `json.rs`, `ledger.rs`, `measure.rs`, `ops.rs`,
