@@ -108,21 +108,34 @@ fn a_run_that_adjoins_none_stays_open_for_a_millisecond_beside_an_upload_with_no
 }
 
 #[test]
-fn a_run_that_adjoins_goes_out_in_its_turn_unless_an_upload_is_still_to_write() {
+fn a_run_that_adjoins_goes_out_in_its_turn_unless_an_upload_is_still_to_write_also_behind_idle_turns()
+ {
     for (to_come, sent_in) in [(false, 0), (true, 1)] {
         joining_scene(|mut scene| {
             let object = payload(1_000, 4_502);
-            let (ahead, _) = ready(&mut scene, OTHER, request(0, 1), 5, &object);
-            let (next, _) = ready(&mut scene, OTHER, request(1, 1), 7, &object);
-            if to_come {
-                ready(&mut scene, PEER, request(0, 1), 8, &object);
-            }
-            send(&mut scene, ahead, &object);
-            assert_eq!(polled(&mut scene).0, 1, "premise: one write is out");
-            send(&mut scene, next, &object);
-            for turn in 0..=sent_in {
-                let expected = (u64::from(turn == sent_in), vec![]);
-                assert_eq!(polled(&mut scene), expected, "{to_come}, turn {turn}");
+            for spell in 0..2 {
+                let what = format!("{to_come}, spell {spell}");
+                let (at, name) = (1 + u64::from(spell), 10 * (1 + spell));
+                let (ahead, _) = ready(&mut scene, OTHER, request(0, at), name, &object);
+                let (next, _) = ready(&mut scene, OTHER, request(1, at), name + 1, &object);
+                let third =
+                    to_come.then(|| ready(&mut scene, PEER, request(0, at), name + 2, &object).0);
+                send(&mut scene, ahead, &object);
+                assert_eq!(polled(&mut scene).0, 1, "premise: {what}: one write is out");
+                send(&mut scene, next, &object);
+                for turn in 0..=sent_in {
+                    let expected = (u64::from(turn == sent_in), vec![]);
+                    assert_eq!(polled(&mut scene), expected, "{what}, turn {turn}");
+                }
+                if let Some(third) = third {
+                    send(&mut scene, third, &object);
+                }
+                scene.turns(30);
+                assert_eq!(scene.live(), 0, "premise: {what}: each upload ended");
+                assert!(scene.visible(name + 1), "premise: {what}");
+                for peer in [PEER, OTHER] {
+                    let _ = scene.replies(peer);
+                }
             }
         });
     }

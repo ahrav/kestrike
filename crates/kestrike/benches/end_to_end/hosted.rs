@@ -166,6 +166,8 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         busy,
         late_results,
         strangers,
+        received,
+        stale,
         bw_in_allowance_exceeded,
         bw_out_allowance_exceeded,
         pps_allowance_exceeded,
@@ -187,6 +189,8 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         ("busy".to_owned(), busy),
         ("late_results".to_owned(), late_results),
         ("strangers".to_owned(), strangers),
+        ("received".to_owned(), received),
+        ("stale".to_owned(), stale),
         ("rekeys_decided".to_owned(), rekeys_decided),
     ]);
     for (name, count) in [

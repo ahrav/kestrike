@@ -9,7 +9,7 @@
 //! - ONE-FRAME-A-WRITE: the pipe is in packet mode and neither end waits. A frame is one `write` of the
 //!   codec's status length, which the pipe takes whole or refuses, and one `read` returns one frame, whatever
 //!   the frames around it hold: a frame that is cut short or too long is one refused frame, and the next read
-//!   starts at the next frame. A frame the pipe refused is not offered again; the next status says more.
+//!   starts at the next frame.
 //! - LINK-CODEC-ONLY: a frame is read by the link's decoder, which refuses a link version it does not read
 //!   before it reads a field, a length that is not the status's and a byte outside its encoding. This module
 //!   adds the refusal of a message that is no status, and no layout of its own.
@@ -31,8 +31,10 @@ use std::io::{self, PipeReader, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileTypeExt;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::host::duties::STATUS_US;
+use crate::host::gone::Named;
 use crate::host::link::{self, LinkError, Message, STATUS_LEN, STATUS_MOST, Status, StatusCell};
 
 /// How often the relay looks at the cell it reads.
@@ -161,6 +163,78 @@ pub fn finish(cell: &StatusCell, pipe: &mut impl Write, unpublished: Option<&Sta
     for status in left.iter().flatten().chain(unpublished) {
         let _ = write(status, pipe);
     }
+}
+
+const AGAIN: Duration = Duration::from_micros(STATUS_US);
+const FIRST: Duration = Duration::from_micros(2 * STATUS_US);
+pub const OFFERS: u32 = 200;
+
+pub struct Relayed<'r> {
+    pub cell: &'r StatusCell,
+    pub named: Named,
+}
+
+struct Told {
+    last: Option<Status>,
+    next: Instant,
+}
+
+fn each_taken(relayed: &Relayed<'_>, told: &mut Told, pipe: &mut impl Write) {
+    for status in [relayed.cell.take(), relayed.cell.take()]
+        .into_iter()
+        .flatten()
+    {
+        let _ = write(&status, pipe);
+        *told = Told {
+            last: Some(status),
+            next: Instant::now() + FIRST,
+        };
+    }
+}
+
+pub fn relay_each(owners: &[Relayed<'_>], pipe: &mut impl Write, ended: Receiver<Infallible>) {
+    let next = Instant::now() + FIRST;
+    let mut told: Vec<Told> = owners.iter().map(|_| Told { last: None, next }).collect();
+    while ended.recv_timeout(RELAY) == Err(RecvTimeoutError::Timeout) {
+        for (relayed, told) in owners.iter().zip(&mut told) {
+            each_taken(relayed, told, pipe);
+            let now = Instant::now();
+            if now < told.next {
+                continue;
+            }
+            let gone = relayed.cell.gone();
+            if let Some(status) =
+                gone.and_then(|gone| gone.status(told.last.as_ref(), relayed.named))
+            {
+                let _ = write(&status, pipe);
+                told.next = now + AGAIN;
+            }
+        }
+    }
+}
+
+/// After [`relay_each`] returns, `finish_each` offers each cell's remaining frames to the pipe.
+pub fn finish_each(owners: &[Relayed<'_>], pipe: &mut impl Write) -> Vec<(usize, io::Error)> {
+    let mut offers = OFFERS;
+    let mut refused = Vec::new();
+    for (owner, relayed) in owners.iter().enumerate() {
+        let left = [relayed.cell.take(), relayed.cell.take()];
+        let written = left.iter().flatten().try_for_each(|status| {
+            loop {
+                match write(status, pipe) {
+                    Err(full) if full.kind() == io::ErrorKind::WouldBlock && offers > 0 => {
+                        offers -= 1;
+                        std::thread::sleep(RELAY);
+                    }
+                    written => return written,
+                }
+            }
+        });
+        if let Err(error) = written {
+            refused.push((owner, error));
+        }
+    }
+    refused
 }
 
 /// What one read of a status pipe's read end found.
