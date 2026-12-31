@@ -5693,9 +5693,9 @@ struct Exclusive<'x> {
     /// The entries of the custody directory, and the case's own process group.
     markers: (&'x [String], Option<u32>),
     /// Whether the marker under the name of the case's own process group reads as that group's
-    /// marker of the running boot ([`group_marker`]): unset where it reads otherwise and where none
-    /// stands.
-    mine: bool,
+    /// marker of the running boot ([`group_marker`]): `Some(false)` where it reads otherwise and where
+    /// none stands, and `None` where one stands and did not read, or the boot's id did not read.
+    mine: Option<bool>,
     /// The service manager's listing of the instances of the owner's unit, as
     /// `systemctl list-units --all --plain --no-legend` prints it, and the case's own unit.
     units: (&'x str, &'x str),
@@ -5721,7 +5721,11 @@ impl Exclusive<'_> {
             return Place::Unread;
         };
         let own = format!("{group}.json");
-        let foreign = |name: &String| name.ends_with(".json") && (*name != own || !self.mine);
+        if entries.contains(&own) && self.mine.is_none() {
+            return Place::Unread;
+        }
+        let mine = self.mine == Some(true);
+        let foreign = |name: &String| name.ends_with(".json") && (*name != own || !mine);
         match entries.iter().any(foreign) {
             true => Place::Other,
             false => Place::ThisCycle,
@@ -5748,7 +5752,13 @@ impl Exclusive<'_> {
         let (entries, group) = self.markers;
         let group = group.ok_or("this process's group does not read")?;
         let own = format!("{group}.json");
-        let foreign = |name: &&String| name.ends_with(".json") && (**name != own || !self.mine);
+        if entries.contains(&own) && self.mine.is_none() {
+            return Err(format!(
+                "the marker {own} of this case's group does not read"
+            ));
+        }
+        let mine = self.mine == Some(true);
+        let foreign = |name: &&String| name.ends_with(".json") && (**name != own || !mine);
         if let Some(marker) = entries.iter().find(foreign) {
             return Err(format!(
                 "the custody directory holds the marker {marker} of another run"
@@ -6849,9 +6859,16 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
     let program = program.ok_or("KESTRIKE_OWNER_BINARY names no file")?;
     let group = group.as_deref().and_then(group_of);
     let boot = crate::bind::Host::system().shown_instance_and_boot();
-    let mine = group.zip(boot).is_some_and(|(group, (_, boot))| {
-        let held = marker_bytes(custody, &format!("{group}.json"));
-        held.is_some_and(|held| group_marker(&held, group, &boot))
+    // The marker under this group's name: none, one that reads as the group's or as another run's, or
+    // one that did not read, which no read holds to be either.
+    let mine = group.map_or(Some(false), |group| {
+        let name = format!("{group}.json");
+        if !markers.contains(&name) {
+            return Some(false);
+        }
+        let held = marker_bytes(custody, &name)?;
+        let (_, boot) = boot.as_ref()?;
+        Some(group_marker(&held, group, boot))
     });
     let check = Exclusive {
         reserved: reserved.as_ref().map_err(String::as_str),
@@ -7782,7 +7799,7 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     let shown = Exclusive {
         reserved: Ok(&inherited),
         markers: (&markers, Some(4_242)),
-        mine: true,
+        mine: Some(true),
         units: (listing, unit),
         group: "/system.slice/system-kestrike\\x2downer.slice/kestrike-owner@lab.service",
         processes: (&alone, 4_300, program),
@@ -7869,7 +7886,7 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         ),
         (
             Exclusive {
-                mine: false,
+                mine: Some(false),
                 ..shown
             },
             "the custody directory holds the marker 4242.json of another run",
@@ -7966,10 +7983,19 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     // group's marker of the running boot: one left under the same number by another boot, one of
     // no group and one cut short are another run's. A check that took the name alone passes each.
     let stale = Exclusive {
-        mine: false,
+        mine: Some(false),
         ..shown
     };
     assert_eq!(stale.custody(), Place::Other);
+    // One that stands and did not read, a marker longer than its reader's bound or no regular file,
+    // is neither: the check refuses it as a read that failed, and the directory reads `unread`.
+    let dark = Exclusive {
+        mine: None,
+        ..shown
+    };
+    let unread = "the marker 4242.json of this case's group does not read";
+    assert_eq!(dark.shown(), Err(unread.to_owned()));
+    assert_eq!(dark.custody(), Place::Unread);
     let lane = |pgid: &str, boot: &str| format!("{{\"pgid\": {pgid}, \"boot\": \"{boot}\"}}\n");
     let other = "6f2a9a1c-0000-4000-8000-000000000002";
     assert!(group_marker(lane("4242", boot).as_bytes(), 4_242, boot));
