@@ -3721,7 +3721,8 @@ prefix, so every unit that it reads or writes is one of that prefix and no paylo
   slot enters the list of what the damage takes.
 - `journal-certified`: the lowest block below the certified end that holds a whole record of a key of the pattern.
 - `journal-uncertified`: the lowest whole block at or above that end behind which a block that passes its identity
-  and its checksum names a later command.
+  and its checksum names a later command. The block can be a pad, and no record of the pattern need stand at or
+  behind it: `takes` is then empty.
 
 A device with no such target ends the step with exit 2, nothing written and a reason that states what the slot or
 the suffix holds. So does a slot that reads damaged already, and so does a journal whose blocks do not state all that

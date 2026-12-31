@@ -220,11 +220,11 @@ impl Struck {
                     |(key, version): &Fill| taken.get(key).is_some_and(|own| own <= version);
                 once(&self.takes)
                     && once(&self.refilled)
-                    && self.takes.len() as u64 <= UNIT_ENTRIES
+                    && (1..=UNIT_ENTRIES).contains(&(self.takes.len() as u64))
                     && self.refilled.iter().all(again)
             }
         };
-        own && !self.takes.is_empty() && rising(&self.takes) && rising(&self.refilled)
+        own && rising(&self.takes) && rising(&self.refilled)
     }
 }
 
@@ -290,7 +290,11 @@ impl Damaged {
             (Word::CheckpointUnit, Target::Unit(unit)) => {
                 (unit > 0 && unit < self.units, u64::from(unit))
             }
-            (Word::JournalCertified, Target::Lsn(lsn)) => (below(lsn), 0),
+            // The block holds a whole record of the pattern, so it takes one fill at the least. A block above the
+            // certified end can be a pad with no record behind it.
+            (Word::JournalCertified, Target::Lsn(lsn)) => {
+                (below(lsn) && !damage.takes.is_empty(), 0)
+            }
             (Word::JournalUncertified, Target::Lsn(lsn)) => {
                 (self.certified.is_some() && !below(lsn), 0)
             }
@@ -845,16 +849,11 @@ impl Reading<'_> {
             .flat_map(|entry| [entry.removed, entry.inserted])
             .flatten();
         let takes: BTreeSet<Fill> = takes.map(|(_, fill)| fill).collect();
-        match takes.is_empty() {
-            true => Err(format!(
-                "{holds}: no record of the pattern stands at or behind {lsn}"
-            )),
-            false => Ok(Chosen {
-                target: Target::Lsn(lsn),
-                takes: takes.into_iter().collect(),
-                refilled: Vec::new(),
-            }),
-        }
+        Ok(Chosen {
+            target: Target::Lsn(lsn),
+            takes: takes.into_iter().collect(),
+            refilled: Vec::new(),
+        })
     }
 }
 

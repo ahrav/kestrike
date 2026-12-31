@@ -53,7 +53,7 @@ use crate::storage::{BufferArena, IO_UNIT};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{self, Cause, Record, identity_of};
-use crate::storage::recovery::delta_tests::{packed_bodies, short_body, wide};
+use crate::storage::recovery::delta_tests::{packed_bodies, pad_unit, short_body, wide};
 use crate::storage::recovery::{CaptureEntry, FormatId, LoadCause, LoadRefusal, Slot, encode_in};
 use crate::storage::store::Key;
 
@@ -1205,9 +1205,12 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
 }
 
 /// P-DM-4, the step's part, with the refusals of the other two targets. The step takes a block above the certified
-/// end only where a block of a later command stands behind it, and refuses with the device as it stood.
+/// end only where a block of a later command stands behind it, and refuses with the device as it stood. A later block of
+/// the target's own command is none, and a target needs no record of the pattern at or behind it. The step refuses a
+/// root pair of two formats too, over which no cold open can follow a drop.
 ///
-/// Rejects a step that damages the suffix's last command under the word `journal-uncertified`.
+/// Rejects a step that damages the suffix's last command under the word `journal-uncertified`, one that takes any later
+/// block for a later command's, and one that counts whole roots alone.
 #[test]
 fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
     let arena = Left::Suffix.arena();
@@ -1258,6 +1261,30 @@ fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
     cell.rig.media.borrow_mut()[last..last + IO_UNIT].fill(0);
     let holds = format!("reads whole from LSN 0 to {} and is certified", head - 1);
     refused(&mut cell, Word::JournalUncertified, &holds);
+
+    cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+    cell.certified_to(head);
+    let shard = cell.stored().shard;
+    let pad = |lsn: u64, distance: u64| {
+        let block = delta::Block {
+            shard: shard.shard,
+            session: shard.ancestry.as_slice()[0].session,
+            lsn,
+        };
+        pad_unit(BlockWrite::Atomic, block, distance, |_| {})
+    };
+    cell.placed(head, &pad(head, 0)[..]);
+    cell.placed(head + 1, &pad(head + 1, 1)[..]);
+    let lacks = "no whole block at or above that end has a block of a later command";
+    refused(&mut cell, Word::JournalUncertified, lacks);
+    cell.placed(head + 1, &pad(head + 1, 0)[..]);
+    let found = cell.struck(Word::JournalUncertified).unwrap();
+    let damage = found.damage.unwrap();
+    assert_eq!(
+        (damage.target, damage.takes),
+        (Target::Lsn(head), Vec::new()),
+        "control: the second pad is a command of its own, and no record stands behind the first"
+    );
 
     cell.rig.media.borrow_mut().copy_from_slice(&pristine);
     cell.reformatted();
