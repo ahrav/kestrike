@@ -4122,6 +4122,13 @@ fn a_check_of_a_former_owner_that_ran_holds_its_record_and_the_store_s_order_of_
     let borrowed = ran(Some(borrowed), Some(line), Some(read));
     let unlabeled = ((false, "check:former-owner".to_owned()), "none");
     let label = borrowed.withdrawal();
+    // With no input of the form the line is the reader's: the label beside the record's newest end.
+    let killed = Former {
+        ran: None,
+        ..borrowed.clone()
+    };
+    let labels = [label.clone(), killed.withdrawal()].map(Option::unwrap_or_default);
+    assert_eq!(labels, ["none", "Conflict"]);
     assert_eq!(
         (found(&borrowed), label.as_deref()),
         (unlabeled.0, Some(unlabeled.1))
