@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::super::cell::ops::{Class, Op, Outcome, Request, content};
 use super::super::cell::owner::{Cut, Shape};
@@ -70,7 +70,8 @@ pub(super) fn planned((shape, residents): &(Shape, Vec<u64>)) -> Plan {
 ///
 /// # Panics
 ///
-/// Where `watch` has not answered true [`WAIT`] behind the first turn, or the tenure ends otherwise.
+/// Where `watch` has not answered true [`WAIT`] behind the first turn, an answer of a call that ends behind that bound among
+/// them, or the tenure ends otherwise.
 pub(super) fn watched(sized: &(Shape, Vec<u64>), watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool) {
     watched_on(sized, &mut |_| {}, watch);
 }
@@ -90,20 +91,54 @@ pub(super) fn watched_over(
     change: &mut dyn FnMut(&mut Sim<'_>),
     watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
 ) {
+    let ended = watched_within(WAIT, plan, change, watch);
+    assert_eq!(ended, (Ok(Exit::Stopped), true));
+}
+
+/// The end of a tenure of `plan` that is stopped once `watch` answers true, or else at `bound` behind the first turn, and
+/// whether `watch` answered true within the bound. The bound is read behind each call, and a call that ends past it is the
+/// last one, whatever it answers: a turn holds two calls, and the tenure reads the stop behind both.
+fn watched_within(
+    bound: Duration,
+    plan: &Plan,
+    change: &mut dyn FnMut(&mut Sim<'_>),
+    watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
+) -> (Result<Exit, Cut>, bool) {
     let setup = owner_setup();
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let mut rig = Sim::shaped(&arena, plan.shape());
     change(&mut rig);
-    let (stop, mut done) = (AtomicBool::new(false), false);
+    let (stop, mut done, mut late) = (AtomicBool::new(false), false, false);
     let mut serving = None;
     let records = owner_records(&setup);
     let ended = tenure(&mut rig, &doubled(), (plan, records), &stop, &mut |turn| {
         let since = serving.get_or_insert_with(Instant::now);
-        done = done || watch(turn);
-        stop.store(done || since.elapsed() > WAIT, Ordering::Release);
+        if !done && !late {
+            let answered = watch(turn);
+            late = since.elapsed() > bound;
+            done = answered && !late;
+        }
+        stop.store(done || late, Ordering::Release);
     });
-    assert_eq!((ended, done), (Ok(Exit::Stopped), true));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+    (ended, done)
+}
+
+/// A run whose bound has passed is no pass, whatever its watch answers behind it. Under a bound of no time each call ends
+/// past it. A watch that answers true in the second call of the first turn alone, behind a first call that passed the bound,
+/// is not asked there again, and one that answers true in its first call answers too late.
+#[test]
+fn a_run_whose_bound_passed_is_no_pass_whatever_its_watch_answers_then() {
+    let plan = planned(&mixed(4));
+    for answers_at in [2, 1] {
+        let mut calls = 0;
+        let ended = watched_within(Duration::ZERO, &plan, &mut |_| {}, &mut |_| {
+            std::thread::sleep(Duration::from_millis(1));
+            calls += 1;
+            calls >= answers_at
+        });
+        assert_eq!((ended, calls), ((Ok(Exit::Stopped), false), 1));
+    }
 }
 
 /// Hands `case` a client whose session stands, the reading of its last turn and the objects of `mixed(4)`. It runs in one
