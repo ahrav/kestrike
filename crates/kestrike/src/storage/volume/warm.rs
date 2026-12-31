@@ -500,6 +500,8 @@ pub(super) struct Convert {
     places: Option<Arc<ReadPlaces>>,
     /// The tenure's session, which must admit every restored record.
     writer: u64,
+    /// When `seeks` is true, `convert` continues scanning both the chunk and the piece after refusing an entry.
+    seeks: bool,
 }
 
 /// One restored entry as its install and the collision check read it: its slot, its local deadline in deadline
@@ -662,6 +664,9 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 || at.max(index) > u32::MAX as usize
             {
                 out.refuse(LoadRefusal::Bounds, None);
+                if job.seeks {
+                    continue;
+                }
                 break;
             }
             // The stored absent pair identifies a live-only binding at every clock reading, so every load omits its
@@ -702,13 +707,15 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 if let (LoadCause::Clock, Err(withheld)) = (cause, deadline) {
                     out.reason = ClockReason::of(withheld, &reading);
                 }
-                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) || !BEHIND {
+                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) && !job.seeks || !BEHIND {
                     break;
                 }
                 continue;
             };
             if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
-                if out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved)) || !BEHIND {
+                if out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved)) && !job.seeks
+                    || !BEHIND
+                {
                     break;
                 }
                 continue;
@@ -728,7 +735,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                     false => LoadCause::Saved,
                     true => LoadCause::Limit,
                 };
-                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) || !BEHIND {
+                if out.refuse(LoadRefusal::Unrestorable, Some(cause)) && !job.seeks || !BEHIND {
                     break;
                 }
                 continue;
@@ -779,7 +786,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
         }
         out.chunks.push(chunk);
         if out.refusal.is_some() {
-            if out.held() {
+            if out.held() && !job.seeks {
                 return out;
             }
             if !BEHIND {
@@ -1756,11 +1763,26 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             clock.is_err() && (holed || suffix.paired > 0 || paired())
         };
         let refused = refused.or_else(|| judges().then_some(clocked));
+        let split = Split {
+            slots,
+            lane: lane_len(slots, lanes),
+            band: (payload_units.div_ceil(64) as usize).div_ceil(lanes).max(1),
+            lanes,
+            payload_units,
+        };
         if let Some((refusal, cause)) = refused {
             let reason = match (cause, clock) {
                 (Some(LoadCause::Clock), Err(withheld)) => ClockReason::of(withheld, &sample.1),
                 _ => None,
             };
+            if cause.is_some_and(LoadCause::droppable)
+                && refusal != LoadRefusal::Unreadable
+                && let Some(short) = self.storage.tails_short
+                && self.keeps_member(load.shards, (split, coverage), (contracts, sample))
+            {
+                self.recovery.warm_short_of_tails(short);
+                return self.refuse(LoadRefusal::Memory, None, None);
+            }
             return self.refuse(refusal, cause, reason);
         }
         if load
@@ -1778,13 +1800,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.end(MetadataOutcome::MetadataFailed);
             return;
         }
-        let split = Split {
-            slots,
-            lane: lane_len(slots, lanes),
-            band: (payload_units.div_ceil(64) as usize).div_ceil(lanes).max(1),
-            lanes,
-            payload_units,
-        };
         // A load of no destination lands no conversion, so it starts at the marks.
         let stage = match load.shards.is_empty() {
             true => Stage::Mark,
@@ -2198,6 +2213,29 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    fn keeps_member(
+        &self,
+        shards: Vec<Vec<Chunk>>,
+        (split, coverage): (Split, Arc<Coverage>),
+        (contracts, sample): ([u8; 24], (Option<u64>, Reading)),
+    ) -> bool {
+        let found = convert::<true>(Convert {
+            destination: 0,
+            chunks: shards.into_iter().flatten().collect(),
+            split,
+            coverage,
+            contracts: (contracts, self.storage.clock),
+            sample,
+            record: self.storage.record,
+            max_units: u64::from(self.max_units),
+            tail_bound: self.tail_bound(),
+            places: None,
+            writer: self.authority.session().get(),
+            seeks: true,
+        });
+        found.uncounted != 0
+    }
+
     fn tail_bound(&self) -> u64 {
         let payload_units = self.descriptor.geometry.payload_units();
         payload_units.min(self.storage.pool().tail_units().bound())
@@ -2240,6 +2278,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 tail_bound,
                 places: places.clone(),
                 writer,
+                seeks: false,
             };
             warm.converting +=
                 u32::from(helpers.dispatch(Charge::default(), Job::Restore(Box::new(job))));

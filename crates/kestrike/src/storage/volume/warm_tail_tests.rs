@@ -1,5 +1,6 @@
 //! A warm load rebuilds tail-unit counts from restored member entries.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use super::super::super::budget::WorkBudget;
@@ -13,7 +14,7 @@ use super::super::super::recovery::checkpoint::{Checkpoint, Chunk, SlotLoad};
 use super::super::super::recovery::checkpoint_tests::{payload_of, unit_with};
 use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN};
 use super::super::super::recovery::delta_tests::{placed_body, remove as removal, sealed_bodies};
-use super::super::super::recovery::{CaptureEntry, LoadRefusal};
+use super::super::super::recovery::{CaptureEntry, LoadCause, LoadRefusal};
 use super::super::super::store_tests::shard;
 use super::super::super::tail_page::{Member, ReadPlaces, TAIL_ROWS, TailPlace, member_tail};
 use super::super::super::test_platform::TestPlatform;
@@ -540,8 +541,9 @@ fn a_shortage_of_the_tables_keeps_the_checkpoint_beside_an_object_past_the_large
     use crate::host::fallback::{Account, Held, Verdict, decide};
     let short = || prefixed_storage_with(|volume| volume.tails_short = Some(4_097));
     let (store, mut entries, _) = written_in(sharing, 2);
-    let long = ExtentLocator::new(4, 5).unwrap();
-    entry_of(&mut entries, 2).extents = vec![long.bits()];
+    let long = |start| vec![ExtentLocator::new(start, 5).unwrap().bits()];
+    entry_of(&mut entries, 2).extents = long(4);
+    let guarded = Cell::new(false);
     let ended = |make: fn() -> Storage<TestPlatform>, entries: &[CaptureEntry], pieces: usize| {
         let load = |storage: &Storage<TestPlatform>, _| {
             let mut shards = vec![Vec::new(); DESTINATIONS];
@@ -549,7 +551,11 @@ fn a_shortage_of_the_tables_keeps_the_checkpoint_beside_an_object_past_the_large
             for (shard, held) in shards.iter_mut().zip(held.chunks(held.len() / pieces)) {
                 shard.push(Chunk::holding(held));
             }
-            SlotLoad::handed(shards)
+            let mut load = SlotLoad::handed(shards);
+            if guarded.get() {
+                (load.verdict, load.cause) = (Err(LoadRefusal::Bounds), Some(LoadCause::Limit));
+            }
+            load
         };
         relaunch_in(make, &store, &[], load, |_, volume, control| {
             settle(volume, control);
@@ -577,7 +583,9 @@ fn a_shortage_of_the_tables_keeps_the_checkpoint_beside_an_object_past_the_large
         "premise: with no row on a shared page the long object's refusal alone may drop the checkpoint"
     );
     plant(&mut entries, &[(1, 5)]);
-    for reversed in [false, true] {
+    for (guard, reversed) in [(false, false), (false, true), (true, false), (true, true)] {
+        entry_of(&mut entries, 2).extents = long(if guard { 8 } else { 4 });
+        guarded.set(guard);
         for pieces in [1, 2] {
             assert_eq!(
                 ended(short, &entries, pieces),
@@ -586,7 +594,7 @@ fn a_shortage_of_the_tables_keeps_the_checkpoint_beside_an_object_past_the_large
                     OpenReason::SharedPages { lacks_bytes: 4_097 },
                     Verdict::Hold(Held::Cause)
                 ),
-                "{pieces} pieces, reversed: {reversed}"
+                "{pieces} pieces, reversed: {reversed}, refused by the reader: {guard}"
             );
         }
         entries.reverse();
