@@ -1579,7 +1579,8 @@ impl<K: Kernel> Binder<K> {
     }
 
     /// `start_ip` overlaps the startup of the `ip` programs a network read
-    /// finishes with the work before that read: the IPv6 program and the
+    /// finishes with the work before that read: the IPv6 program, the
+    /// program of the links and the IPv4 rules and the
     /// address listing start here, and the IPv4 program, which takes one
     /// command a process, starts its processes at its finish and takes
     /// from here the deadline its runs share. A failed start leaves the

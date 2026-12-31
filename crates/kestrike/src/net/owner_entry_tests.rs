@@ -109,6 +109,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             roll_due: Some(true),
             roll_active: Some(false),
             spent: true,
+            unanswered: Some(3),
         };
         let full = entry(&scene, now, &observed);
         assert_eq!(
@@ -123,7 +124,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             deadline: Some(0),
             followers: Some(0),
         };
-        assert_eq!((full.unanswered, full.get_refusals), (None, none));
+        assert_eq!((full.unanswered, full.get_refusals), (Some(3), none));
         let parts = |entry: &VolumeEntry| {
             (
                 entry.enumeration,
@@ -159,7 +160,10 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             )
         );
         let empty = entry(&scene, now, &Observed::UNAVAILABLE);
-        assert_eq!((empty.connect_us, empty.store_silent), (None, None));
+        assert_eq!(
+            (empty.connect_us, empty.store_silent, empty.unanswered),
+            (None, None, None)
+        );
         let unavailable = Captures {
             refused: None,
             abandoned: None,
