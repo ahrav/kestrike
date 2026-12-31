@@ -236,6 +236,11 @@ impl World {
                 true => patient(io::sink(), err.clone()),
                 false => Err(io::Error::other("no thread starts")),
             };
+            let opens = std::cell::Cell::new(0);
+            let counted = |config: &Config| {
+                opens.set(opens.get() + 1);
+                opened(config)
+            };
             let start = Start {
                 host: &self.host,
                 built: &simulated,
@@ -256,9 +261,11 @@ impl World {
                 lines: &handoffs,
                 rings: &|| Ok(()),
                 gate: &|_| Ok(()),
-                store: &opened,
+                store: &counted,
             };
             let status = start.run(&words(&line(&self.config, "1", "none")));
+            // The owners of one drive keep the file store: their start asks no open of the table.
+            assert_eq!(opens.get(), 0, "a start of several owners opened the table");
             let direct = String::from_utf8(direct).expect("the lines are text");
             let behind = CpuSet::current().expect("the thread's affinity mask");
             (status, format!("{direct}{}", err.text()), behind)

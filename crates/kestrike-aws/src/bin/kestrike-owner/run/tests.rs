@@ -1177,6 +1177,11 @@ fn several_run_over(
         let (host, mut direct) = (Host::system(), Vec::new());
         let (out, err) = (Kept::default(), Kept::default());
         let handoffs = |_: usize| patient(out.clone(), err.clone());
+        let opens = Cell::new(0);
+        let counted = |config: &Config| {
+            opens.set(opens.get() + 1);
+            opened(config)
+        };
         let start = Start {
             host: &host,
             built: &simulated,
@@ -1191,13 +1196,19 @@ fn several_run_over(
             },
             posture: &|| UNCONTAINED,
             locks,
-            store: &opened,
+            store: &counted,
             err: &mut direct,
             lines: &handoffs,
             rings,
             gate,
         };
         let status = start.run(&words(&line(config, "1", "none")));
+        // The owners of one drive keep the file store: a start of several owners asks no open of the table.
+        let several = Config::load(config).is_ok_and(|file| file.owners != 1);
+        assert!(
+            !several || opens.get() == 0,
+            "a start of several owners opened the table"
+        );
         let direct = String::from_utf8(direct).expect("the lines are text");
         (status, format!("{direct}{}", err.text()))
     };
