@@ -14,6 +14,10 @@
 //! and a buffer, so a longer run keeps the owner's thread no longer in one turn. A write goes to the device once its
 //! buffer holds every unit, and a read-back's result is given once every unit is compared.
 //!
+//! JOINED-RUNS: on a device whose kind joins runs (`AttachShape::joins_runs`) the pass holds a run's read-back until
+//! the write of the run behind it has its buffer full, so the two leave in one tick, the read-back first. The recovery
+//! I/O share then has bulk room for both.
+//!
 //! The journal cell carries the tenure's suffix blocks beside the unit cells, so a block write and a unit command
 //! can be outstanding together (UNIT-BESIDE-JOURNAL, the `metadata` module). A block write is admitted under the checkpoint-unit kind, its failure keeps the block queued with
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
@@ -195,10 +199,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         !retried && (self.recovery_io).holds(self.recovery.now(), room, IoClass::Bulk)
     }
 
-    /// Prices the unit commands staged from now on, and with a `paired` pass the journal's blocks (JOURNAL-PRICE).
+    /// Whether a run's read-back leaves beside the write of the run behind it (JOINED-RUNS).
+    pub(crate) fn joins_runs(&self) -> bool {
+        self.joins_runs
+    }
+
+    /// Whether the buffer of a staged write still lacks units of its run (RUN-BY-TURNS).
+    pub(crate) fn unit_write_fills(&self) -> bool {
+        (self.metadata.unit_lacks.iter().zip(UNITS))
+            .any(|(lacks, cell)| *lacks > 0 && self.metadata.commands[cell].is_some())
+    }
+
     pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
-        (self.metadata.unit_price, self.metadata.paired) = (price, paired);
-        self.recovery_io.price_journal(price.filter(|_| paired));
+        (self.metadata.unit_price, self.metadata.paired) = (price, paired || self.joins_runs);
+        self.recovery_io.price_journal(price);
     }
 
     #[cfg(test)]
@@ -791,7 +805,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let copied = matches!(staging, Staging::Read(_)) && UNITS.into_iter().any(read);
         let free = UNITS.iter().filter(|cell| idle(cell)).count() >= least && !copied;
-        UNITS.into_iter().find(idle).filter(|_| free)
+        // The cells are submitted in order, so a read-back leaves ahead of the write staged beside it.
+        let cell = match staging {
+            Staging::Read(_) => UNITS.into_iter().find(idle),
+            Staging::Write(_) => UNITS.into_iter().rfind(idle),
+        };
+        cell.filter(|_| free)
     }
 }
 

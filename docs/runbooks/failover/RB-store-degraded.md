@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 93 |
+| Revision | 97 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -33,7 +33,9 @@
   instance role's credentials or at the connect, did not commit: the store class refuses it as `Unsent`
   (`Fault::Unsent` in `storage/store/dynamo.rs`, from the call's stage in `crates/kestrike-aws/src/dynamo.rs`),
   and the client counts it as `refused` (`submit` in `storage/store/client.rs`). `store-unknown-rate` reads
-  `entries.store.unknown` alone, so an outage in which an owner's writes all end before they are sent raises that
+  `entries.store.unknown` alone. `entries.store_silent` counts the writes among those whose first ask of 250 ms had
+  no answer: where both rise together the table is slow or silent, and where `entries.store.unknown` rises alone
+  the unknown outcomes have another cause. Since the row reads `entries.store.unknown` alone, an outage in which an owner's writes all end before they are sent raises that
   alarm for no owner: `entries.store.refused` rises there, beside `entries.store.unavailable` for its reads, and
   `mutation-backlog-full` reads the INVALIDATEs it holds and the INVALIDATED answers it keeps for a full reply
   ring. `store-refused-rate` reads the gain of `entries.store.refused` and `store-unavailable-rate` the gain of
@@ -106,7 +108,7 @@
 - A serving owner of single reach answers nothing in a store outage. It holds its serving window by its own
   shard-record reads, one in each view (the rule RECORD-WINDOW of the serving table), and the first view whose
   shard-record read fails closes the window. From then until a read that names its tenure answers, the owner
-  refuses each GET `OwnerUnavailable`, answers no PUT, which the client ends `Unknown`, answers no INVALIDATE
+  sends no answer to a GET, whose client ends it, to a PUT, which the client ends `Unknown`, or to an INVALIDATE,
   and writes nothing to its metadata area: the sealed blocks of its journal wait in memory and its checkpoint
   pass waits. It keeps its tenure, its session and its volume. Nothing the owner acknowledged is lost while
   its process lives. The owner answers again behind the first view whose shard-record read names its tenure,
@@ -125,10 +127,11 @@
   takes it or the asker's session ends (`Owner::cover_answers` and `offer_kept` in `net/owner.rs`). The kept answers
   take the slots a send frees ahead of the next turn's replies: a ring's room for a client's other replies in a
   turn is its capacity less the answers kept for that client, and where none is left the ring drops and counts
-  them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). The INVALIDATED of a
+  them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). A PUT ACK is the
+  exception: the owner keeps it owed and offers it again on the next turn (`PutCore::flush_acks`). The INVALIDATED of a
   frame that the owner answers when it takes it enters the ring in that turn's receive step, so a client's
   resends of committed pairs can fill its ring within one turn, and the ring then drops and counts that
-  client's later replies of the turn, its PUT replies among them. At
+  client's later replies of the turn, its PUT replies other than an ACK among them. At
   `INVALIDATIONS` (4,096) held and kept pairs together an owner that otherwise admits a new pair refuses it
   `Contended` (`net/owner.rs`), which the wire path answers by dropping the frame as declined, with no typed
   reply; `mutation-backlog-full` reads that gauge, held plus kept. A spent tenure refuses each new pair
@@ -670,15 +673,17 @@ them.
 ### Step R1: Stop the reconciler before the restore
 
 - **Effect:** REVERSIBLE
-- **Precondition:** a restore is planned, or a read shows, as in step 1, that a client whose configuration names
+- **Precondition:** a restore is planned, a person takes a zone out of service
+  ([RB-control-plane](RB-control-plane.md#a-zone-taken-out-of-service)), or a read shows, as in step 1, that a client whose configuration names
   `{store_table}` withdrew under `Regression`, `Checkpoint` or `Namespace`. A client that withdrew under `Log`
   alone does not meet it, and neither does the reconciler's own client where
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3) read another table,
-  another state path or a record of a later format than the stopped build reads. Where neither holds and a `withdrawn-regression` page opened this section, go to step
+  another state path or a record of a later format than the stopped build reads. Where none holds and a `withdrawn-regression` page opened this section, go to step
   R3.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`, and such a unit on each host that a
-  line of their hold files names as the host of a takeover, as the Action's last paragraph lists them.
+  line of their hold files names as the host of a takeover, as the Action's last paragraph lists them. For a zone
+  taken out of service, that zone's unit and the units that its hold file names.
 - **Action:** on each of them, in one shell of root on its host, since root alone writes `{hold_file}`, take the unit's lock:
   `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`. Read no hold and write no line without `locked`. Where the open
   fails, the file stands as a hold, as the rule below states, and so does a name that no longer names
@@ -916,7 +921,7 @@ them.
   wrote ahead of this form carries no `to:` word and names no host. So a standing hold of another run
   whose word opens with no `to:`, and that this run's records do not show to be a restore's, leaves the
   zone not shown closed (the Deviation): its reconciler can run on a host that no line names.
-- **Expected invariant:** under a standing hold each unit reads `disabled` and inactive, and stays stopped
+- **Expected invariant:** under a standing hold each unit reads `disabled`, and `inactive` or `failed`, and stays stopped
   until the reopen step, across a boot of its host; the rollback that ends the last hold returns the unit to
   its state ahead of the first; a unit whose Rollback was cut can read `enabled` or run under its hold until
   the Retry or reconcile field's rule ends it; each watermark file keeps every mark its service raised.
@@ -960,8 +965,8 @@ them.
   unit that reads `enabled` or runs shows a start that read no hold, on a zone that the named host may
   run: the reader changes nothing and escalates to `{escalation_owner}` with the file and both words. The service manager reads neither the lock nor the file, so neither stops a boot or an
   automatic restart.
-- **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
-  step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the
+- **Rollback or roll-forward:** before a planned restore, and for a zone taken out of service, while
+  `describe-table` still shows the `TableId` this step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the
   Action's rule states. Cut a torn tail and read the holds. One of four cases holds for the unit, and the
   rollback changes the unit in the last alone. This run's `end` line stands: the rollback is complete. No
   `hold` line of this run stands: the run made no act on the unit, and there is nothing to return. In both,

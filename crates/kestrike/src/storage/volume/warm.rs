@@ -790,11 +790,28 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
             }
         }
     }
-    // A lane holds a range of slots, so ordering the late entries by lane, then by their place in the load, leaves
-    // each lane's as one range in the load's order.
-    let lane = |placed: &Placed| placed.slot as usize / split.lane;
-    (out.late).sort_unstable_by_key(|placed| (lane(placed), placed.chunk, placed.at));
+    by_lane(&mut out.late, &mut out.placed, split);
     out
+}
+
+fn by_lane(late: &mut [Placed], room: &mut Vec<Placed>, split: Split) {
+    let lane = |placed: &Placed| placed.slot as usize / split.lane;
+    let mut next = vec![0; split.lanes];
+    for placed in &*late {
+        next[lane(placed)] += 1;
+    }
+    let mut start = 0;
+    for next in &mut next {
+        start += std::mem::replace(next, start);
+    }
+    let kept = room.len();
+    room.extend_from_slice(late);
+    for placed in &room[kept..] {
+        let next = &mut next[lane(placed)];
+        late[*next] = *placed;
+        *next += 1;
+    }
+    room.truncate(kept);
 }
 
 /// Whether `pair` is [`PortableExpiry::ABSENT`], the pair of a binding published with no portable deadline, which
@@ -1194,6 +1211,7 @@ fn warm_estimate(
     let per_piece = bands(lanes, tail_slots as u64) * size_of::<Vec<u64>>()
         + lanes * 4 * run
         + size_of::<&[Chunk]>()
+        + lanes * size_of::<usize>()
         + 2 * size_of::<Converted>();
     let vectors = destinations
         .checked_mul(per_destination)?
@@ -1933,6 +1951,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             input: reading.reader.decode().guard_bytes(),
             output: 0,
         };
+        if reading.reader.decode().lists_due()
+            && helpers.reserve(Charge::default())
+            && let Some(work) = reading.reader.decode().lists()
+        {
+            helpers.dispatch(Charge::default(), Job::Slot(work));
+        }
         while helpers.reserve(guard) {
             let Some(work) = reading.reader.decode().work() else {
                 helpers.unreserve(guard);
@@ -2223,7 +2247,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// Adopts one conversion piece; once every piece landed, the marks follow.
-    fn converted(&mut self, converted: Converted) {
+    fn converted(&mut self, mut converted: Converted) {
+        let short = match converted.uncounted {
+            0 => None,
+            _ => self.storage.tails_short,
+        };
+        if let Some(short) = short
+            && converted.refusal.is_none()
+        {
+            self.recovery.warm_short_of_tails(short);
+            converted.refuse(LoadRefusal::Memory, None);
+        }
         if let Some(refusal) = converted.refusal {
             let (cause, reason) = (converted.cause, converted.reason);
             // The adoption released this job's slot, so the refused output frees on a helper before the pool cancels.

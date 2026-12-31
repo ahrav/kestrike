@@ -14,6 +14,7 @@ use std::num::NonZeroU32;
 use super::burst::{Burst, Health, Port, PortCounts, Prepared, Translation, TxBurst, Unproven};
 use super::burst_tests::{LOCAL, PEERS};
 use super::egress::EgressRead;
+use super::ena_tests::NativePool;
 use super::wire::{RxMeta, Station, Wire};
 use crate::net::FRAME_OVERHEAD;
 
@@ -204,7 +205,8 @@ pub(super) unsafe fn unarmed_pool_over(
             spec.count,
         )
     }));
-    let pool = mock(state);
+    let buf_len = (layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize) as u16;
+    let pool = mock(state, private, buf_len);
     for index in 0..spec.count {
         // SAFETY: each object's mbuf lies at its buffer's mbuf offset inside the live arena, and the caller holds no reference into the kind's buffers.
         unsafe {
@@ -212,7 +214,7 @@ pub(super) unsafe fn unarmed_pool_over(
                 object(base, spec.buffer_len as usize, index),
                 pool.mp,
                 private,
-                (layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize) as u16,
+                buf_len,
             )
         };
     }
@@ -249,7 +251,7 @@ pub(super) unsafe fn payload_pool_over(arena: &BufferArena<TestPlatform>, count:
             count,
         )
     }));
-    let pool = mock(state);
+    let pool = mock(state, PRIVATE, 0);
     for index in 0..count {
         // SAFETY: each descriptor lies inside the leaked memory.
         unsafe { init_mbuf(object(base, stride, index), pool.mp, PRIVATE, 0) };
@@ -258,11 +260,18 @@ pub(super) unsafe fn payload_pool_over(arena: &BufferArena<TestPlatform>, count:
     pool
 }
 
-fn mock(state: &'static OpsState) -> MockPool {
-    // SAFETY: an all-zero pool structure is a valid empty value.
-    let mp: Box<sys::rte_mempool> = Box::new(unsafe { std::mem::zeroed() });
+fn mock(state: &'static OpsState, private: usize, buf_len: u16) -> MockPool {
+    let native = Box::new(NativePool {
+        // SAFETY: an all-zero pool structure is a valid empty value.
+        pool: unsafe { std::mem::zeroed() },
+        private: sys::rte_pktmbuf_pool_private {
+            mbuf_data_room_size: buf_len,
+            mbuf_priv_size: private as u16,
+            flags: 0,
+        },
+    });
     MockPool {
-        mp: Box::leak(mp),
+        mp: Box::into_raw(native).cast(),
         state,
     }
 }
