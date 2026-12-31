@@ -1004,7 +1004,8 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
 /// record, and the report says so. The control is the same cycle under `none`.
 ///
 /// Rejects a check that passes a warm open that applied the records behind the damaged one, a cold start behind a
-/// start that recorded no refusal, any refused open whose status holds no entry, a cold start that lost a checkpoint
+/// start that recorded no refusal, any refused open whose status holds no entry, a refused open over a record that named
+/// no checkpoint, a cold start that lost a checkpoint
 /// which its shard record still named, one that serves or opens under the session of the start ahead of the step, one
 /// that serves an earlier start's refill which the step's record does not count, and one that acknowledges a fill of
 /// the check and loses it.
@@ -1035,8 +1036,7 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
         );
         let judged = |changes: &[Change<'_>]| behind.changed(changes, &behind.served);
         for (what, change, rule) in [
-            ("a warm open", &warm as &dyn Fn(&str) -> _, "damage-open"),
-            ("another cause", &limit, "damage-open"),
+            ("another cause", &limit as &dyn Fn(&str) -> _, "damage-open"),
             ("another refusal", &unread, "damage-open"),
             ("no drop", &undropped, "damage-fallback"),
             ("a held checkpoint", &held, "damage-fallback"),
@@ -1047,6 +1047,11 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             let start = judged(&[("open", 2, change), ("status", 2, &|_| None)]);
             assert_eq!(start, (2, None), "{word:?}: {what} beside no status");
         }
+        let published = refused(|gated| {
+            gated["first_publish"] = json!({"cause": "time-ceiling", "turn_us": 1});
+        });
+        let first = judged(&[("open", 2, &warm), ("gated", 2, &published)]);
+        assert_eq!(first, failed("damage-open"), "{word:?}: a warm first start");
         let second = judged(&[("open", 3, &warm)]);
         assert_eq!(
             second,
@@ -1102,6 +1107,27 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             failed("damage-open"),
             "{word:?}: a cold start over a checkpoint that the drop left named"
         );
+        assert_eq!(
+            judged(&[("gated", 2, &naming(false))]),
+            failed("damage-open"),
+            "{word:?}: a refused load of a checkpoint that its shard record did not name"
+        );
+        assert_eq!(
+            judged(&[("gated", 2, &|_| None)]),
+            (0, Some("opened cold".to_owned())),
+            "{word:?}: a refused start that ended ahead of its gated record"
+        );
+        let reseeded = refused(|gated| gated["seed"] = 7.into());
+        for (what, change) in [
+            (
+                "no record",
+                &(|_: &str| Some("{}\n".to_owned())) as &dyn Fn(&str) -> _,
+            ),
+            ("a record of another pattern", &reseeded),
+        ] {
+            let start = judged(&[("gated", 2, change)]);
+            assert_eq!(start, (2, None), "{word:?}: a gated record that is {what}");
+        }
 
         let mut revived = behind.served.clone();
         let last = behind

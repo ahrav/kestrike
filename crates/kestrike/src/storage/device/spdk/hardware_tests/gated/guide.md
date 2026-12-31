@@ -3828,7 +3828,7 @@ states them for each start, with `bare`, whether the status is the one that a co
 | --- | --- |
 | `check:damage-bytes` | under every word: a key answered other bytes than those of its last acknowledged fill, an earlier version's among them |
 | the standing check's own code | under every word: that check's rule, but for `check:3` behind damage. Behind a clean stop its rule 3 asks for a warm start that answers every fill, and behind a kill for a warm start at the most. The word's rule takes its place, which asks why the start is cold or lacks a fill |
-| `check:damage-open` | the start is not the one that the word asks for: warm behind `checkpoint-unit` and `none`; behind a journal word first refused, with the reason code `LoadRefusal::StaleWrite cause=Saved`, and then cold. A warm start also needs `checkpoint_named` true in its `cell-gated.<ordinal>`, and the cold one false: a cold open over a checkpoint that the record still names lost it |
+| `check:damage-open` | the start is not the one that the word asks for: warm behind `checkpoint-unit` and `none`; behind a journal word first refused, with the reason code `LoadRefusal::StaleWrite cause=Saved`, and then cold. A warm start also needs `checkpoint_named` true in its `cell-gated.<ordinal>`, and the cold one false: a cold open over a checkpoint that the record still names lost it. The refused start fails where that record says false, since it had no checkpoint to refuse; where it left no such record nothing tells |
 | `check:damage-fallback` | the refused start's `fallback` is another word than `dropped`; the report states it |
 | `check:damage-account` | the owner's entry states another load than the word's |
 | `check:damage-kept` | `checkpoint-unit`: a key of `takes` that no record of a suffix fills again answered a hit |
@@ -3879,6 +3879,8 @@ starts it judges:
   tenure is the one behind the accepted open ahead of the step;
 - the last start's session leaves a tenure between it and the accepted open ahead of the step that no judged start
   took: which one was the refused start's is then not told;
+- a judged start's gated record does not read or does not go with its open record. An accepted open needs one, and a
+  refused start can end ahead of it;
 - the ledger's rows ahead of the step, which the record counts, are gone or lack an act of the pattern, or the count
   is not where the rows' sessions part the starts ahead of the step from the last one: a row that the count leaves
   out would pass for a fill of the last start's own;

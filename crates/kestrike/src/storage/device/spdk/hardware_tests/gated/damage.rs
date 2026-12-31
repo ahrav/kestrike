@@ -1626,16 +1626,10 @@ impl Account {
         let name = record_name("open", ordinal);
         let read = opening(dir, ordinal, base)?;
         let (open, line) = read.ok_or_else(|| format!("{name} is missing"))?;
-        // The standing check asks this record of the last start and gives no verdict where the two do not go together.
-        // Of an earlier start no rule asks it, so there the open record stands alone.
-        let named = composed(
-            dir,
-            ordinal,
-            open.clone(),
-            base,
-            (exercise.seed, exercise.keys),
-        );
-        let open = named.unwrap_or(open);
+        // The two records of a start go together or give no account of it. A refused start can end ahead of its gated
+        // record, and then nothing tells whether the shard record named a checkpoint.
+        let pattern = (exercise.seed, exercise.keys);
+        let open = composed(dir, ordinal, open, base, pattern)?;
         let stated: Value =
             serde_json::from_str(&line).map_err(|error| format!("{name}: {error}"))?;
         let status = record_name(status::STATUS, ordinal);
@@ -1725,13 +1719,14 @@ impl Account {
     }
 
     /// The failure of a start that did not open as `open`. A warm open stands over a shard record that named a
-    /// checkpoint, and a cold one over a record that named none: a cold open over a named one lost what it names.
+    /// checkpoint, and a cold one over a record that named none: a cold open over a named one lost what it names. A
+    /// refused load had a checkpoint to refuse, so a record that says there was none denies it.
     fn opened(&self, open: Opened) -> Failing {
         let (stands, code, named) = (self.open.open.word(), &self.open.reason_code, self.named());
         let over = match open {
             Opened::Warm => named == Some(true),
             Opened::Cold => named == Some(false),
-            Opened::Refused => true,
+            Opened::Refused => named != Some(false),
         };
         let why = format!(
             "start {} is {stands} as {code}, with a checkpoint named ahead of it: {named:?}",
@@ -2057,8 +2052,8 @@ impl Judging<'_> {
 /// The reason why the cycle gets no verdict: a cycle that is not [`plain`], too few starts for the word, a start ahead
 /// of the step with no [`accepted`] open, a record of the step that is absent, that [`Damaged::read`] refuses or that
 /// does not stand ahead of the starts its word asks for, another record of the step in the cycle, an attempt of the
-/// step other than the one that its record states, a start whose open record does not read, a last start that leaves a
-/// tenure between it and the start ahead of the step that no judged start took, and
+/// step other than the one that its record states, a start whose open record does not read or whose gated record does not
+/// go with it, a last start that leaves a tenure between it and the start ahead of the step that no judged start took, and
 /// a warm start over a reading of the clock by which the cache holds no entry of an earlier process.
 fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
