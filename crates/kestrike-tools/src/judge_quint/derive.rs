@@ -435,8 +435,10 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
 /// `derive` judges the evidence directory `evidence` of the checkout at `top` and returns the report
 /// and the receipt. `derive` reads [`REGISTRY`] under `registry`. `run` is a run the caller made for a join, or `None` for the run that
 /// [`shard_run`] reads from `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `QUINT_HOST_RUN` of
-/// `environ`; the receipt's `ci` takes `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `GITHUB_JOB` from
-/// `environ`, or three nulls beside `host` where the run is a host run. `environ` is also the
+/// `environ`. The receipt's `ci` takes `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` from the GitHub run
+/// the shards were held to, `run` where the caller gave one, and from `environ` where no run was
+/// held; it takes `GITHUB_JOB` from `environ`, and holds three nulls beside `host` where the run is
+/// a host run. `environ` is also the
 /// environment of the listing's Git start, and `directory` the working directory a relative path of
 /// the evidence resolves against.
 ///
@@ -513,13 +515,21 @@ pub fn derive(
         .collect();
     let registry = judged.registry.as_ref().map(|(registry, _)| registry);
     let member = |key: &str| registry.and_then(|registry| registry.get(key)).cloned();
-    let host = match judged.run.as_ref().or(run).map(Run::kind) {
+    let held = judged.run.as_ref().or(run).map(Run::kind);
+    let host = match held {
         Some(RunKind::Host(host)) => Some(host.name().to_owned()),
         _ => None,
     };
     let ci_value = |name: &str| match host {
         Some(_) => Value::Null,
         None => variable(environ, name).map_or(Value::Null, Value::String),
+    };
+    let (id, attempt) = match held {
+        Some(RunKind::Github { id, attempt }) => (
+            Value::String(Text::from(id)),
+            Value::String(Text::from(attempt)),
+        ),
+        _ => (ci_value(CI_RUN[0]), ci_value(CI_RUN[1])),
     };
     let mut receipt = Object::new();
     receipt.insert("job", Value::String("quint".into()));
@@ -582,8 +592,8 @@ pub fn derive(
     receipt.insert(
         "ci",
         object_of(vec![
-            (CI_RUN[0], ci_value(CI_RUN[0])),
-            (CI_RUN[1], ci_value(CI_RUN[1])),
+            (CI_RUN[0], id),
+            (CI_RUN[1], attempt),
             ("GITHUB_JOB", ci_value("GITHUB_JOB")),
         ]),
     );

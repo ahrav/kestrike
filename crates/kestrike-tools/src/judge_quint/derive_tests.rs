@@ -724,6 +724,37 @@ fn a_join_judges_the_given_run_or_the_one_its_variables_name() {
     }
 }
 
+/// The receipt's `ci` names the run the shards were held to: a given GitHub run gives its id and
+/// its attempt, and the environment gives `GITHUB_JOB` alone. The environment of the case names
+/// another run, whose shards the evidence lacks, which the last call shows.
+#[test]
+fn a_join_s_receipt_names_the_given_run_under_an_environment_of_another_run() {
+    let mut built = joined(GITHUB);
+    let ours = built.environ.len() - 2;
+    built.environ.truncate(ours);
+    for (name, value) in [
+        ("GITHUB_RUN_ID", "7"),
+        ("GITHUB_RUN_ATTEMPT", "1"),
+        ("GITHUB_JOB", "quint"),
+    ] {
+        built.environ.push((name.into(), value.into()));
+    }
+    let mut call = Call::plain();
+    call.run = Some(run_of(GITHUB));
+    let (report, receipt) = call.derived(&built);
+    assert_eq!(string(get(&report, "verdict")), "credited");
+    assert_eq!(
+        json::line(get(&receipt, "ci")),
+        r#"{"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3", "GITHUB_JOB": "quint"}"#
+    );
+    assert!(receipt.get("host").is_none());
+    call.run = None;
+    let reason = call.refusal(&built, 3, "exhausted");
+    let precisely = "Quint needs precisely this attempt's shard artifacts: ['quint-shard-0-7-1', \
+                     'quint-shard-1-7-1']";
+    assert_eq!(reason, precisely);
+}
+
 /// Each refusal keeps its code, its reason and its completion, and an error of another class is
 /// malformed evidence or an unreadable input.
 #[test]
