@@ -4314,6 +4314,15 @@ fn the_build_refuses_an_answer_of_another_form_than_the_tool_prints_before_it_cl
         let line = std::format!("install.sh: native-install {word} answered ");
         assert!(stderr.contains(&line), "{path:?} {part:?}: {stderr}");
     }
+    // A launcher that answers the word `lookups` with nothing at exit 1, as a tool that started
+    // no probe does: the build names probes that did not run and calls no git. A build that
+    // read every exit 1 of the word as a host that lacks a lookup prints a line of no name.
+    std::fs::remove_file(replies.join("lookups")).unwrap();
+    let (words, stderr) = answered(&path, "");
+    assert_eq!(words, None, "the build called git: {stderr}");
+    let line = "install.sh: the probes of what the build host holds of DPDK's lookups did not \
+                run (exit 1)\n";
+    assert!(stderr.contains(line), "{stderr}");
 }
 
 /// Tests that rebind `MIDR_EL1` source the script and call `build` directly. `install.sh build`
@@ -4374,6 +4383,29 @@ fn the_build_word_judges_its_prefix_and_the_register_of_cpu0_ahead_of_its_clone(
             lookups,
             [judged[1]],
             "{case}: the build starts one register lookup, of cpu0's file: {stderr}"
+        );
+        // One start of the word `lookups`, with the script's three lists in the word's order and
+        // a file of a directory of the build's scratch tree for the link probe.
+        let probes: Vec<&str> = started
+            .iter()
+            .filter(|line| line.split(' ').nth(1) == Some("lookups"))
+            .copied()
+            .collect();
+        let lists = " numaif.h execinfo.h linux/userfaultfd.h --libraries numa --packages openssl";
+        let file = |line: &str| {
+            let words = line.strip_suffix(lists)?;
+            words
+                .strip_prefix("native-install lookups ")
+                .map(str::to_owned)
+        };
+        let file = match probes.as_slice() {
+            [line] => file(line),
+            _ => None,
+        };
+        assert!(
+            file.as_deref()
+                .is_some_and(|file| file.starts_with('/') && file.ends_with("/probes/probe")),
+            "{case}: the build starts its probes once, over its lists: {probes:?}"
         );
         let words = read_if_present(&replies.join("git")).unwrap_or_default();
         assert!(

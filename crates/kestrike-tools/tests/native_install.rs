@@ -1452,6 +1452,40 @@ fn cleared_starts_its_command_with_the_sigxfsz_action_its_caller_ignores() {
     );
 }
 
+/// `lookups` reads each probe's answer from its exit status, and the kernel keeps the status of
+/// no child of a process that ignores SIGCHLD. Started with that signal ignored, the word
+/// refuses with one line at exit 1 and nothing on standard output, ahead of its first probe,
+/// and `build` reads that pair as probes that did not run. The header is one no host holds: a
+/// word without the refusal starts the host's compiler and prints the header's name there at
+/// the same exit status.
+#[test]
+fn lookups_refuses_a_start_whose_sigchld_is_ignored_and_prints_no_name() {
+    fn ignored() -> std::io::Result<()> {
+        // SAFETY: `signal` with `SIG_IGN` installs no handler and is async-signal-safe.
+        match unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) } {
+            libc::SIG_ERR => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+    let case = Case::new();
+    let file = case.0.join("probe");
+    let words = [
+        OsStr::new("lookups"),
+        file.as_os_str(),
+        OsStr::new("a-header-of-no-host.h"),
+        OsStr::new("--libraries"),
+        OsStr::new("--packages"),
+    ];
+    let (code, stdout, stderr) = started_as(&case.0, &words, ignored);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    assert!(
+        stderr.starts_with("native-install: ")
+            && stderr.contains("SIGCHLD")
+            && stderr.lines().count() == 1,
+        "{stderr}"
+    );
+}
+
 /// The runtime of the tool's process opens `/dev/null` at each of the descriptors 0, 1 and 2 it
 /// finds closed at its start, so a standard input the caller closed reaches the command of
 /// `cleared` open on that file.
