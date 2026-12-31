@@ -116,7 +116,9 @@
 //!   scan did not finish. Behind a refused open of the judged start a scan that finished reads `check:open`
 //!   from the standing check, which names the open ahead of its rules on a hit's bytes: [`judged`] holds the
 //!   hits that the tap kept of such a scan to the same two rules, so such a hit fails the cycle with `check:1`
-//!   or `check:2` and the report names its key. One standing exit of 1 stays that exit, with no `RESULT` and no further
+//!   or `check:2` and the report names its key; where the record that says whether the start behind that open
+//!   was armed with `late` is refused, it holds them to neither rule and says so on the error stream. One
+//!   standing exit of 1 stays that exit, with no `RESULT` and no further
 //!   write: the one behind a scan that finished, where that check could not hand its report on. A
 //!   standing check that exits 2 refused the state directory or an input ahead of every read: the gated check
 //!   then prints no `RESULT`, writes no report and exits 2, whatever a reuse record names.
@@ -2460,8 +2462,10 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 
 /// Whether start `last` stands behind a start that was armed with `late`: the latest earlier start with an
 /// accepted open, as [`instants::earlier`] finds it, whose end record reads no clean stop, by its armed record
-/// alone. It reads no owner's record of that start and no other record of the start history, so a refusal of
-/// one of those hides no hit that the standing check read.
+/// alone. It reads no owner's record of that start and no other record of the start history than the open
+/// records, that start's end record and its armed record, so a refusal of a record outside those does not
+/// reach it. A refusal of one of those is returned and is no answer: its caller then knows of no `late` to
+/// hold a hit by, and decides what the refusal hides.
 ///
 /// # Errors
 ///
@@ -3479,7 +3483,11 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// stands, and the report names the keys in `other` and `invalidated`, as the report of [`unfinished`] does.
 /// Behind a refused open with no such hit the verdict stays as the standing check printed it and the report
 /// states neither member, and behind an accepted open `judged` reads none of those hits: the standing check's
-/// own rules judged them.
+/// own rules judged them. Where [`behind_late`] refuses a record that it reads, `judged` cannot tell whether
+/// the start behind the refused open was armed with `late`: it holds the tap's hits to neither rule, states
+/// neither member, tells the refusal once on the error stream, and judges the cycle as it judges one behind an
+/// accepted open, so the refusal hides no failure that a reuse record carries or that the standing check
+/// printed.
 ///
 /// A miss that the reuse record of an earlier recovery names is carried to this judgment, as [`changed`] counts
 /// the carried misses that fail at the recovery that read them. Where that count is above 0 and the standing
@@ -3533,8 +3541,9 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// ahead of it: a hold's record that counts more acknowledged acts than its session's rows, with no act in
 /// flight, beside a reuse record or a check report of its tenure and a ledger that lacks an act of the
 /// pattern. Behind no interrupted start a
-/// carried miss that fails a verdict that holds stands ahead of those refusals too. Behind a refused open it
-/// returns the refusal of a record that [`behind_late`] reads, where no refusal above stands ahead of it.
+/// carried miss that fails a verdict that holds stands ahead of those refusals too. A refusal of a record that
+/// [`behind_late`] reads behind a refused open is no error of `judged` by itself: the history's own read of
+/// that record returns it, behind the two standing failures and a carried hit.
 pub(super) fn judged(
     exercise: &Exercise,
     read: u64,
@@ -3632,12 +3641,21 @@ pub(super) fn judged(
     };
     // Behind a refused open the standing verdict names the open ahead of its rules on a hit's bytes, so a scan
     // that finished there fails on no hit that the tap kept. Behind `late` those hits are held to the two
-    // rules here, as `unfinished` holds the hits of a scan that did not finish.
+    // rules here, as `unfinished` holds the hits of a scan that did not finish. A refusal of the lookup gives
+    // no ruling of those hits and hides no other judgment: they are held to neither rule, and the refusal is
+    // told once, so that a reader sees that they were not.
     let served = match opening.open {
         Opened::Refused => behind_late(dir, base, last)
             .map(|late| late.then(|| misserved(reads, &pattern, ledger, exercise.peer.is_none()))),
         Opened::Warm | Opened::Cold => Ok(None),
     };
+    let served = served.unwrap_or_else(|why| {
+        told(format_args!(
+            "the hits that the standing check read behind the refused open of start {last} are held to \
+             no rule on a hit's bytes: {why}"
+        ));
+        None
+    });
     // The standing verdict of the attributed start: the printed `RESULT` and `CLOCK`, and the start's own report.
     // Beside a hit with other bytes in a reuse record of the cycle the verdict is taken as a failure of rule 1,
     // and so it is beside such a hit that the tap kept behind a refused open; a hit at an invalidated version
@@ -3646,7 +3664,7 @@ pub(super) fn judged(
     // taken as a missed fill.
     let standing = || -> Result<(Value, String, Value), String> {
         let (mut result, clock, report) = left(exercise, last, (handed, printed))?;
-        let (other, removed) = served.clone()?.unwrap_or_default();
+        let (other, removed) = served.clone().unwrap_or_default();
         let rule = match &met {
             Ok(Carried::Hit) => Some("check:1"),
             _ if !other.is_empty() => Some("check:1"),
@@ -3734,7 +3752,7 @@ pub(super) fn judged(
     }
     // The report names the keys of the hits that the tap kept behind a refused open and that fail a rule, as
     // the report of a scan that did not finish names them.
-    if let Ok(Some((other, removed))) = &served
+    if let Some((other, removed)) = &served
         && (!other.is_empty() || !removed.is_empty())
     {
         (report["other"], report["invalidated"]) = (json!(other), json!(removed));
