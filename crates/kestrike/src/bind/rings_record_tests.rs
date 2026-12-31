@@ -76,7 +76,8 @@ fn read(record: &[u8], wanted: &str) -> (Result<Option<()>, Unanswered>, Vec<Str
     let info = task.join("fdinfo/5");
     fs::write(&info, record).unwrap();
     let matches = |name: &str| name == wanted;
-    let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches);
+    let turn = Mutex::new(());
+    let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches, &turn);
     let before = live_bytes();
     reset_peak();
     let read = reader.ring_names(&task, &info);
@@ -575,7 +576,8 @@ fn table(record: &str, release: &str) -> (Table, Vec<String>) {
     hold_ring(&fixture, "4242", 5, record);
     let info = fixture.host.proc.join("4242/fdinfo/5");
     let matches = |name: &str| name == "nvme1n1";
-    let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches);
+    let turn = Mutex::new(());
+    let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches, &turn);
     let read = reader.table(&info);
     let read = read.expect("premise: the fixture's record is read to its end");
     (read, reader.names.into_iter().collect())
@@ -1043,7 +1045,8 @@ fn the_eighth_interrupt_in_a_row_is_the_error_of_a_record_s_read() {
             let info = fixture.host.proc.join("4242/fdinfo/5");
             let record = fs::canonicalize(&info).unwrap();
             let matches = |name: &str| name == "nvme1n1";
-            let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches);
+            let turn = Mutex::new(());
+            let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches, &turn);
             let mut reads = 0;
             let read = listened_behind_opens(
                 || reader.table(&info),
@@ -1187,7 +1190,8 @@ fn a_real_ring_s_record_of_several_pieces_hands_over_each_slot_s_name() {
                 handed.borrow_mut().push(name.to_owned());
                 false
             };
-            let mut reader = Reader::new(Kernel::read(Path::new("/proc")), &matches);
+            let turn = Mutex::new(());
+            let mut reader = Reader::new(Kernel::read(Path::new("/proc")), &matches, &turn);
             let info = PathBuf::from(format!("/proc/self/fdinfo/{}", held.as_raw_fd()));
             let mut read = reader.ring_names(Path::new("/proc/self"), &info);
             for _ in 0..AGAIN {
@@ -1215,7 +1219,12 @@ fn a_real_ring_s_record_of_several_pieces_hands_over_each_slot_s_name() {
 
 /// How long the case below keeps a reader inside its read of the ring's
 /// record once the other reader stands at its table and no read of the
-/// record comes.
+/// record comes. Readers that read one at a time make no such read
+/// however long the reader is kept, so the span only has to outlast the
+/// step from a reader's open of its table to its first read of the
+/// record, which readers that do not wait take at once: a longer step, as
+/// on a loaded host, lets such readers pass the case and fails no others.
+/// A passing run of the case lasts this span longer.
 const QUIET: Duration = Duration::from_millis(500);
 
 /// An inotify instance that queues each open and each close of one ring's

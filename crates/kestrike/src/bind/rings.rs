@@ -114,6 +114,22 @@
 //! reads as vanished, so a ring moved between two numbers before each read
 //! of its link, each number having vanished once, is not reported either.
 //!
+//! The kernel lists a ring's table in the ring's `fdinfo` only where it
+//! takes the ring's lock without waiting, and it holds that lock while it
+//! prints the record. A reader reads a record that shows no table again,
+//! up to [`READS`] reads, and behind them reads the number's link again,
+//! as it does for a missing record: the reads opened the record by its
+//! path, so a number that names no ring any more held a ring that left
+//! it, whose number another file can have taken, and the passes go on,
+//! while a number that still reads as a ring's fails the pass. Two
+//! processes can hold one ring, as a parent and the child it forked do,
+//! and two readers of a round would read it at one time, each shown no
+//! table while the kernel prints the record for the other. The readers of
+//! a round therefore read the records of rings one at a time, under one
+//! lock of the round, as [`Host::rings_of`] states. A holder of a ring's
+//! lock outside the round, a submission or another process's read of the
+//! record, still shows a reader no table.
+//!
 //! A child inherits its parent's rings at the fork, and a process that
 //! starts after the listing passed its ID is not in that listing. So the
 //! pass runs in rounds, as the descriptor walk does: each round lists the
@@ -208,8 +224,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::panic;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 
 use super::host::{CHUNK, Host};
@@ -222,7 +238,12 @@ use super::walk::{
 const RING: &str = "anon_inode:[io_uring]";
 /// Reads of one ring's `fdinfo` before the pass fails. The kernel lists the
 /// table only when it takes the ring's lock without waiting, so a read
-/// beside a submission can print only the count.
+/// beside a holder of that lock can show no table: a submission, or
+/// another process's read of the record, a second bind's on the host
+/// among them, for which the kernel holds the lock while it prints. A
+/// reader of the pass's own round is no such holder: the readers of a
+/// round read the records of rings one at a time, as [`Host::rings_of`]
+/// states.
 const READS: usize = 8;
 /// Interrupted reads in a row of one ring's `fdinfo`, with no byte read
 /// between them, at which [`Reader::table`] returns the interrupt. A
@@ -271,7 +292,8 @@ impl Host {
     /// accept is, so a device's node under one is not reported. The bind's
     /// check asks for the names of devices, which are short.
     ///
-    /// The readers call `matches` concurrently, each for every name its
+    /// The readers call `matches` from their own threads, one reader of a
+    /// round at a time, each for every name its
     /// scan hands over that it has not kept, and copy a name only when
     /// `matches` accepts it.
     /// Each reader keeps an accepted name once, so the pass holds at most
@@ -313,7 +335,8 @@ impl Host {
     ///   process's `task` directory hold no exact pair, as [`threads`]
     ///   states.
     /// - [`Unanswered::Reads`] when [`READS`] reads of one ring's `fdinfo`
-    ///   each read as [`Table::Short`].
+    ///   each read as [`Table::Short`] and the ring's number still reads as
+    ///   a ring's behind them.
     /// - [`Unanswered::Passes`] when [`PASSES`] passes over one task's table
     ///   each showed a sign of a moved ring.
     /// - [`Unanswered::Moving`] when, with `closing`, the count of entered
@@ -466,6 +489,23 @@ impl Host {
     /// of those processes until none is left or a read failed. A reader
     /// that cannot start leaves its share to the others.
     ///
+    /// The readers read the records of rings one at a time: each holds one
+    /// lock of this call across each read of a ring's record, a first read
+    /// and a read made again alike. The kernel holds a ring's lock while it
+    /// prints the ring's record, and two processes can hold one ring, so a
+    /// reader that read the ring beside another reader's print of it would
+    /// be shown no table, at each of its reads where the table is long. A
+    /// call with one reader, as a closing pass makes, takes the lock
+    /// uncontended and starts no thread for it. The lock holds no reader
+    /// outside the call: another process that reads a ring's record, a
+    /// second bind on the host among them, still shows a reader no table,
+    /// and [`READS`] bounds the reads made again for it.
+    ///
+    /// A reader calls `matches` inside its read of a record, so `matches`
+    /// runs under the lock: it reads no ring's record through this call's
+    /// readers and enters no reading of the rings, which would wait on the
+    /// lock it stands under.
+    ///
     /// # Errors
     ///
     /// The cause a reader recorded first for a read that failed, as
@@ -484,8 +524,9 @@ impl Host {
         names: &mut BTreeSet<String>,
     ) -> Result<(), Unanswered> {
         let (next, failed) = (AtomicUsize::new(0), OnceLock::new());
+        let turn = Mutex::new(());
         let read = || {
-            let mut reader = Reader::new(kernel, matches);
+            let mut reader = Reader::new(kernel, matches, &turn);
             while failed.get().is_none() {
                 let Some(&pid) = listed.get(next.fetch_add(1, Ordering::AcqRel)) else {
                     break;
@@ -528,9 +569,12 @@ impl Host {
 /// descriptor-table directory records. A reader that meets a ring also
 /// holds, from then on, the piece of [`CHUNK`] bytes it reads a ring's
 /// record through and the [`CARRY`] bytes a [`Scan`] keeps between pieces.
+/// The readers of one round share `turn`, the lock a reader holds across
+/// each read of a ring's record, as [`Host::rings_of`] states.
 struct Reader<'m, M> {
     kernel: Kernel,
     matches: &'m M,
+    turn: &'m Mutex<()>,
     names: BTreeSet<String>,
     records: Vec<u8>,
     chunk: Vec<u8>,
@@ -539,11 +583,13 @@ struct Reader<'m, M> {
 
 impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// A reader that has kept no name, with its buffer of directory
-    /// records and no scratch for a ring's record yet.
-    fn new(kernel: Kernel, matches: &'m M) -> Self {
+    /// records and no scratch for a ring's record yet, which reads a
+    /// ring's record under `turn`.
+    fn new(kernel: Kernel, matches: &'m M, turn: &'m Mutex<()>) -> Self {
         Self {
             kernel,
             matches,
+            turn,
             names: BTreeSet::new(),
             records: vec![0u8; RECORDS],
             chunk: Vec::new(),
@@ -622,8 +668,10 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// to read. The table is therefore read at least twice, so a ring that
     /// moved during one pass alone is read by the other. The passes go on
     /// while one shows a sign of a move: a number whose link reads as
-    /// vanished for the first time, a ring whose `fdinfo` is missing while
-    /// its number's link still reads as a ring's, or rings at other
+    /// vanished for the first time, or names no ring any more for the first
+    /// time behind reads of its record that showed no table; a ring whose
+    /// `fdinfo` is missing while its number's link still reads as a
+    /// ring's; or rings at other
     /// numbers than the pass before found them at. A number whose link
     /// vanishes again is no sign, so a process that opens and closes files
     /// at the same numbers throughout does not fail the pass. A ring's
@@ -660,19 +708,26 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// the listing returns its name, relative to the open directory. `None`
     /// when the table itself vanished.
     ///
-    /// Where a ring's `fdinfo` is missing, as
-    /// [`ring_names`](Self::ring_names) states, the pass reads the number's
-    /// link again through the open table. A link that has vanished, or
-    /// that names no ring any more, is a ring that left the number, and
-    /// the number joins `gone`. A link that still reads as a ring's is a
-    /// ring whose table the pass did not read: the pass counts as moved
-    /// whatever `gone` holds, so [`files`](Self::files) makes another.
+    /// Where a ring's `fdinfo` is missing, or shows no table at each of its
+    /// reads, as [`ring_names`](Self::ring_names) states, the pass reads the
+    /// number's link again through the open table. A link that has
+    /// vanished, or that names no ring any more, is a ring that left the
+    /// number, and the number joins `gone`: the record was opened by its
+    /// path behind the first read of the link, so it can be that of a file
+    /// that took the number since, which holds no table. A link that still
+    /// reads as a ring's is a ring whose table the pass did not read.
+    /// Behind a missing record the pass counts as moved whatever `gone`
+    /// holds, so [`files`](Self::files) makes another. Behind reads that
+    /// showed no table the pass fails: a holder outside the round held the
+    /// ring's lock at each of them.
     ///
     /// # Errors
     ///
     /// [`Unanswered::Unread`] for a table or a link that cannot be read
-    /// while its task is [`present`], and as
-    /// [`ring_names`](Self::ring_names) states for a ring's `fdinfo`. Behind
+    /// while its task is [`present`], [`Unanswered::Reads`] for a ring
+    /// whose `fdinfo` showed no table at every read and whose number still
+    /// reads as a ring's, and as [`ring_names`](Self::ring_names) states
+    /// for any other read of a ring's `fdinfo`. Behind
     /// a failed read the listing reads no further link, and the call
     /// returns that read's cause once the listing has ended.
     fn pass(
@@ -716,20 +771,25 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
                 Ok(None) => pass.moved |= gone.insert(fd.to_owned()),
                 Ok(Some(false)) => {}
                 Ok(Some(true)) => match self.ring_names(task, &task.join("fdinfo").join(fd)) {
-                    Err(cause) => failed = Some(cause),
                     Ok(Some(())) => pass.rings.push(fd.to_owned()),
-                    // The record is missing. A link that still reads as a
-                    // ring's is a ring this pass did not read, at each pass
-                    // that finds it so; any other is a ring that left the
+                    // The record is missing, or showed no table at every
+                    // read. A link that still reads as a ring's is a ring
+                    // this pass did not read, at each pass that finds it
+                    // so: behind a missing record the passes go on, and
+                    // behind reads that showed no table the reading fails
+                    // on them. Any other link is a ring that left the
                     // number.
-                    Ok(None) => {
-                        match ring() {
-                            Err(cause) => failed = Some(cause),
-                            Ok(Some(true)) => pass.moved = true,
-                            Ok(Some(false) | None) => pass.moved |= gone.insert(fd.to_owned()),
+                    unread @ (Ok(None) | Err(Unanswered::Reads)) => {
+                        match (ring(), unread) {
+                            (Err(cause), _) | (Ok(Some(true)), Err(cause)) => failed = Some(cause),
+                            (Ok(Some(true)), Ok(_)) => pass.moved = true,
+                            (Ok(Some(false) | None), _) => {
+                                pass.moved |= gone.insert(fd.to_owned());
+                            }
                         }
                         pass.rings.push(fd.to_owned());
                     }
+                    Err(cause) => failed = Some(cause),
                 },
             }
         });
@@ -752,14 +812,28 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// number is missing so, and so can be a record whose descriptor
     /// stands, which [`pass`](Self::pass) tells apart by the number's link.
     ///
+    /// The reader holds the round's lock across each read and lets it go
+    /// between two, so no other reader of its round stands inside a read
+    /// of a ring's record meanwhile, as [`Host::rings_of`] states. A read
+    /// that shows no table then met a holder of the ring's lock outside
+    /// the round, or the record of a file that took the ring's number,
+    /// which [`pass`](Self::pass) tells apart by the number's link as well.
+    ///
     /// # Errors
     ///
     /// [`Unanswered::Unread`] if the file is unreadable while the task is
     /// [`present`] or reads as [`Table::Unread`], and [`Unanswered::Reads`]
     /// if all [`READS`] reads show the table [`Table::Short`].
     fn ring_names(&mut self, task: &Path, info: &Path) -> Result<Option<()>, Unanswered> {
+        let turn = self.turn;
         for _ in 0..READS {
-            match present(task, self.table(info))? {
+            let read = {
+                // The lock guards no value, so one that a reader's panic
+                // poisoned is held as any other.
+                let _held = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                self.table(info)
+            };
+            match present(task, read)? {
                 None => return Ok(None),
                 Some(Table::Whole) => return Ok(Some(())),
                 Some(Table::Unread) => return Err(Unanswered::Unread),
@@ -837,9 +911,10 @@ struct Pass {
     /// The numbers whose link read as a ring's, in ascending order.
     rings: Vec<OsString>,
     /// Whether the pass showed a sign of a move beside its rings' numbers:
-    /// a descriptor vanished whose number no earlier pass found vanished,
-    /// a ring's `fdinfo` was missing while its number's link still read as
-    /// a ring's, or the listing itself vanished.
+    /// a descriptor vanished, or named no ring any more behind reads of
+    /// its record that showed no table, whose number no earlier pass found
+    /// so, a ring's `fdinfo` was missing while its number's link still read
+    /// as a ring's, or the listing itself vanished.
     moved: bool,
 }
 

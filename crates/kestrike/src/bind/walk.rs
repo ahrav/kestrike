@@ -675,7 +675,8 @@ pub(crate) enum Unanswered {
     /// listing of the ring's table: no count, in a record that is empty or
     /// ends at a line's end, or a count above zero with no slot line where
     /// the kernel's release reads as one that prints the count outside the
-    /// ring's lock.
+    /// ring's lock. The ring's number still read as a ring's behind those
+    /// reads.
     Reads,
     /// Each pass a ring pass allows over one task's descriptor table showed
     /// a sign of a moved ring.
