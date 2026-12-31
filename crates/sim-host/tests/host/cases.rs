@@ -618,6 +618,10 @@ pub const CASES: &[(&str, fn())] = &[
         the_harness_waits_for_a_child_it_started,
     ),
     (
+        "a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread",
+        a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread,
+    ),
+    (
         "two_runs_alive_at_once_each_keep_the_directory_of_their_case",
         two_runs_alive_at_once_each_keep_the_directory_of_their_case,
     ),
@@ -7650,6 +7654,29 @@ fn the_harness_waits_for_a_child_it_started() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "{status}");
+}
+
+/// The runner holds as many cases side by side as a `--test-threads` word
+/// gives, so a start of this executable with `--test-threads=1` runs one
+/// case at a time, and without the word eight cases for each thread of
+/// `RUST_TEST_THREADS`: four threads where the variable is absent or no
+/// number, and one where it is zero.
+fn a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread() {
+    for (word, environment, count) in [
+        (Some(1), Some("4"), 1),
+        (Some(3), None, 3),
+        (None, Some("4"), 32),
+        (None, Some("1"), 8),
+        (None, Some("0"), 8),
+        (None, Some("many"), 32),
+        (None, None, 32),
+    ] {
+        assert_eq!(
+            super::runner::side_by_side(word, environment),
+            count,
+            "{word:?} {environment:?}"
+        );
+    }
 }
 
 /// Set for the second run that
