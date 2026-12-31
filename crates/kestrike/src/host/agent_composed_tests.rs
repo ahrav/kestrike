@@ -133,7 +133,7 @@ fn dead_votes(agent: &Agent, own: Host, reading: Reading) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn beats_to(out: &Outputs, to: Host) -> Vec<Vec<u8>> {
+pub(super) fn beats_to(out: &Outputs, to: Host) -> Vec<Vec<u8>> {
     (out.heartbeats.iter())
         .filter(|(peer, _)| *peer == to)
         .map(|(_, bytes)| bytes.clone())
@@ -150,14 +150,14 @@ fn deliver(out: &Outputs, link: &Link) -> usize {
     nominations
 }
 
-struct Standby {
-    agent: Agent,
-    link: &'static Link,
+pub(super) struct Standby {
+    pub(super) agent: Agent,
+    pub(super) link: &'static Link,
     now: Cell<u64>,
-    inbound: RefCell<Vec<Vec<u8>>>,
+    pub(super) inbound: RefCell<Vec<Vec<u8>>>,
     nominations: Cell<usize>,
     /// The probers' DEAD reading of a suspect.
-    reading: Reading,
+    pub(super) reading: Reading,
     /// The failure kinds C's detector read of A after each turn, in order.
     read: RefCell<Vec<Failure>>,
     fence: Option<Shared>,
@@ -167,7 +167,7 @@ struct Standby {
 }
 
 impl Standby {
-    fn new(store: &Shared) -> Self {
+    pub(super) fn new(store: &Shared) -> Self {
         Self {
             agent: agent_of(c_host(), store),
             link: Box::leak(Box::default()),
@@ -181,7 +181,7 @@ impl Standby {
         }
     }
 
-    fn turn(&mut self, now: u64) {
+    pub(super) fn turn(&mut self, now: u64) {
         self.now.set(now);
         let statuses: Vec<Status> = match self.waiting.get() {
             true => self.link.status.take().into_iter().collect(),
@@ -719,9 +719,9 @@ fn a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominate
     assert_eq!(nominations, 0, "a standing park");
 }
 
-const TURN_US: u64 = 100 * H;
+pub(super) const TURN_US: u64 = 100 * H;
 
-fn agent_turning_each(own: Host, store: &Shared) -> Agent {
+pub(super) fn agent_turning_each(own: Host, store: &Shared) -> Agent {
     let fast = watch_bounds();
     let bounds = WatchBounds {
         detect: DetectBounds {
