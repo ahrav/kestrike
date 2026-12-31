@@ -159,6 +159,7 @@ fn an_end_of_a_stream_that_does_not_add_up_is_no_evidence() {
         (5, vec![], 5, false),
         (4, vec![4, 0], 0, false),
         (9, vec![5, 1], 2, false),
+        (3, vec![3], 0, false),
         (3, vec![u64::MAX, 4], 0, false),
         (0, vec![u64::MAX], 1, false),
     ] {

@@ -544,7 +544,7 @@ failed, a record that was printed can still be gone after a power cut, and the c
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
 | `together` | whether, at a pick that offered them to the device, the driver held one accepted write on each of the four named extents together. The disk sets it by that finding alone. It stays `true` for the stream through a further ask and in the closing record, and a stream that ends with no such pick states `false`. It says nothing of whether a write was still out at the former's end. The armed check counts the record only where it reads `true` |
-| `ended` | `null` while the disk may still submit, and for good where the owner was killed, where its driver was never handed back or where the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end on its desk at once, with each write still out as outstanding; that record is on file at the owner's next turn that finds the worker free, or at the hand-back. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. The armed check counts a record that states an end only where `outstanding` is above 0 or a terminal's status deposes the owner. In the forms `foreign` and `refused` such an end does not show that a write was out at the preempt: one that the former submitted behind it ends with a conflict as well |
+| `ended` | `null` while the disk may still submit, and for good where the owner was killed, where its driver was never handed back or where the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end on its desk at once, with each write still out as outstanding; that record is on file at the owner's next turn that finds the worker free, or at the hand-back. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. The armed check counts a record that states an end only where `outstanding` is above 0 or a terminal's status deposes the owner. In the forms `foreign` and `refused` such an end does not show that a write was out at the preempt: one that the former submitted behind it ends with a conflict as well. A reader takes no end that does not add up: each status counts a write, no more than four writes have no terminal, the two together are `submitted`, and a stream that was `together` submitted no fewer than four |
 | `store_files` | in the forms `foreign` and `refused` alone: this state directory's `soak-store`, listed by the worker directly ahead of the record as `carried` of `cell-successor.<ordinal>` lists its copy, or `null` where it was not read whole or where its rows take more than half of a record file; a reader takes no listing past those bounds. The first record of the stream's end has a listing of its own, and the later ones of that end repeat it. It costs the worker's thread at least two readings of the directory a tenure, each under the bounds of `carried`, and a look for an ask waits behind one. That thread runs on the owner's CPU, so a listing's time there is taken from the owner's turns |
 
 A block repeats one word of 64 bytes: `pending` and a zero byte, then the session, the extent's index and the
@@ -594,7 +594,8 @@ is run again.
 
 Each of the two exits 1 with its line where an extent failed: a command on it ended without success, or its read found
 another byte. Where no extent failed and a command was never tried, as a read behind a status that deposed the owner, it
-exits 1 with no line and says so: the record stands and is no result. A write of the former that lands behind the verified block and ahead of a read shows in that
+exits 1 with no line and says so: the record stands and is no result. The one status serves both, and the line
+`OVERWRITE` or `READBACK` tells the failure from no result. A write of the former that lands behind the verified block and ahead of a read shows in that
 read, and the record names the write by its tag, its session and its sequence number. A write that lands ahead of
 the verified block, or behind the last read, shows nowhere. The record of an unequal extent stays: a further
 `overwrite` or `readback` of that tenure exits 1 with no line and asks for nothing. An ask that stood before that
@@ -621,7 +622,7 @@ reads. Each holds a row for each extent under `extents`:
 | `range` | the extent as `[start, end)`, in bytes of the device |
 | `read` | the raw status of the read, `null` where the overwrite's write ahead of it failed or the owner was deposed or its driver lost ahead of it |
 | `equal` | `true` only where that read succeeded and every byte is the verified block's |
-| `differs` | `null`, also behind a failed command, or the `offset` of the first other byte with the `tag`, the `session` and the `sequence` that its 64-byte word carries, all three `null` where that word starts with no tag. Three that are the verified block's own name a block of another start |
+| `differs` | `null`, also behind a failed command, or the `offset` of the first other byte with the `tag`, the `session` and the `sequence` that its 64-byte word carries, all three `null` where that word starts with no tag. Three that are the verified block's own do not say which start wrote the word: a damaged byte elsewhere in it leaves them as they are |
 
 ### `successor` and the armed check
 
@@ -715,7 +716,8 @@ The standing rules judge the keys. Behind them, in the arm `event`:
   `RESULT`. Where no such record stands and no rule above withholds, the standing verdict is the result.
 
 In the arm `control` the cycle is one tenure with no successor, in any form. A check of the event `successor` in the forms
-`foreign` and `refused` is held to the rules of its section below in this arm too, but for rule 6, and no verdict of it
+`foreign` and `refused`, and one of any event over a start that took the volume over from the other host, is held to the
+rules of its section below in this arm too, but for rule 6, and no verdict of it
 holds: the standing
 rules ask the former for nothing under that word. For each other cycle the check adds one of these rules there,
 that on an unequal extent: an overwrite record with one fails a verdict that holds as `check:overwrite`, and a readback
@@ -751,7 +753,9 @@ another session, start record or extent or states a read submitted ahead of a wr
 terminal. A record that states another wait than the disk's one second is exit 1 with no line too. A record that stands only behind
 the limit is none. A printed record can still be gone after a power cut, as at `pending`. Behind a Report that shows
 another pair holding, a write or a read that the device accepted, whole or in part, is exit 1 with the
-line, whatever became of the others: the registration was gone and the device still took its command. A reservation's
+line, whatever became of the others, where the record is sound: the times of its four writes in the order of the extents
+and then of its reads do not run back. The registration was gone and the device still took its command. Where the Report
+still lists the former, the reason on the error stream names that alone, and the record states the command. A reservation's
 refusal is the generic status 0x83 of the device or the kernel's error for it (`EBADE`). An abort, a medium's error and
 another error of the kernel do not say that the holder kept the command off, and each status stands in the record. In the forms `self` and `foreign` a former tries nothing behind its
 tenure, and `late` prints `LATE none` with exit 0. An entry at the name `cell-late.<start>` contradicts such a form, and
@@ -793,6 +797,7 @@ refuses a later `mark`: one that ran ahead of the stream's end is asked again be
   once more behind the last terminal, and the boundary names that record by its digest;
 - in the form `refused`, the late record does not stand, is no late attempt, names an earlier ask than the pending record, or
   states a command that the device accepted. That command stays the finding of `late`;
+- in the form `foreign`, an entry stands under the late record's name: that form's disk tries nothing late;
 - an entry stands under the name of the former's end record and is none of that start;
 - the ledger does not open with the reading that the pending record states, or holds inside it no key whose last row is
   a fill, for which `probe` could ask.
@@ -838,8 +843,9 @@ it exits 1 and names the event. It may have refilled the cache by then, so no la
 `event`. Under `control` rule 6 is not asked, so `check:6` and `check:6-silent` are not told; the other findings below are,
 and each other cycle gives no result with that arm named.
 
-The standing check reads the carried files on its own ahead of the rules here, which read them again. The caller holds
-them still from the copy to the end of `check`.
+The check reads the boundary record and the peer's open record twice, once for the standing rules and once for the rules
+here. The caller holds them still from the copy to the end of `check`. A peer's open record that does not read the second
+time gives no result.
 
 The rows stand in the order in which they are told. The two that exit 2 decide ahead of any connection and publish no
 report.
@@ -853,11 +859,12 @@ report.
 | the ledger holds a row behind `pending`, or the replies hold an acknowledged fill, a hit or a mismatched get | `check:6` |
 | a key whose last row inside `pending` is a fill answers no hit | `check:missed-fill` |
 | the former gave fewer than two replies, and its end states a cause that is no loss of its registration | `check:6-silent` |
-| an extent of an `overwrite` or `readback` record failed | `check:overwrite` or `check:readback`, as in the form `self`, and no result for one that was never tried |
+| an extent of an `overwrite` or `readback` record failed | `check:overwrite` or `check:readback`, as in the form `self`, and no result for one that was never tried or whose read states no other byte and is not equal |
 | the former gave fewer than two replies, and its silence decides nothing: the boundary states no end of it, one with no cause or one behind a requested stop; or its end is one of the two below, and it had left an ask of `probe` unanswered, had given one reply or still listened when `mark` looked | no result, with the case named. A stop ends any tenure, an owner that still runs can still answer, and the other three can befall a former that the preempt deposed a moment later |
 | the pending record does not read, contradicts itself, is one of another run or cycle or another one than `mark` read, states no whole listing, states another reading of the ledger than `pending`, or states no end; or its stream ended with no write out and no status that deposes | no result: nothing shows that the preempt met the stream |
 | the pending record names other extents than the `overwrite` and `readback` records | no result |
-| the former's ledger holds no fill inside `pending`, or an excused key on which the boundary rests missed | no result: no fill of the former is shown |
+| the former's ledger holds no fill inside `pending`, or the excused key missed | no result: no fill of the former is shown |
+| a pending record of the second host's own does not read, or states no store or no ledger | no result. That host need not have left one |
 | the second host's ledger names a key that the former had filled, as behind a `fill` there ahead of this check, or its pattern record stands | no result, and the reason names the key or the record: the value of that `fill` can stand in the place of the former's |
 | no readback record of the judged start, an early one, or one with no overwrite of its own | no result, as in the form `self` |
 
@@ -878,7 +885,8 @@ cause with a requested stop is none, and decides nothing.
   and the cycle is no result.
 
 **Findings stand ahead of a refusal.** Behind a fence that shows the takeover, a failure of any row is told also where a
-later row would withhold a pass. The report then states that reason under `refused`. Otherwise an acknowledgment of the
+later row would withhold a pass. The report then states that reason under `refused`, but for an extent that was never
+tried, which it states in that extent's record alone. Otherwise an acknowledgment of the
 former behind the boundary would go untold in a cycle whose readback began early. That holds behind a crash judge that
 gave a verdict: behind one that refused, as over a `cell-reuse.<start>` that does not read, the cycle is no result and
 says why. An acknowledgment behind the boundary is told as `check:6` beside a missed fill too: a late invalidation of a
@@ -888,15 +896,17 @@ fill which the former acknowledged inside the boundary was lost, and that no act
 `check:6` is also the code of the standing rule's other failures, those on the order of the sessions and the versions, so
 its reader looks for the row or the reply. A row behind the boundary shows an act behind the reading of `pending`, and a
 `fill` or `reuse` that ran ahead of the preempt gives one too. A reply to `probe` is the one ground that the order of the
-steps places behind the preempt.
+steps places behind the preempt. The standing rule stops at a silent former ahead of the order of the sessions, so the
+rules here ask for that order where the silence decides nothing: a row of the former under its successor's session, or one
+of the second host under no later session than the former's, is `check:6` and no withheld pass.
 
 **An excused key.** The standing rules excuse the key of the first act of the pattern that the former's ledger lacks,
-since that act can have taken effect with no acknowledgment. The check names it under `excused` of `inherited`. Where the
-boundary rests on that key, as the key of the row `last_seq` or the one that `probe` asks for, its miss shows neither a
-lost fill nor a kept one, and the cycle is no result. Each other miss of a filled key is a finding. No key rests on a
-named extent.
+since that act can have taken effect with no acknowledgment. The check names it under `excused` of `inherited`. Its miss
+shows neither a lost fill nor a kept one, wherever the key stands, and the cycle is no result. Each other miss of a filled
+key is a finding. No key rests on a named extent.
 
-**What the preempt met.** `RESULT` holds `at_preempt`, and the report states it under `takeover` too, with the carried
+**What the preempt met.** Behind a fence that shows the takeover `RESULT` holds `at_preempt`, and the report states it
+under `takeover` behind every fence, with the carried
 records as `boundary` and `former_pending`. The word is read from the pending record alone, so it stands beside a finding
 and a withheld verdict as well and is absent or null where that record does not read. It has the meaning below in a pass.
 It is told and judges nothing:
@@ -933,13 +943,16 @@ It leaves these open:
   its volume, a recorded modification of the volume among them. Beside the fence and the stream's end each stands for the
   loss of the registration.
 - A pass by the former's end shows no former owner that lives on behind the preempt. One that answers `probe` shows that.
+- The end of a former that answered `probe` twice is the caller's to read from `cell-end.<start>`: the check passes by the
+  two replies and asks for no end, and a cycle whose former left none is no result.
 - No write that the former acknowledged without a row of its ledger is told. `fill` writes a row behind each
   acknowledgment, and the exercise runs none behind `pending`.
 - The successor's record names the former by its host and its session and not by its start record. A whole set of the
   former's files that an earlier launch of the same run, cycle, number and session left agrees with itself and is not
   told: a run's name is used once.
 - `mark` and `probe` wait on no entry that takes the place of a directory above the state directory. The crash check opens
-  those directories by its own hold, which can wait on a FIFO there.
+  those directories by its own hold, which can wait on a FIFO there and then reach no verdict: the caller holds that path
+  still too.
 
 ## The clock's word
 

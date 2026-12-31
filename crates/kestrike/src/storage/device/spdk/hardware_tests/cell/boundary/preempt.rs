@@ -6,15 +6,16 @@
 //! host's start waited, and each row behind it counts as one behind the boundary. The record states what the former's
 //! host knows. The preempt itself stands in the successor's fence record, on the other host.
 
+use std::io::BufRead;
 use std::path::Path;
 
 use serde_json::{Map, Value};
 use sha2::Digest;
 
-use super::super::ledger::Ledger;
+use super::super::ledger::MAX_LEDGER;
 use super::super::tools::hex;
 use super::super::units::digest_formed;
-use super::{WITHDRAWN, refused};
+use super::{WITHDRAWN, refused, regular};
 
 pub(crate) const EXCLUDED_BY: &str = "preempt";
 /// `mark-made`: the exercise made the mark that the takeover started from. `no-detach`: the former stayed attached.
@@ -60,9 +61,11 @@ pub(crate) struct Preempt {
 
 /// What [`read`](super::read) finds in the open record that the caller carried with this one: the ordinal and the
 /// session. The rules judge the former by that session. A boundary that names another start than the former's records is a
-/// finding of the check that knows the preempt, and exit 2 here would hide it.
+/// finding of the check that knows the preempt, and exit 2 here would hide it. `read` is false where the record did not
+/// read again: such a one names no start, and so no other one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Beside {
+    pub(crate) read: bool,
     pub(crate) ordinal: Option<u64>,
     pub(crate) session: Option<u64>,
 }
@@ -74,9 +77,16 @@ impl Beside {
         let opened = text.and_then(|text| serde_json::from_str::<Value>(&text).ok());
         let number = |member: &str| opened.as_ref()?.get(member)?.as_u64();
         Self {
+            read: opened.is_some(),
             ordinal: number("ordinal"),
             session: number("session"),
         }
+    }
+
+    /// `another` is whether the open record reads and names another start than `ordinal` under `session`.
+    #[cfg(test)]
+    pub(crate) fn another(&self, ordinal: u64, session: u64) -> bool {
+        self.read && (self.ordinal, self.session) != (Some(ordinal), Some(session))
     }
 }
 
@@ -169,22 +179,45 @@ pub(crate) fn deposed(cause: &str, session: u64) -> bool {
     behind.is_some_and(|word| word.is_empty() || kind(word))
 }
 
-/// `rows_of` counts the rows of `ledger` behind its header in the first bytes of its file, which the reading states. The
-/// bytes are the rows as the ledger's writer renders them. It is `None` where no row ends at that length, and where the
-/// bytes have another digest.
-pub(crate) fn rows_of(ledger: &Ledger, (bytes, sha256): &Reading) -> Option<u64> {
-    let header = serde_json::to_string(&ledger.header);
-    let lines = ledger.lines.iter().map(serde_json::to_string);
-    let (mut digest, mut read) = (sha2::Sha256::new(), 0);
-    for (row, text) in (0..).zip(std::iter::once(header).chain(lines)) {
-        let text = text.ok()? + "\n";
-        digest.update(&text);
-        read += text.len() as u64;
-        if read >= *bytes {
-            return (read == *bytes && hex(&digest.finalize()) == *sha256).then_some(row);
+/// `opened` reads the ledger at `path` once. It gives the count of the whole rows behind the header inside the first bytes
+/// that `reading` states, and the length and the SHA-256 of the whole file. The count is `None` where no row ends at that
+/// length and where those bytes have another digest. Both digests are of the file's own bytes: a row in another spelling
+/// parses alike and is none of the reading's.
+///
+/// # Errors
+///
+/// As [`regular`], the failure of a read, and a file that grows past a ledger's size.
+pub(crate) fn opened(
+    path: &Path,
+    (bytes, sha256): &Reading,
+) -> std::io::Result<(Option<u64>, Reading)> {
+    let mut file = std::io::BufReader::new(regular(path)?);
+    let (mut inside, mut whole) = (sha2::Sha256::new(), sha2::Sha256::new());
+    let (mut read, mut feeds, mut ended) = (0_u64, 0_u64, false);
+    loop {
+        let block = match file.fill_buf() {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            block => block?,
+        };
+        if block.is_empty() {
+            break;
+        }
+        let left = usize::try_from(bytes.saturating_sub(read)).unwrap_or(usize::MAX);
+        let head = &block[..left.min(block.len())];
+        inside.update(head);
+        whole.update(block);
+        feeds += head.iter().filter(|byte| **byte == b'\n').count() as u64;
+        ended = head.last().map_or(ended, |last| *last == b'\n');
+        let taken = block.len();
+        file.consume(taken);
+        read += taken as u64;
+        if read > MAX_LEDGER {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
         }
     }
-    None
+    let same = ended && read >= *bytes && hex(&inside.finalize()) == *sha256;
+    let rows = feeds.checked_sub(1).filter(|_| same);
+    Ok((rows, (read, hex(&whole.finalize()))))
 }
 
 #[cfg(test)]

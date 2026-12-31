@@ -7,8 +7,9 @@
 //! the stream's end ([`Pending::in_flight`]): a stream that ended with every write landed shows no write that the
 //! takeover met. The failures `check:1` and `check:2` are told without them: each is a finding of wrong bytes. Behind
 //! the three, a record of any start of the cycle with a named extent that is not equal to its verified block, by a
-//! failed command or by another byte, fails a verdict that holds, as `check:overwrite` or `check:readback`. Where none
-//! does, the judged start must have left a readback record of its own, or the verdict is withheld by that record's
+//! failed command or by another byte, fails a verdict that holds, as `check:overwrite` or `check:readback`. A read that
+//! ended whole and states neither is no evidence, and withholds it. Where none
+//! fails, the judged start must have left a readback record of its own, or the verdict is withheld by that record's
 //! name: the standing rules judge the keys, and with no readback nothing shows that the named extents were read again.
 //! That record names its overwrite, so the one rule asks for both steps. A readback that began ahead of its asked wait
 //! withholds the verdict too: that record is no evidence of the time it was asked to let pass. So does a readback with
@@ -18,8 +19,8 @@
 //! The arm `control` is one tenure with no successor, and takes one of these rules: a record with an unequal extent
 //! fails a verdict that holds, by the same two names and with no prerequisite ahead of it. The check asks no fence
 //! record, no pending record, no readback record, no asked wait and no named overwrite there, and a record that is
-//! refused withholds nothing. The arm is the word that the check was given, and no rule holds it to the starts of the
-//! cycle.
+//! refused withholds nothing. The arm is the word that the check was given. A start that took the volume over from the
+//! other host, as its successor record shows, is no such tenure, whatever the event that the check was given.
 //!
 //! A record is evidence for the start at whose name it stands only where it is of the session that this start's
 //! accepted open states, states the digest of this start's own record and states the four named extents. A record that
@@ -44,10 +45,12 @@ use super::super::super::cell::exercise::{Exercise, opening, ordinals, record_na
 use super::super::super::cell::inputs::Base;
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::rules::{Arm, Event};
+use super::super::super::cell::state;
 use super::super::check::failed_as;
 use super::super::crash::{Verdict, stood};
 use super::super::instants::{self, recorded};
 use super::super::reading::launched;
+use super::super::successor as overtaking;
 use super::block::ranges;
 use super::commands::former;
 use super::fence::Fence;
@@ -153,8 +156,11 @@ fn absent(kind: &str, ordinal: u64, step: &str) -> String {
 impl Taken {
     pub(crate) fn of(exercise: &Exercise, ordinal: u64, taking: Taking) -> Self {
         let (base, bound) = (&exercise.base, taking.bound);
+        // A start that took the volume over from another host left a record of its takeover, also one that does not read, and
+        // no word of its check makes it the one tenure of a control.
+        let took = state::read(&base.state, &overtaking::record_name(ordinal));
         let alone = exercise.arm == Arm::Control && exercise.event != Event::Successor;
-        let paired = taking.form.made() && !alone;
+        let paired = taking.form.made() && !(alone && matches!(took, Ok(None)));
         Self {
             taking,
             arm: exercise.arm,
@@ -237,7 +243,7 @@ impl Taken {
         let unshown = || {
             pairing
                 .and_then(|pairing| pairing.unmet(&result, self.reads()))
-                .or_else(|| pairing.and_then(|_| refusal(&self.pending)).cloned())
+                .or_else(|| pairing.and_then(|_| self.unformed()))
                 .or_else(|| {
                     refusal(&self.overwrite)
                         .or(refusal(&self.readback))
@@ -327,6 +333,14 @@ impl Taken {
     fn early(&self) -> Option<String> {
         let mut readbacks = self.readback.iter().flatten().flatten();
         readbacks.find_map(Readback::early)
+    }
+
+    /// The refusal of the first pending record of the judged host that does not read or that states its store and its ledger
+    /// otherwise than a start of the cycle's form does. That host need not have left one.
+    fn unformed(&self) -> Option<String> {
+        let mut streams = self.pending.iter().flatten().flatten();
+        let listed = || streams.find_map(|stream| stream.listed(self.taking.form).err());
+        refusal(&self.pending).cloned().or_else(listed)
     }
 
     /// The refusal of the first readback, of any start, with no overwrite record of the same start, session and start

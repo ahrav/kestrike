@@ -40,7 +40,7 @@ use super::super::successor_tests::successor_record;
 use super::checks_tests::untried;
 use super::disk_tests::OWN;
 use super::fence::Fence;
-use super::fence_tests::{Run, standing, without};
+use super::fence_tests::{Run, standing, unequal, without};
 use super::form::Form;
 use super::hosts_tests::{Plant, Step, stepped};
 use super::pairing::Pairing;
@@ -754,6 +754,10 @@ fn mark_waits_for_the_former_s_end_ahead_of_its_look_and_states_none_at_its_limi
     let ended = without(dir, ("pending", 1), &open, || crossing.marks());
     assert_eq!(ended.0, 0, "beside the start's end");
     std::fs::remove_file(dir.join(record_name("boundary", 1))).unwrap();
+    // The disk of a former of the form `foreign` tries nothing late, so an entry there contradicts the form.
+    state::publish(dir, "cell-late.1", b"{}\n").unwrap();
+    assert_eq!(crossing.marks(), (1, String::new()), "a late record");
+    std::fs::remove_file(dir.join("cell-late.1")).unwrap();
 
     let (exit, pauses, marked) = waits(true);
     assert_eq!((exit, pauses), (0, 3), "the end came at the third pause");
@@ -1135,6 +1139,40 @@ fn a_withdrawn_former_with_no_record_of_its_stream_s_end_is_no_result_and_no_fin
         landed(&mut all.pending);
     });
     withheld(&another, "is another one than mark read");
+    // A stop ends any tenure, and the arm `control` asks the former for nothing.
+    let withdrawn = |all: &mut Carried, behind: &str| {
+        all.boundary["former_end"]["cause"] = format!("Exit::Rerun(Withdrawn){behind}").into();
+        landed(&mut all.pending);
+    };
+    let plain = crossing.checks(|all| withdrawn(all, ""));
+    assert_eq!(told(&plain), "check:6-silent");
+    let stopped = crossing.checks(|all| withdrawn(all, "; a stop was requested"));
+    withheld(&stopped, "behind a requested stop");
+    let control = crossing.checks(|all| {
+        withdrawn(all, "");
+        all.arm = Arm::Control;
+    });
+    withheld(&control, "KESTRIKE_CELL_ARM is control");
+}
+
+/// The standing rule on the order of the two hosts' sessions stops at a silent former. Where that silence decides nothing,
+/// a row of the former under its successor's session is told ahead of the withheld pass.
+#[test]
+fn a_row_under_the_successor_s_session_is_told_beside_a_silence_that_decides_nothing() {
+    let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
+    let endless = |all: &mut Carried| all.boundary["former_end"] = Value::Null;
+    withheld(&crossing.checks(endless), "decides nothing");
+    let session = &crossing.boundary().unwrap()["successor"]["session"];
+    let rows = Rows {
+        session: session.as_u64().unwrap(),
+        ..crossing.seeded(crossing.former().exercise.seed)
+    };
+    let count = crossing.rows().lines.len();
+    let disordered = crossing.checks(|all| {
+        rows.lays(all, (count, count), &[]);
+        endless(all);
+    });
+    assert_eq!(told(&disordered), "check:6");
 }
 
 /// A start of the former that the records name otherwise stands in the place of a failure that rests on those records, as a
@@ -1399,6 +1437,9 @@ fn another_event_than_successor_gives_no_result_whatever_the_standing_rules_say(
     assert!(!stands, "the second host filled nothing");
     state::publish(crossing.second().dir(), PATTERN, record.as_bytes()).unwrap();
     withheld(&plain(), "KESTRIKE_CELL_EVENT is not successor");
+    // The control of one host is a start that took nothing over. This one did, and its empty ledger would owe no fill.
+    let control = crossing.checks(|all| (all.event, all.arm) = (Event::Plain, Arm::Control));
+    withheld(&control, "KESTRIKE_CELL_EVENT is not successor");
 }
 
 /// The two hosts' records name the same four extents, or the second host read blocks that the former never wrote: no
@@ -1422,8 +1463,12 @@ fn the_two_hosts_name_one_set_of_extents_and_the_second_reads_them_again() {
         withheld(&judged, "name other extents");
     }
     withheld(&crossing.changed("readback", &|_| None), "cell-readback.1");
-    let unequal = |text: &str| Some(text.replacen("\"equal\":true", "\"equal\":false", 1));
+    let uncompared = |text: &str| Some(text.replacen("\"equal\":true", "\"equal\":false", 1));
     for kind in ["overwrite", "readback"] {
+        withheld(
+            &crossing.changed(kind, &uncompared),
+            "a read that states no other byte",
+        );
         let judged = crossing.changed(kind, &unequal);
         assert_eq!(told(&judged), format!("check:{kind}"));
         let running = without(crossing.second().dir(), (kind, 1), &unequal, || {
@@ -1449,13 +1494,10 @@ fn the_two_hosts_name_one_set_of_extents_and_the_second_reads_them_again() {
 
 /// Each key whose last row inside the boundary is a fill answers a hit, or the cycle reads `check:missed-fill` and names
 /// the key, also with no readback. The standing rules excuse the key of the first act that the former's ledger lacks,
-/// since that act can have taken effect with no acknowledgment. The result names an excused key. Where the boundary rests
-/// on it, as the key of its last row or the one that `probe` asks for, its miss shows neither a lost fill nor a kept one,
-/// and the cycle is no result. A ledger
-/// cut ahead of each invalidation of a pattern gives both kinds where the pattern invalidates its first key.
+/// since that act can have taken effect with no acknowledgment. The result names an excused key. Its miss shows neither a
+/// lost fill nor a kept one, wherever the key stands, and the cycle is no result. Beside another miss that one is told.
 #[test]
-fn a_filled_key_of_the_former_that_misses_fails_the_cycle_and_an_excused_one_of_the_boundary_withholds()
- {
+fn a_filled_key_of_the_former_that_misses_fails_the_cycle_and_an_excused_one_withholds() {
     let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
     let (pattern, _) = crossing.acts();
     let keys = crossing.former().exercise.keys;
@@ -1498,55 +1540,30 @@ fn a_filled_key_of_the_former_that_misses_fails_the_cycle_and_an_excused_one_of_
         );
     }
 
-    // Under the first seed the pattern's second pass begins with the first key. Under the other it begins with the last
-    // key, whose fill is then the last row ahead of its invalidation, and `probe` asks for the first one.
-    let mut told_of = Vec::new();
-    for goes in [0, keys - 1] {
-        let begins = |seed: &u64| {
-            let former = &crossing.former().exercise;
-            let exercise = Exercise {
-                seed: *seed,
-                ..former.clone()
-            };
-            let (pattern, _) = exercise.loaded().unwrap();
-            let first = (0..keys).find(|key| pattern.fate(*key) != Fate::Once);
-            first == Some(goes)
-        };
-        let seed = (1..10_000).find(begins).expect("a seed of that shape");
-        let rows = crossing.seeded(seed);
-        for at in (keys as usize)..rows.acts.len() {
-            let (lacks, last) = (rows.acts[at], rows.acts[at - 1]);
-            if lacks.op != Op::Invalidate {
-                continue;
-            }
-            let filled = |key: &u64| rows.filled(at, *key).is_some();
-            let held = |key: &u64| rows.acts[..at].iter().rposition(|act| act.key == *key);
-            let asked = (0..keys).filter(filled).min_by_key(held);
-            let rests = [asked == Some(lacks.key), last.key == lacks.key];
-            let judged = crossing.checks(|all| rows.lays(all, (at, at), &[lacks.key]));
-            if rests == [false, false] {
-                assert_eq!(told(&judged), "pass", "{goes} {at}: {}", judged.2);
-                let inherited = &judged.1.unwrap()["inherited"];
-                assert_eq!(inherited["excused"], json!([lacks.key]), "{goes} {at}");
-                assert_eq!(inherited["missed"], json!([]), "{goes} {at}");
-            } else {
-                let named = format!("key {}, on which the boundary rests", lacks.key);
-                withheld(&judged, &named);
-            }
-            told_of.push(rests);
-
-            let other = (0..keys).filter(filled).find(|key| *key != lacks.key);
-            let missed = [lacks.key, other.expect("another filled key")];
-            let judged = crossing.checks(|all| rows.lays(all, (at, at), &missed));
-            assert_eq!(told(&judged), "check:missed-fill", "{goes} {at}: two");
-            let inherited = &judged.1.unwrap()["inherited"];
-            assert_eq!(inherited["excused"], json!([lacks.key]), "{goes} {at}");
-            assert_eq!(inherited["missed"], json!([missed[1]]), "{goes} {at}");
+    let rows = crossing.seeded(crossing.former().exercise.seed);
+    let mut lacked = 0;
+    for at in (keys as usize)..rows.acts.len() {
+        let lacks = rows.acts[at];
+        if lacks.op != Op::Invalidate {
+            continue;
         }
+        lacked += 1;
+        let judged = crossing.checks(|all| rows.lays(all, (at, at), &[lacks.key]));
+        withheld(
+            &judged,
+            &format!("key {} missed, and the first act", lacks.key),
+        );
+
+        let filled = |key: &u64| rows.filled(at, *key).is_some();
+        let other = (0..keys).filter(filled).find(|key| *key != lacks.key);
+        let missed = [lacks.key, other.expect("another filled key")];
+        let judged = crossing.checks(|all| rows.lays(all, (at, at), &missed));
+        assert_eq!(told(&judged), "check:missed-fill", "{at}: two");
+        let inherited = &judged.1.unwrap()["inherited"];
+        assert_eq!(inherited["excused"], json!([lacks.key]), "{at}");
+        assert_eq!(inherited["missed"], json!([missed[1]]), "{at}");
     }
-    for rests in [[false, false], [true, false], [false, true]] {
-        assert!(told_of.contains(&rests), "{rests:?}: {told_of:?}");
-    }
+    assert!(lacked > 1, "{lacked} invalidations");
 }
 
 /// A fill of the second host ahead of the check puts that host's own values in the place of the former's. The standing
@@ -1674,6 +1691,25 @@ fn a_cycle_whose_records_contradict_themselves_or_show_no_kept_fill_is_no_result
     let own = crossing.second().dir().join("cell-pending.1");
     std::fs::write(&own, "{}\n").unwrap();
     withheld(&crossing.checks(|_| {}), "cell-pending.1");
+    // A stream of the second host's own, and then one with no store and no ledger, as a start of the form `self` states it.
+    let second = crossing.second().dir();
+    let mut stream = crossing.carried().pending;
+    let started = state::read(second, "cell-start.1").unwrap().unwrap();
+    stream["started"] = sha256_of(started.as_bytes()).into();
+    stream["session"] = standing(second, "open", 1).unwrap()["session"].clone();
+    stream["run"] = crossing.second().base().run.clone().into();
+    stream["cycle"] = crossing.second().base().cycle.into();
+    let lays = |stream: &Value| {
+        let stream: Pending = serde_json::from_value(stream.clone()).unwrap();
+        std::fs::write(&own, line(&stream)).unwrap();
+    };
+    lays(&stream);
+    assert_eq!(told(&crossing.checks(|_| {})), "pass", "its own stream");
+    for member in ["store_files", "ledger"] {
+        stream.as_object_mut().unwrap().remove(member);
+    }
+    lays(&stream);
+    withheld(&crossing.checks(|_| {}), "no store_files or no ledger");
     std::fs::remove_file(own).unwrap();
 
     let ledger = std::fs::read(crossing.former().dir().join(LEDGER)).unwrap();
@@ -1745,13 +1781,22 @@ fn probe_asks_nothing_over_another_start_s_record_and_keeps_each_reply() {
     }
     assert_eq!(crossing.boundary(), Some(marked));
 
+    let marked = |_: &str| Some(format!("{}\n", crossing.boundary().unwrap()));
+    // A row in another spelling parses alike, and its bytes are none that `mark` read.
+    let ledger = std::fs::read_to_string(dir.join(LEDGER)).unwrap();
+    let spelled = ledger.replacen("{\"seq\":0", "{\"seq\": 0", 1);
+    assert_ne!(spelled, ledger);
+    std::fs::write(dir.join(LEDGER), &spelled).unwrap();
+    assert_eq!(crossing.rows().lines.len(), ledger.lines().count() - 1);
+    assert_eq!(crossing.probes(), (2, String::new()), "another spelling");
+    std::fs::write(dir.join(LEDGER), &ledger).unwrap();
+
     let hit = Replied::Hit {
         version: 0,
         bytes: Vec::new(),
         at_us: None,
         judged_error: false,
     };
-    let marked = |_: &str| Some(format!("{}\n", crossing.boundary().unwrap()));
     without(dir, ("boundary", 1), &marked, || {
         let ran = crossing.probes_as(Some(crossing.form), Some([Replied::Refused, hit]));
         assert_eq!(ran.0, 0);

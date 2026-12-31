@@ -10,7 +10,7 @@
 
 use std::io::Write;
 
-use super::super::super::cell::boundary::preempt::{Beside, Preempt, rows_of};
+use super::super::super::cell::boundary::preempt::{Beside, Preempt, opened};
 use super::super::super::cell::boundary::{Excluded, Record};
 use super::super::super::cell::commands::{Var, last_open};
 use super::super::super::cell::exercise::{Exercise, record_name};
@@ -25,7 +25,7 @@ use super::super::boundary::{
 use super::super::commands::usage;
 use super::super::crash::{Timing, WATCH, filled, window};
 use super::super::reading::launched;
-use super::commands::{Cut, cut, unmet};
+use super::commands::{Cut, cut, unmet, untried};
 use super::desk::PATIENCE_US;
 use super::form::{Form, TAKEOVER, matched};
 use super::late::Late;
@@ -187,6 +187,10 @@ fn marked<'e>(
             record_name(Pending::KIND, last)
         )));
     }
+    // The disk tries nothing late in the form `foreign`, so a record there is of a former that the form does not describe.
+    if form == Form::Foreign {
+        untried(base, last, form)?;
+    }
     if form == Form::Refused {
         let late = taken::<Late>(base, last, bound).map_err(unmet)?;
         let late = late.ok_or_else(|| absent(Late::KIND))?;
@@ -208,9 +212,9 @@ fn marked<'e>(
     let (whole, _, book) = acknowledged(dir, exercise).map_err(refused)?;
     let reading = pending.reading().ok_or_else(|| absent(LEDGER))?;
     let read = book.as_ref().and_then(|(ledger, _)| {
-        let rows = rows_of(ledger, &reading)?;
+        let (rows, _) = opened(&dir.join(LEDGER), &reading).ok()?;
         let mut ledger = ledger.clone();
-        ledger.lines.truncate(usize::try_from(rows).ok()?);
+        ledger.lines.truncate(usize::try_from(rows?).ok()?);
         Some(ledger)
     });
     let ledger = read.ok_or_else(|| {

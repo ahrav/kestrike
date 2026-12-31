@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::cell::binding::{Host, OwnerLock};
-use super::super::cell::boundary::preempt::rows_of;
+use super::super::cell::boundary::preempt::opened;
 use super::super::cell::boundary::{
     self, BOUNDARY, Excluded, Last, PROVIDER_CODE, Probe, Record, Silent, celled, instant,
 };
@@ -847,17 +847,6 @@ pub(super) fn probing<C: Call>(
         Err(why) => return usage(&why),
     };
     let marked = record.last_acknowledged.as_ref().map(|last| last.seq);
-    if let (Excluded::Preempt(preempt), Some((ledger, _))) = (&record.excluded, &ledger) {
-        let rows = rows_of(ledger, &preempt.pending);
-        if rows != marked.map_or(Some(0), |last| last.checked_add(1)) {
-            return usage(
-                "the ledger does not open with the reading that the boundary record states",
-            );
-        }
-        if let Err(why) = record.stated(ledger) {
-            return usage(&why);
-        }
-    }
     let key = ledger.as_ref().and_then(|(ledger, _)| {
         let mut ahead = ledger.clone();
         ahead
@@ -871,11 +860,26 @@ pub(super) fn probing<C: Call>(
         );
     };
     // `ledger` holds the ledger lock until the final publication, so the length and digest read here match the
-    // ledger file at every publication. The check holds the carried ledger to them and to the bytes of `pending`.
-    let closed = match boundary::closed(&dir.join(LEDGER)) {
-        Ok(closed) => closed,
+    // ledger file at every publication. In the record of a preempt the same read holds the bytes of `pending`.
+    let path = dir.join(LEDGER);
+    let read = match &record.excluded {
+        Excluded::Preempt(preempt) => opened(&path, &preempt.pending),
+        _ => boundary::closed(&path).map(|closed| (None, closed)),
+    };
+    let (rows, closed) = match read {
+        Ok(read) => read,
         Err(error) => return failed(&format!("the ledger: {:?}", error.kind())),
     };
+    if let (Excluded::Preempt(_), Some((ledger, _))) = (&record.excluded, &ledger) {
+        if rows != marked.map_or(Some(0), |last| last.checked_add(1)) {
+            return usage(
+                "the ledger does not open with the reading that the boundary record states",
+            );
+        }
+        if let Err(why) = record.stated(ledger) {
+            return usage(&why);
+        }
+    }
     let name = record_name(KIND, last);
     let publish = |replies, silent, former_end| {
         let mut probed = Record {
@@ -890,7 +894,8 @@ pub(super) fn probing<C: Call>(
         }
         let line = probed.line();
         let publish = || state::publish(dir, &name, line.as_bytes());
-        // An entry that another writer put at the name stays: a second rename would take it away.
+        // The lifecycle lock keeps each command that writes this name out until the last publication, so the second one
+        // replaces no record of theirs. An entry that another writer put there stays, where the first one saw it.
         let published = publish().or_else(|error| match state::replaced(&error) {
             true => Err(error),
             false => publish(),

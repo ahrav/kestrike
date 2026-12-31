@@ -16,7 +16,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::super::super::cell::boundary::preempt::{Preempt, deposed, rows_of};
+use super::super::super::cell::boundary::preempt::{Preempt, deposed};
 use super::super::super::cell::boundary::{self, Excluded, Record, Silent, WITHDRAWN};
 use super::super::super::cell::commands::{PATTERN, peer, told};
 use super::super::super::cell::exercise::{Exercise, opening, record_name};
@@ -103,17 +103,20 @@ impl Carried {
         };
         let (open, _) = exercise.peer.as_ref().ok_or_else(|| absent("PEER_OPEN"))?;
         let ((_, ledger), whole) = peer(exercise)?.ok_or_else(|| absent("PEER_LEDGER"))?;
-        // The rules here judge this one read of the ledger, so it is held to the record's two digests by itself.
-        let last = boundary.last_acknowledged.as_ref();
-        let marked = last.map_or(Some(0), |last| last.seq.checked_add(1));
-        if rows_of(&ledger, &preempt.pending) != marked || preempt.ledger != Some(whole) {
+        // The rules here judge this read of the ledger. The boundary's reader held a file of the record's closing digest to
+        // the bytes of `pending`, so one of that digest is that file.
+        if preempt.ledger != Some(whole) {
             return Err(
                 "the peer's ledger is another file than the boundary record states".to_owned(),
             );
         }
+        let unread = match preempt.beside.read {
+            true => "the peer's open record states no ordinal",
+            false => "the peer's open record does not read again",
+        };
         let stream = (preempt.beside.ordinal)
             .map(|ordinal| open.with_file_name(record_name(Pending::KIND, ordinal)))
-            .ok_or_else(|| "the peer's open record states no ordinal".to_owned());
+            .ok_or_else(|| unread.to_owned());
         Ok(Self {
             boundary,
             preempt,
@@ -176,7 +179,7 @@ impl Carried {
 
     /// `unrefused` is whether the former withdrew and its stream ended whole with no refused write, as behind a store client
     /// that withdrew. A write with no terminal can have been refused, and a record that `mark` did not read tells of another
-    /// stream.
+    /// stream. A silence that decides nothing, as behind a requested stop, is none.
     fn unrefused(&self) -> bool {
         let ended = self
             .pending
@@ -184,15 +187,21 @@ impl Carried {
             .ok()
             .filter(|stream| !stream.deposed() && stream.digest() == self.preempt.stream);
         let ended = ended.and_then(|stream| stream.ended.as_ref());
-        self.withdrew() && ended.is_some_and(|ended| ended.outstanding == 0)
+        let withdrew = self.withdrew() && self.undecided().is_none();
+        withdrew && ended.is_some_and(|ended| ended.outstanding == 0)
     }
 
-    /// `rests` is whether the boundary rests on `key`: it is the key of the last row inside it, or the one that `probe`
-    /// asks the former for, the first key whose last row inside it is a fill.
-    fn rests(&self, key: u64) -> bool {
-        let last = self.boundary.last_acknowledged.as_ref();
-        let asked = filled(&self.inside()).first().map(|(key, _)| *key);
-        last.map(|last| last.key) == Some(key) || asked == Some(key)
+    /// `disordered` is a row of the former's ledger under the session of its successor or a later one, or a row of `own`, the
+    /// second host's ledger, under no later session than the former's last. The standing rule on the order of the sessions
+    /// asks this behind the former's silence alone.
+    fn disordered(&self, own: Option<&Ledger>) -> Option<u64> {
+        let (_, successor) = self.boundary.successor;
+        let sessions = || self.ledger.lines.iter().map(|line| line.session);
+        let tenure = sessions().fold(self.boundary.former.1, u64::max);
+        let mut own = own.into_iter().flat_map(|ledger| &ledger.lines);
+        let early = own.find(|line| line.session <= tenure);
+        let mut late = sessions().filter(|session| successor.is_none_or(|own| *session >= own));
+        late.next().or(early.map(|line| line.session))
     }
 }
 
@@ -267,7 +276,7 @@ impl Pairing {
                 "the successor's record",
             ),
             (
-                (beside.ordinal, beside.session) == (Some(*ordinal), Some(*session)),
+                !beside.another(*ordinal, *session),
                 "the peer's open record",
             ),
             (streamed.is_none_or(streams), "the former's pending record"),
@@ -283,13 +292,11 @@ impl Pairing {
         result["inherited"]["missed"].as_array()?.first()?.as_u64()
     }
 
-    /// `excused` is the key that the standing rules excuse, where the boundary rests on it: the key of the first act of the
-    /// pattern that the former's ledger lacks. That act can have taken effect with no acknowledgment, so its miss shows no
-    /// lost fill, and it shows none that was kept. No named extent holds a key.
-    fn excused(carried: &Carried, result: &Value) -> Option<u64> {
-        let keys = result["inherited"]["excused"].as_array()?.iter();
-        keys.filter_map(Value::as_u64)
-            .find(|key| carried.rests(*key))
+    /// `excused` is the key that the standing rules excuse: the key of the first act of the pattern that the former's ledger
+    /// lacks. That act can have taken effect with no acknowledgment, so its miss shows no lost fill, and it shows none that
+    /// was kept. No named extent holds a key.
+    fn excused(result: &Value) -> Option<u64> {
+        result["inherited"]["excused"].as_array()?.first()?.as_u64()
     }
 
     /// `judged` puts the former's rules into `result`, the standing verdict behind a fence that [`fenced`](Self::fenced)
@@ -303,7 +310,8 @@ impl Pairing {
     ///   the miss alone would hide it.
     /// - `check:6-silent` stays where the former's end states a cause that is no loss of its registration, and comes for a
     ///   withdrawn one whose stream ended whole with no refused write. A silence that decides nothing
-    ///   ([`Carried::undecided`]) is no finding, and [`unmet`](Self::unmet) withholds its pass.
+    ///   ([`Carried::undecided`]) is no finding, and [`unmet`](Self::unmet) withholds its pass. A row under a session out of
+    ///   order ([`Carried::disordered`]) is `check:6` beside it, since the standing rule stopped at the silence.
     ///
     /// Every other standing failure stays.
     pub(super) fn judged(&self, result: &mut Value) {
@@ -329,6 +337,12 @@ impl Pairing {
             return failed_as(result, FORMER);
         }
         if code == SILENT && carried.undecided().is_some() {
+            if let Some(session) = carried.disordered(self.own.as_ref()) {
+                told(format_args!(
+                    "a row under session {session} is out of the order of the two hosts' sessions"
+                ));
+                return failed_as(result, LATE);
+            }
             (result["ok"], result["reason_code"]) = (true.into(), Value::Null);
         }
         let holds = result["ok"] == true;
@@ -338,7 +352,7 @@ impl Pairing {
             ));
             let late = self.arm == Arm::Event && carried.late();
             failed_as(result, if late { LATE } else { MISSED_FILL });
-        } else if holds && carried.unrefused() {
+        } else if holds && self.arm == Arm::Event && carried.unrefused() {
             told(format_args!(
                 "the former ended withdrawn, and no write of its stream was refused or left out"
             ));
@@ -355,8 +369,8 @@ impl Pairing {
     /// record that states no one reading of the ledger or another one than the boundary, that has no end on record, that is
     /// another one than `mark` read, whose end shows no sign that the preempt met the stream ([`Pending::in_flight`]), or
     /// that names other extents than `reads`, the rows of the judged host's records with [`EXTENTS`] for each. Last, no
-    /// pass comes where no fill of the former is shown: its ledger holds none inside the boundary, a key of `result` that
-    /// the boundary rests on is excused, or a `fill` ran on the second host, which can have put its own value in the place
+    /// pass comes where no fill of the former is shown: its ledger holds none inside the boundary, a key of `result` is
+    /// excused, or a `fill` ran on the second host, which can have put its own value in the place
     /// of the former's also where its row is not on record.
     pub(super) fn unmet<'r>(
         &self,
@@ -420,9 +434,9 @@ impl Pairing {
         if let Some((_, why)) = rules.into_iter().find(|(unmet, _)| *unmet) {
             return Some(why.to_owned());
         }
-        if let Some(key) = Self::excused(carried, result) {
+        if let Some(key) = Self::excused(result) {
             return Some(format!(
-                "key {key}, on which the boundary rests, missed, and the first act that the former's ledger lacks is one of it: neither a lost fill nor a kept one is shown"
+                "key {key} missed, and the first act that the former's ledger lacks is one of it: neither a lost fill nor a kept one is shown"
             ));
         }
         let Some(own) = &self.own else {

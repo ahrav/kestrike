@@ -2,10 +2,10 @@
 
 use serde_json::{Value, json};
 
-use super::super::ledger::{Ledger, MAX_LEDGER};
+use super::super::ledger::MAX_LEDGER;
 use super::super::ops::{Op, Outcome};
 use super::super::owner_tests::Scratch;
-use super::preempt::{Beside, Preempt, deposed, rows_of};
+use super::preempt::{Beside, Preempt, deposed, opened};
 use super::{Excluded, Last, Record, Silent, closed};
 
 /// `MARKED` fixes the bytes of a record as `mark` leaves it behind the former's end.
@@ -200,12 +200,18 @@ fn the_opening_rows_of_a_ledger_are_counted_only_where_the_bytes_are_the_reading
         r#"{"seq":1,"op":"invalidate","key":3,"version":1,"session":4294967298}"#,
         "\n",
     );
-    let ledger = Ledger::parse(text, None).unwrap();
+    let scratch = Scratch::new();
+    let path = scratch.path().join("ledger");
+    std::fs::write(&path, text).unwrap();
     let of = |bytes: usize| {
         let digest = super::super::tools::sha256_of(&text.as_bytes()[..bytes]);
         (bytes as u64, digest)
     };
-    let rows = |reading: (u64, String)| rows_of(&ledger, &reading);
+    let rows = |reading: (u64, String)| {
+        let (rows, closing) = opened(&path, &reading).unwrap();
+        assert_eq!(closing, of(text.len()), "the whole file, by the same read");
+        rows
+    };
     let ends: Vec<usize> = (text.match_indices('\n').map(|(at, _)| at + 1)).collect();
     let [header, first, whole] = ends[..] else {
         panic!("three rows: {ends:?}");
@@ -218,6 +224,27 @@ fn the_opening_rows_of_a_ledger_are_counted_only_where_the_bytes_are_the_reading
     assert_eq!(rows((whole as u64 + 1, of(whole).1)), None, "past the end");
     assert_eq!(rows((first as u64, of(header).1)), None, "another digest");
     assert_eq!(rows(of(0)), None, "no header");
+    let spelled = text.replacen("\"seq\":0", "\"seq\": 0", 1);
+    std::fs::write(&path, &spelled).unwrap();
+    let (rows, _) = opened(&path, &of(whole)).unwrap();
+    assert_eq!(rows, None, "another spelling of one row");
+}
+
+/// The open record beside the boundary names another start only where it reads. One that does not leaves the start open.
+#[test]
+fn an_open_record_that_does_not_read_names_no_other_start() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join("open");
+    assert!(!Beside::of(&path).another(1, 4294967298));
+    std::fs::write(&path, "{\"ordinal\":1,\"session\":4294967298}\n").unwrap();
+    let beside = Beside::of(&path);
+    assert!(!beside.another(1, 4294967298));
+    assert!(beside.another(2, 4294967298) && beside.another(1, 4294967300));
+    std::fs::write(&path, "{\"ordinal\":1,\"session\":null}\n").unwrap();
+    assert!(
+        Beside::of(&path).another(1, 4294967298),
+        "an open with no session"
+    );
 }
 
 /// A reading of the ledger is one of a regular file inside a ledger's size. A device with no end would hold its reader

@@ -1153,13 +1153,21 @@ impl Played {
     }
 }
 
+/// What a read states whose first byte is another than the block's, in a word with no tag.
+pub(super) const OTHER: Differs = Differs {
+    offset: 0,
+    tag: None,
+    session: None,
+    sequence: None,
+};
+
 /// The rows of a check over the four named extents, each read whole and all equal but `unequal`.
 fn rows(unequal: Option<usize>) -> [Reread; EXTENTS] {
     [0, 1, 2, 3].map(|at: usize| Reread {
         range: [STARTS[at], STARTS[at] + 4096],
         read: Some(Raw::Nvme(0)),
         equal: unequal != Some(at),
-        differs: None,
+        differs: (unequal == Some(at)).then_some(OTHER),
     })
 }
 

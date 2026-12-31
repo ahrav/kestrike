@@ -209,7 +209,7 @@ impl Pending {
 
     /// Whether the record does not contradict itself: the number of its first block is not 0, and an end that it states adds
     /// up. Each status there has a write, no more writes have no terminal than the extents hold, and the two together are as
-    /// many as were submitted.
+    /// many as were submitted. A stream that had four writes out together submitted no fewer.
     pub(super) fn sound(&self) -> bool {
         let adds = |ended: &Ended| {
             let landed = ended.terminals.iter().try_fold(0_u64, |sum, terminal| {
@@ -217,7 +217,8 @@ impl Pending {
                     .filter(|_| terminal.count > 0)
             });
             let all = landed.and_then(|landed| landed.checked_add(ended.outstanding));
-            ended.outstanding <= EXTENTS as u64 && all == Some(ended.submitted)
+            let four = !self.together || ended.submitted >= EXTENTS as u64;
+            four && ended.outstanding <= EXTENTS as u64 && all == Some(ended.submitted)
         };
         self.first > 0 && self.ended.as_ref().is_none_or(adds)
     }
@@ -293,6 +294,12 @@ impl Reread {
         let read = self.read.is_some_and(Raw::whole) && self.differs.is_none();
         self.range == range && (read || !self.equal)
     }
+
+    /// Whether the read ended without success or found another byte. A row that is unequal with neither, as a read whose
+    /// bytes were not compared leaves it, failed nothing.
+    fn failed(&self) -> bool {
+        self.read.is_some_and(|read| !read.whole()) || self.differs.is_some()
+    }
 }
 
 /// A record that answers an ask, under its kind and the word that opens the command's line.
@@ -327,17 +334,22 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
     }
 
     /// Whether an extent failed: a command on it ended without success, or its read found another byte. One with a command
-    /// that was never tried, as behind a deposed owner or a lost driver, is not exact and failed nothing.
+    /// that was never tried, as behind a deposed owner or a lost driver, or with a read that was not compared is not exact
+    /// and failed nothing.
     fn failed(&self) -> bool {
-        self.reads().any(|read| read.read.is_some() && !read.equal)
+        self.reads().any(Reread::failed)
     }
 
-    /// `untried` is why a record that is not exact shows no failure either: a command of an extent was never tried.
+    /// `untried` is why a record that is not exact shows no failure either: a command of an extent was never tried, or its
+    /// read was not compared.
     fn untried(&self) -> Option<String> {
         let name = record_name(Self::KIND, self.of().ordinal);
-        (!self.exact() && !self.failed()).then(|| {
-            format!("{name} states an extent with a command that was never tried and none that failed: no result")
-        })
+        let left = match self.reads().any(|read| read.read.is_none()) {
+            true => "a command that was never tried and none that failed",
+            false => "a read that states no other byte and is not equal",
+        };
+        (!self.exact() && !self.failed())
+            .then(|| format!("{name} states an extent with {left}: no result"))
     }
 }
 
@@ -393,8 +405,9 @@ impl Answer for Overwrite {
     fn failed(&self) -> bool {
         let failed = |status: Raw| !status.whole();
         let unread = |row: &Written| row.write.is_some_and(failed);
-        let read = |row: &Written| row.read.read.is_some() && !row.read.equal;
-        self.extents.iter().any(|row| unread(row) || read(row))
+        self.extents
+            .iter()
+            .any(|row| unread(row) || row.read.failed())
     }
 }
 

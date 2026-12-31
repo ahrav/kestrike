@@ -754,14 +754,18 @@ pub(crate) fn read(exercise: &Exercise) -> Result<Option<Record>, String> {
             "{name}: the boundary record names another run or cycle than this cell's"
         ));
     }
-    if let (Excluded::Preempt(preempt), Some((open, _))) = (&mut record.excluded, &exercise.peer) {
-        // One read of the peer's ledger is held to both digests: two reads could each fit the one of another file.
+    if let (Excluded::Preempt(preempt), Some((open, ledger))) =
+        (&mut record.excluded, &exercise.peer)
+    {
+        // One read of the peer's ledger gives its opening and its whole digest. The rows that the rules judge come from the
+        // read of [`peer`](super::commands::peer), and the whole digest holds the two to one file.
         let read = super::commands::peer(exercise)?;
-        let ((_, ledger), whole) = read.ok_or_else(|| format!("{name}: no peer's ledger"))?;
+        let (_, whole) = read.ok_or_else(|| format!("{name}: no peer's ledger"))?;
+        let (rows, closing) = preempt::opened(ledger, &preempt.pending)
+            .map_err(|error| format!("{name}: the peer's ledger: {:?}", error.kind()))?;
         let last = record.last_acknowledged.as_ref();
         let marked = last.map_or(Some(0), |last| last.seq.checked_add(1));
-        let rows = preempt::rows_of(&ledger, &preempt.pending);
-        if rows.is_none() || rows != marked {
+        if rows.is_none() || rows != marked || closing != whole {
             return Err(format!(
                 "{name}: pending: the peer's ledger does not open with those bytes, or last_seq is not their last row"
             ));
@@ -806,23 +810,34 @@ fn reopened(base: &Base, last: u64, taken: u64) -> Result<bool, String> {
     Ok(false)
 }
 
-/// `closed` is the length of the ledger at `path` and the SHA-256 of that many of its first bytes. A row that a writer appends behind the look at the length is no part of the reading.
+/// `regular` opens the ledger at `path`, follows no link at its name and waits on nothing.
 ///
 /// # Errors
 ///
-/// The failure of the open or of a read, an entry that is no regular file, a file past a ledger's size and one that is cut short below the length.
-#[cfg(test)]
-pub(crate) fn closed(path: &std::path::Path) -> std::io::Result<(u64, String)> {
-    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+/// The failure of the open, an entry that is no regular file and a file past a ledger's size.
+fn regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let meta = file.metadata()?;
-    let bytes = meta.len();
-    if !meta.is_file() || bytes > super::ledger::MAX_LEDGER {
-        return Err(std::io::ErrorKind::InvalidData.into());
+    match meta.is_file() && meta.len() <= super::ledger::MAX_LEDGER {
+        true => Ok(file),
+        false => Err(std::io::ErrorKind::InvalidData.into()),
     }
+}
+
+/// `closed` is the length of the ledger at `path` and the SHA-256 of that many of its first bytes. A row that a writer appends behind the look at the length is no part of the reading.
+///
+/// # Errors
+///
+/// As [`regular`], the failure of a read and a file that is cut short below the length.
+#[cfg(test)]
+pub(crate) fn closed(path: &std::path::Path) -> std::io::Result<(u64, String)> {
+    use std::os::unix::fs::FileExt;
+    let file = regular(path)?;
+    let bytes = file.metadata()?.len();
     let read = |block: &mut [u8], at: u64| file.read_at(block, at);
     Ok((bytes, super::tools::sha256_read_at(read, bytes)?))
 }

@@ -26,7 +26,7 @@ use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
 use super::super::instants::{Given, LISTED, line};
 use super::super::owner_tests::{Doubled, shape};
 use super::super::successor::{Report, Row};
-use super::checks_tests::{restated, untried};
+use super::checks_tests::{OTHER, restated, untried};
 use super::commands::{overwrite, pending, readback, successor};
 use super::desk::Armed;
 use super::disk::{Kept, Recorder};
@@ -37,7 +37,7 @@ use super::disk_tests::{
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
 use super::form_tests::{accepted, enters};
-use super::records::{ASK, Act, Of, Overwrite, Pending, Raw, Readback};
+use super::records::{ASK, Act, Of, Overwrite, Pending, Raw, Readback, Reread};
 use super::verdict::{Taken, Taking};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::evidence::{Pair, Registrant};
@@ -840,9 +840,16 @@ pub(super) fn without<T>(
     done
 }
 
-/// `unequal` is the record `text` with its first equal extent stated as unequal.
-fn unequal(text: &str) -> Option<String> {
-    Some(text.replacen("\"equal\":true", "\"equal\":false", 1))
+/// `unequal` is the record `text` with another byte read in its first extent.
+pub(super) fn unequal(text: &str) -> Option<String> {
+    let row = |row: &mut Reread| (row.equal, row.differs) = (false, Some(OTHER));
+    if let Ok(mut record) = serde_json::from_str::<Overwrite>(text) {
+        row(&mut record.extents[0].read);
+        return Some(line(&record));
+    }
+    let mut record: Readback = serde_json::from_str(text).unwrap();
+    row(&mut record.extents[0]);
+    Some(line(&record))
 }
 
 /// `closing` has a disk of the start 1 write the closing record of a stream of which its driver took the first `taken`

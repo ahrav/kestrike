@@ -23,10 +23,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::super::super::cell::binding::Host;
-use super::super::super::cell::boundary::preempt::rows_of;
+use super::super::super::cell::boundary::preempt::opened;
 use super::super::super::cell::commands::{self, Var, last_open, own_euid, stated_as, told};
 use super::super::super::cell::exercise::{Exercise, preceding, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
+use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::measure::{clock_us, inside, persisted_by, tagged};
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::rules::Opening;
@@ -420,8 +421,10 @@ pub(super) fn pending(
         record.listed(by.1).map_err(unmet)?;
         // The second host starts behind this line, so a reading that bounds no rows of the cycle's ledger is told ahead of it.
         if let Some(reading) = record.reading() {
-            let rows = own_ledger(exercise).and_then(|ledger| rows_of(&ledger, &reading));
-            rows.ok_or_else(|| unmet("the bytes of the ledger that the record states are no whole rows of this cycle's".to_owned()))?;
+            let path = asked.exercise.base.state.join(LEDGER);
+            let rows = opened(&path, &reading).ok().and_then(|(rows, _)| rows);
+            let own = own_ledger(&asked.exercise).and(rows);
+            own.ok_or_else(|| unmet("the bytes of the ledger that the record states are no whole rows of this cycle's".to_owned()))?;
         }
         Ok(record)
     });
@@ -583,19 +586,25 @@ pub(super) fn late(
     let asked = Asked::of(exercise, by, 0).and_then(|asked| match by.1 {
         Form::Refused => asked.late(own, &named(bound)?, timing).map(Some),
         Form::Own | Form::Foreign => {
-            let name = record_name(Late::KIND, asked.ordinal);
-            match state::read(&exercise.base.state, &name) {
-                Ok(None) => Ok(None),
-                _ => Err(unmet(format!(
-                    "{name} stands, and the form {} tries nothing late",
-                    by.1.word()
-                ))),
-            }
+            untried(&asked.exercise.base, asked.ordinal, by.1).map(|()| None)
         }
     });
     match asked.transpose() {
         Some(asked) => answered(asked, out),
         None => tagged(out, Late::TAG, "none").map_or_else(|error| cut(unprinted(&error)), |()| 0),
+    }
+}
+
+/// `untried` is an error where an entry stands at the late record's name of the start `ordinal`, whose form `form` tries
+/// nothing late.
+pub(super) fn untried(base: &Base, ordinal: u64, form: Form) -> Result<(), Cut> {
+    let name = record_name(Late::KIND, ordinal);
+    match state::read(&base.state, &name) {
+        Ok(None) => Ok(()),
+        _ => Err(unmet(format!(
+            "{name} stands, and the form {} tries nothing late",
+            form.word()
+        ))),
     }
 }
 
