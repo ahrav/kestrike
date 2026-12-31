@@ -283,6 +283,7 @@ fn candidate(holder: &Holder) -> HostReport {
             unstarted_owners: None,
         },
         entries: Vec::new(),
+        second_owners: Vec::new(),
     }
 }
 

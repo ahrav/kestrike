@@ -86,9 +86,9 @@ use kestrike::failover::detect::host::Revalidated;
 use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::records::VolumeId;
-use kestrike::host::LabQualification;
 use kestrike::host::config::Config;
 use kestrike::host::lab::{lab_nominate, lab_unlocked_assignment};
+use kestrike::host::{BuiltElsewhere, BuiltHere, LabQualification};
 use kestrike::storage::store::Store;
 
 use crate::exercise::{Reports, serving};
@@ -234,14 +234,17 @@ pub(crate) fn reported(
 const LOOK: Duration = Duration::from_millis(250);
 
 /// What the word reads and does beside its files: the open of the store a configuration names, the read of
-/// the running host's instance and boot, whether a
+/// the running host's instance and boot, the host's answer that this build is its own, whether a
 /// child of the supervisor's record runs, the wait between two looks, and the two streams it prints to. The
 /// process's own invocation gives the open of the configuration's table (`table::opened`), the reader the
-/// binder stamps its record by (`Host::shown_instance_and_boot`) and the kernel
+/// binder stamps its record by (`Host::shown_instance_and_boot`), the answer of the same host
+/// (`BuiltHere::ask`) and the kernel
 /// crate's reading of a recorded child and its pause.
 pub(crate) struct Nominate<'a, S> {
     pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
+    /// The host's answer to whether this binary was built on it (`BuiltHere::ask`).
+    pub(crate) built: &'a dyn Fn() -> Result<BuiltHere, BuiltElsewhere>,
     pub(crate) running: &'a dyn Fn(&Run) -> bool,
     pub(crate) pause: &'a dyn Fn(Duration) -> io::Result<()>,
     pub(crate) out: &'a mut dyn Write,
@@ -265,6 +268,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let mut nominate = Nominate {
         store: &crate::table::opened,
         identity: &|| host.shown_instance_and_boot(),
+        built: &|| BuiltHere::ask(&host),
         running: &running,
         pause: &pause,
         out: &mut out,
@@ -305,7 +309,12 @@ impl<S: Store> Nominate<'_, S> {
             Ok(assignment) => assignment,
             Err(error) => return self.ended(FAILED, format_args!("the assignment: {error:?}")),
         };
-        let qualification = LabQualification::new(&assignment);
+        // BUILT-HERE: the gate's evidence is the host's own answer, ahead of the table and of every write.
+        let here = match (self.built)() {
+            Ok(here) => here,
+            Err(elsewhere) => return self.ended(FAILED, elsewhere),
+        };
+        let qualification = LabQualification::new(&assignment, here);
         let gate = StandbyGate::lab(&qualification);
         let named = (
             VolumeId::new(qualification.volume()),

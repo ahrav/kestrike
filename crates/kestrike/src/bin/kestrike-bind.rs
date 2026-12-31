@@ -1103,7 +1103,7 @@ fn unverifiable(what: &str) -> Option<String> {
         "text" => {
             "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
              behind a newline in the device name of an IPv4 rule print, or an alternative name \
-             of the interface holds a line feed"
+             of the interface holds a line feed or no word"
         }
         "tables" => {
             "the IPv4 route listings show no route with no encapsulation that lists a table, or \
@@ -1456,6 +1456,15 @@ fn bind_slip(
             record,
         } => other_owner_slip(bdf, state_dir, record, arguments),
         BindError::Eni(error) => eni_slip(error, arguments, classes),
+        BindError::IpVersion(read) => {
+            // The slip of `version`, with the error of this run's read behind its cause.
+            let mut slip = eni_slip(&EniError::Unverifiable("version"), arguments, classes)?;
+            slip.cause = format!(
+                "{}; the tool's read of ip -V ended with: {read}",
+                slip.cause
+            );
+            Some(slip)
+        }
         BindError::Wc(
             WcError::Manifest(_)
             | WcError::ManifestFile { .. }
@@ -1597,9 +1606,14 @@ fn other_owner_slip(
     let own = arguments.record();
     let (cause, remedy) = match record {
         OtherRecord::Running => {
-            let stands = match arguments.action {
-                Action::Bind(_) => "where a device of this command stands".to_owned(),
-                _ => format!("which the record {own} of this release names as well"),
+            let (stands, earlier) = match arguments.action {
+                Action::Bind(_) => ("where a device of this command stands".to_owned(), ""),
+                _ => (
+                    format!("which the record {own} of this release names as well"),
+                    "; where this release's own record is of an earlier boot it owes no restore, \
+                     so leave it in place, stop no serving owner for it, and release it again \
+                     behind that owner's next planned release",
+                ),
             };
             (
                 format!(
@@ -1611,7 +1625,7 @@ fn other_owner_slip(
                     "where the binding meant belongs to another directory, give that one as \
                      --state-dir; otherwise that owner's release, with the directories that its \
                      bind named and that stand on the host now, ends that binding and removes that record, and its \
-                     operator rules on it; a release over a record of mappings format 5 passes \
+                     operator rules on it{earlier}; a release over a record of mappings format 5 passes \
                      an address that its bound function has left and asks no other record \
                      about it, so this refusal of such a release shows that the function at \
                      {bdf} is the one its own record's bind moved, or that it shows no mark; \
@@ -7029,6 +7043,20 @@ mod tests {
             bind_lines(&unknown, &eni, None),
             ["kestrike-bind: Eni(Unverifiable(\"other\"))"]
         );
+        // A bind's failed read of the tool's version prints the same first line, and the cause
+        // of `version` with the read's own error behind it.
+        let unread = BindError::IpVersion(io::Error::other("the run of ip -V failed"));
+        let lines = bind_lines(&unread, &eni, None);
+        assert_slip(
+            &lines,
+            "kestrike-bind: Eni(Unverifiable(\"version\"))",
+            &[
+                "its run failed or wrote to its standard error; the tool's read of ip -V ended \
+                 with: the run of ip -V failed",
+            ],
+            &[],
+        );
+        assert_eq!(lines[2], escalate, "a failed read of the version");
         let mut words = std::collections::BTreeSet::new();
         let mut checks = std::collections::BTreeSet::new();
         for file in ["eni.rs", "binder.rs", "listing.rs"] {
@@ -7141,7 +7169,8 @@ mod tests {
             &[
                 "where the binding meant belongs to another directory, give that one as \
                  --state-dir; otherwise that owner's release, with the directories that its bind \
-                 named and that stand on the host now, ends that binding and removes that record",
+                 named and that stand on the host now, ends that binding and removes that record, \
+                 and its operator rules on it; a release over a record of mappings format 5 passes",
                 kept,
             ],
         );
@@ -7179,6 +7208,15 @@ mod tests {
             lines[1].contains(
                 "and names the PCI address 0000:00:1f.0, which the record /run/kb/mappings of \
                  this release names as well: a record of the running boot"
+            ),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[2].contains(
+                "ends that binding and removes that record, and its operator rules on it; where \
+                 this release's own record is of an earlier boot it owes no restore, so leave it \
+                 in place, stop no serving owner for it, and release it again behind that \
+                 owner's next planned release; a release over a record of mappings format 5 passes"
             ),
             "{lines:#?}"
         );
@@ -7696,6 +7734,7 @@ mod tests {
             BindError::Eni(EniError::Neighbor(_)) => Ok(30),
             BindError::Eni(EniError::Limit(_)) => Ok(31),
             BindError::Eni(EniError::Names(_)) => Ok(51),
+            BindError::IpVersion(_) => Ok(29),
             BindError::Changed => Ok(32),
             BindError::Posture => Ok(33),
             BindError::Group => Ok(34),
@@ -7857,6 +7896,7 @@ mod tests {
         .chain(wc.map(BindError::Wc))
         .chain(mappings.map(BindError::Mappings))
         .chain([
+            BindError::IpVersion(io::ErrorKind::NotFound.into()),
             BindError::EarlierBoot(EarlierBoot::BootId),
             BindError::EarlierRecord(EarlierRecord::Devices),
             BindError::EarlierKept {

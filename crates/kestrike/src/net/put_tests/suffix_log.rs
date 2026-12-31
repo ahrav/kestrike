@@ -45,7 +45,7 @@ use crate::storage::{CacheVersion, FillReserveError, Readiness, SuffixShort, Wor
 
 /// The delta blocks of the scenes' layout: the tenure's bound lies this many blocks past the log's start, as no
 /// scene's log turns but the one that ends its ring.
-const REGION: u64 = 9;
+pub(in crate::net) const REGION: u64 = 9;
 
 /// The blocks past the head that the last block of a record of the widest body can lie, worked from the record
 /// format: a REPLACE of 2,115 extents holds 57 + 72 + 8 × 2,115 = 17,049 body bytes, and a block holds 3,980
@@ -55,7 +55,7 @@ const SPAN: u64 = 5;
 
 /// Limits no case reaches by itself: the open block is sealed by the case alone, the queue and the uncertified
 /// allowance hold more blocks than the region, and no block stalls.
-const LIMITS: SuffixLimits = SuffixLimits {
+pub(in crate::net) const LIMITS: SuffixLimits = SuffixLimits {
     flush_ns: u32::MAX,
     queue_blocks: 64,
     oldest_ns: 1 << 50,
@@ -88,7 +88,12 @@ fn log_scene(body: impl FnOnce(Scene<'_, '_>)) {
 
 /// Opens the tenure's suffix log under `limits` at `start`, with the reserved end `end`, over required history from
 /// `floor`, under the pair and the layout of the scene's volume.
-fn open(scene: &Scene<'_, '_>, limits: SuffixLimits, (start, end): (u64, u64), floor: u64) {
+pub(in crate::net) fn open(
+    scene: &Scene<'_, '_>,
+    limits: SuffixLimits,
+    (start, end): (u64, u64),
+    floor: u64,
+) {
     let layout = prefix_layout(scene.storage);
     assert_eq!(
         delta_blocks(&layout),
@@ -111,7 +116,7 @@ fn open(scene: &Scene<'_, '_>, limits: SuffixLimits, (start, end): (u64, u64), f
 
 /// Seals the open block, as a flush does, and turns the scene until the volume's delta writer wrote every sealed
 /// block. Returns the head: the block the next record ends in.
-fn seal(scene: &mut Scene<'_, '_>) -> u64 {
+pub(in crate::net) fn seal(scene: &mut Scene<'_, '_>) -> u64 {
     let head =
         (scene.storage.with_suffix(|log| log.seal_cut())).expect("premise: a free capture mutex");
     for _ in 0..TURNS {

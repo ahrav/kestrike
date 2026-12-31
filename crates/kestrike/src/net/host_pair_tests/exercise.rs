@@ -956,13 +956,56 @@ fn piece(body: &[u8], first: u32, index: u32) -> Option<&[u8]> {
     Some(&body[range.start as usize..range.end as usize])
 }
 
+/// Supplies the fragments of `body` from fragment `next` on, cut under a first fragment of `first`
+/// bytes, the length the owner granted: each goes to `supply` with its index, until the object's last
+/// fragment or a refusal for want of a slot or of readiness, which a later turn cures. Gives the index
+/// of the first fragment that is not supplied.
+///
+/// # Errors
+///
+/// The fragment's index and the refusal's word, for every other refusal of `supply`.
+fn supplied(
+    body: &[u8],
+    first: u32,
+    mut next: u32,
+    mut supply: impl FnMut(u32, &[u8]) -> Result<usize, SupplyRefused>,
+) -> Result<u32, String> {
+    while let Some(piece) = piece(body, first, next) {
+        match supply(next, piece) {
+            Ok(_) => next += 1,
+            Err(SupplyRefused::Slots | SupplyRefused::NotReady) => break,
+            Err(refused) => return Err(format!("fragment {next}: {refused:?}")),
+        }
+    }
+    Ok(next)
+}
+
+/// What a PUT gives that ended with `outcome` with `sent` of its object's `count` fragments supplied.
+///
+/// # Errors
+///
+/// The outcome's words, where the PUT did not end `Published`; and both counts where it ended
+/// `Published` with another count of fragments supplied than the object has, which is no PUT of the
+/// object.
+fn put_result(outcome: UploadOutcome, sent: u32, count: u64) -> Result<(), String> {
+    if outcome != UploadOutcome::Published {
+        return Err(format!("{outcome:?}"));
+    }
+    if u64::from(sent) != count {
+        return Err(format!(
+            "Published with {sent} of {count} fragments supplied"
+        ));
+    }
+    Ok(())
+}
+
 /// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
 /// The object is cut by the first fragment's length that the owner grants.
 ///
 /// # Errors
 ///
-/// The outcome's words, where the PUT did not end `Published`; and both counts where it ended
-/// `Published` with fewer fragments supplied than the object has, which is no PUT of the object.
+/// The refusal's words for a PUT that was refused or supplied no further, and behind its end as
+/// [`put_result`].
 fn put<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
@@ -1000,24 +1043,13 @@ fn put<'m, D: Datagrams<'m>>(
         }
         if let Some(first) = client.put_first(id) {
             count = FragmentGeometry::cut_fragments(first, body.len() as u64);
-            while let Some(piece) = piece(body, first, next) {
-                match client.supply(id, next, piece) {
-                    Ok(_) => next += 1,
-                    Err(SupplyRefused::Slots | SupplyRefused::NotReady) => break,
-                    Err(refused) => return Err(format!("fragment {next}: {refused:?}")),
-                }
-            }
+            next = supplied(body, first, next, |index, piece| {
+                client.supply(id, index, piece)
+            })?;
         }
         pump.turn(client);
     };
-    if outcome != UploadOutcome::Published {
-        return Err(format!("{outcome:?}"));
-    }
-    if u64::from(next) != count {
-        return Err(format!(
-            "Published with {next} of {count} fragments supplied"
-        ));
-    }
+    put_result(outcome, next, count)?;
     retire_put(client, id, pump);
     Ok(())
 }
@@ -2093,6 +2125,34 @@ fn an_object_is_cut_by_the_first_fragment_the_owner_grants() {
     assert_eq!(lengths(100), [100, 8_192, 8_192, 3_516]);
     assert_eq!(lengths(8_192), [8_192, 8_192, 3_616]);
     assert_eq!(pieces(100).collect::<Vec<_>>().concat(), body);
+}
+
+/// The supply loop of a PUT cuts by the grant ([`supplied`]). Under a grant of 100 bytes an object of
+/// 20,000 bytes goes out in four calls, of 100, 8,192, 8,192 and 3,516 bytes at the indices 0 to 3, and
+/// the loop gives 4 as the next index. A loop that handed the cut a whole fragment in the grant's place
+/// would make three calls, of 8,192, 8,192 and 3,616 bytes, and an owner that granted 100 bytes refuses
+/// the first of them.
+#[test]
+fn a_put_supplies_its_fragments_by_the_granted_length() {
+    let body = object(3, 7, 20_000);
+    let mut calls = Vec::new();
+    let next = supplied(&body, 100, 0, |index, piece| {
+        calls.push((index, piece.len()));
+        Ok(piece.len())
+    });
+    assert_eq!(calls, [(0, 100), (1, 8_192), (2, 8_192), (3, 3_516)]);
+    assert_eq!(next, Ok(4));
+}
+
+/// `Published` is a PUT of the object only with every fragment supplied ([`put_result`]): behind 2 of 3
+/// fragments it is the error that names both counts. A result that took the outcome alone would pass a
+/// PUT of a part of the object.
+#[test]
+fn a_put_published_with_a_fragment_unsupplied_is_an_error_that_names_both_counts() {
+    assert_eq!(
+        put_result(UploadOutcome::Published, 2, 3),
+        Err("Published with 2 of 3 fragments supplied".to_owned())
+    );
 }
 
 /// The carried open file is read as a regular file of a bounded length, opened without a wait. A file
@@ -3804,6 +3864,15 @@ fn released(out: &str) -> bool {
     verdicts.next() == Some("released") && verdicts.next().is_none()
 }
 
+/// The words of the bind tool's release of the state directory `state`: `--release --state-dir` with the
+/// directory, and `--volume` with the volume that `serving` names, the readiness line
+/// `start volume=V ...`, so that the tool holds the directory's record to that volume. `None` for a line
+/// that names no volume.
+fn release_words<'w>(state: &'w str, serving: &'w str) -> Option<Vec<&'w str>> {
+    let volume = (serving.split(' ')).find_map(|word| word.strip_prefix("volume="))?;
+    Some(vec!["--release", "--state-dir", state, "--volume", volume])
+}
+
 /// What one of the two owner-side cases does beside the start, the serve time, the stop and the release.
 #[derive(Clone, Copy)]
 enum Beside {
@@ -4654,9 +4723,7 @@ fn supervised(beside: Beside) {
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
     assert_eq!(status, Some(0), "stop: {out}");
     // The release names the volume of the readiness line, so the bind tool holds its record to it.
-    let volume = (serving.split(' ')).find_map(|word| word.strip_prefix("volume="));
-    let volume = volume.expect("the readiness line names its volume");
-    let release = ["--release", "--state-dir", &state, "--volume", volume];
+    let release = release_words(&state, serving).expect("the readiness line names its volume");
     let (status, out) = ran(bind[0], &release);
     assert_eq!(status, Some(0), "the release: {out}");
     assert!(released(&out), "the release's verdict: {out}");
@@ -8834,6 +8901,20 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
     ] {
         assert_eq!(one_child(serving, note, restart), None, "{note}{restart}");
     }
+}
+
+/// The release names the volume of the readiness line ([`release_words`]): the line
+/// `start volume=vol-0a incarnation=2 serving_us=1150` gives `--volume vol-0a` behind the state
+/// directory's two words, and a line that names no volume gives no words. A release without `--volume`
+/// would have the bind tool release whatever volume the directory's record names.
+#[test]
+fn the_release_names_the_volume_of_the_readiness_line() {
+    let state = "/var/lib/kestrike/owner-1";
+    let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
+    let words = ["--release", "--state-dir", state, "--volume", "vol-0a"];
+    assert_eq!(release_words(state, serving), Some(words.to_vec()));
+    let unnamed = "start incarnation=2 serving_us=1150";
+    assert_eq!(release_words(state, unnamed), None);
 }
 
 /// The release's witness is the bind tool's verdict `released` on a line of its own. The tool's other

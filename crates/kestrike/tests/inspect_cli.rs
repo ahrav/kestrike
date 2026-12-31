@@ -65,6 +65,15 @@ fn scratch(name: &str) -> PathBuf {
     )
 }
 
+fn state_dir(name: &str) -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+        .join(".tmp/kestrike-inspect-cli-tests");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    kestrike::bind::prepare_state_dir(&base, owner).unwrap();
+    scratch::own_dir(&fs::canonicalize(&base).unwrap(), name, 0o700)
+}
+
 /// A one-record image: the fixture padded to a whole unit.
 fn golden() -> Vec<u8> {
     let mut image = BODY.to_vec();
@@ -192,7 +201,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
     let probe = inspect(&["clock-probe".as_ref(), "version".as_ref()]);
     assert_eq!(status(&probe), Some(2));
     assert!(probe.stdout.is_empty());
-    let dir = scratch("version-record");
+    let dir = state_dir("version-record");
     let read = kestrike::failover::rollout::FormatSet::current().versions(Family::Mappings);
     let above = read.reads.1.checked_add(1).unwrap();
     let below = read.reads.0.checked_sub(1).unwrap();
@@ -225,7 +234,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
 fn bind_record_reads_a_record_of_format_5_as_the_same_record_of_format_4_and_refuses_one_with_no_mark()
  {
     use kestrike::bind::{DeviceKind, Mappings, Marks, NvmeBinding, WcManifest};
-    let dir = scratch("format-5-record");
+    let dir = state_dir("format-5-record");
     let path = dir.join("mappings");
     let record = Mappings {
         instance: "i-0123456789abcdef0".into(),
@@ -2685,12 +2694,7 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
 
 #[test]
 fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_its_form() {
-    let base = std::env::var_os("HOME")
-        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
-        .join(".tmp/kestrike-inspect-cli-tests");
-    let owner = fs::metadata("/proc/self").unwrap().uid();
-    kestrike::bind::prepare_state_dir(&base, owner).unwrap();
-    let dir = scratch::own_dir(&fs::canonicalize(&base).unwrap(), "bind-record", 0o700);
+    let dir = state_dir("bind-record");
     let volume = "vol-0123456789abcdef0";
     let run = |words: &[&OsStr]| inspect(&[&[OsStr::new("bind-record")], words].concat());
     let ran = run(&[
@@ -3301,10 +3305,10 @@ mod plan_word {
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
-  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, and kept_places, the object slots of an ebs owner that such a place backs; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, and kept_places, the object slots of an ebs owner that such a place backs; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
-  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these
+  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
@@ -3620,6 +3624,12 @@ mod plan_word {
                 "nvme body_check_threads=3\n".to_owned()
             )
         );
+        let (hdd, rest) = line(DeviceKind::Hdd, "");
+        assert_eq!(hdd, [Some(1), Some(48), Some(8)]);
+        assert_eq!(
+            rest,
+            "hdd body_check_threads=0 open_writes_at_64_entries=16\n"
+        );
         let rates = "volume_iops=256000\nvolume_bytes_per_sec=4194304000\n";
         let (rated, rest) = line(DeviceKind::Ebs, rates);
         assert_eq!((rated[1], rated[2]), (Some(192), Some(128)));
@@ -3686,7 +3696,7 @@ mod plan_word {
             (bare[1], rated[1]),
             (
                 "layout units=75628 slots=4 slot_units=14808 entries=607080 delta_blocks=16387",
-                "layout units=124780 slots=4 slot_units=14808 entries=607080 delta_blocks=65539"
+                "layout units=321388 slots=4 slot_units=14808 entries=607080 delta_blocks=262147"
             )
         );
     }
@@ -3723,8 +3733,8 @@ mod plan_word {
         assert_eq!(*ebs, format!("{asked} kind=ebs\n{figures}"));
         for (kind, text, blocks, megabytes) in [
             ("ebs", ebs, 65_539, 4_793_u64),
-            ("nvme", nvme, 65_539, 4_825),
-            ("hdd", hdd, 65_539, 4_839),
+            ("nvme", nvme, 262_147, 6_807),
+            ("hdd", hdd, 65_539, 4_846),
         ] {
             let lines: Vec<&str> = text.lines().collect();
             assert_eq!(lines[0], format!("{asked} kind={kind}"));
@@ -3736,6 +3746,9 @@ mod plan_word {
             let sum = lines[3].split_once(" sum_bytes=");
             let sum: u64 = sum.expect("the budgets' sum").1.parse().unwrap();
             assert_eq!(sum / 1_000_000, megabytes, "{kind}: {}", lines[3]);
+            let queue =
+                (kind == "hdd").then_some("queue open_writes=32 open_writes_at_64_entries=16");
+            assert_eq!(lines.get(7).copied(), queue, "{kind}");
         }
     }
 

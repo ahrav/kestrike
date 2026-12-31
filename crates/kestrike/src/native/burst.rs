@@ -77,7 +77,7 @@
 //! - Debug builds recheck each payload segment's IOVA against the
 //!   registration once the descriptor is written.
 //! - A datagram to a peer leaves from the source port its first frame's wire
-//!   slot selects, to the peer's base port, and a DATA or PUT DATA fragment
+//!   slot selects, to the peer's base port, and a DATA fragment
 //!   leaves one port further, modulo the host's source-port count, for each
 //!   [`STRIPE_FRAGMENTS`] fragments of its request before it. One request's
 //!   lone datagrams of every other kind share one flow, and so do the
@@ -145,8 +145,8 @@ use super::registration::{ArenaRegistration, DeviceLease};
 use super::wire::{ETH_LEN, IPV4_LEN, Refused, RxMeta, UDP_LEN, Wire};
 use crate::net::MAX_PAYLOAD_SLICES;
 use crate::net::{
-    DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, INDEX_AT, KIND_AT, Kind, Outgoing,
-    PacketLease, PacketPool, Payload, PeerId, REQUEST_AT, Received,
+    DatagramError, Datagrams, FLAGS_AT, FRAME_OVERHEAD, HEADER_LEN, INDEX_AT, KIND_AT, Kind,
+    Outgoing, PUT_AHEAD, PacketLease, PacketPool, Payload, PeerId, REQUEST_AT, Received,
 };
 use crate::storage::prefetch;
 use crate::storage::{Buffer, EngineBudget, EngineBudgetExceeded, PacketLayout, SourceRange};
@@ -353,7 +353,7 @@ pub(super) const STRIPE_FRAGMENTS: u32 = 1;
 
 /// The offset from the base port of the source port a datagram leaves from,
 /// modulo the host's `ports`: its first frame's wire slot, the high 16 bits of
-/// the wire ID at byte [`REQUEST_AT`] of `header`, plus the stripe for DATA or PUT DATA
+/// the wire ID at byte [`REQUEST_AT`] of `header`, plus the stripe for DATA
 /// fragments, the fragment index at byte [`INDEX_AT`] divided by
 /// [`STRIPE_FRAGMENTS`]. A header too short to carry a wire slot leaves from
 /// the base port, and one too short to carry a fragment index leaves from its
@@ -365,6 +365,7 @@ fn source_offset(header: &[u8], ports: u16) -> u16 {
         None => 0,
     };
     let stripe = match (header.get(KIND_AT), header.get(INDEX_AT..INDEX_AT + 4)) {
+        _ if follows_its_begin(header) => 0,
         (Some(&kind), Some(index)) if kind == Kind::Data as u8 || kind == Kind::PutData as u8 => {
             u32::from_be_bytes([index[0], index[1], index[2], index[3]]) / STRIPE_FRAGMENTS
         }
@@ -384,9 +385,20 @@ fn resent_offset(first: u16, resend: u8, ports: u16) -> u16 {
     ((u32::from(first) + moved) % u32::from(ports)) as u16
 }
 
+/// Whether `header` is of a PUT DATA frame ahead of its READY. The owner drops such a fragment where its BEGIN or its
+/// PREPARE has not come, so BEGIN, PREPARE and the fragment share one flow.
+#[inline(always)]
+fn follows_its_begin(header: &[u8]) -> bool {
+    header.get(KIND_AT) == Some(&(Kind::PutData as u8))
+        && header
+            .get(FLAGS_AT)
+            .is_some_and(|flags| flags & PUT_AHEAD != 0)
+}
+
 /// The offset of the source port that send `resend` of the datagram under `header` leaves from; the first send is 0.
 #[inline(always)]
 pub(crate) fn port_offset(header: &[u8], resend: u8, ports: u16) -> u16 {
+    let resend = if follows_its_begin(header) { 0 } else { resend };
     resent_offset(source_offset(header, ports), resend, ports)
 }
 

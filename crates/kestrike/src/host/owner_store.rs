@@ -15,8 +15,10 @@
 //!   the condition the lab door states of it.
 //! - RESET-RECORDS-THE-LOG: a host records the empty watermark before its first client opens, and only
 //!   then. [`first_log`] records it, where the log's name links nothing, and its one caller is the reset of
-//!   a cycle's start, behind its emptying: a host that seeds nothing opens behind its reset as the host
-//!   that seeds does. No open records one: [`opened`] and [`seeded`] over a state directory with no
+//!   a cycle's start, behind its emptying, for a configuration of one owner: a host that seeds nothing opens
+//!   behind its reset as the host that seeds does. The reset of a drive that several owners share records
+//!   none, since those owners keep the file store and open no session. No open records one: [`opened`] and
+//!   [`seeded`] over a state directory with no
 //!   watermark log are refused as an open over a lost log, whatever the store holds.
 //! - MAPPING-BEFORE-STORE: [`opened`] and [`seeded`] refuse a mapping of a single reach that this build's
 //!   device acceptance does not serve, one the driver does not attach, and one that differs from the
@@ -134,7 +136,7 @@ fn unopened(error: &io::Error) -> String {
 }
 
 /// Records the empty watermark of the session under `lock`, the watermark log's first record, where the
-/// log's name links nothing (RESET-RECORDS-THE-LOG). Its caller is the reset, behind its removal of the log
+/// log's name links nothing (RESET-RECORDS-THE-LOG). Its caller is the reset of one owner, behind its removal of the log
 /// that stood. It takes the lock's exclusive borrow, which a client keeps for its life, so its sweep of the
 /// log's staging entries and its write run beside no client of this process (LOG-UNDER-THE-LOCK).
 ///

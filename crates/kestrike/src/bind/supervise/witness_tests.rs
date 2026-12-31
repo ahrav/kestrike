@@ -26,10 +26,10 @@ fn witness(until_us: u64) -> Revalidated {
 }
 
 /// The 35 bytes of [`witness`] at an expiry of `0x0102_0304_0506_0708`, written out from the link codec's
-/// layout: the version 15 and the kind 2, then the shard, the target's `g`, owner and `E`, and the expiry,
+/// layout: the version 16 and the kind 2, then the shard, the target's `g`, owner and `E`, and the expiry,
 /// each big-endian.
 const BYTES: [u8; 35] = [
-    0, 15, 2, // the link's version and the kind of a nomination
+    0, 16, 2, // the link's version and the kind of a nomination
     0, 0, 0, 1, // the shard
     0, 0, 0, 0, 0, 0, 0, 7, // g
     0, 0, 0, 0, 0, 0, 0, 11, // the owner

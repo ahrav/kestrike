@@ -1,6 +1,6 @@
 use super::layout::IO_UNIT;
 use super::record::{Crc32c, HeaderMismatch};
-use super::tail_page::{RowMismatch, TAIL_ROWS, TailPlace, open_row};
+use super::tail_page::{OpenPage, RowMismatch, TAIL_ROWS, TailPlace, open_row, page_identity};
 
 const UNIT: u64 = 0x01_0203_0405;
 const SESSION: u64 = (7 << 32) | 2;
@@ -13,7 +13,16 @@ fn place() -> TailPlace {
 }
 
 fn sealed() -> Vec<u8> {
-    laid(&rows(2, &ROWS))
+    let (mut open, mut page) = (OpenPage::default(), vec![0xEE; IO_UNIT]);
+    for (word, tail) in ROWS {
+        assert!(open.push(&mut page, word, tail));
+    }
+    open.seal(
+        Crc32c::detect(),
+        &page_identity(place(), SESSION),
+        &mut page,
+    );
+    page
 }
 
 fn laid(rows: &[u8]) -> Vec<u8> {
@@ -54,17 +63,14 @@ fn read(page: &[u8], word: u64, len: u8) -> Result<Vec<u8>, RowMismatch> {
 }
 
 #[test]
-fn a_page_laid_by_hand_gives_each_member_its_own_row() {
+fn a_sealed_page_holds_the_bytes_of_the_format_and_gives_each_member_its_own_row() {
+    let page = sealed();
+    let laid = laid(&rows(2, &ROWS));
     assert_eq!(rows(2, &ROWS).len(), PAYLOAD);
+    assert_eq!(page.iter().zip(&laid).position(|(a, b)| a != b), None);
     for (word, tail) in ROWS {
-        assert_eq!(read(&sealed(), word, tail.len() as u8), Ok(tail.to_vec()));
+        assert_eq!(read(&laid, word, tail.len() as u8), Ok(tail.to_vec()));
     }
-    let short = vec![(0, &[7u8][..]); usize::from(TAIL_ROWS)];
-    let mut most = short.clone();
-    most[63] = (9, &[8]);
-    assert_eq!(read(&laid(&rows(64, &most)), 9, 1), Ok(vec![8]));
-    most.push((10, &[9]));
-    assert_eq!(read(&laid(&rows(65, &most)), 9, 1), Err(RowMismatch::Rows));
 }
 
 #[test]
@@ -107,4 +113,22 @@ fn a_damaged_or_a_foreign_page_gives_no_row() {
     let (expected, found) = (UNIT + 1, UNIT);
     let mismatch = HeaderMismatch::Allocation { expected, found };
     assert_eq!(refused, Err(RowMismatch::Header(mismatch)));
+}
+
+#[test]
+fn a_page_takes_rows_to_its_last_byte_and_64_at_most() {
+    let mut page = vec![0; IO_UNIT];
+    let mut open = OpenPage::default();
+    for n in 0..u64::from(TAIL_ROWS) {
+        assert!(open.push(&mut page, n, &[1]), "row {n}");
+    }
+    assert!(!open.push(&mut page, 64, &[1]), "a 65th row");
+    let mut open = OpenPage::default();
+    for n in 0..28 {
+        assert!(open.push(&mut page, n, &[2; 128]), "row {n}");
+    }
+    let before = page.clone();
+    assert!(!open.push(&mut page, 28, &[3; 105]));
+    assert_eq!((page == before, open.rows()), (true, 28));
+    assert!(open.push(&mut page, 28, &[3; 104]));
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-stale-attempt-reused-unit-model-a-joined-write",
+  "kind": "contract-change",
+  "changed": "The transition of suffix-stale-attempt-reused-unit-model gave each write command one fill and opened one fill at a time, and its limits named a failed terminal and a run of commands joined into one as absent. The code joins the segments of several fills into one write command: storage/volume/write.rs join_at counts a member and its right at the join, flush_open_runs submits the run once, and apply_run and end_run give one ending to every member through end_member. quint/attempt.qnt gains a second open fill, a run number on a command, a small fill whose one command carries its header and its bytes, the open run with its one submission, and endRun, one terminal over every member of a run, good, short or bad. A short or a bad terminal fails each member's fill, as Ending::of reads a short write as a device failure and end_member then counts no member as written. The invariant gains RunEndsWhole, FailedRunFailsEveryMember and PublishedBehindItsRun, checked over every schedule of joinedStep, under the premise PLACE, that the unit of a run's member stays taken through the run's terminal. The searches of step keep one fill, each command alone and their counts of states.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-stale-attempt-reused-unit-model",
+    "reason": "The record gains the search suffix-attempt-joined-safety, five reach cases of a joined write and three controls. A terminal that ends its first member alone leaves the other member outstanding beside an ended one, which breaks RunEndsWhole. A short terminal that fails only the members behind its cut leaves the member ahead of the cut unfailed, which breaks FailedRunFailsEveryMember; a reader of the device's short count would write that form, and the code fails every member. A publication that asks the other fill's commands and right publishes a fill whose command is with the device, which breaks PublishedBehindItsRun. The seven earlier controls change the right, the visit, the return and the read, and none of them refuses these three."
+  }
+}
