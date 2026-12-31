@@ -1,7 +1,7 @@
 //! An INVALIDATE inside the walk of a capture pass, ahead of the walk's visit to the member, leaves the member's row in
 //! the checkpoint that the pass publishes. The cases judge a restart that loads this checkpoint and learns of the
 //! removal from the journal's REMOVE alone. Further cases count the states of a pass that a sweep cuts behind: over the
-//! warm sweeps together, and for one pass of one tenure.
+//! warm sweeps together, and for one pass of one tenure. That pass is then cut at three places inside a turn.
 
 use super::*;
 use crate::host::duties::capture_tests::step_of;
@@ -26,6 +26,9 @@ pub(in super::super) struct AtCut {
     of: PassOf,
     state: usize,
     changes: [usize; 2],
+    /// The pass's Publish where the store was asked for it, and the checkpoint that the cut's record names.
+    publish: Option<Asked>,
+    named: Option<NamedCheckpoint>,
 }
 
 /// What a tenure noted of its capture passes on each turn, behind the duties' part of the turn and behind its change.
@@ -106,14 +109,17 @@ fn counter_of(pass: &Pass) -> Option<u32> {
 
 /// The pass in flight at the cut of `left`, and `None` also at a cut in the teardown.
 pub(in super::super) fn pass_at(left: &Left) -> Option<AtCut> {
-    let Stood { of, state, began } = left.passes.stood.filter(|_| left.ended.is_none())?;
-    let since = &left.acked[began..];
+    let stood = left.passes.stood.filter(|_| left.ended.is_none())?;
+    let since = &left.acked[stood.began..];
     let fill = |of: &&Mutation| matches!(of, Mutation::Fill(..));
     let fills = since.iter().filter(fill).count();
+    let own = |asked: &&Asked| (asked.to.session, asked.to.capture) == stood.of;
     Some(AtCut {
-        of,
-        state,
+        of: stood.of,
+        state: stood.state,
         changes: [fills, since.len() - fills],
+        publish: left.publishes.iter().rfind(own).copied(),
+        named: left.record.checkpoint,
     })
 }
 
@@ -222,20 +228,25 @@ struct Witness<'l> {
     row: CaptureEntry,
 }
 
+/// Restarts over a copy of the volume of `left`, and returns the load and the marks that the sweep's judgment gives its
+/// twelve answers.
+fn restarted(name: &str, left: &Left) -> (Loaded, Vec<String>) {
+    let loaded = restarted_over(&(left.store.clone(), left.media.clone()));
+    let named = |record: &ShardRecord| (record.checkpoint, record.cut);
+    assert!(
+        loaded.warm && named(&loaded.record) == named(&left.record),
+        "{name}: the restart loads {:?}",
+        loaded.record
+    );
+    let (_, marks) = prefix_and_marks(&left.ledger(), &warm_objects(), &loaded.served);
+    (loaded, marks)
+}
+
 impl Witness<'_> {
-    /// Restarts over a copy of the cut's volume, and returns the load, its answer for the row's key and the marks that
-    /// the sweep's judgment gives its twelve answers.
+    /// [`restarted`], with the answer for the row's key.
     fn restarted(&self) -> (Loaded, Got, Vec<String>) {
-        let loaded = restarted_over(&(self.left.store.clone(), self.left.media.clone()));
-        let named = |record: &ShardRecord| (record.checkpoint, record.cut);
-        assert!(
-            loaded.warm && named(&loaded.record) == named(&self.left.record),
-            "{}: the restart loads {:?}",
-            self.name,
-            loaded.record
-        );
+        let (loaded, marks) = restarted(&self.name, self.left);
         let got = loaded.served[&object_of(&self.row)].clone();
-        let (_, marks) = prefix_and_marks(&self.left.ledger(), &warm_objects(), &loaded.served);
         (loaded, got, marks)
     }
 }
@@ -356,4 +367,186 @@ fn control_a_replay_that_excludes_nothing_serves_a_key_removed_inside_the_walk_o
         prefixes.get() > 0,
         "premise: at least one witnessed resurrection equals no ledger prefix"
     );
+}
+
+/// A place inside the duties' turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Instant {
+    /// The pass is about to make its transition, behind the suffix step of the turn where one was due ahead of it. What
+    /// the step sent is its write of the shard record.
+    BehindStep,
+    /// The store is about to take the write of a Publish.
+    AheadOfPublish,
+    /// The store has taken the write of a Publish, and no turn has adopted its reply.
+    BehindPublish,
+}
+
+const INSTANTS: [Instant; 3] = [
+    Instant::BehindStep,
+    Instant::AheadOfPublish,
+    Instant::BehindPublish,
+];
+
+/// A cut that waits for its turn to come to `at`.
+struct Strike {
+    at: Instant,
+    /// The writes of the shard record by the turn's suffix step ahead of the cut.
+    steps: usize,
+    falls: Option<Box<dyn FnOnce() -> Result<Fell, String>>>,
+    fell: Option<Result<Fell, String>>,
+}
+
+thread_local! {
+    static STRIKE: RefCell<Option<Strike>> = const { RefCell::new(None) };
+}
+
+/// Tells a turn under [`struck`] that it stands at `at`. The first turn to stand there runs the cut.
+pub(in super::super) fn reached(at: Instant) {
+    STRIKE.with_borrow_mut(|strike| {
+        if let Some(strike) = strike.as_mut().filter(|strike| strike.at == at)
+            && let Some(falls) = strike.falls.take()
+        {
+            strike.fell = Some(falls());
+        }
+    });
+}
+
+/// Tells a turn under [`struck`] that its suffix step sends a write of the shard record.
+pub(in super::super) fn stepping() {
+    STRIKE.with_borrow_mut(|strike| {
+        if let Some(strike) = strike.as_mut().filter(|strike| strike.falls.is_some()) {
+            strike.steps += 1;
+        }
+    });
+}
+
+/// Runs the duties' `turn` with the cut `falls` at `at` inside it. The second value is what the cut left, with the count
+/// of the step's writes of the shard record ahead of it, and `None` where the turn did not come to `at`.
+pub(in super::super) fn struck<R>(
+    at: Instant,
+    falls: impl FnOnce() -> Result<Fell, String> + 'static,
+    turn: impl FnOnce() -> R,
+) -> (R, Option<(Result<Fell, String>, usize)>) {
+    use crate::host::lane::PASS_HOOK;
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            PASS_HOOK.set(None);
+            STRIKE.set(None);
+        }
+    }
+    let _cleared = Cleared;
+    STRIKE.set(Some(Strike {
+        at,
+        steps: 0,
+        falls: Some(Box::new(falls)),
+        fell: None,
+    }));
+    PASS_HOOK.set(Some(&|_, _| {
+        reached(Instant::BehindStep);
+        false
+    }));
+    let ran = turn();
+    let strike = STRIKE
+        .take()
+        .expect("the turn leaves its cut armed or fallen");
+    (ran, strike.fell.map(|fell| (fell, strike.steps)))
+}
+
+/// `judge` at each cut inside a turn that comes to `at` with the pass of [`PASS`] in flight, under four draws. A turn
+/// whose suffix step made no write of the shard record ahead of the pass is not cut behind the step. The record at each
+/// cut certifies nothing above the end at which the durable floor was noted, so the floor holds each certified change.
+fn at_each_cut_inside(at: Instant, judge: impl Fn(&str, &Left)) {
+    let (seed, of) = PASS;
+    let shape = Shape {
+        instant: Some(at),
+        ..WALKED
+    };
+    let _run = crate::storage::device::sim::Run::hold(seed);
+    crate::host::serve::tests::inline(|| {
+        let whole = tenure_of(seed, WALKED, None);
+        let (mut cuts, mut states) = (0, [0; 7]);
+        for round in 1..=whole.rounds - whole.first {
+            for draw in 0..4 {
+                let left = tenure_of(seed, shape, Some((round, draw)));
+                let Some(pass) = pass_at(&left).filter(|pass| left.cut && pass.of == of) else {
+                    break;
+                };
+                let name = format!(
+                    "seed {seed}, {at:?} in the turn {round} behind the first, draw {draw}: {pass:?}, {} writes of the \
+                     shard record by the turn's step",
+                    left.steps
+                );
+                match at {
+                    Instant::BehindStep if left.steps == 0 => break,
+                    Instant::BehindStep => {}
+                    Instant::AheadOfPublish | Instant::BehindPublish => {
+                        let names = |asked: Asked| match at {
+                            Instant::AheadOfPublish => asked.from,
+                            _ => Some(asked.to),
+                        };
+                        assert!(
+                            pass.named.is_some() && pass.publish.map(names) == Some(pass.named),
+                            "{name}: ahead of the store's write of its Publish the record names the earlier \
+                             checkpoint, and behind it the pass's own"
+                        );
+                    }
+                }
+                let own = own_suffix(&left.record, of.0).expect("the tenure's suffix at the cut");
+                assert!(
+                    own.certified <= left.settled,
+                    "{name}: the record certifies blocks to {}, above the end {} at which the durable floor {} was noted",
+                    own.certified,
+                    left.settled,
+                    left.durable
+                );
+                println!("{name}");
+                judge(&name, &left);
+                cuts += 1;
+                states[pass.state] += 1;
+            }
+        }
+        println!(
+            "{at:?}: {cuts} cuts, by the state of the pass from Walking to Finishing: {states:?}"
+        );
+        assert!(
+            cuts > 0,
+            "premise: a turn of seed {seed} comes to {at:?} with pass {of:?} in flight, behind its step's write of \
+             the shard record where it is cut behind the step"
+        );
+    });
+}
+
+#[test]
+fn a_restart_behind_a_cut_at_each_of_three_places_inside_a_turn_serves_a_durable_prefix_of_the_ledger()
+ {
+    for at in INSTANTS {
+        at_each_cut_inside(at, |name, left| {
+            let (_, marks) = restarted(name, left);
+            assert_eq!(marks, Vec::<String>::new(), "{name}");
+        });
+    }
+}
+
+#[test]
+fn control_a_replay_that_excludes_nothing_serves_no_prefix_behind_a_cut_at_each_of_three_places_inside_a_turn()
+ {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted replay restores a removed entry over units that no later object took",
+    );
+    for at in INSTANTS {
+        let prefixes = Cell::new(0);
+        at_each_cut_inside(at, |name, left| {
+            let plant = Planted::Replay(ReplayPlant::NoExclusion);
+            let (_, marks) = planted(plant, || replaying(|| restarted(name, left)));
+            println!("control: {marks:?}");
+            let prefix =
+                |mark: &String| mark.starts_with("PREFIX: the served set equals no prefix");
+            prefixes.set(prefixes.get() + usize::from(marks.iter().any(prefix)));
+        });
+        assert!(
+            prefixes.get() > 0,
+            "control: {at:?}: a replay that excludes nothing serves no prefix of the ledger behind a cut"
+        );
+    }
 }

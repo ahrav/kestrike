@@ -71,6 +71,8 @@ struct Left {
     passes: PassNotes,
     pending: Option<(u8, Vec<u8>)>,
     durable: usize,
+    /// The log's durable end when `durable` was noted.
+    settled: u64,
     certified: usize,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
@@ -81,6 +83,9 @@ struct Left {
     released: usize,
     publications: u64,
     record: ShardRecord,
+    publishes: Vec<Asked>,
+    /// The writes of the shard record by the suffix step of the turn ahead of a cut inside it.
+    steps: usize,
     covers: Vec<u8>,
     covers_acked: Vec<u8>,
     paged: Vec<u8>,
@@ -356,6 +361,9 @@ struct Shape {
     walk: Option<u32>,
     /// A covered tenure removes under no coverage page until its Publish of this number.
     paged_from: u64,
+    /// `Some` moves the cut from the start of its round to this place inside the duties' turn of the round. A turn that
+    /// does not come to the place leaves the tenure uncut.
+    instant: Option<Instant>,
 }
 
 impl Shape {
@@ -384,6 +392,7 @@ const PLAIN: Shape = Shape {
     thrice: false,
     walk: None,
     paged_from: 0,
+    instant: None,
 };
 
 const GROWN: Shape = Shape {
@@ -495,9 +504,28 @@ fn paged_in(store: &Shared) -> Vec<u8> {
     paged
 }
 
+/// A write of the shard record that names another checkpoint than the record did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    from: Option<NamedCheckpoint>,
+    to: NamedCheckpoint,
+}
+
+fn asked_by(store: &Shared, key: &Key, write: &crate::storage::store::Write) -> Option<Asked> {
+    use crate::failover::records::Record;
+    use crate::storage::store::Write;
+    let (Key::Shard(_), Write::Exact { value, .. }) = (key, write) else {
+        return None;
+    };
+    let next = ShardRecord::decode(value).expect("a written shard record decodes");
+    let (from, to) = (stored_record(store).checkpoint, next.checkpoint?);
+    (from != Some(to)).then_some(Asked { from, to })
+}
+
 struct Faulty {
     inner: Shared,
     arms: Option<Choices>,
+    publishes: Rc<RefCell<Vec<Asked>>>,
 }
 
 impl crate::storage::store::Store for Faulty {
@@ -519,6 +547,7 @@ impl crate::storage::store::Store for Faulty {
         key: &Key,
         write: &crate::storage::store::Write,
     ) -> crate::storage::store::Outcome {
+        let asked = asked_by(&self.inner, key, write);
         if let Some(arms) = self.arms.as_mut()
             && arms.next(6) == 0
         {
@@ -535,7 +564,19 @@ impl crate::storage::store::Store for Faulty {
             ][arms.next(9) as usize];
             self.inner.schedule(arm);
         }
-        self.inner.write(key, write)
+        self.publishes.borrow_mut().extend(asked);
+        if asked.is_none() {
+            if matches!(key, Key::Shard(_)) {
+                stepping();
+            }
+            return self.inner.write(key, write);
+        }
+        // Each side of this call is an instant of a turn: the inline lane runs the Publish inside the turn that submits
+        // it, so its deferral would move the cut to a turn's boundary.
+        reached(Instant::AheadOfPublish);
+        let outcome = self.inner.write(key, write);
+        reached(Instant::BehindPublish);
+        outcome
     }
 
     fn namespace(&self) -> crate::failover::records::Namespace {
@@ -660,6 +701,51 @@ fn landed_by_blocks(
     landed
 }
 
+/// What a power cut leaves in the store and on the device.
+struct Fell {
+    store: Shared,
+    media: Media,
+    image: Vec<u8>,
+    waiting: Vec<(u64, u64)>,
+    landed: Vec<u64>,
+    released: usize,
+}
+
+/// Cuts the power in round `turn`. The draw `seed` says which waiting writes land, and an odd one releases the writes
+/// that the store parked.
+fn fall(
+    (store, media): (&Shared, &Media),
+    control: &crate::storage::device::sim::SimControl,
+    shape: Shape,
+    (turn, seed): (u64, u64),
+) -> Result<Fell, String> {
+    let waiting = waiting_on(control)?;
+    let mut landed: Vec<u64> = match shape.blocks {
+        true => {
+            let due = turn * ROUND_US + shape.late.unwrap_or(0) + 1;
+            landed_by_blocks(control, media, &waiting, (seed, turn), due)
+        }
+        false => (control.cut(seed).sectors.iter())
+            .map(|sector| sector / IO_UNIT as u64)
+            .collect(),
+    };
+    landed.dedup();
+    let kept = copied_store(store);
+    kept.0.borrow_mut().unschedule();
+    let released = match seed & 1 {
+        1 => kept.release().len(),
+        _ => 0,
+    };
+    Ok(Fell {
+        store: kept,
+        media: copied_media(media),
+        image: image_of(media, &waiting),
+        waiting,
+        landed,
+        released,
+    })
+}
+
 fn rewritten(control: &crate::storage::device::sim::SimControl) -> u64 {
     let capture = control.capture();
     assert!(!capture.overflow, "premise: the capture holds every write");
@@ -732,9 +818,11 @@ fn tenure_or_cut(
             if PLANTED.get() == Some(Planted::Overflow) {
                 stage.rounds.control.set_capture_bound(0);
             }
+            let publishes = Rc::<RefCell<Vec<Asked>>>::default();
             let faulty = Faulty {
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
+                publishes: Rc::clone(&publishes),
             };
             let policy = policy_every(1_000_000);
             let policy = match shape.walk {
@@ -775,6 +863,7 @@ fn tenure_or_cut(
             let passes = RefCell::new(PassNotes::default());
             let pending = RefCell::new(None::<(u8, Vec<u8>)>);
             let floors = Cell::new((0, 0));
+            let settled = Cell::new(0);
             let publications = Cell::new(0);
             let covers = RefCell::new(Vec::<u8>::new());
             let last = RefCell::new(String::new());
@@ -795,6 +884,59 @@ fn tenure_or_cut(
             }
             let readable = Cell::new(None::<u8>);
             let mut asked = None::<RequestId>;
+            let control = stage.rounds.control.clone();
+            // Notes the own suffix, and the durable floor where the log is idle, and gives the record that it read.
+            let noted = |session: u64| {
+                let position = storage.with_suffix(|log| (log.idle(), log.durable()));
+                let record = stored_record(&store);
+                let recorded =
+                    (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
+                if let (Ok((idle, durable)), Some(recorded)) = (position, recorded) {
+                    own.set(Some((recorded.start, durable)));
+                    if idle {
+                        let done = acked.borrow().len();
+                        let certified = recorded.certified == durable;
+                        floors.set((done, if certified { done } else { floors.get().1 }));
+                        settled.set(durable);
+                    }
+                }
+                record
+            };
+            let left_by = |fell: Fell, turn: u64| {
+                let (durable, certified) = floors.get();
+                Left {
+                    record: stored_record(&fell.store),
+                    paged: paged_in(&fell.store),
+                    store: fell.store,
+                    media: fell.media,
+                    image: fell.image,
+                    acked: acked.borrow().clone(),
+                    passes: passes.borrow().clone(),
+                    pending: pending.borrow().clone(),
+                    durable,
+                    settled: settled.get(),
+                    certified,
+                    waiting: fell.waiting,
+                    landed: fell.landed,
+                    rounds: turn,
+                    first: span.get().0,
+                    window: windowed.get().unwrap_or(turn),
+                    released: fell.released,
+                    publications: publications.get(),
+                    publishes: publishes.borrow().clone(),
+                    steps: 0,
+                    covers: covers.borrow().clone(),
+                    covers_acked: covers_acked.borrow().clone(),
+                    queued: queued.get(),
+                    table: table_of(&table),
+                    refused: histories.get(),
+                    cut: true,
+                    ended: None,
+                    first_ack: first_ack.get(),
+                    own: own.get(),
+                    notes: notes.take(),
+                }
+            };
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
@@ -807,69 +949,20 @@ fn tenure_or_cut(
                     if windowed.get().is_none() && acked.borrow().len() >= count {
                         windowed.set(Some(turn));
                     }
-                    if let Some((offset, seed)) = cut
+                    if let Some((offset, seed)) = cut.filter(|_| shape.instant.is_none())
                         && turn == span.get().0 + offset
                         && !dead.get()
                         && failure.borrow().is_none()
                     {
-                        let waiting = match waiting_on(&rounds.control) {
-                            Ok(waiting) => waiting,
+                        match fall((&store, &media), &rounds.control, shape, (turn, seed)) {
+                            Ok(fell) => {
+                                taken.replace(Some(left_by(fell, turn)));
+                                dead.set(true);
+                            }
                             Err(lost) => {
                                 failure.replace(Some(lost));
-                                stop.store(true, Ordering::Release);
-                                return;
                             }
-                        };
-                        let mut units: Vec<u64> = match shape.blocks {
-                            true => {
-                                let due = turn * ROUND_US + shape.late.unwrap_or(0) + 1;
-                                landed_by_blocks(&rounds.control, &media, &waiting, (seed, turn), due)
-                            }
-                            false => (rounds.control.cut(seed).sectors.iter())
-                                .map(|sector| sector / IO_UNIT as u64)
-                                .collect(),
-                        };
-                        units.dedup();
-                        let (durable, certified) = floors.get();
-                        let image = image_of(&media, &waiting);
-                        let kept = copied_store(&store);
-                        kept.0.borrow_mut().unschedule();
-                        let released = match seed & 1 {
-                            1 => kept.release().len(),
-                            _ => 0,
-                        };
-                        let recorded = stored_record(&kept);
-                        let paged = paged_in(&kept);
-                        *taken.borrow_mut() = Some(Left {
-                            store: kept,
-                            media: copied_media(&media),
-                            image,
-                            acked: acked.borrow().clone(),
-                            passes: passes.borrow().clone(),
-                            pending: pending.borrow().clone(),
-                            durable,
-                            certified,
-                            waiting,
-                            landed: units,
-                            rounds: turn,
-                            first: span.get().0,
-                            window: windowed.get().unwrap_or(turn),
-                            released,
-                            publications: publications.get(),
-                            record: recorded,
-                            covers: covers.borrow().clone(),
-                            covers_acked: covers_acked.borrow().clone(),
-                            paged,
-                            queued: queued.get(),
-                            table: table_of(&table),
-                            refused: histories.get(),
-                            cut: true,
-                            ended: None,
-                            first_ack: first_ack.get(),
-                            own: own.get(),
-                            notes: notes.take(),
-                        });
-                        dead.set(true);
+                        }
                     }
                     if blocked && ended.get() && failure.borrow().is_none() {
                         rounds.frozen.set(true);
@@ -896,7 +989,33 @@ fn tenure_or_cut(
                     let room = storage.with_suffix(|log| log.headroom()).ok().flatten();
                     let within = room.is_none_or(|(left, _)| left <= duties.bounds.margin);
                     let owed_before = owed(&duties) || within || owner.replacing();
-                    let exit = duties.turn(owner, now);
+                    let turn = span.get().1;
+                    let armed = (shape.instant.zip(cut))
+                        .filter(|(_, (offset, _))| turn == span.get().0 + offset);
+                    let exit = match armed {
+                        None => duties.turn(owner, now),
+                        Some((at, (_, seed))) => {
+                            // The duties' turn makes no change of the ledger, so the floor that is noted here holds
+                            // at the cut.
+                            noted(owner.tenure().get());
+                            let (volume, control) = ((store.clone(), media.clone()), control.clone());
+                            let falls = move || fall((&volume.0, &volume.1), &control, shape, (turn, seed));
+                            let (exit, struck) = struck(at, falls, || duties.turn(owner, now));
+                            match struck {
+                                None => exit,
+                                Some((Ok(fell), steps)) => {
+                                    let left = left_by(fell, turn);
+                                    taken.replace(Some(Left { steps, ..left }));
+                                    dead.set(true);
+                                    return None;
+                                }
+                                Some((Err(lost), _)) => {
+                                    failure.replace(Some(lost));
+                                    return None;
+                                }
+                            }
+                        }
+                    };
                     if !owed_before && owed(&duties) {
                         AHEAD.set(AHEAD.get() + 1);
                     }
@@ -927,13 +1046,8 @@ fn tenure_or_cut(
                         .borrow_mut()
                         .extend(covered_by(duties.acknowledged()));
                     queued.set(owner.held_invalidations());
-                    let position = storage.with_suffix(|log| (log.idle(), log.durable()));
-                    let record = stored_record(&store);
                     let session = owner.tenure().get();
-                    let recorded = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
-                    if let (Ok((_, durable)), Some(recorded)) = (position, recorded) {
-                        own.set(Some((recorded.start, durable)));
-                    }
+                    let record = noted(session);
                     // `Notes::turned` states why it stands ahead of the turn's mutation.
                     if shape.walk.is_some()
                         && duties.open == Open::Opened
@@ -941,11 +1055,6 @@ fn tenure_or_cut(
                     {
                         failure.replace(Some(hole));
                         return exit;
-                    }
-                    if let (Ok((true, durable)), Some(own)) = (position, recorded) {
-                        let done = acked.borrow().len();
-                        let before = floors.get().1;
-                        floors.set((done, if own.certified == durable { done } else { before }));
                     }
                     let pass = duties.capture.as_ref().map(|capture| &capture.pass);
                     passes.borrow_mut().turned(storage, pass, session, acked.borrow().len());
@@ -1118,6 +1227,7 @@ fn tenure_or_cut(
                 passes: passes.take(),
                 pending: None,
                 durable,
+                settled: settled.get(),
                 certified,
                 waiting: Vec::new(),
                 landed: Vec::new(),
@@ -1128,6 +1238,8 @@ fn tenure_or_cut(
                 released: 0,
                 publications: publications.get(),
                 record: stored_record(&stage.store),
+                publishes: publishes.take(),
+                steps: 0,
                 covers: covers.take(),
                 covers_acked: covers_acked.take(),
                 paged: paged_in(&stage.store),
@@ -4913,7 +5025,9 @@ mod replacement_tests;
 
 #[path = "duties_later_walk_tests.rs"]
 mod later_walk_tests;
-use later_walk_tests::walk_removal_tests::{AtCut, PassNotes, left_to_their_removes, pass_at};
+use later_walk_tests::walk_removal_tests::{
+    AtCut, Instant, PassNotes, left_to_their_removes, pass_at, reached, stepping, struck,
+};
 
 pub(crate) use replacement_tests::single_reach_replacements;
 
