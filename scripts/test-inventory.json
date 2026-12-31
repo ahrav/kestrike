@@ -4623,6 +4623,7 @@
             "host::duties::capture_tests::wait_tests::an_unchanged_tenure_held_by_a_requested_restart_past_the_rows_number_fires_no_checkpoint_stale",
             "host::duties::capture_tests::wait_tests::an_unchanged_tenure_whose_due_roll_cannot_start_past_the_rows_number_fires_checkpoint_stale_once",
             "host::duties::capture_tests::wait_tests::a_changed_tenure_whose_views_fail_past_the_rows_number_fires_checkpoint_stale_once",
+            "host::duties::capture_tests::wait_tests::a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_and_publication_stuck_once_each",
             "host::duties::capture_tests::wait_tests::a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within_what_a_pass_lets_in",
             "host::duties::capture_tests::one_present_pair_keeps_the_clock_s_refusal_wherever_the_replay_leaves_it",
             "host::duties::capture_tests::the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair",

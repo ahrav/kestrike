@@ -50,8 +50,10 @@ pub struct Observed {
     pub quarantine: Gauge,
     /// The tenure owes a checkpoint publication. True while the driver holds one due that no Publish has settled: a
     /// suffix store step sampled the log's publication signal raised, the tenure's suffix reservation was refused,
-    /// which leaves the log closed until a Publish commits, or the tenure opened cold, over a record that names no
-    /// checkpoint, and owes its first publication from that open. Otherwise the publication bit of the signal the
+    /// which leaves the log closed until a Publish commits, the tenure opened cold, over a record that names no
+    /// checkpoint, and owes its first publication from that open, a capture start found the volume replacing a
+    /// lost unit or holding its fills for a Publish, or that start's reading of the log ahead found one due while
+    /// the set held a spare slot. Otherwise the publication bit of the signal the
     /// last suffix store step sampled before its writes. `None` when the driver holds neither, no publication due
     /// and no sampled signal: before the first step of a tenure whose open set none due, between the settlement
     /// of a cold tenure's first Publish and the first step behind it, and after a step that found the capture
