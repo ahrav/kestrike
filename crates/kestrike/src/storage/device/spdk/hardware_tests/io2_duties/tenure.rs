@@ -85,7 +85,7 @@ use crate::failover::report::{Captures, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::serving::State;
 use crate::host::duties::{Open, Periods, Records};
-use crate::host::fencer::{Fencer, Release};
+use crate::host::fencer::Fencer;
 use crate::host::link::StatusCell;
 use crate::host::recover::{Reached, Recovery, Role, Sources};
 use crate::host::serve::{Custody, Served};
@@ -614,13 +614,13 @@ where
         Recovery::Ended(ended) => {
             let what = turns.ended(format!("recover: {:?} {:?}", ended.exit, ended.refusal));
             let unsettled = starting.get() || adapter.unproven(&**rig.borrow());
-            let released = match ended.device {
-                Release::Driver(disk) => stopped(disk),
-                Release::Outstanding(table) => Err(kept(&rig, table, "the fencer's table")),
-                // The module is laid over two trees whose `Release` differ: this one's has two variants for a release
-                // with no driver and the start commit's has one, so these arms name neither.
-                _ if unsettled => Err(kept(&rig, (), "the rig did not settle its driver's start")),
-                _ => Ok(()),
+            let released = match host_form::released(ended.device) {
+                Some(Ok(disk)) => stopped(disk),
+                Some(Err(table)) => Err(kept(&rig, table, "the fencer's table")),
+                None if unsettled => {
+                    Err(kept(&rig, (), "the rig did not settle its driver's start"))
+                }
+                None => Ok(()),
             };
             let cut = Cut::new(what).behind(released);
             // A connect that this tenure or its rig refused says so, and whether the rig proved the stop behind it.

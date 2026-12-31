@@ -1,4 +1,4 @@
-//! The seventeen calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The eighteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -12,6 +12,7 @@ use super::client::PACKET_LEN;
 use super::sizing::{Asked, Host, Places, beside};
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
+use crate::host::fencer::Release;
 use crate::host::link::{Run, StatusCell};
 use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::{Duties, HostGate, Lane};
@@ -26,9 +27,9 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::volume_fixture::TICK;
 use crate::storage::{
-    BufferConfig, CpuSet, Disk, HostShare, IO_UNIT, NodeMask, PhysicalClock, PoolKind, PoolSpec,
-    RecordConfig, RecoveryLimits, Storage, TEST_CLOCK, TEST_FEED, TickConfig, VolumeConfig,
-    VolumeWatermarks, work_bound,
+    BufferConfig, CommandTable, CpuSet, Disk, HostShare, IO_UNIT, NodeMask, PhysicalClock,
+    PoolKind, PoolSpec, RecordConfig, RecoveryLimits, Storage, TEST_CLOCK, TEST_FEED, TickConfig,
+    VolumeConfig, VolumeWatermarks, work_bound,
 };
 
 /// Starts the store lane in `scope` over `client`, which [`Lane::start`] takes by value here. A failed start drops
@@ -202,6 +203,16 @@ pub(super) type Gated<'g, G> = &'g G;
 /// on a host and needs the product's check makes it itself, as that tree's gated owner's command does.
 pub(super) fn gated(gate: &HostGate) -> Gated<'_, HostGate> {
     gate
+}
+
+/// What the fencer's release leaves of the rig's driver: the driver, the command table that still holds it, or neither. The
+/// match names every variant of the start commit's [`Release`], one of which holds no driver.
+pub(super) fn released<D: Disk>(release: Release<'_, D>) -> Option<Result<D, CommandTable<'_, D>>> {
+    match release {
+        Release::Driver(disk) => Some(Ok(disk)),
+        Release::Outstanding(table) => Some(Err(table)),
+        Release::Unconnected => None,
+    }
 }
 
 /// The volume's watermarks, with one free slot kept.

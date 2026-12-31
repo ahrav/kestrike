@@ -1,4 +1,4 @@
-//! The seventeen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The eighteen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. Each form holds cases of what it answers on its
 //! own tree. Those here are of the literal answers of `endpoint`, `rest` and `mismatched`, of what `host` takes from the
 //! host's plan and what it refuses, of the load that a record states over that plan, and of the cut and the road of a fill
@@ -16,6 +16,7 @@ use super::sizing::{Asked, Host, Places, beside};
 use crate::bind::DeviceKind;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
+use crate::host::fencer::Release;
 use crate::host::link::{Run, StatusCell};
 use crate::host::serve::{Attachment, Endpoint, Handover};
 use crate::host::time_namespace::Source;
@@ -28,7 +29,8 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CpuSet, Disk, HostGrant, PhysicalClock, Storage, TickConfig, VolumeConfig, VolumeWatermarks,
+    CommandTable, CpuSet, Disk, HostGrant, PhysicalClock, Storage, TickConfig, VolumeConfig,
+    VolumeWatermarks,
 };
 
 /// Starts the store lane in `scope` over `client`. A failed start drops the client in either form: this tree's
@@ -246,6 +248,17 @@ pub(super) type Gated<'g, G> = (&'g G, &'g Source<'g>);
 /// itself, as the gated owner's command does with [`Source::host`].
 pub(super) fn gated(gate: &HostGate) -> Gated<'_, HostGate> {
     (gate, &Source::INITIAL)
+}
+
+/// What the fencer's release leaves of the rig's driver: the driver, the command table that still holds it, or neither. The
+/// match names every variant, so one that comes to this tree's [`Release`] later fails to compile here. Two of them hold no
+/// driver, and the start commit's has one such.
+pub(super) fn released<D: Disk>(release: Release<'_, D>) -> Option<Result<D, CommandTable<'_, D>>> {
+    match release {
+        Release::Driver(disk) => Some(Ok(disk)),
+        Release::Outstanding(table) => Some(Err(table)),
+        Release::Unconnected | Release::Refused => None,
+    }
 }
 
 /// The volume's watermarks, with one free slot kept. The start commit's [`VolumeWatermarks`] lacks the last three
