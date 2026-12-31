@@ -121,7 +121,7 @@ entries' earliest end_us and for load, steady and saturation a command_us of nul
 hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or a text the merge
 writes at the step its units and phases name: beside phases, failure notes alone, each cell-samples: or
 cell-record: with a kind, standard output: with a kind, or cell-samples: or cell-record: its removal failed:
-with a kind, or cell-samples: or cell-record: another writer's entry stays: with a kind, or cell-record: its
+with a kind, or cell-samples: or cell-record: another writer's entry stays: with the kind Other, or cell-record: its
 rewrite failed: with a kind, joined by '; ', where a kind is a name of letters
 and digits that opens with a capital, as an io::ErrorKind is named; beside units and no phase, the refusal of
 the one-device and owner CPU rule over the listed units read under the record's kind or read as volumes, since
@@ -279,7 +279,7 @@ earlier write handed it a file; where none did, it has nothing to compare an ent
 writes over a regular file at the name. Where a write
 of the record, that look or the record's removal finds such an entry, the merge writes no record again and
 removes its samples file, and the entry stands in the place of the merge's record; where that look fails, the
-merge writes no record again either. Where its write of
+merge writes no record again either, and names the look's failure on standard error as a rewrite that failed. Where its write of
 the samples file found one, the record reads exit 1 with cell-samples and the error's kind in its refusal.
 The merge removes and writes over no file that it has seen to be another writer's. That is no guard against a
 writer that moves between the look and the act: an entry that takes the name between the comparison and the
@@ -2784,15 +2784,17 @@ impl Note<'_> {
     }
 }
 
-/// `noted` accepts a prefix from `NOTES` followed by an ASCII alphanumeric suffix starting with an uppercase letter.
+/// `noted` accepts a prefix from `NOTES` followed by an ASCII alphanumeric suffix starting with an uppercase letter. The
+/// merge writes the note on another writer's entry with one kind, which [`state::replaced`]'s error has, so `noted` takes no
+/// other one there.
 fn noted(text: &str) -> bool {
     let kind = |name: &str| {
         let alphanumeric = name.bytes().all(|byte| byte.is_ascii_alphanumeric());
         name.starts_with(|first: char| first.is_ascii_uppercase()) && alphanumeric
     };
-    let of = |note: &Note<'_>| {
-        text.strip_prefix(note.text(&Unnamed).as_str())
-            .is_some_and(kind)
+    let of = |note: &Note<'_>| match note {
+        Note::Another(_) => text == note.text(&io::ErrorKind::Other),
+        _ => (text.strip_prefix(note.text(&Unnamed).as_str())).is_some_and(kind),
     };
     NOTES.iter().any(of)
 }
@@ -2887,7 +2889,8 @@ struct Closing<'c, 'e> {
     state: &'c Path,
     publish: &'c mut Publish<'e>,
     retire: &'c mut Retire<'e>,
-    /// The files that the publications of the record and of the samples handed back, the oldest first.
+    /// The files that the publications of the record and of the samples handed back, the oldest first. A removal that
+    /// leaves no file of the samples at their name lets the samples' go.
     records: Vec<File>,
     samples: Vec<File>,
     /// The record prepared for standard output. Behind the last publication it gains the notes of the removals
@@ -2920,7 +2923,14 @@ impl Closing<'_, '_> {
             self.left.push(note.text(&error.kind()));
         }
         match errors.first() {
-            None => Left::Gone,
+            None => {
+                // The volume gets the file's blocks back at its last close, and the next record can need them. The files of
+                // the record are small, and the look ahead of its next write compares with them.
+                if name == SAMPLES {
+                    self.samples.clear();
+                }
+                Left::Gone
+            }
             Some(error) if state::replaced(error) => {
                 self.foreign |= name == RECORD;
                 Left::Another
@@ -3004,7 +3014,17 @@ impl Closing<'_, '_> {
         self.written["samples_sha256"] = Value::Null;
         self.written["exit"] = 1.into();
         self.written["refusal"] = self.refusal().into();
-        let rewritten = self.put().is_ok();
+        // The removal behind a rewrite that found another writer's entry names that entry. A look that failed is named by
+        // nothing else.
+        let known = self.foreign;
+        let rewrite = self.put();
+        let told = |error: &io::Error| state::replaced(error) || state::foreign_staging(error);
+        if let Err(error) = &rewrite
+            && (self.foreign && !known && !told(error))
+        {
+            self.left.push(Note::Rewrite.text(&error.kind()));
+        }
+        let rewritten = rewrite.is_ok();
         let retracted = rewritten || self.discard(RECORD) != Left::Unknown || self.stands();
         let kept = retracted && self.discard(SAMPLES) != Left::Gone;
         self.written["refusal"] = self.refusal().into();

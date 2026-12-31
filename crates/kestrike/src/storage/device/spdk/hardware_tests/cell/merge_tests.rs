@@ -5405,6 +5405,13 @@ fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases
             with(&phased, "cell-samples: permission denied"),
         ),
         (
+            "five phases beside another writer's entry of a kind that the merge writes with none",
+            with(
+                &phased,
+                "cell-samples: another writer's entry stays: StorageFull",
+            ),
+        ),
+        (
             "units of one device beside a text of no step",
             with(&one_device, "x"),
         ),
@@ -5462,6 +5469,10 @@ fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases
         (
             "five phases beside a rewrite's notes",
             with(&phased, rewritten),
+        ),
+        (
+            "five phases beside another writer's entry",
+            with(&phased, "cell-samples: another writer's entry stays: Other"),
         ),
         (
             "five phases beside a failed print",
@@ -6129,7 +6140,11 @@ fn published_under_another(dir: &Path, name: &str, bytes: &[u8]) -> (Published, 
         super::measure_steps_tests::replaced_at_a_sync_by(dir.join(name), other);
     let unsynced = vec![(RecordStep::DirectorySync, eio_on(dir))];
     let publish = || state::published(dir, name, bytes);
-    let (published, _) = super::owner_tests::scripted(unsynced, observe, publish);
+    let (published, reached) = super::owner_tests::scripted(unsynced, observe, publish);
+    let failed = |(step, took): &(RecordStep, Option<super::binding::Scripted>)| {
+        *step == RecordStep::DirectorySync && took.is_some()
+    };
+    assert!(reached.iter().any(failed), "the sync took the error");
     (
         published,
         planted.get().expect("the other file took the name"),
@@ -6375,6 +6390,98 @@ fn a_merge_removes_its_own_record_and_samples_file_behind_two_failed_writes_of_t
     let (exit, printed, notes) = retiring(&pair, &mut scripted);
     assert_eq!((exit, records), (1, 2), "{printed}");
     assert_eq!(notes, [""; 0]);
+    assert_eq!(read_file(&pair, RECORD), None);
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+}
+
+/// The volume gets the blocks of the unlinked samples file back at the file's last close, and on a full one the record of
+/// exit 1 behind that unlink needs them. So the merge holds that file open over no later write of its record. In the second
+/// row another writer's file takes the samples' name behind the unlink. It stays at the retraction that a failed write of the
+/// record brings, and the merge, which has no file to compare it with, names it as a removal that failed.
+#[test]
+fn a_merge_holds_its_unlinked_samples_file_open_over_no_later_write_of_its_record() {
+    use super::binding::{RecordStep, eio_on};
+    use std::os::unix::fs::MetadataExt;
+    let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+    let open_here = |file: Option<(u64, u64)>| {
+        let entries = std::fs::read_dir("/proc/self/fd").unwrap();
+        let files = entries.filter_map(|entry| std::fs::metadata(entry.ok()?.path()).ok());
+        files
+            .filter(|meta| Some(identity(meta.clone())) == file)
+            .count()
+    };
+    let unsynced = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    for taken in [false, true] {
+        let pair = Pair::golden();
+        let (mut records, mut wrote, mut planted) = (0, None, None);
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name == CELL_SAMPLES {
+                let outcomes = vec![(RecordStep::DirectorySync, eio_on(dir))];
+                let publish = || state::published(dir, name, bytes);
+                let (published, _) =
+                    super::owner_tests::scripted(outcomes, Box::new(|_| {}), publish);
+                let file = published.0.as_ref().expect("the file handed back");
+                wrote = Some(identity(file.metadata().unwrap()));
+                assert_eq!(open_here(wrote), 1, "the look finds an open file");
+                return Some(published);
+            }
+            records += 1;
+            assert_eq!(open_here(wrote), 0, "at write {records} of the record");
+            (taken && records == 1).then(|| {
+                planted = Some(another_takes(&dir.join(CELL_SAMPLES)));
+                (None, Err(std::io::ErrorKind::StorageFull.into()))
+            })
+        };
+        let (exit, printed, notes) = retiring(&pair, &mut scripted);
+        let first = format!("{CELL_SAMPLES}: {unsynced:?}");
+        let staying = format!("{CELL_SAMPLES}: its removal failed: AlreadyExists");
+        let (writes, named, refusal) = match taken {
+            false => (1, vec![], first),
+            true => {
+                let refusal = format!("{first}; {RECORD}: StorageFull; {staying}");
+                (3, vec![staying], refusal)
+            }
+        };
+        assert_eq!((exit, records), (1, writes), "{printed}");
+        assert_eq!(notes, named);
+        assert_eq!(printed["refusal"], refusal.as_str());
+        assert_eq!(stored(&pair), Some(printed));
+        let stands = pair.run.path().join(CELL_SAMPLES);
+        let stands = std::fs::symlink_metadata(stands).ok().map(identity);
+        assert_eq!(stands, planted);
+    }
+}
+
+/// The look ahead of the rewrite that a failed print asks for can fail by itself. The merge then writes no record again and
+/// removes its record and its samples file, and it names that failure beside the print's: with the print alone on standard
+/// error a reader finds no reason for the absent record.
+#[test]
+fn a_merge_names_a_look_that_failed_ahead_of_its_rewrite_beside_the_failed_print() {
+    use std::os::unix::fs::PermissionsExt;
+    if !super::binding_tests::closed_directories_refuse_lookups() {
+        eprintln!(
+            "not run: this process searches a directory of mode 0o000, so no look fails there"
+        );
+        return;
+    }
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    let mode = |mode| std::fs::set_permissions(run, PermissionsExt::from_mode(mode)).unwrap();
+    let mut out = Refusing(|| mode(0o000));
+    let mut records = 0;
+    let mut counted = |_: &Path, name: &str, _: &[u8]| {
+        records += usize::from(name == RECORD);
+        None
+    };
+    let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+        mode(0o700);
+        super::merge::retired(dir, name, held)
+    };
+    let (exit, notes) = retiring_to(&pair, &mut out, &mut counted, &mut retire);
+    mode(0o700);
+    assert_eq!((exit, records), (1, 1), "{notes:?}");
+    let unlooked = format!("{RECORD}: its rewrite failed: PermissionDenied");
+    assert_eq!(notes, [UNPRINTED, unlooked.as_str()]);
     assert_eq!(read_file(&pair, RECORD), None);
     assert_eq!(read_file(&pair, CELL_SAMPLES), None);
 }
