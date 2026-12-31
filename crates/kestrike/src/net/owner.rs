@@ -982,7 +982,6 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     #[cfg(test)]
     turn_stages: (u32, u32),
     /// Whether the last turn's PUT core admitted a placement as a run waiter under the cap.
-    #[cfg(test)]
     run_wait_woke: bool,
     /// `pass_visits` counts read visits over the owner's lifetime: `.0` for the ended pass and `.1` for the grant pass.
     #[cfg(test)]
@@ -2241,7 +2240,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             maintain_spent: (0, false),
             #[cfg(test)]
             turn_stages: (0, 0),
-            #[cfg(test)]
             run_wait_woke: false,
             #[cfg(test)]
             pass_visits: (0, 0),
@@ -3065,12 +3063,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.timed(now_us);
         }
         let released = self.put.take_released();
-        let run_waiter = self.put.take_run_waiter();
-        #[cfg(test)]
-        {
-            self.run_wait_woke = run_waiter;
-        }
-        if released || run_waiter {
+        self.run_wait_woke = self.put.take_run_waiter();
+        if released || self.run_wait_woke {
             self.maintain_rest_until_us = None;
         }
         if self.put.take_lost() {
@@ -3922,7 +3916,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && in_time
             && (self.body_unsent())
                 .is_some_and(|ready_us| now_us.saturating_sub(ready_us) < MAINTAIN_BODY_US);
-        (few || body || (self.full_passes() && recent)) && !self.put.waits_for_run()
+        let passes = few || body || (self.full_passes() && recent);
+        passes && !self.run_wait_woke && !self.put.waits_for_run()
     }
 
     /// Whether the volume of `domain` holds free what its uploads can claim before the next maintenance call, and as much of the retired allowance (`FloorTerms::claimed_in_passes`). A slot mark as small as its floor does not.
