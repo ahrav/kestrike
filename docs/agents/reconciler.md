@@ -2502,7 +2502,8 @@ shard is neither fenced nor read in it. While such a page stands
 unfenced, each pass reads every page still unfenced, and the limit bounds
 the pages it writes, cut to sixteen for each store call the fence has
 left behind the pass's reads: the pages of format 1 it read ahead of the
-others, each group in page order. The pass is charged one store call for
+others, each group in page order, from the place where its choice
+begins. The pass is charged one store call for
 each sixteen pages it reads and one for each sixteen of them that it
 writes, and a page that the limit left unwritten counts as no page left
 unfenced. The limit is then every page at the first such pass where no
@@ -2515,6 +2516,19 @@ no value change it in no case. Behind each such pass with no held page
 the fence tests its 600 s, also behind the pass that ends this. A pass that read every page still
 unfenced and left none stored in page format 1 unfenced ends this, and
 the fence carries by the page limit again.
+A pass chooses its pages from a place of an order on, and round it. The
+order is the pages still unfenced in page order, and under the reading
+of every unfenced page the pages the pass read, those of format 1 ahead
+of the others. The place is the first page until a pass that left pages
+out of its choice fences none of the pages it chose and leaves the limit
+as it was: the next pass would choose the same pages, so the place moves
+behind them and that pass chooses others. Behind a pass that narrowed or
+widened the limit, or that fenced a page, the place stands. So a table
+that keeps throttling the writes of some pages keeps no start from the
+pages it would take, and each page gained begins the 30 s below anew: of
+two pages whose writes the table throttles for 35 s and for 15 s, the
+fence offers both in its first pass and then the one and the other in
+turn, writes the second at 15 s and the first at 35 s, and ends fenced.
 Behind a pass that held a page in one of those ways the
 fence starts no further pass once 30 s have
 passed since the last pass that fenced a page, or since its first pass
@@ -2535,7 +2549,7 @@ pages, and a throttled write ends the fence. So a fence that the table admits a 
 each 30 s keeps what it wrote and ends fenced, 600 s behind its first
 pass at the latest, and a fence that fences no page for 30 s ends
 refused. A start whose table throttles every page write asks one page a
-pass for those 30 s, one request in flight: for 430 pages that is 2,860
+pass, each page in its turn, for those 30 s, one request in flight: for 430 pages that is 2,860
 store calls at 10 ms a call and 20,018 at 1 ms, half of them reads of one
 page. Over a shard whose pages stand in page format 1 each of those
 passes reads every page still unfenced instead, in read calls of up to 64
