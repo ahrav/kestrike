@@ -2391,6 +2391,28 @@ fn simulated_over(
     objects: &[([u8; 32], usize, &[u8])],
     body: impl for<'m> FnOnce(Client<'m, LinkEnd<'m>>, &mut Simulated<'_, '_, '_, '_, '_>),
 ) {
+    simulated_link(peer, objects, |end, (pool, releases), sources, pump| {
+        let client = client(peer, pool, releases, sources, end, pump)
+            .map_err(|_| "no session")
+            .expect("the session opened");
+        body(client, pump);
+    });
+}
+
+/// Runs `body` over the module's simulated owner, whose volume holds `objects` ahead of its start, with
+/// the link toward it at `peer` of its two peers, over which no session is open, a client's pool, its
+/// releases and its sources, and the pump that turns client and owner. The session is the body's to
+/// open.
+fn simulated_link(
+    peer: usize,
+    objects: &[([u8; 32], usize, &[u8])],
+    body: impl for<'m> FnOnce(
+        LinkEnd<'m>,
+        (&'m PacketPool<'m>, &'m Releases),
+        Box<[SourceSlot<'m>]>,
+        &mut Simulated<'_, '_, '_, '_, '_>,
+    ),
+) {
     let storage = heap_storage_with_metadata_on(SIM_PAYLOAD, BODY_CAP, PUT_METADATA);
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
     let sourced = arena_on(TestPlatform::heap(4096), SOURCES, 1);
@@ -2416,10 +2438,7 @@ fn simulated_over(
         quiet: QuietDrains::default(),
         corpus: Corpus::new(),
     };
-    let client = client(peer, &client_pool, &releases, sources, end, &mut pump)
-        .map_err(|_| "no session")
-        .expect("the session opened");
-    body(client, &mut pump);
+    body(end, (&client_pool, &releases), sources, &mut pump);
 }
 
 /// The simulated wait a plain case gives a load behind its last PUT, far above the time its PUTs take.
