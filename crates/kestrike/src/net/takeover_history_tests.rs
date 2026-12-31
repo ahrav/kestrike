@@ -1525,11 +1525,12 @@ impl World {
     }
 
     /// Records [`Event::PageSaturated`] for each object that the world lists on coverage page `page`, once an object,
-    /// where a version of the page under `tenure`'s fence reads saturated and the history put more than
-    /// [`PAGE_ENTRIES`] distinct entries on it. The history's own count keeps the row independent of the product:
-    /// where the product stores a page saturated below its cap and the next load omits a retained member on it, the
-    /// history fails as a loss. Intervals of one key that join leave that count above what the page holds. The page
-    /// is read without a store request.
+    /// where the last version of the page under `tenure`'s fence reads saturated, with no entry beside the flag, and
+    /// the history put more than [`PAGE_ENTRIES`] distinct entries on it. The next fence refuses a page that reads
+    /// saturated beside entries, so no load omits an object for one. The history's own count keeps the row independent
+    /// of the product: where the product stores a page saturated and the count still stands at the cap or below when
+    /// the next load omits a retained member on it, the history gets no row to excuse the loss. Intervals of one key
+    /// that join leave that count above what the page holds. The page is read without a store request.
     fn note_saturated(&mut self, tenure: Tenure, page: u16) {
         use crate::failover::records::CoveragePage;
         use crate::storage::store::Key;
@@ -1545,9 +1546,10 @@ impl World {
         );
         let saturated = {
             let store = self.records.0.borrow();
-            let versions = store.versions(&Key::Page(self.shard, page)).iter();
+            let versions = store.versions(&Key::Page(self.shard, page)).iter().rev();
             let mut pages = versions.filter_map(|item| CoveragePage::decode(&item.value).ok());
-            pages.any(|value| value.fence == fleet::degraded::fence_of(tenure) && value.saturated)
+            let last = pages.find(|value| value.fence == fleet::degraded::fence_of(tenure));
+            last.is_some_and(|value| value.saturated && value.entries.is_empty())
         };
         if !saturated {
             return;

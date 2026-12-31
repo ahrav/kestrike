@@ -35,7 +35,8 @@
 use super::*;
 use crate::failover::records::CoveragePage;
 use crate::oracle::{Rule, without};
-use crate::storage::page_coverage::{Interval, page_of};
+use crate::storage::page_coverage::{Interval, encode_entries, page_of};
+use crate::storage::store::{Outcome as Wrote, Write};
 use crate::storage::{CacheVersion, WorkBudget};
 
 /// The object the first successor publishes: no object of tenure A's cut.
@@ -287,8 +288,8 @@ const BATCH: usize = 64;
 /// How a history of [`saturating`] fills the coverage page of object 1.
 #[derive(Debug, Clone, Copy)]
 struct Fill {
-    /// Whether the page is written saturated, with no entry, ahead of C's takeover.
-    saturated: bool,
+    /// Whether the page is stored saturated, with no entry, behind C's load and ahead of C's last INVALIDATE.
+    planted: bool,
     /// The keys of no object on the page whose INVALIDATEs C acknowledges.
     others: u64,
 }
@@ -307,22 +308,13 @@ struct Filled {
 }
 
 /// Objects 1 to 4 stand in tenure A's checkpoint, and A is lost. C takes the shard over, loads warm, serves every
-/// object it holds, and acknowledges the INVALIDATEs of `fill` in batches of at most [`BATCH`]. C is lost, and D takes
-/// the shard over, loads warm and reads every object. Returns the world, whose history is not judged yet.
+/// object it holds, and acknowledges the INVALIDATEs of `fill` in batches of at most [`BATCH`], the last one alone. C
+/// is lost, and D takes the shard over, loads warm and reads every object. Returns the world, whose history is not
+/// judged yet.
 fn saturating(fill: Fill) -> (World, Filled) {
     let mut world = World::new(4, false);
     let page = world.page_key(1);
     let on_page: Vec<u8> = (1..=4).filter(|&n| world.page_key(n) == page).collect();
-    if fill.saturated {
-        let mut client = store_client(&world.records);
-        let read = client.read::<CoveragePage>(page).expect("a seeded page");
-        let stored = CoveragePage {
-            saturated: true,
-            entries: Vec::new(),
-            ..read.value().clone()
-        };
-        client.replace(&read, stored).expect("the page commits");
-    }
     let omitted = |serving: &Serving<'_>| serving.owner.recovery_report().warm.omitted;
     let writer = serve_taken(&mut world, c_host(), |world, serving, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
@@ -330,7 +322,19 @@ fn saturating(fill: Fill) -> (World, Filled) {
         let pages = world.stored_record().pages;
         let own = page_of(&object_key(1), pages);
         let others: Vec<u64> = (0..fill.others).collect();
-        for batch in others.chunks(BATCH) {
+        let (ahead, last) = others.split_at(others.len() - 1);
+        assert_eq!(last.len(), 1, "premise: the last INVALIDATE stands alone");
+        for batch in ahead.chunks(BATCH).chain([last]) {
+            if fill.planted && batch == last {
+                let mut client = store_client(&world.records);
+                let read = client.read::<CoveragePage>(page).expect("a stored page");
+                let stored = CoveragePage {
+                    saturated: true,
+                    entries: Vec::new(),
+                    ..read.value().clone()
+                };
+                client.replace(&read, stored).expect("the page commits");
+            }
             for &i in batch {
                 hold(serving, &other_key(i, pages, own), interval());
             }
@@ -340,6 +344,8 @@ fn saturating(fill: Fill) -> (World, Filled) {
                 "premise: the owner acknowledges every held INVALIDATE"
             );
         }
+        let counted = world.page_entries[&own].len();
+        assert_eq!(counted as u64, fill.others, "premise: each is an entry");
         (omitted(serving), served)
     });
     let saturated = {
@@ -362,23 +368,23 @@ fn saturating(fill: Fill) -> (World, Filled) {
     (world, seen)
 }
 
-/// One INVALIDATE past the page's cap.
+/// One INVALIDATE past the 84 that the page holds.
 const PAST_THE_CAP: Fill = Fill {
-    saturated: false,
-    others: PAGE_ENTRIES as u64 + 1,
+    planted: false,
+    others: 85,
 };
 
 /// INVALIDATEs of keys that no object has, one more than the page holds, store the page saturated. C served every
-/// object ahead of them. D's load omits each object of the page and D serves none of them, and D serves the objects
-/// off the page exact. The oracle passes the history: D's account holds all four objects as members and counts the
-/// page's objects as omitted.
+/// object ahead of them. D's load omits objects 1 and 2, which lie on the page, and D serves neither, and D serves the
+/// objects off the page exact. The oracle passes the history: D's account holds all four objects as members and
+/// counts the page's objects as omitted.
 #[test]
 fn a_page_that_other_keys_saturate_omits_its_objects_at_the_next_load_and_the_oracle_counts_them() {
     let (world, seen) = saturating(PAST_THE_CAP);
-    let off_page: Vec<u8> = (1..=4).filter(|n| !seen.on_page.contains(n)).collect();
     assert!(seen.saturated, "{seen:?}");
+    assert_eq!(seen.on_page, [1, 2], "{seen:?}");
     assert_eq!(seen.writer, (0, vec![1, 2, 3, 4]), "{seen:?}");
-    assert_eq!(seen.successor, (2, off_page), "{seen:?}");
+    assert_eq!(seen.successor, (2, vec![3, 4]), "{seen:?}");
     let accounts = world.judged();
     let accounts = accounts.unwrap_or_else(|verdict| panic!("{verdict:?}"));
     let [writer, successor] = accounts.as_slice() else {
@@ -387,44 +393,53 @@ fn a_page_that_other_keys_saturate_omits_its_objects_at_the_next_load_and_the_or
     assert_eq!((writer.members, writer.served), (4, 4));
     assert_eq!((successor.members, successor.served), (4, 2));
     assert_eq!(successor.served_bytes, bytes_of(2));
-    let on_page = seen.on_page.iter().map(|&n| (KeyId(n), first(n)));
-    let on_page: Vec<_> = on_page.collect();
-    assert_eq!(on_page.len(), 2, "{seen:?}");
-    assert_eq!((&writer.omitted, &successor.omitted), (&vec![], &on_page));
-    assert_eq!((&writer.excused, &successor.excused), (&vec![], &vec![]));
+    let on_page = [1, 2].map(|n| (KeyId(n), first(n)));
+    assert_eq!(
+        (&writer.omitted[..], &successor.omitted[..]),
+        (&[][..], &on_page[..])
+    );
+    assert_eq!(
+        (&writer.excused[..], &successor.excused[..]),
+        (&[][..], &[][..])
+    );
 }
 
-/// Half as many INVALIDATEs leave the page below its cap: D's load omits nothing, D serves every object, and no
-/// account counts an omitted one.
+/// INVALIDATEs up to the 84 that the page holds leave it unsaturated: D's load omits nothing, D serves every object,
+/// and no account counts an omitted one.
 #[test]
 fn a_page_that_other_keys_leave_below_its_cap_omits_no_object_at_the_next_load() {
-    let (world, seen) = saturating(Fill {
-        saturated: false,
-        others: PAGE_ENTRIES as u64 / 2,
-    });
-    let every = (0, vec![1, 2, 3, 4]);
-    assert!(!seen.saturated, "{seen:?}");
-    assert_eq!((&seen.writer, &seen.successor), (&every, &every));
-    let accounts = world.judged();
-    let accounts = accounts.unwrap_or_else(|verdict| panic!("{verdict:?}"));
-    let counts =
-        (accounts.iter()).map(|account| (account.members, account.served, account.omitted.len()));
-    assert_eq!(counts.collect::<Vec<_>>(), [(4, 4, 0); 2]);
+    for others in [42, 84] {
+        let (world, seen) = saturating(Fill {
+            planted: false,
+            others,
+        });
+        let every = (0, vec![1, 2, 3, 4]);
+        assert!(!seen.saturated, "{seen:?}");
+        assert_eq!((&seen.writer, &seen.successor), (&every, &every));
+        let accounts = world.judged();
+        let accounts = accounts.unwrap_or_else(|verdict| panic!("{verdict:?}"));
+        let counts = (accounts.iter())
+            .map(|account| (account.members, account.served, account.omitted.len()));
+        assert_eq!(counts.collect::<Vec<_>>(), [(4, 4, 0); 2]);
+    }
 }
 
-/// The control of the history's own count: the page is stored saturated with no entry behind it, and C acknowledges
-/// one INVALIDATE on it. C's fence keeps the page saturated, so C's load omits the page's objects already, and D's
-/// does as it does past the cap. The history hands no cause, so the oracle fails it as a loss.
+/// The control of the history's own count: the page is stored saturated behind C's load with no entry behind it, and
+/// C acknowledges its first INVALIDATE on it, or its 84th, the last that fits. C served every object, and D's load
+/// omits the page's objects as it does past the cap. The history hands no cause, so the oracle fails it as D's loss.
 #[test]
 fn control_a_page_stored_saturated_below_its_cap_fails_as_lost_on_host_loss() {
-    let (world, seen) = saturating(Fill {
-        saturated: true,
-        others: 1,
-    });
-    assert!(seen.saturated, "{seen:?}");
-    assert_eq!((seen.writer.0, seen.successor.0), (2, 2), "{seen:?}");
     let lost = "a retained entry outside every damage set was lost on host loss";
-    assert_eq!(violated(world.judged()), (Obligation::Restart, lost));
+    for others in [1, 84] {
+        let (world, seen) = saturating(Fill {
+            planted: true,
+            others,
+        });
+        assert!(seen.saturated, "{seen:?}");
+        assert_eq!(seen.writer, (0, vec![1, 2, 3, 4]), "{seen:?}");
+        assert_eq!(seen.successor, (2, vec![3, 4]), "{seen:?}");
+        assert_eq!(violated(world.judged()), (Obligation::Restart, lost));
+    }
 }
 
 /// The control of the oracle's rule: the history past the cap fails as a loss with the rule taken out.
@@ -435,4 +450,75 @@ fn control_a_saturated_page_with_its_rule_taken_out_fails_as_lost_on_host_loss()
     let judged = without(Rule::SaturatedPage, || world.judged());
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(violated(judged), (Obligation::Restart, lost));
+}
+
+/// The world hands a page as the cause only where the last version under the tenure's own fence reads saturated with no
+/// entry beside the flag, and only past the 84 entries that the page holds. A later tenure's fence hides no earlier
+/// version.
+#[test]
+fn a_page_is_handed_as_a_cause_by_its_fence_its_last_version_and_the_history_s_count() {
+    const C: Tenure = Tenure { g: 3, a: 10 };
+    const D: Tenure = Tenure { g: 3, a: 12 };
+    const FLAG: (bool, bool) = (true, false);
+    const NONE: (bool, bool) = (false, false);
+    const BESIDE: (bool, bool) = (true, true);
+    type Versions = &'static [(Tenure, (bool, bool))];
+    let rows: [(&str, u64, Versions, &[u8]); 8] = [
+        ("past the cap", 85, &[(C, FLAG)], &[1, 2]),
+        ("at the cap", 84, &[(C, FLAG)], &[]),
+        ("no flag", 85, &[(C, NONE)], &[]),
+        ("another fence", 85, &[(D, FLAG)], &[]),
+        ("entries beside the flag", 85, &[(C, BESIDE)], &[]),
+        (
+            "a later version with no flag",
+            85,
+            &[(C, FLAG), (C, NONE)],
+            &[],
+        ),
+        ("a later fence", 85, &[(C, FLAG), (D, FLAG)], &[1, 2]),
+        (
+            "a later fence with no flag",
+            85,
+            &[(C, FLAG), (D, NONE)],
+            &[1, 2],
+        ),
+    ];
+    for (what, count, versions, expected) in rows {
+        let mut world = World::new(4, false);
+        let page = world.page_key(1);
+        let pages = world.stored_record().pages;
+        let own = page_of(&object_key(1), pages);
+        for i in 0..count {
+            world.count_entry((other_key(i, pages, own), interval()));
+        }
+        for &(tenure, (saturated, beside)) in versions {
+            let entries = match beside {
+                true => encode_entries(&[(other_key(0, pages, own), interval())]),
+                false => Vec::new(),
+            };
+            let value = CoveragePage {
+                fence: fleet::degraded::fence_of(tenure),
+                saturated,
+                entries,
+                ..CoveragePage::default()
+            };
+            // The store takes a version that a coverage write would refuse, as one that lost its flag.
+            let expect = {
+                let store = world.records.0.borrow();
+                store.current(&page).expect("a seeded page").version
+            };
+            let write = Write::Exact {
+                expect,
+                value: value.encode(),
+            };
+            let wrote = world.records.clone().write(&page, &write);
+            assert!(matches!(wrote, Wrote::Committed(_)), "{what}: {wrote:?}");
+        }
+        world.note_saturated(C, own);
+        let handed = world.events.iter().filter_map(|event| match event {
+            Event::PageSaturated { n, tenure: C } => Some(*n),
+            _ => None,
+        });
+        assert_eq!(handed.collect::<Vec<u8>>(), expected, "{what}");
+    }
 }

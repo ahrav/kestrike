@@ -7844,6 +7844,7 @@
             "net::takeover_history_tests::held_write::late_landing::a_journal_block_landed_after_the_successors_load_is_not_replayed_by_the_next_recovery",
             "net::takeover_history_tests::held_write::late_landing::control_with_the_closed_suffix_read_the_restart_replays_a_block_landed_after_the_successors_load",
             "net::takeover_history_tests::held_write::the_held_write_histories_pass_and_their_control_fails_on_the_pinned_roots",
+            "net::takeover_history_tests::hold_order::a_page_is_handed_as_a_cause_by_its_fence_its_last_version_and_the_history_s_count",
             "net::takeover_history_tests::hold_order::a_page_that_other_keys_leave_below_its_cap_omits_no_object_at_the_next_load",
             "net::takeover_history_tests::hold_order::a_page_that_other_keys_saturate_omits_its_objects_at_the_next_load_and_the_oracle_counts_them",
             "net::takeover_history_tests::hold_order::control_a_page_stored_saturated_below_its_cap_fails_as_lost_on_host_loss",
