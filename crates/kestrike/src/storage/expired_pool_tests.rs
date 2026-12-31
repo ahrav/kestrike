@@ -716,3 +716,61 @@ fn a_walk_that_met_no_victim_in_16_384_slots_reads_16_a_call_until_it_meets_one_
         "{behind} visits in the call behind the one that met a victim"
     );
 }
+
+#[test]
+fn a_trial_of_bursts() {
+    for multiple in [1usize, 4, 6] {
+        for (every, life) in [(0usize, 0u64), (2_000, 1), (400, 4), (50, 1)] {
+            for burst in [1usize, 2, 3, 4, 6, 8] {
+                let storage = marked_volume(20_000, RESIDENTS, IO_UNIT as u32, 1);
+                let steps = match multiple {
+                    1 => storage.maintain_minimum(),
+                    _ => storage.maintain_steps(multiple),
+                };
+                let mut now = SECOND_NS;
+                storage.platform.ticks(&[Some(now)]);
+                for n in 0..RESIDENTS {
+                    lay(&storage, n, 100, u64::MAX);
+                }
+                let mut laid = RESIDENTS;
+                let (mut refused, mut visited, mut least_free, mut calls_short) = (0u64, 0u64, usize::MAX, 0u64);
+                let (mut two, mut most) = (0u64, 0usize);
+                const CALLS: usize = 6_000;
+                let began = std::time::Instant::now();
+                for _ in 0..CALLS {
+                    for _ in 0..burst {
+                        now += 1_000_000;
+                        storage.platform.ticks(&[Some(now)]);
+                        let deadline = if every != 0 && laid % every == 0 { now + life * SECOND_NS } else { u64::MAX };
+                        match storage.reserve(Some(0), Some(100), &mut work()) {
+                            Ok(mut claim) => {
+                                claim.mark_written();
+                                let Ok(completed) = claim.complete(numbered(laid), deadline, &mut work()) else {
+                                    panic!("completes");
+                                };
+                                completed.publish(TRIES, &mut work()).expect("published");
+                            }
+                            Err(_) => refused += 1,
+                        }
+                        laid += 1;
+                    }
+                    let Ok(Maintained::Open(report)) = storage.maintain(&mut WorkBudget::new(steps)) else {
+                        panic!("open");
+                    };
+                    visited += report.expiry.visited as u64;
+                    let gone = report.evicted + report.expired;
+                    two += u64::from(gone >= 2);
+                    most = most.max(gone);
+                    let domain = storage.domain_report().unwrap();
+                    least_free = least_free.min(domain.free_slots);
+                    calls_short += u64::from(domain.short());
+                }
+                let totals = storage.maintain_totals();
+                println!(
+                    "TRIAL x{multiple} steps {steps} every {every} life {life} burst {burst}: refused {refused} of {} evicted {} expired {} visits a call {} most gone a call {most} calls with two {two} least free slots {least_free} calls left short {calls_short} ms {}",
+                    CALLS * burst, totals.evicted, totals.expired, visited / CALLS as u64, began.elapsed().as_millis()
+                );
+            }
+        }
+    }
+}
