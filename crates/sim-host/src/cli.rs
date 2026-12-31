@@ -58,7 +58,7 @@ partition and exits 0, or 2 when it refuses it or standard output refuses
 the partition. status prints the health
 record and exits 0, 1 for a warning, 2 for a critical condition, or 3
 when standard output refuses a record whose verdict alone exits 0.
-publish stores each new head of main once, until SIGTERM or SIGINT, and
+publish stores each new head of verified once, until SIGTERM or SIGINT, and
 keeps its record at publisher.json: running with the pass's step while a
 pass runs, and how the last pass ended otherwise.
 report prints the host set's totals, one row per host under hosts and one
