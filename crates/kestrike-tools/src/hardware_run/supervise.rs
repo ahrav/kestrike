@@ -476,7 +476,8 @@ impl<C: Clocks> Lane<'_, C> {
     /// bytes that stand behind the turn before it and searches them with that turn's last bytes
     /// ahead of them, so a string that two turns cut is found, and no turn reads a stream from
     /// its first byte again. A string whose head ends one stream and whose tail opens the other
-    /// is not found. The entry stores the returned event or `null` under `ready`. After the
+    /// is not found, and a stream that holds more than the lane's budget of a transcript gives
+    /// the search nothing. The entry stores the returned event or `null` under `ready`. After the
     /// append succeeds, `note_ready` reads the monotonic clock and stores the reading in `ready_at`.
     /// It returns `Ok(Some(stop))` when `failure(&error)` is true and propagates other append errors
     /// as `Error::Observer`.
@@ -844,21 +845,33 @@ impl Sought {
     ///
     /// A turn that reads no byte finds nothing: a stream that [`past`] does not return, one
     /// that holds nothing behind the place, and one that is shorter than the place, as a
-    /// stream cut behind a turn is, which gives nothing until it grows past the place. A place
-    /// that has reached [`TRANSCRIPT_BYTES`] reads no more of its stream, and a turn reads at
-    /// most that budget, so the search's memory does not follow a stream's length; the read
-    /// behind the case fails the role of a transcript past the budget.
+    /// stream cut behind a turn is, which gives nothing until it grows past the place.
+    ///
+    /// A stream that holds more than [`TRANSCRIPT_BYTES`] gives the search nothing, as it
+    /// gives the read of a whole transcript nothing: no part of a transcript past the budget
+    /// is read as the case's output. A turn reads one byte past what the budget leaves behind
+    /// the place. Where it takes that byte the stream holds more than the budget: the turn
+    /// finds nothing, also in its bytes within the budget, and the stream is searched no
+    /// more. A stream of exactly the budget is searched to its end, and no more behind it. So
+    /// the search reads at most the budget and one byte of a stream over a case, and its
+    /// memory does not follow a stream's length; the read behind the case fails the role of a
+    /// transcript past the budget.
     fn holds(&mut self, ready: &Text) -> bool {
         let budget = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
         if self.offset >= budget {
             return false;
         }
-        let fresh = past(&self.stream, self.offset).unwrap_or_default();
+        let most = (budget - self.offset).saturating_add(1);
+        let fresh = past(&self.stream, self.offset, most).unwrap_or_default();
         if fresh.is_empty() {
             return false;
         }
         let read = u64::try_from(fresh.len()).unwrap_or(u64::MAX);
         self.offset = self.offset.saturating_add(read);
+        if self.offset > budget {
+            self.tail = Vec::new();
+            return false;
+        }
         let mut window = std::mem::take(&mut self.tail);
         window.extend_from_slice(&fresh);
         let text = Text::from(newlines(String::from_utf8_lossy(&window).into_owned()));

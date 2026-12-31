@@ -500,7 +500,8 @@ impl<'a, C: Clocks> Lane<'a, C> {
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         for (stream, offset) in relayed.iter_mut() {
-            let Some(data) = past(stream, offset.saturating_sub(1)) else {
+            let budget = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
+            let Some(data) = past(stream, offset.saturating_sub(1), budget) else {
                 continue;
             };
             let moved = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
@@ -588,21 +589,21 @@ fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error>
         ))))
 }
 
-/// The bytes of `stream` from `offset` on, at most [`TRANSCRIPT_BYTES`] of them, or none where
+/// The bytes of `stream` from `offset` on, at most `most` of them, or none where
 /// its open, its seek or its read fails or its name holds no regular file. The open goes through
 /// [`open_regular`], which does not wait for a FIFO's writer and gives the file only where its
-/// descriptor names a regular file. A stream that holds more behind the offset than the budget
+/// descriptor names a regular file. A stream that holds more behind the offset than `most`
 /// gives the rest at its caller's next turns, from the offset the caller moves, and a stream
 /// shorter than the offset gives no byte. The relay and the readiness search of
 /// `hardware_run/supervise.rs` each read a case's streams through it, from an offset of their
-/// own. [`Lane::relay`] moves its offset past whole lines, and past a chunk of the full budget
-/// that holds no line feed.
-pub(super) fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
+/// own. [`Lane::relay`] reads [`TRANSCRIPT_BYTES`] at a turn and moves its offset past whole
+/// lines, and past a chunk of the full budget that holds no line feed. The search reads one
+/// byte past what the budget leaves behind its place.
+pub(super) fn past(stream: &Path, offset: u64, most: u64) -> Option<Vec<u8>> {
     let Ok(Opened::File(mut file)) = open_regular(stream) else {
         return None;
     };
     file.seek(SeekFrom::Start(offset)).ok()?;
-    let most = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
     let mut data = Vec::new();
     file.take(most).read_to_end(&mut data).ok()?;
     Some(data)

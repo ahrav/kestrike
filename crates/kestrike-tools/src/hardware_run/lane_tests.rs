@@ -1162,7 +1162,7 @@ fn a_transcript_past_the_lane_s_budget_is_read_in_turns_by_the_relay_and_whole_b
     let hole = File::create(&long).expect("the stream is made");
     sparse(&hole, budget + 5);
     fs::write(&short, "READY\n").expect("the stream is written");
-    let read = |offset: u64| super::past(&long, offset).map(|bytes| bytes.len());
+    let read = |offset: u64| super::past(&long, offset, budget).map(|bytes| bytes.len());
     assert_eq!(read(0), Some(TRANSCRIPT_BYTES));
     assert_eq!(read(budget), Some(5));
     assert_eq!(super::transcript(&long), None);

@@ -31,8 +31,12 @@ What a user of the lane reads differently:
   committed manifest holds no such text.
 - A stream that is cut to less than the bytes the search has passed
   gives the search nothing until it grows past them, as the relay has
-  it. The search reads no more of a stream once it has passed the budget
-  of a transcript.
+  it.
+- A stream that holds more than the budget of a transcript gives the
+  search nothing, as it gave the read of a whole transcript nothing:
+  the turn whose read shows it finds no text, also in the bytes within
+  the budget, and the stream is searched no more. A stream of exactly
+  the budget is searched to its end.
 - An observation behind a line of more than the budget is relayed. No
   part of such a line is one, also where its bytes behind a turn's read
   start with `observe: `.
