@@ -1497,7 +1497,8 @@ enum Flight {
     /// No command.
     Nothing,
     /// A GET's read, which the script ends with Reservation Conflict in the round of the takeover: its terminal and
-    /// the first Report that shows the standby holding complete in one poll.
+    /// the first Report that shows the standby holding complete in one pick, in which this double delivers the
+    /// Report behind the read's completion.
     Beside,
     /// A GET's read, which the script ends with Reservation Conflict in the round of the takeover too, one poll ahead
     /// of that Report: the registry holds the tenure's Report back through the poll that reads the status.
@@ -1516,17 +1517,17 @@ struct CutOff {
     exit: Exit,
 }
 
-/// One tenure whose store is cut off: its duty reads a view in its first [`VIEWED`] rounds and none behind them, and
-/// the cut's `cut` rounds follow the last view. Of each two rounds of the cut the first counts [`ROUND_US`] and the
-/// second the rest of two milliseconds, so the Report that the second round's poll sends is judged one round later,
-/// inside its deadline, and the window is held through the cut. Behind them the client sends a GET, unless
-/// `flight` holds nothing, and the device holds its read; a read that is not at the device [`READ_ROUNDS`] rounds
-/// behind the cut ends the run there, at a stop and with no takeover. C, the record's standby, then takes the volume
-/// over and preempts with the read still held, and the script ends the read with Reservation Conflict in that
-/// round; `flight` places the first Report that shows the standby holding. 2,000 rounds behind the takeover, 200 ms,
-/// the tenure is asked to stop. Behind `serve` the helper asserts that the teardown returned the driver, that eight
-/// rounds later the client's GET is not complete, and that the tenure wrote no recovery line, so closed no first
-/// safe hit.
+/// One tenure that is given no view, no failed-read mark and no peer read behind its first [`VIEWED`] rounds, in
+/// each of which its duty reads a view. The cut's `cut` rounds follow the last view. Of each two rounds of the cut
+/// the first counts [`ROUND_US`] and the second the rest of two milliseconds, so the Report that the second round's
+/// poll sends is judged one round later, inside its deadline, and the window is held through the cut. Behind them
+/// the client sends a GET, unless `flight` holds nothing, and the device holds its read; a read that is not at the
+/// device [`READ_ROUNDS`] rounds behind the cut ends the run there, at a stop and with no takeover. C, the record's
+/// standby, then takes the volume over and preempts with the read still held, and the script ends the read with
+/// Reservation Conflict in that round; `flight` places the first Report that shows the standby holding. 2,000
+/// rounds behind the takeover, 200 ms, the tenure is asked to stop. Behind `serve` the helper asserts that the
+/// teardown returned the driver, that eight rounds later the client's GET is not complete, and that the tenure
+/// wrote no recovery line, so closed no first safe hit.
 fn cut_off_from_its_store(flight: Flight, cut: u64) -> CutOff {
     staged(|mut stage| {
         ROUND_CAP.set(cut + 20_000);
@@ -1616,22 +1617,22 @@ fn cut_off_from_its_store(flight: Flight, cut: u64) -> CutOff {
     })
 }
 
-/// A tenure that has read no store for 600 seconds still issues a medium command: one Report of each two of the cut
-/// is judged inside its deadline and holds its serving window, so the read gate admits at the cut's last round,
-/// and a GET's read reaches the device. What it withdraws on when its recorded standby preempts follows
-/// the order in which its poll reads two completions. A held read whose Reservation Conflict the poll reads ahead
-/// of every Report that shows the standby holding withdraws the tenure on the command's status, and the tenure
-/// ends as a rerun: the runs behind the cuts of 600 seconds and of two. Where that status and the first such Report
-/// complete in one poll, and where no command is in flight, the first cause is the Report's: the recorded holder's
-/// hold, under which the tenure keeps polling and ends only at its stop; those two runs follow a cut of two seconds,
-/// so that the run of the status and the run of the two completions differ in the place of the Report alone. In
-/// each of the four the takeover had run when the first cause was recorded, and just ahead of it the device held
-/// the GET's read alone, or nothing where no GET was sent.
-/// The GET is complete at the client in none of the four, and none writes a recovery line. A tenure whose window
-/// needed a view would hold no read at the device behind the cut, and one whose window lapsed in the cut and opened
-/// again behind it would refuse a read at the cut's last round; one that applied a command's terminal ahead of the
-/// Report of its poll would record the status in the third run, and one that let a later status replace a recorded
-/// holder would too.
+/// A tenure that is given no view, no failed-read mark and no peer read for 600 seconds still issues a medium
+/// command: one Report of each two of the cut is judged inside its deadline and holds its serving window, so the
+/// read gate admits at the cut's last round, and a GET's read reaches the device. What it withdraws on when its
+/// recorded standby preempts follows the order in which it reads two completions. A held read whose Reservation
+/// Conflict its poll reads ahead of every Report that shows the standby holding withdraws the tenure on the
+/// command's status, and the tenure ends as a rerun: the runs behind the cuts of 600 seconds and of two. Where that
+/// status and the first such Report complete in one pick, in which this double delivers the Report behind the
+/// read's completion, and where no command is in flight, the first cause is the Report's: the recorded holder's
+/// hold, under which the tenure keeps polling and ends only at its stop; those two runs follow a cut of two
+/// seconds, so that the run of the status and the run of the two completions differ in the place of the Report
+/// alone. In each of the four the takeover had run when the first cause was recorded, and just ahead of it the
+/// device held the GET's read alone, or nothing where no GET was sent. The GET is complete at the client in none
+/// of the four, and none writes a recovery line. A tenure whose window needed a view would hold no read at the
+/// device behind the cut, and one whose window lapsed in the cut and opened again behind it would refuse a read at
+/// the cut's last round; one that applied a command's terminal ahead of the Report of its pick would record the
+/// status in the third run, and one that let a later status replace a recorded holder would too.
 #[test]
 fn a_tenure_cut_off_from_its_store_withdraws_on_a_held_read_s_status_also_behind_600_seconds_or_on_its_report()
  {

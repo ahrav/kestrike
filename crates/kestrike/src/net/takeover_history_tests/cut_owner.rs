@@ -316,12 +316,14 @@ const ORDERS: [(Order, &str); 2] = [
     (Order::Inside, "D enrolled inside the cut"),
 ];
 
-/// An owner that is cut off from the store serves through the cut and into the window behind its successor's
-/// takeover write, and withdraws first on the status its held write ends with: under `Conflict` for Reservation
-/// Conflict and under `PreemptAborted` for the status of a command that a Preempt-and-Abort aborted, whether the
-/// standby enrolled ahead of the cut or inside it. Inside the cut the outage refused one view a view period, and C
-/// sent no write of its shard record. A serving machine that withdrew on a refused view would record its cause
-/// ahead of the preempt, and one that recorded a held write's status under the Report's label would fail the label.
+/// An owner that is cut off from the store and is given no peer read serves through the cut and into the window
+/// behind its successor's takeover write, and withdraws first on the status its held write ends with: under
+/// `Conflict` for Reservation Conflict and under `PreemptAborted` for the status of a command that a
+/// Preempt-and-Abort aborted, whether the standby enrolled ahead of the cut or inside it. The history sends no GET
+/// from the cut's start on, so it shows that the machine stays serving and holds its write, and not whether a GET
+/// would be withheld. Inside the cut the outage refused one view a view period, and C sent no write of its shard
+/// record. A serving machine that withdrew on a refused view would record its cause ahead of the preempt, and one
+/// that recorded a held write's status under the Report's label would fail the label.
 #[test]
 fn an_owner_cut_off_from_the_store_withdraws_first_on_the_status_of_its_held_write_in_either_order()
 {
