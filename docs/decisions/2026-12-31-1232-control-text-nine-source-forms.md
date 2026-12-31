@@ -46,8 +46,8 @@ the forms, so the admission credits the records it credited.
    not take.** A header that opens no line, behind another item or a
    closing brace, and one whose `mod` U+200E or U+200F parts from its
    name, is a declaration of the build from which the walk reads no
-   scope (`Declaration::Unseen`, found by the tokens of
-   `header_places` of `items.rs`). It counts where the walk's gate
+   scope (`Declaration::Unseen`, read by its tokens in `heads` of
+   `declarations.rs`). It counts where the walk's gate
    passes the outer attributes ahead of it, which are read by their
    tokens: a module on the way and the last module are refused as
    declared twice beside one. One such header alone reaches no scope,

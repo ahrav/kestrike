@@ -12,7 +12,7 @@ use crate::{rust_text, text};
 
 use super::expected::outer_attributes;
 use super::generated::starts_item;
-use super::items::{header_places, identifier, lists};
+use super::items::{identifier, lists};
 
 /// A blank between two tokens, for a pattern: a character of [`SPACE`], or U+200E or U+200F,
 /// which the Rust lexer reads as white space and [`SPACE`] does not hold, as [`blanks`] has
@@ -58,11 +58,14 @@ static MODULE_HEAD: LazyLock<Regex> = LazyLock::new(|| {
         header_prefix()
     ))
 });
-/// A module's header from its line's start: group 1 holds the run of attributes above the
-/// header and group 2 its keyword, behind which a character of [`SPACE`] stands.
+/// Each `mod` of a text's masked code that is a word of its own among ASCII, with the head
+/// of its header where the header opens its line: group 1 holds the run of attributes above
+/// such a header, from the line's start, and group 2 the character of [`SPACE`] behind the
+/// keyword, where one stands there. A match with both groups is a header as the reader of
+/// a line's start takes it. At every match [`heads`] asks for a header by its tokens.
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^[ \t]*((?:{ATTRIBUTE}{SPACE}*)*)(?:{}{}+)?(mod){SPACE}",
+        r"(?m)(?:^[ \t]*((?:{ATTRIBUTE}{SPACE}*)*)(?:{}{}+)?)?(?-u:\b)mod(?:({SPACE})|(?-u:\b))",
         visibility(),
         blank()
     ))
@@ -533,6 +536,20 @@ fn unseen_run<'a>(source: &'a str, code: &str, keyword: usize) -> &'a str {
     &source[first..item]
 }
 
+/// Whether the `mod` at `keyword` of `code`, the masked code of `source`, heads a header of
+/// the module that libtest lists as `name`, read by its tokens: the keyword is a word of its
+/// own and no raw identifier, the lexer's blanks part it from its name, and the name is the
+/// identifier there.
+fn heads(source: &str, code: &str, keyword: usize, name: &str) -> bool {
+    let end = keyword + "mod".len();
+    let named = code.len() - code[end..].trim_start_matches(blanks).len();
+    let listed = |(raw, word)| lists(raw, word, name);
+    word_edges(code, keyword, end)
+        && !code[..keyword].ends_with("r#")
+        && named > end
+        && identifier(&source[named..]).is_some_and(listed)
+}
+
 /// `scan` is the [`Scan`] of `source`. The walk follows the declaration whose name libtest
 /// lists as `name`: its NFC form, with `r#` kept ahead of a word every edition reserves alone,
 /// so `mod r#probe` is `probe`, and another spelling of the segment names no module. It reads
@@ -545,23 +562,34 @@ fn unseen_run<'a>(source: &'a str, code: &str, keyword: usize) -> &'a str {
 ///
 /// The headers that are read so open their line, with a character of [`SPACE`] behind `mod`.
 /// The compiler reads a header wherever an item may start and across any white space of its
-/// lexer, so every other header of the name at the text's outer depth, as [`header_places`]
-/// finds them by their tokens, is a declaration too: [`Declaration::Unseen`], with the run
-/// of [`unseen_run`].
+/// lexer, so every other header of the name at the text's outer depth, read by its tokens
+/// ([`heads`]), is a declaration too: [`Declaration::Unseen`], with the run of
+/// [`unseen_run`]. One pass of [`HEADER`] over the text finds both.
 /// The answer is in source order, each declaration at the offset of its header's keyword.
 pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<Gated<'a>> {
     let code = &scan.code;
     let mut result = Vec::new();
-    // The keyword of each header of the name that the read below takes, in source order.
-    let mut taken = Vec::new();
     let mut at = 0;
     while let Some(c) = HEADER.captures_at(code, at) {
         let header = c.get_match();
-        let Some(rest) = after_listed(&code[header.end()..], name) else {
-            let Some(line) = code[header.start()..].find('\n') else {
-                break;
-            };
-            at = header.start() + line + 1;
+        at = header.end();
+        let space = c.get(2).map_or(0, |space| space.len());
+        let keyword = header.end() - space - "mod".len();
+        if !heads(source, code, keyword, name) {
+            continue;
+        }
+        // The reader of a line's start takes a header that opens its line, with a space
+        // behind its keyword and its name and its delimiter behind spaces alone.
+        let lined = c.get(1).filter(|_| space > 0);
+        let taken = lined.and_then(|attrs| {
+            let rest = after_listed(&code[header.end()..], name)?;
+            Some((attrs, rest))
+        });
+        let Some((attrs, rest)) = taken else {
+            if outermost(scan.groups(), keyword) {
+                let run = unseen_run(source, code, keyword);
+                result.push((run, keyword, Declaration::Unseen));
+            }
             continue;
         };
         let delimiter = code.len() - rest.len();
@@ -569,9 +597,6 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
         if !outermost(scan.groups(), header.start()) {
             continue;
         }
-        let keyword = c.get(2).expect("the header captures its keyword").start();
-        taken.push(keyword);
-        let attrs = c.get(1).expect("the header captures its attributes");
         let run = &source[attrs.range()];
         let path = match owned_path(source, code, attrs.range(), header.start()) {
             Override::Default => None,
@@ -600,17 +625,6 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
             // text is the group its brace opens.
             result.push((run, keyword, Declaration::Inline(&source[body], path)));
         }
-    }
-    let read = result.len();
-    let listed = |raw, written: &str| lists(raw, written, name);
-    for place in header_places(source, code, "mod", listed) {
-        if taken.binary_search(&place).is_err() && outermost(scan.groups(), place) {
-            let run = unseen_run(source, code, place);
-            result.push((run, place, Declaration::Unseen));
-        }
-    }
-    if result.len() > read {
-        result.sort_by_key(|&(_, place, _)| place);
     }
     result
 }
