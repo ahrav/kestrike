@@ -12,8 +12,8 @@ use kestrike::bind::OwnerLock;
 use kestrike::failover::acts::{self, Act};
 use kestrike::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, Touched, Written};
 use kestrike::failover::records::VolumeId;
-use kestrike::host::LabQualification;
 use kestrike::host::lab::{lab_client, lab_provision};
+use kestrike::host::{BuiltElsewhere, BuiltHere, LabQualification};
 use kestrike::net::ownership::Shard;
 
 use super::{DONE, FAILED, Lab, REFUSED};
@@ -67,7 +67,12 @@ impl<'a> Words<'a> {
     }
 }
 
-fn acted(lock: &mut OwnerLock, words: &Words<'_>, call_us: u64) -> Result<Act, String> {
+fn acted(
+    lock: &mut OwnerLock,
+    words: &Words<'_>,
+    call_us: u64,
+    built: impl FnOnce() -> Result<BuiltHere, BuiltElsewhere>,
+) -> Result<Act, String> {
     let assignment =
         (lock.verified_assignment()).map_err(|error| format!("the assignment: {error:?}"))?;
     let mappings = lock
@@ -80,7 +85,8 @@ fn acted(lock: &mut OwnerLock, words: &Words<'_>, call_us: u64) -> Result<Act, S
     Ok(match words.asked {
         Asked::Retire => acts::retire(&mut reconciler, shard, volume),
         Asked::Abandon(others) => {
-            let gate = StandbyGate::lab(&LabQualification::new(&assignment));
+            let here = built().map_err(|refused| refused.to_string())?;
+            let gate = StandbyGate::lab(&LabQualification::new(&assignment, here));
             acts::abandon(&mut reconciler, &gate, shard, volume, others)
         }
     })
@@ -144,7 +150,8 @@ impl Lab<'_> {
         let word = words.word;
         let (_, config) = self.admitted(word, lab_provision(words.config, self.host))?;
         let (mut lock, swept) = self.locked(word, &config)?;
-        let act = acted(&mut lock, words, config.store_call_us);
+        let built = || (self.built)(self.host);
+        let act = acted(&mut lock, words, config.store_call_us, built);
         drop(lock);
         self.swept(word, &swept, &config.state);
         let act = act.map_err(|short| self.ended(FAILED, format!("{word}: {short}")))?;

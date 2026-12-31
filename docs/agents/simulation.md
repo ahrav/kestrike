@@ -203,7 +203,8 @@ control's run can end with no effect with every check working, as on a
 member of one owner, so a few such runs alone show no defect. A
 `cluster-order-` control is caught only on a root whose run forms its
 premise, about one run in 23 at depth 3 (13 of the roots 1 to 300 at
-generator version 5 and the default counts), so give its run count and
+generator version 5 and the default counts; about one in a hundred, 3 of
+those roots, at generator version 4), so give its run count and
 report none caught as a candidate minor bug in the harness only from
 about 1,000 finished runs at the default counts, a working value. Count
 the no-effect endings the supervisor lists as uncredited, leave out runs
@@ -1312,11 +1313,8 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 15
-minutes, the least whole minute that holds 1.8 times the step's 484 s in
-the lane's record of 2026-12-28, the rule
-[the CI guide](ci.md) states for each build step; the
-lane's deadlines sum to 361 minutes, 58 above the workflow's 303-minute step. In
+builds the target in its step `build-storage`, whose deadline follows the rule
+[the CI guide](ci.md) states for each build step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
@@ -1329,11 +1327,11 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 54 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 55 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 18 minutes.
+step `build-cell`.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
@@ -1354,12 +1352,15 @@ A row's state is `reached` with the named run's
 count at the sites the tool can count (a lower bound; see the limits
 below), `unreached` with how far the run came (`measured`) and a reason row,
 `unplaced` when the mapping rules cannot place it, or `unmeasured` for a
-variant declared after the named run. The header names the run and keeps
+variant declared after the named run, and for one whose later site needs
+nothing that a profile lacks. The header names the run and keeps
 the live count of `unplaced` rows. The tool under `verification/reach/tool/`
-writes the register; `oracle::reach_guard_tests` in the workspace suite
-fails when register and source disagree or a row stands out of the order
-`sync` writes, and the case `reach_paths` of the tools' test target fails on
-each path the tool refuses.
+writes the register. `oracle::reach_guard_tests` in the workspace suite
+fails when the listed variants and the rows disagree or a row stands out of
+the order `sync` writes, and it reads the form alone of a row's `sites`. The
+cases `reach_paths` of the tools' test target compare them with the source
+through the tool's own parser, and fail on each row whose `sites` a `sync`
+would change and on each path the tool refuses.
 
 Each reason row that an `unreached` row names carries `kind` and
 `missing`. `kind` is `step` (a workload step no profile takes), `fault` (a
@@ -1406,8 +1407,8 @@ that module that holds no second enum of the name, as
 `crate::net::driver::Refusal::Busy`, or import the enum by such a path.
 
 When the guard reports a variant without a row, a row without a variant or
-a row out of order,
-run the command it prints for the family that failed and commit the
+a row out of order, or `reach_paths` reports a row that differs from the
+source, run this command for the family that failed and commit the
 register. The command parses the source alone and takes seconds:
 
 ```sh
@@ -1418,6 +1419,14 @@ cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml 
 each deleted one, and writes the source's `sites` into every other row. That
 row's state, count, `measured`, reason and cause stay those of the named run,
 so its `sites` can name a function that the run's commit did not hold. `sync`
+prints each row whose `sites` it changed as `moved`, with the sites that went
+and came and the row's reason. Read that reason against the new sites before
+you commit. Where its `missing` no longer says why each site is absent from
+the run, change `missing` on every reason row of the key, or point the row
+at a reason row of the same `measured` value that does; bring a function
+group's `functions` to its rows' sites. Where a new site needs nothing that
+a profile lacks, no `missing` holds: give the row the state `unmeasured`
+without its `count`, `measured` and `reason`. `sync`
 also keeps every reason row, so delete a reason row that no row names before
 you commit. `sync --status`
 prints the number of `unmeasured` rows and the rows. This line reads the

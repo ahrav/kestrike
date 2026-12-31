@@ -47,7 +47,7 @@ use crate::storage::page_coverage::Interval;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{layout, object_key, region};
+use crate::storage::warm_sim::{layout, object_key, on_case_threads, region};
 use crate::storage::{
     CacheVersion, EngineBudget, IO_UNIT, MetadataOutcome, Readiness, Storage, WorkBudget,
 };
@@ -1414,14 +1414,14 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     let (mut covered, mut given_up) = (0_usize, 0_usize);
     const LAST: u64 = 29;
     let behind = capturing.failing(Class::Journal, LAST + 1, Span::Block { results: 3 });
-    let behind = World::seeded(1).run(Identity::owner(), behind);
+    let behind = World::seeded(11).run(Identity::owner(), behind);
     assert_eq!(
         (behind.failed, behind.exit),
         (0, Exit::Stopped),
         "premise: the tenure submits its last journal write at turn {LAST}"
     );
     for from in 1..=LAST {
-        let mut world = World::seeded(1);
+        let mut world = World::seeded(11);
         let warm = world.held.clone();
         let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
         let ran = world.run(Identity::owner(), plan);
@@ -1735,14 +1735,15 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
         rebase: true,
         ..Plan::of(1_000, false, 3_000)
     };
-    let (mut purges, mut hits, mut refused_fills, mut refused_removals) =
-        (0_usize, 0_u64, 0_u64, 0_u64);
-    let mut refused_holds = 0_usize;
-    let mut classes = BTreeSet::new();
-    let rows = [false, true]
+    let rows: Vec<(bool, u64)> = [false, true]
         .into_iter()
-        .flat_map(|rolling| (1..=4_u64).map(move |seed| (rolling, seed)));
-    for (rolling, seed) in rows {
+        .flat_map(|rolling| (1..=4).map(move |seed| (rolling, seed)))
+        .collect();
+    let ran = on_case_threads(rows.len(), |at| {
+        let (rolling, seed) = rows[at];
+        let (mut purges, mut hits, mut refused_fills, mut refused_removals) =
+            (0_usize, 0_u64, 0_u64, 0_u64);
+        let (mut refused_holds, mut classes) = (0_usize, BTreeSet::new());
         let mut world = World::seeded(seed);
         let media = world.volume.1.borrow().clone();
         let start = shard_record(&world.volume.0);
@@ -1847,7 +1848,18 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
             *world.volume.1.borrow() == media,
             "rolling {rolling}, seed {seed}: a write moved a byte of the medium"
         );
-    }
+        let counts = [
+            purges as u64,
+            hits,
+            refused_fills,
+            refused_removals,
+            refused_holds as u64,
+        ];
+        (counts, classes)
+    });
+    let [purges, hits, refused_fills, refused_removals, refused_holds] =
+        std::array::from_fn(|at| ran.iter().map(|(counts, _)| counts[at]).sum::<u64>());
+    let classes: BTreeSet<Class> = ran.into_iter().flat_map(|(_, classes)| classes).collect();
     assert_eq!(
         classes,
         BTreeSet::from([Class::Unit, Class::Journal, Class::Payload])

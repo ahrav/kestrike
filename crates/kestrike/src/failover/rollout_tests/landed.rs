@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 15), (15, 15)),
-    ("Report", (9, 14), (14, 14)),
+    ("Link", (10, 17), (16, 16)),
+    ("Report", (9, 16), (15, 15)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 5), (2, 3)),
+    ("SuffixRun", (0, 6), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -56,7 +56,7 @@ const ENTERED: &[Row] = &[];
 const TABLE: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 5), (2, 5)),
-    ("CoveragePage", (1, 1), (1, 1)),
+    ("CoveragePage", (1, 2), (2, 2)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
@@ -69,8 +69,8 @@ const TABLE: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 16), (15, 15)),
-    ("Report", (9, 15), (14, 14)),
+    ("Link", (10, 17), (16, 16)),
+    ("Report", (9, 16), (15, 15)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -175,7 +175,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 42] = [
+const BREAKS: [Break; 45] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -614,6 +614,48 @@ const BREAKS: [Break; 42] = [
             work: LABEL_STEP_WORK,
         },
     },
+    Break {
+        family: "Link",
+        change: "owner-counts-and-device-times-in-the-entry",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (10, 16),
+                writes: (15, 15),
+            },
+            after: Versions {
+                reads: (10, 16),
+                writes: (16, 16),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "owner-counts-and-device-times-in-the-entry",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (9, 15),
+                writes: (14, 14),
+            },
+            after: Versions {
+                reads: (9, 15),
+                writes: (15, 15),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "CoveragePage",
+        change: "coverage-page-by-whole-key-hash",
+        migration: Migration::Owed {
+            before: Versions::one(1),
+            after: Versions {
+                reads: (1, 2),
+                writes: (2, 2),
+            },
+            work: "format-step-migrations",
+        },
+    },
 ];
 
 fn named(name: &str) -> Option<Family> {
@@ -773,19 +815,19 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     let written = current.versions(link).writes.0;
     assert_eq!(
         current.versions(link),
-        reads(written - 5, written + 1, written)
+        reads(written - 6, written + 1, written)
     );
-    assert_eq!(current.versions(report), reads(9, 15, 14));
+    assert_eq!(current.versions(report), reads(9, 16, 15));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let one_form = with(Versions::one(written - 5), Versions::one(9));
-    let readers = with(Versions::one(written - 5), reads(9, 10, 9));
+    let one_form = with(Versions::one(written - 6), Versions::one(9));
+    let readers = with(Versions::one(written - 6), reads(9, 10, 9));
     let writers = with(
-        reads(written - 5, written - 4, written - 4),
+        reads(written - 6, written - 5, written - 5),
         reads(9, 10, 10),
     );
     let sealing_12 = with(reads(10, 13, 13), reads(9, 12, 12));
@@ -793,7 +835,9 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     let sealing_13 = with(reads(10, 14, 14), reads(9, 13, 13));
     let reading_14 = with(reads(10, 15, 14), reads(9, 14, 13));
     let sealing_14 = with(reads(10, 15, 15), reads(9, 14, 14));
+    let reading_15 = with(reads(10, 16, 15), reads(9, 15, 14));
     let sealing_15 = with(reads(10, 16, 16), reads(9, 15, 15));
+    let sealing_16 = with(reads(10, 17, 17), reads(9, 16, 16));
     for (present, target, rollback) in [
         (&one_form, &readers, false),
         (&readers, &one_form, true),
@@ -809,6 +853,8 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         &sealing_12,
         &reading_13,
         &sealing_13,
+        &reading_14,
+        &sealing_14,
     ] {
         assert_eq!(
             compatible(earlier, &current, false),
@@ -821,21 +867,23 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         );
     }
     for rollback in [false, true] {
-        for beside in [&reading_14, &sealing_14, &sealing_15] {
+        for beside in [&reading_15, &sealing_15, &sealing_16] {
             assert_eq!(compatible(beside, &current, rollback), Ok(()));
             assert_eq!(compatible(&current, beside, rollback), Ok(()));
         }
     }
-    assert_eq!(
-        compatible(&sealing_14, &sealing_15, false),
-        Err(FormatRefusal::PresentReads(report)),
-        "a start onto a build that writes schema 15, beside a reader that ends at 14"
-    );
-    assert_eq!(
-        compatible(&sealing_15, &sealing_14, true),
-        Err(FormatRefusal::TargetReads(report))
-    );
-    for earlier in [Versions::one(written - 5), writers.versions(link)] {
+    for earlier in [&reading_15, &sealing_15] {
+        assert_eq!(
+            compatible(earlier, &sealing_16, false),
+            Err(FormatRefusal::PresentReads(report)),
+            "a start onto a build that writes schema 16, beside a reader that ends at 15"
+        );
+        assert_eq!(
+            compatible(&sealing_16, earlier, true),
+            Err(FormatRefusal::TargetReads(report))
+        );
+    }
+    for earlier in [Versions::one(written - 6), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
         assert_eq!(compatible(&level, &current, false), Ok(()));
         assert_eq!(compatible(&current, &level, true), Ok(()));
