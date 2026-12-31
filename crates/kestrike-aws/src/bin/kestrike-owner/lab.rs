@@ -25,7 +25,8 @@
 //!   process holds it, an owner among them, and removes the store session's watermark log and the volume's
 //!   local records, empties the file store's directory of the state directory, which an earlier build or
 //!   the soak's bound run wrote, and behind them, in place, the supervisor's record, the open file and the
-//!   registrant file. Last it records the session's empty watermark, the log's first record, so a `run`
+//!   registrant file. Last, where the configuration names one owner, it records the session's empty
+//!   watermark, the log's first record, so a `run`
 //!   opens its store session behind a reset on a host that seeds nothing, as a standby's host is. It sends
 //!   the table nothing: the table's records of the volume are the cell's to empty. It keeps the
 //!   host key, the assignment and the key file, and it seeds no record; the key file is kept while the paths

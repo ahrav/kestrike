@@ -3431,9 +3431,7 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
     assert_eq!(rig.all(), before);
     drop(holder);
     assert_eq!(once_free(reset, held), Ok(records.len()));
-    // The reset leaves the store directory it emptied and, last, the store session's first log.
     fs::remove_dir(rig.state.path("soak-store")).unwrap();
-    fs::remove_file(rig.state.path("watermark")).unwrap();
     assert_eq!(rig.all(), identities);
 }
 
