@@ -6900,8 +6900,9 @@ Those figures come from one host and from stand-ins: no run against the
 store service or EC2 stands behind them.
 
 The run opens the store table once, by `DescribeTable`, and reads the
-table its name names for the life of the run. A restore of the table goes
-to a new table name alone, and the old name is never given to another
+table its name names for the life of the run, which ends with exit 3 where
+it finds another table under that name. A restore of the table goes to a
+new table name alone, and the old name is never given to another
 table, also where the service is stopped or the old table is gone. Keep
 the configured `table` bound to one table for that life: stop the service
 before you delete or restore the table, as steps R1 to R3 of
@@ -6909,9 +6910,9 @@ before you delete or restore the table, as steps R1 to R3 of
 state. Those steps start a unit again in one case alone, step R1's
 rollback before a planned restore. Behind an actual restore of the table
 each unit they stopped stays stopped: that runbook has no step that
-reopens the fleet on the restored table. A restart against a restored
-table whose shard records name the old table's namespace withdraws under
-`Namespace` and exits 3.
+reopens the fleet on the restored table. A restart that reads the
+`TableId` of a restored table whose shard records name the old table's
+namespace withdraws under `Namespace` and exits 3.
 
 The service reads its AWS credentials from the instance role, through
 IMDSv2, and from no other source. Grant the role these actions and no

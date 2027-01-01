@@ -5,7 +5,7 @@
 | Owner | `{runbook_owner}` |
 | Revision | 104 |
 | Status | DRAFT |
-| Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
+| Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore, or read the old `TableId` after a rebind, runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table. |
@@ -667,10 +667,11 @@ A table that went back under an unchanged `TableId` withdraws a client the same 
 first such record it reads. A process that holds no mark above a regressed record keeps reading and writing it,
 and one started later opens the same `TableId`.
 
-So the fleet is closed on a restored table only while no process that opened the name before the restore runs on
-it, and this section keeps one rule: a restore goes to a new table name alone, with no exception, and
-`{store_table}` is never bound to another table, also where every process that opened it is stopped or its own
-table is gone. The restored table holds the chosen recovery point and replays no later commit, those on a surviving
+So the fleet is closed on a restored table only while no process that opened the name before the restore, or read the
+old `TableId` after a rebind, runs on it, and this section keeps one rule: a restore goes to a new table name alone,
+with no exception, and `{store_table}` is never bound to another table, also where every process that opened it is
+stopped or its own table is gone. The restored table holds the chosen recovery point and replays no later commit,
+those on a surviving
 source included. The time of a write's acknowledgement does not say on which side of that point the write lies:
 call no write lost or kept by that time. A planned restore leaves `{store_table}` as it is;
 pointing the fleet at the new table is the reopen step, which this runbook does not have.
@@ -1232,9 +1233,10 @@ them.
   issued to a shard, so the step takes that number from another source or takes a jump that surely passes it. And
   it shows that no volume was attached since the restore.
 - **Expected invariant:** by the statement, which says what was read and no more. Under either closed statement, no
-  reconciler of step R1 ran at its later read, and no process that opened `{store_table}` before the restore reaches
-  the restored table by that name. Neither shows that no process will open the destination by its own name, and
-  "closed, never rebound" does not show the source idle: an owner can run there, take a tenure and write. Under
+  reconciler of step R1 ran at its later read, and no process that opened `{store_table}` before the restore, or read
+  the old `TableId` after a rebind, reaches the restored table by that name. Neither shows that no process will open
+  the destination by its own name, and "closed, never rebound" does not show the source idle: an owner can run there,
+  take a tenure and write. Under
   "not shown closed", nothing is claimed of the fleet: the escalation holds that statement and the
   alarms and, for a `withdrawn-regression` page, the store guide's step G1 evidence; if step R1 ran, it names
   each reconciler and each process that is not shown stopped.
