@@ -148,8 +148,8 @@ pub(super) struct Capture {
     /// This turn's adoption of a Publish completion moved the pass.
     landed: bool,
     /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, the tenure's
-    /// suffix reservation was refused, which leaves the log closed until an Open succeeds after a Publish makes room,
-    /// the tenure opened cold,
+    /// suffix reservation was refused for the cap or the room of its suffix chain, which leaves the log closed until
+    /// an Open succeeds after a Publish makes room, the tenure opened cold,
     /// over a record that names no checkpoint, and owes its first publication from that open, a start found the
     /// volume replacing a lost unit, holding its fills for a Publish, or taking fills while the units its load
     /// left out stay held until one settles ([`Duties::start`]), or the start's reading
@@ -628,7 +628,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// open made due, the time ceiling ends that hold where it comes due first, so that retry starts at the earlier
     /// of one view period and the ceiling; where that pass staged a unit write, which spends its slot whether or
     /// not it publishes, the retry waits for the ceiling alone. A publication is due once a suffix step sampled one, once the tenure's
-    /// suffix reservation was refused, from the open of a cold tenure, whose opened record names no checkpoint, once
+    /// suffix reservation was refused for the cap or the room of its suffix chain, from the open of a cold tenure,
+    /// whose opened record names no checkpoint, once
     /// a start found the volume replacing a lost unit, holding its fills for a Publish, or taking fills while the
     /// units its load left out stay held until one settles, and once the start's
     /// reading of the log ahead found one due while the set held a spare slot (`Duties::publish_ahead`),

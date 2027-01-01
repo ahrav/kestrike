@@ -4,6 +4,6 @@
   "changed": "The invariant of extent-plan-decisions-and-owner-map-verified says that a free slot's claim \"leaves a free maximal remainder or none\", where it said that the claim \"leaves a free maximal remainder\". Every other clause stands as it was.",
   "property_action": {
     "action": "none",
-    "reason": "The record's tests, its empty list of controls and its receipt show what they showed: the proof owners::claim held the new words before the record did. \"None\" is the remainder of a claim of the whole run alone, start + n == high: the arm out.1 == 0 of the last ensures line of claim in verification/verus/src/owners.rs, as the two lines ahead of it, out.0 == start + n and out.0 + out.1 == high, bind it. For that claim the old words are false of the proof and of remainder in crates/kestrike/src/storage/extent/plan.rs, which returns a length of zero."
+    "reason": "The record's tests, its empty list of controls and its receipt show what they showed: the proof owners::claim held the new words before the record did. \"None\" is the remainder only of a claim that reaches the end of the free run it is given, start + n == high: the arm out.1 == 0 of the last ensures line of claim in verification/verus/src/owners.rs, as the two lines ahead of it, out.0 == start + n and out.0 + out.1 == high, bind it. For that claim the old words are false of the proof and of remainder in crates/kestrike/src/storage/extent/plan.rs, which returns a length of zero."
   }
 }

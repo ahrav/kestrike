@@ -937,8 +937,8 @@ pub struct VolumeEntry {
     /// A planned same-host restart runs; bit 2.
     pub roll_active: Option<bool>,
     /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, its suffix
-    /// reservation was refused and its log stays closed until an Open succeeds after a Publish makes room, it opened
-    /// cold, over a record that
+    /// reservation was refused for the cap or the room of its suffix chain and its log stays closed until an Open
+    /// succeeds after a Publish makes room, it opened cold, over a record that
     /// names no checkpoint, and owes its first, its warm load holds its fills until one names another slot, its
     /// warm load left units out, which stay held while the tenure takes fills until one settles, or the capture
     /// start's reading of the log ahead found one due from the log's pace; bit 3.

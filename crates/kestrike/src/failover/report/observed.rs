@@ -49,9 +49,9 @@ pub struct Observed {
     /// The tenure's possibly-named set, as [`super::Pressure::unresolved`] reads it.
     pub quarantine: Gauge,
     /// The tenure owes a checkpoint publication. True while the driver holds one due that no Publish has settled: a
-    /// suffix store step sampled the log's publication signal raised, the tenure's suffix reservation was refused,
-    /// which leaves the log closed until an Open succeeds after a Publish makes room, the tenure opened cold, over a
-    /// record that names no
+    /// suffix store step sampled the log's publication signal raised, the tenure's suffix reservation was refused
+    /// for the cap or the room of its suffix chain, which leaves the log closed until an Open succeeds after a
+    /// Publish makes room, the tenure opened cold, over a record that names no
     /// checkpoint, and owes its first publication from that open, a capture start found the volume replacing a
     /// lost unit, holding its fills for a Publish, or taking fills while the units its load left out stay held
     /// until one settles, or that start's reading of the log ahead found one due while
