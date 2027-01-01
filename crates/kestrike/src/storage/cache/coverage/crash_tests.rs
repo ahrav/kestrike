@@ -2495,6 +2495,11 @@ fn a_reread_at_the_known_version_behind_a_malformed_one_shows_its_regression() {
 /// Behind a size rejection the store rejects the write ahead of its condition, so the re-read returns the page the
 /// tenure's acknowledged write committed: the step answers the saturated write, exact on the known version, which
 /// alone follows and commits.
+///
+/// The equal read is adopted and not passed over: the known page now comes from a re-read and no longer from the
+/// acknowledged write, so [`Fencing::acknowledged_blocks`] holds for the held entry up to the step and for no entry
+/// of the page behind it, until the next write commits. The two reads compare equal, so that answer alone tells an
+/// adoption from a step that kept the basis it had.
 #[test]
 fn a_reread_at_the_known_version_that_equals_the_known_page_is_taken() {
     let store = seeded();
@@ -2522,8 +2527,14 @@ fn a_reread_at_the_known_version_that_equals_the_known_page_is_taken() {
     );
     assert_eq!(fencing.shown(&reply), None, "{row}: as evidence");
     let (committed, asked) = (commits(&store, 0), store.0.borrow().asked());
+    let acknowledged = fencing.acknowledged_blocks(held);
     let applied = fencing.cover_end(reply);
     assert!(matches!(applied, Ok(Cover::Rebased)), "{row}: {applied:?}");
+    assert_eq!(
+        (acknowledged, fencing.acknowledged_blocks(held)),
+        (true, false),
+        "{row}: the step adopts the equal read, which no write of the tenure acknowledged"
+    );
     assert_eq!(fencing.known(0), Some(&known), "{row}");
     assert!(fencing.coverage().is_some(), "{row}: the tenure serves on");
     assert_eq!(
@@ -2562,9 +2573,15 @@ fn a_reread_at_the_known_version_that_equals_the_known_page_is_taken() {
         reply.answer
     );
     assert_eq!(fencing.shown(&reply), None, "{row}: as evidence");
+    let acknowledged = fencing.acknowledged_blocks(held);
     let Ok(Cover::Next(saturating)) = fencing.cover_end(reply) else {
         panic!("{row}: the step answers the saturated write");
     };
+    assert_eq!(
+        (acknowledged, fencing.acknowledged_blocks(held)),
+        (true, false),
+        "{row}: the step adopts the equal read ahead of the saturated write"
+    );
     assert_eq!(fencing.known(0), Some(&known), "{row}");
     let key = Key::Page(shard(), 0);
     assert!(
