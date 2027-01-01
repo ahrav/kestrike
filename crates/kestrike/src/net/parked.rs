@@ -45,9 +45,13 @@
 //!   `ceil(owed / wake)` turns, and the cursor reaches any owed entry within
 //!   `ceil(slots / wake)` turns. A visit detaches an
 //!   ended request's follower, or acquires the version the producer
-//!   published and starts the request's read, or ends the request with the
-//!   owner's admission status, its deadline, the producer's terminal, or the
-//!   observation's, acquisition's or read's refusal, or leaves a pending,
+//!   published and starts the request's read, or, where that read finds no
+//!   read seat on an owner that counts its GETs by bytes, takes the request
+//!   out of the parked table to wait for a seat, which binds no read and
+//!   ends nothing, as the entry below on the seat states, or ends the
+//!   request with the owner's admission status, its deadline, the
+//!   producer's terminal, or the observation's or acquisition's refusal or
+//!   another refusal of the read, or leaves a pending,
 //!   contended or budget-short follower parked in its slot. A visit to a
 //!   live request that the owner admits and whose deadline has not passed
 //!   observes its follower's fill under the shard gate, unless a check or an
