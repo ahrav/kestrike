@@ -42,8 +42,8 @@ pub(super) fn cause(app: &App) -> Option<&str> {
 
 /// The spans that the summary bar always keeps: the severity counts, the
 /// snapshot age and PAUSED. `short` leaves out the words that the markers and
-/// the place of the age stand for, and `note` says whether PAUSED names a
-/// newer snapshot held.
+/// the place of the age stand for, and `note` says whether PAUSED names
+/// another snapshot held.
 fn required(app: &App, t: &Theme, short: bool, note: bool) -> Vec<Span<'static>> {
     let word = |word: &'static str| if short { "" } else { word };
     let mut kept: Vec<Span<'static>> = Vec::new();
@@ -72,7 +72,7 @@ fn required(app: &App, t: &Theme, short: bool, note: bool) -> Vec<Span<'static>>
     }
     if app.paused {
         let held = if note && app.holding() {
-            " newer held"
+            " other held"
         } else {
             ""
         };

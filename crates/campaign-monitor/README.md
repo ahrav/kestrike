@@ -165,7 +165,7 @@ Press `?` for the full list on the current tab.
 | `h` `l` | Profiles: older, newer runs |
 | `y` | copy to the clipboard (see below) |
 | `r` | fetch a snapshot now |
-| `p` | pause; snapshots are still fetched and shown on resume. `newer held` in the header says that another observation waits |
+| `p` | pause; snapshots are still fetched and shown on resume. `other held` in the header says that another observation waits |
 | `q` | quit |
 
 `y` copies with OSC 52, so it works over ssh in terminals that support it.

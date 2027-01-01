@@ -271,8 +271,8 @@ impl App {
     }
 
     /// Whether the snapshot held while paused is another observation than the
-    /// one shown. A source that gives the shown one again is held as well, and
-    /// a resume then shows nothing newer.
+    /// one shown, newer or older. A source that gives the shown one again is
+    /// held as well, and a resume then shows the same one.
     pub fn holding(&self) -> bool {
         let held = self
             .held

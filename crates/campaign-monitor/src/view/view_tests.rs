@@ -1975,9 +1975,9 @@ fn stale_paused_snapshot_keeps_its_pause_label_at_minimum_width() {
     for (width, bar) in [
         (
             80,
-            " !! 1 critical · ! 3 warning · snapshot 1h00m old STALE · PAUSED newer held ",
+            " !! 1 critical · ! 3 warning · snapshot 1h00m old STALE · PAUSED other held ",
         ),
-        (60, " !! 1 · ! 3 · 1h00m old STALE · PAUSED newer held "),
+        (60, " !! 1 · ! 3 · 1h00m old STALE · PAUSED other held "),
     ] {
         let shown = top(&app, width);
         assert!(shown.contains(bar), "{width} lacks {bar:?}: {shown}");
@@ -1986,13 +1986,13 @@ fn stale_paused_snapshot_keeps_its_pause_label_at_minimum_width() {
     let crowded = top(&app, 60);
     let bar = " !! 100000 · ! 200000 · 1h00m old STALE · PAUSED ";
     assert!(crowded.contains(bar), "{crowded}");
-    assert!(!crowded.contains("newer"), "{crowded}");
+    assert!(!crowded.contains("other"), "{crowded}");
 }
 
 /// An observation is 90 s old when the monitor is paused. Its source gives
-/// the same one again, and the poll behind that fails. Rejects `newer held`
-/// for a repeat, which a resume would not make newer, and its absence for an
-/// observation that is another one.
+/// the same one again, and the poll behind that fails. Rejects `other held`
+/// for a repeat, its absence for an observation that is another one, older or
+/// newer, and a word that calls an older one newer.
 #[test]
 fn an_unchanged_file_while_paused_is_not_advertised_as_a_newer_snapshot() {
     let mut app = Monitor::new();
@@ -2013,12 +2013,14 @@ fn an_unchanged_file_while_paused_is_not_advertised_as_a_newer_snapshot() {
         assert!(bar.contains(part), "lacks {part}: {bar}");
         assert!(bar.contains("last poll failed"), "{bar}");
     }
-    assert!(!paused.contains("newer held"), "{paused}");
+    assert!(paused.contains("PAUSED · "), "{paused}");
     p(&mut app);
-    let mut next = snapshot;
-    next.observed_ms += 1;
-    app.feed(next, Duration::ZERO);
-    assert!(top(&app).contains("PAUSED newer held"), "{}", top(&app));
+    for observed_ms in [snapshot.observed_ms - 1, snapshot.observed_ms + 1] {
+        let mut next = snapshot.clone();
+        next.observed_ms = observed_ms;
+        app.feed(next, Duration::ZERO);
+        assert!(top(&app).contains("PAUSED other held"), "{}", top(&app));
+    }
 }
 
 const SIZES: [(u16, u16); 4] = [(60, 16), (80, 24), (120, 40), (200, 55)];
