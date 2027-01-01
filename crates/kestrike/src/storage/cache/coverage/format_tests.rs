@@ -177,6 +177,120 @@ fn a_saturated_format_1_page_refuses_the_shard_since_a_key_it_blocks_would_move(
     assert_as_planted(&store, &pages, "a saturated page");
 }
 
+/// A fence that is turned down at the key one past its count stores no page in another format. Page 0 stands in
+/// format 1 and saturated, so it blocks [`MOVES`], which format 1 places on it; page 1 stands fenced and not
+/// saturated, and format 2 places [`MOVES`] there. Under the record's count of two the table refuses page 0, as
+/// the case above shows. Under a record that counts one page the table takes page 0, since both formats place
+/// every key of a one-page shard on it, and the fence is turned down at the key one past that count, where page 1
+/// stands. The turn-down leaves page 0 as it was stored: the fence asks that key ahead of the write that would
+/// store the page in format 2. So under the count of two again the table still refuses page 0, and no tenure
+/// admits the version of [`MOVES`] that the stored page blocks.
+///
+/// A fence that writes page 0 ahead of its read of that key stores it saturated in format 2, where it blocks the
+/// keys that format 2 places on it and [`MOVES`] no longer. It fails the assertion of the stored pages, and under
+/// the count of two its fence passes both pages and admits the version.
+#[test]
+fn a_fence_turned_down_at_the_key_past_its_count_leaves_a_format_1_page_as_it_was_stored() {
+    let pages = [
+        stored(1, earlier().get(), true, &[]),
+        stored(1, earlier().get(), false, &[]),
+    ];
+    let (store, record) = planted(&pages);
+    let lowered = ShardRecord {
+        pages: NonZeroU16::new(1).unwrap(),
+        ..record
+    };
+    let (fenced, sent) = fence(&store, &lowered);
+    assert_eq!(
+        fenced.err(),
+        Some(FenceRefused::Fence(Withdraw::Malformed { page: 1 })),
+        "the key one past the lowered count holds a page that a tenure fenced"
+    );
+    assert_as_planted(
+        &store,
+        &pages,
+        "a fence turned down at the key past its count",
+    );
+    assert_eq!(
+        sent,
+        (2, 0),
+        "the fence read page 0 and the key past the count and wrote nothing"
+    );
+    let (fenced, _) = fence(&store, &record);
+    let admitted = (fenced.as_ref()).is_ok_and(|fencing| fencing.admits(&MOVES, CacheVersion(4)));
+    assert!(
+        !admitted,
+        "under the count of two again a tenure admits a version that the stored page blocks"
+    );
+    assert_eq!(fenced.err(), placement(0));
+}
+
+/// Where the fence asks the key one past its count, by the page it is about to write. Over a count that passes,
+/// the fence of a one-page shard whose page stands in format 1 and blocks a key, by its saturation or by an
+/// entry, asks that key twice: ahead of the write that stores the page in format 2, and behind it as every fence
+/// does. The fence of an empty format-1 page, whose write changes no key the stored page blocks, asks once,
+/// behind its write.
+///
+/// A fence that asks ahead of every write of a format-1 page fails the third list, and one that leaves out
+/// either ask of the first two fails those.
+#[test]
+fn the_fence_of_a_format_1_page_that_blocks_a_key_asks_the_key_past_its_count_on_both_sides_of_its_write()
+ {
+    use super::super::super::store::sim::{Recorder, Request};
+    let sent = |page: Vec<u8>| {
+        let (store, record) = planted(&[page]);
+        let recorder = Recorder::new(&store);
+        let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+        recorder.take();
+        Fencing::fenced(&mut client, &record, &later(), INTERVALS, ROUNDS)
+            .expect("the count passes: the key one past it is absent");
+        let requests = recorder.take().into_iter();
+        let pages = requests.filter_map(|request| match request {
+            Request::Read(Key::Page(_, page)) => Some((false, page)),
+            Request::Write(Key::Page(_, page), _) => Some((true, page)),
+            _ => None,
+        });
+        pages.collect::<Vec<(bool, u16)>>()
+    };
+    let both_sides = [(false, 0), (false, 1), (true, 0), (false, 1)];
+    assert_eq!(sent(stored(1, earlier().get(), true, &[])), both_sides);
+    let held_entry = [entry(MOVES, 3, 5)];
+    assert_eq!(
+        sent(stored(1, earlier().get(), false, &held_entry)),
+        both_sides
+    );
+    assert_eq!(
+        sent(stored(1, earlier().get(), false, &[])),
+        [(false, 0), (true, 0), (false, 1)]
+    );
+}
+
+/// The ask ahead of the write is a step of the fence, under the fence's bounds. The one page of the shard stands
+/// in format 1 and saturated, and the store returns no value for the key one past the count in each of the
+/// fence's rounds: the fence ends unresolved at that key, with the page as it was stored and no write sent.
+///
+/// A fence that writes the page where the key returned no value, or that asks the key once alone under a store
+/// with no clock, fails the counts.
+#[test]
+fn a_fence_whose_store_returns_no_value_for_the_key_past_its_count_writes_no_format_1_page_that_blocks_a_key()
+ {
+    let pages = [stored(1, earlier().get(), true, &[])];
+    let (store, record) = planted(&pages);
+    store.schedule(Arm::Pass);
+    for _ in 0..ROUNDS {
+        store.schedule(Arm::Unavailable);
+    }
+    let (fenced, sent) = fence(&store, &record);
+    store.0.borrow_mut().unschedule();
+    assert_eq!(fenced.err(), Some(FenceRefused::Unresolved { page: 1 }));
+    assert_eq!(
+        sent,
+        (1 + ROUNDS, 0),
+        "the page read, the key asked in each round, and nothing written"
+    );
+    assert_as_planted(&store, &pages, "a key that returned no value");
+}
+
 /// A shard whose pages stand in both formats. Beside a format-2 page that holds an entry, an empty format-1 page
 /// is taken: the tenure fences both, stores both in format 2 and keeps the entry's versions out (the first part).
 /// A format-1 page that holds an entry refuses the shard where it is read, behind the format-2 page's read and
@@ -236,8 +350,8 @@ fn a_one_page_shard_takes_its_format_1_page_whatever_it_holds() {
     let (fenced, sent) = fence(&store, &record);
     assert_eq!(
         sent,
-        (2, 1),
-        "the page and the key past it read, the page written"
+        (3, 1),
+        "the page read, the key past it read ahead of the page's write and behind it, the page written"
     );
     let fencing = fenced.unwrap();
     assert!(!fencing.admits(&MOVES, CacheVersion(4)));
@@ -452,7 +566,7 @@ fn a_page_beyond_the_write_width_refuses_the_shard_ahead_of_any_write() {
     let (mut client, requests) = counted(&store);
     let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
     let opened = requests.seen();
-    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1);
+    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1, super::ONE_ASK);
     assert_eq!(passed.map(|_| ()), Err(Withdraw::Placement { page: 2 }));
     assert_eq!(
         requests.seen(),
@@ -480,7 +594,9 @@ fn a_pass_at_a_narrow_width_is_held_by_a_format_1_page_it_would_not_write() {
     for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
         store.schedule(arm);
     }
-    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1).unwrap();
+    let passed = fencing
+        .fence_pages(&mut client, &[0, 1, 2], 1, super::ONE_ASK)
+        .unwrap();
     assert!(passed.held_back && passed.prefixed && !passed.every);
     assert_eq!((passed.written, passed.unread, passed.unfenced), (0, 1, 3));
     assert_eq!(
