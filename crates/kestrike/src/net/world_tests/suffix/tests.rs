@@ -660,7 +660,10 @@ pub(crate) fn deeper_composed_bounded_trees_account_every_leaf_and_frontier() ->
 /// on the second level, so it is short. It counts wall-clock time, which
 /// passes for an honest node that waits for a processor as well: an honest
 /// node of the second level has two thirds of it to end, and the parent of
-/// a hung node a third to report, so each has seconds on a loaded host.
+/// a hung node a third to report. The nine and the six seconds are
+/// deadlines counted from the root's first fork, so they are nominal room:
+/// the forks ahead of an honest child and its waits for a processor come
+/// out of it.
 const HANG_WATCHDOG: &str = "9";
 
 /// Trees with one hanging, panicking or dying node: that node's loss is

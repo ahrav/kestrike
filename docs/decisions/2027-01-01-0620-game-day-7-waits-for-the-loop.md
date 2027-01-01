@@ -39,13 +39,14 @@ Reason: the fence of a takeover is the loop's mark of the lost owner, and no
 standby has another. Behind its earlier checks of the record and of its own
 file, the standby refuses `Unfenced` ahead of its ownership write and of
 any device command, until the volume's record holds the mark of that owner and
-shows every other host it names but the standby marked or gone (TAKEOVER-FENCE
-in `crates/kestrike/src/failover/takeover.rs`). A search for another way found
-none: outside tests the takeover's write, `take_over` of the store client, has
-one caller, `Takeover`, behind that refusal, and the mark has one writer,
-`Reconciler::mark_deposed`, which the loop alone calls, once it has ended that
-attach entry, has asked for the detach where a listing still shows the
-instance, and has read the instance gone in two settled listings and in one
+shows every other host it names but the standby fenced: its latest entry there
+marked or gone, or nothing left of it there but detach and gone events
+(TAKEOVER-FENCE in `crates/kestrike/src/failover/takeover.rs`). A search for
+another way found none: outside tests the takeover's write, `take_over` of the
+store client, has one caller, `Takeover`, behind that refusal, and the mark has
+one writer, `Reconciler::mark_deposed`, which the loop alone calls, once it has
+ended that attach entry, has asked for the detach where a listing still shows
+the instance, and has read the instance gone in two settled listings and in one
 more right ahead of the write. A planned transfer is the running owner's own
 write and no takeover. A stopped loop writes nothing, and a denied one can
 neither list nor detach. The former texts said that the standby takes over in
@@ -89,9 +90,13 @@ takeover. The verdict on the stopped owner's own host adds no time there, since
 the fence ends the attach of an owner that reads live, unknown or lost alike.
 All of that is a floor. A provider can carry a detach out late, and a listing
 that is unread or shows the instance again starts the count of settled listings
-anew, so the package states what its length assumes of the provider and of the
-schedule, the run records each, and a takeover that is missing where one of
-them failed leaves the clause unobserved.
+anew. The loop writes no mark where the second settled listing or its last one
+ahead of the mark leaves the standby's instance out, or where that last one is
+unread or shows the stopped host's. The standby makes no write where its own
+listing ahead of it is answered within its bound and shows another instance or
+leaves its own out. So the package states what its length assumes of the
+provider and of the schedule, the run records each, and a takeover that is
+missing where one of them failed leaves the clause unobserved.
 The silent window and the stopped dwell count elsewhere: the loop reads a
 stopped host lost, and replaces it as a standby, only behind both. So the
 re-enrollment drain, whose budget is null today, has to hold both.

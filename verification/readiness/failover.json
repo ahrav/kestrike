@@ -5,7 +5,7 @@
   "acceptance_sha256": "d1a63ff53750cc4ae757ed62f244bd2c122743279d66720666e8ed601daa3b4f",
   "hardware_profiles_sha256": "a4daa81e0481a8e470d9210e9492669ee8905250ee9377bbb3079a448c8bec4d",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "312ce3a2ea1b69328abc5d0076072eea587108bfb5fe9c70ea83923cdf11c34d",
+  "gamedays_sha256": "7b2946de782f5e9e6962a0def37f9b501330a72583af1805beea89d73b5b6681",
   "runbooks_sha256": "9b244c7b3daed75b34cf8e49317b218cad9541e213bf2b62c6df840e8b618cdd",
   "alarms_sha256": null
  },
@@ -372,7 +372,7 @@
    "excluded": {}
   },
   "reconciler-stop": {
-   "meaning": "with the zone reconciler stopped no volume is created, and unless the loop's marks already stand or the last of them, sent before, still lands, no named standby takes a shard over and a lost host's shards wait unserved on their volumes; a predecessor that observes its deposition withdraws, no acknowledged invalidation is lost, and when the reconciler returns it fences the lost host, the standby takes over, and standby repair resumes",
+   "meaning": "with the zone reconciler stopped no volume is created, and unless the loop's marks already stand or the last of them, sent before, still lands, no named standby takes a shard over and a lost host's shards wait unserved on their volumes; a predecessor that observes its deposition withdraws, no acknowledged invalidation is lost, and when the reconciler returns it fences each lost host whose shards still wait, their standbys take over, and standby repair resumes",
    "failure_class": null,
    "requirement": "R2",
    "delegated": null,
