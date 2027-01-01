@@ -4375,7 +4375,7 @@ const CHECK_SERVICES: u32 = 64;
 /// The case rejects a port that checks its device at each service, and one that checks it at none behind its first.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads the test executable's path to start its child, which Miri's isolation refuses"
 )]
 #[test]
 fn an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods() {
@@ -5642,7 +5642,9 @@ fn wired_public_start(
     started.expect("the start returned with no owner reachable")
 }
 
-/// THE TRANSPORT IS ON LOAN, at the polling frame's own arm for the port: a start on the public start's path lends its driver the port's burst, by the port's own loan. The scripted port has a mock port behind it, and the frame's arm is not replaced. The driver's HELLO stands on that port, addressed to the first peer's station. Behind it the port hands in one datagram from that station: the HELLO's own frame with its version field one above the version this build speaks. A client that is handed a datagram of its owner under another version records the two versions, and the handle's row of the endpoint reads them: the datagram reached the endpoint's client through the same loan. The handle reads the port through the loan's word, which the frame's first look wrote: no recovery begun and none that left the link up. The stop then releases every stage, the port's among them.
+/// THE TRANSPORT IS ON LOAN, at the polling frame's own arm for the port: a start on the public start's path lends its driver the port's burst, by the port's own loan. The scripted port has a mock port behind it, and the frame's arm is not replaced. The driver's HELLO stands on that port, addressed to the first peer's station. Behind it the port hands in one datagram from that station: the HELLO's own datagram with its version field one above the version this build speaks. A client that is handed a datagram of its owner under another version records the two versions, and the handle's row of the endpoint reads them. The row shows that the loan handed the endpoint's client enough of that datagram's header to know its peer and to read the version the case wrote into it. It does not show that the client got each byte of the datagram: the case compares no byte behind the version field. The handle reads the port through the loan's word, which the frame's first look wrote: no recovery begun and none that left the link up. The stop then releases every stage, the port's among them.
+///
+/// The port's far side runs inside a polling turn, where a failure contains the runtime, and a thread that drops a contained runtime parks. So the far side looks into no frame: it keeps a copy of the first frame the device took, returns every frame's buffers, and brings in the one frame the case's thread hands it. The case's thread reads the copy with its polling thread held at the gate: it holds the copy's length to a version field's place ahead of reading one, and the answer's length to the receive buffers' data room ahead of handing the answer over. A first frame too short for a version field fails the case on its own thread, and the case returns.
 ///
 /// The scripted port reads its six counts from the native library, and a call of the counters leaves a note that asks the next turn for that read. The case reads its snapshot with no note left, so no turn asks the read, whichever assertion fails and however the case unwinds.
 ///
@@ -5670,28 +5672,28 @@ fn a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan()
     let layout = layout.expect("the receive buffers' layout");
     let owner = peers[0];
     let gate: Arc<Gate> = Arc::default();
-    let sent: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    // The copy of the first frame the port's device took, and the frame the case's thread hands the port's far side to bring in.
+    let first: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+    let answer: Arc<Mutex<Option<(Vec<u8>, _)>>> = Arc::default();
     let runtime = wired_public_start(&bound, {
-        let (gate, sent) = (Arc::clone(&gate), Arc::clone(&sent));
+        let (gate, first, answer) = (Arc::clone(&gate), Arc::clone(&first), Arc::clone(&answer));
         move |port| {
-            let mut answered = false;
-            // The port's far side, inside each receive and each cleanup of the port: it keeps the bytes of each frame the device took, returns the frame's buffers, and answers the first frame once, from the first peer's station, with that frame's own datagram under the other version. A frame's version field stands directly behind its magic.
+            // The port's far side, inside each receive and each cleanup of the port. It copies a frame and hands one on and looks into neither, and it takes each lock as it stands, so nothing a frame holds and no failure of the case's thread fails it inside a turn.
             let far = move |port: &mut MockPort| {
                 let taken = port.take_accepted();
-                let mut sent = sent.lock().unwrap();
-                sent.extend(taken.into_iter().map(mock::chain_bytes));
+                let mut first = first.lock().unwrap_or_else(PoisonError::into_inner);
+                if let (None, Some(head)) = (first.as_ref(), taken.first()) {
+                    *first = Some(mock::chain_bytes(*head));
+                }
+                drop(first);
                 port.complete();
-                if !answered && let Some(first) = sent.first() {
-                    let mut datagram = first[FRAME_OVERHEAD..].to_vec();
-                    datagram[MAGIC.len()..][..2].copy_from_slice(&OTHER.to_be_bytes());
-                    let (frame, meta) = mock::inbound(&local, &owner, &datagram);
-                    let receive = port
-                        .receive
-                        .expect("the view's stage armed the receive pool");
+                let mut answer = answer.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(receive) = port.receive
+                    && let Some((frame, meta)) = answer.take()
+                {
                     let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
                     let arrived = mock::arrive_on(receive, layout, &frame, meta, headroom);
                     port.arriving.push(arrived);
-                    answered = true;
                 }
             };
             port.borrow_mut().far = Some(Box::new(far));
@@ -5700,17 +5702,22 @@ fn a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan()
     });
     let handle = runtime.handle();
     let began = Instant::now();
-    while sent.lock().unwrap().is_empty() {
+    while first.lock().unwrap().is_none() {
         assert!(
             began.elapsed() < PROMPT,
             "the driver's HELLO reaches the port"
         );
         gate.passed(1);
     }
-    // The far side answers the HELLO inside the port's next call at the latest, and the receive of the turn behind that call hands the answer in: three passes hold both turns.
-    gate.passed(3);
     let _shut = gate.stall();
-    let hello = sent.lock().unwrap()[0].clone();
+    let hello = first.lock().unwrap().clone();
+    let hello = hello.expect("the far side keeps the first frame it copied");
+    let versioned = FRAME_OVERHEAD + MAGIC.len() + size_of::<u16>();
+    assert!(
+        hello.len() >= versioned,
+        "the first frame on the port holds a version field: {} bytes",
+        hello.len()
+    );
     assert_eq!(
         (&hello[..6], &hello[6..12]),
         (&owner.mac[..], &local.mac[..]),
@@ -5721,6 +5728,22 @@ fn a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan()
         header.map(|header| header.kind),
         Some(Kind::Hello),
         "the driver's first frame on the port"
+    );
+    // The answer, from the first peer's station: the HELLO's own datagram under the other version. A frame's version field stands directly behind its magic.
+    let mut datagram = hello[FRAME_OVERHEAD..].to_vec();
+    datagram[MAGIC.len()..][..size_of::<u16>()].copy_from_slice(&OTHER.to_be_bytes());
+    let (frame, meta) = mock::inbound(&local, &owner, &datagram);
+    assert!(
+        frame.len() <= layout.data_room,
+        "the answer fits a receive buffer's data room: {} bytes",
+        frame.len()
+    );
+    *answer.lock().unwrap() = Some((frame, meta));
+    // One turn: the far side brings the answer in inside the turn's first receive or cleanup of the port, the turn's receive hands it to the driver, and the turn reports the endpoint's row ahead of its return.
+    gate.step();
+    assert!(
+        answer.lock().unwrap().is_none(),
+        "the port's far side took the answer"
     );
     let other = OtherVersion {
         found: OTHER,
