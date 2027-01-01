@@ -4,9 +4,10 @@
 //! The daemon writes the body between two generation stores, odd before and even after, skips zero on rollover, writes zero when it wipes the file, and rewrites the same path in place on restart, so a descriptor opened once stays valid.
 //!
 //! Each attempt reads the header, the body and the header again, three `pread` calls into stack buffers, and accepts the body only when both generations are equal, even and nonzero; it then reads `CLOCK_REALTIME` and the suspend bracket `CLOCK_MONOTONIC` (m1), `CLOCK_BOOTTIME` (b), `CLOCK_MONOTONIC` (m2), which places the boot offset in `[b - m2, b - m1]`, with the lower bound raised to zero because boot time never runs behind monotonic time; a short read, a torn or rewritten body or a bracket wider than the validated limit fails the attempt. After at most `read_attempts` failed attempts the reader re-evaluates its cached snapshot with one more clock read. The snapshot is the last consistent header and body any attempt read, so a restarted daemon's sequence that returns to a cached generation still replaces the body.
-//! Every bracket since construction, the one construction takes included, is compared with the one before it: a lower bound above the previous upper bound shows a suspend between them, and from then on only a snapshot whose `as_of` lies at or after that bracket's m2 is trusted; before any suspend shows, only a snapshot whose `as_of` lies at or after the first bracket's m2, one the daemon wrote after the reader was constructed. Jitter between the three clock reads only widens a bracket and never marks a reading untrusted.
-//! A reading is trusted only when the snapshot's status is synchronized or free-running, its `as_of` lies at or before m1 and its void-after instant at or after it, disruption support is on, the hypervisor's marker equals the snapshot's, neither construction nor a detected suspend separates `as_of` from now, the snapshot is not the last one that a reading found ahead of the clock, and `Host::writer_stores_ordered` returned `true` at both ends of the attempt that read the snapshot; the bound then grows from `as_of` to m1 by the drift rate with integer ceiling arithmetic in `u128`. The fine m1, read after the realtime sample, lies at or after the coarse clock the daemon's instants use, so the growth covers the realtime sample.
-//! The reader keeps the generation and body of the last snapshot that a reading found ahead of the clock, and no later reading trusts that generation and body. A reading finds a snapshot ahead where an attempt yields the body and the monotonic sample the attempt takes behind its three reads lies before the body's `as_of`. The attempt keeps the pair whatever the reading then returns: a reading whose every bracket fails returns `UnboundedBracket`, a reading that reaches the `as_of` check with m1 before `as_of` returns `Malformed`, and a reading whose thread stood still until m1 had passed `as_of` returns the cause that the remembered pair reports. Every m1 is sampled behind the attempt that yielded the snapshot it judges, so a snapshot that reads `Malformed` at the `as_of` check is the pair the reader keeps. The daemon stamps `as_of` on the coarse clock, which never leads the fine one, so an `as_of` after a sample taken behind the body's reads does not date the body's write and shows no writer update since construction. At a reading whose m1 has passed that `as_of`, the remembered generation and body report `Suspended` where a bracket has shown a suspend and `NoWriterUpdate` otherwise, where every earlier check passes. A snapshot that differs in its generation or in one field of its body is judged by its own `as_of`, also one below the remembered `as_of`. A restarted daemon that publishes the remembered generation with every field of the remembered body is not told from the refused bytes: every reading of that publication reports `NoWriterUpdate` or `Suspended`, until a publication that differs in the generation or in one field. The memory stands outside the bracket chain, and a detected suspend keeps it. The reader keeps one pair, and nothing but a later snapshot found ahead replaces it. Two limits. A snapshot found ahead and then displaced by a later one found ahead is judged by its `as_of` alone if it returns. A snapshot whose `as_of` lay ahead of the clock when the reader set its floor, at construction, at a detected suspend or at the admission of a writer, and that no reading read while it was ahead, is judged by its `as_of` alone; an attempt that yields no body, one longer than one second among them, reads no snapshot.
+//! Every bracket since construction, the one construction takes included, is compared with the one before it: a lower bound above the previous upper bound shows a suspend between them, and from then on only a snapshot whose `as_of` lies after that bracket's m2 is trusted: the floor moves to 1 ns after that m2, since a body dated at that m2 can have stood in the segment ahead of the suspend, where the reader can have read and trusted it, and a reading that sets the floor over an ordered snapshot never lowers the floor; before any suspend shows, only a snapshot whose `as_of` lies at or after the reader's floor. Construction reads no segment, so its bracket dates no body. On every host the floor is the m2 of the bracket that judges the reader's first ordered snapshot, or 1 ns after that m2 where a bracket with that m2 has shown a suspend: a body that stood in the segment at construction is first read there, and the reader trusts only a snapshot the daemon dated at or after that bracket, and never the generation and body that it judged there while it keeps that pair. Until an ordered snapshot is judged, a provisional floor stands at the m2 of the first bracket that succeeds, construction's where that one does, or 1 ns after the m2 of a later one that shows a suspend, and it decides only the cause that an unordered snapshot reports. Jitter between the three clock reads only widens a bracket and never marks a reading untrusted.
+//! A reading is trusted only when the snapshot's status is synchronized or free-running, its `as_of` lies at or before m1 and its void-after instant at or after it, disruption support is on, the hypervisor's marker equals the snapshot's, neither the reader's floor nor a detected suspend separates `as_of` from now, the snapshot is neither the last one that a reading found ahead of the clock nor the one whose judgment last set the floor, and `Host::writer_stores_ordered` returned `true` at both ends of the attempt that read the snapshot; the bound then grows from `as_of` to m1 by the drift rate with integer ceiling arithmetic in `u128`. The fine m1, read after the realtime sample, lies at or after the coarse clock the daemon's instants use, so the growth covers the realtime sample.
+//! The reader keeps the generation and body of the last snapshot that a reading found ahead of the clock, and no later reading trusts that generation and body while the reader keeps the pair. A reading finds a snapshot ahead where an attempt yields the body and the monotonic sample the attempt takes behind its three reads lies before the body's `as_of`. The attempt keeps the pair whatever the reading then returns: a reading whose every bracket fails returns `UnboundedBracket`, a reading that reaches the `as_of` check with m1 before `as_of` returns `Malformed`, and a reading whose thread stood still until m1 had passed `as_of` returns the cause that the remembered pair reports. Every m1 is sampled behind the attempt that yielded the snapshot it judges, so a snapshot that reads `Malformed` at the `as_of` check is the pair the reader keeps. The daemon stamps `as_of` on the coarse clock, which never leads the fine one, so an `as_of` after a sample taken behind the body's reads does not date the body's write and shows no writer update since the reader's floor. At a reading whose m1 has passed that `as_of`, the remembered generation and body report `Suspended` where a bracket has shown a suspend and `NoWriterUpdate` otherwise, where every earlier check passes: an earlier cause comes first, `Stale` once m1 has passed the body's `void_after` among them. `Suspended` says there that a suspend was detected and that the snapshot's freshness is not shown; it dates no write. A snapshot that differs in its generation or in one field of its body is judged by its own `as_of`, also one below the remembered `as_of`. A restarted daemon that publishes the remembered generation with every field of the remembered body is not told from the refused bytes: every reading of that publication that passes every earlier check reports `NoWriterUpdate` or `Suspended`, until a publication that differs in the generation or in one field, or until a later snapshot found ahead takes the pair's place. The memory stands outside the bracket chain, and a detected suspend keeps it. The reader keeps one pair found ahead, and nothing but a later snapshot found ahead replaces it. Two limits. A snapshot found ahead and then displaced by a later one found ahead is judged by its `as_of` alone if it returns, unless it is also the pair whose judgment last set the floor. A snapshot whose `as_of` lay ahead of the clock when the reader set its floor, at its first ordered snapshot, at a detected suspend or at the first ordered snapshot behind an unordered attempt, and that no reading read while it was ahead, is judged by its `as_of` alone; an attempt that yields no body, one longer than one second among them, reads no snapshot.
+//! The reader also keeps the generation and body of the ordered snapshot whose judgment last set the floor, and no reading trusts that generation and body while the reader keeps the pair, the reading that set the floor included. The floor is the m2 of the bracket that judged the pair, or 1 ns after that m2 where a bracket with that m2 has shown a suspend. A pair that its attempt did not find ahead of the clock is dated at or below that floor, and at it where the floor is that m2 and the closing sample of the attempt and both samples of the bracket equal the pair's `as_of`: the floor alone then passes a body that stood in the segment before the reading. The check that refuses the pair found ahead refuses this pair as well, with the same causes: `Suspended` where a bracket has shown a suspend and `NoWriterUpdate` otherwise, where every earlier check passes. The floor is not raised: a snapshot dated at the floor that differs from the pair in its generation or in one field of its body is trusted. The pair stays until a later reading sets the floor over an ordered snapshot, which is the first reading that judges one behind an attempt that was unordered or read a wiped header: that reading keeps the pair it judges in the earlier pair's place, and the earlier pair is judged by its `as_of` against the new floor if it returns, unless it is also the pair last found ahead of the clock. An unordered attempt alone keeps the pair. So does a reading whose bracket shows a suspend, unless that reading also sets the floor over an ordered snapshot: its bracket moves the floor to 1 ns after its m2 and replaces no pair, and the pair then reads `Suspended`. A restarted daemon that publishes the pair's generation with every field of its body is not told from the refused bytes.
 //! A reading names only the first check that fails. `Reader::inputs` answers for the two inputs apart from that verdict: whether a snapshot stands, and whether the marker device gives the snapshot's marker. It reads the marker device once and changes neither the snapshot nor the bracket chain, so every reading is the one the reader takes without it.
 //!
 //! On 64-bit Linux, x86-64 and AArch64 construct a reader, and every other architecture refuses. The consistency check rests on one fact per target: the executing CPU observes the kernel's loads inside the three `pread` calls in system-call order. x86-64 orders loads with loads. On AArch64 `Reader::attempt` calls `order_loads`, a `dmb ishld`, after the first header read and after the body read, and `dmb ishld` orders the executing CPU's loads inside one `pread` before its loads inside the next. The system-call entry and the exception return are context-synchronization events; the barrier alone supplies the memory order between the calls.
@@ -15,7 +16,7 @@
 //!
 //! On x86-64, `LinuxHost::writer_stores_ordered` returns `false` when the stamp equals the clock sample because a later change in the same clock tick can carry the same stamp. `Reader::attempt` handles a whole header with another magic number or generation zero as it handles a `false` call: it drops a snapshot from an ordered attempt, and the next ordered attempt sets the trust floor.
 //!
-//! On AArch64, after a trusted reading, `Reader::read` reevaluates the held snapshot with fresh clock samples and a fresh marker read if less than 100 ms has elapsed since the monotonic sample that the snapshot's attempt took before its opening call of `writer_stores_ordered`. At 100 ms or later, or after an untrusted reading, `Reader::read` takes a new attempt. The reader's first ordered attempt and the first ordered attempt after an unordered one set the trust floor to the following bracket's m2: a trusted snapshot must have `as_of` at or after that floor. The opening call of `writer_stores_ordered` has no barrier between it and the first header read, so the first header read can observe a store that an earlier writer made; the floor rejects that writer's body.
+//! On AArch64, after a trusted reading, `Reader::read` reevaluates the held snapshot with fresh clock samples and a fresh marker read if less than 100 ms has elapsed since the monotonic sample that the snapshot's attempt took before its opening call of `writer_stores_ordered`. At 100 ms or later, or after an untrusted reading, `Reader::read` takes a new attempt. On both targets the reader's first ordered attempt and the first ordered attempt after an unordered one set the trust floor to the following bracket's m2, or leave it 1 ns after that m2 where a bracket with that m2 has shown a suspend: a trusted snapshot must have `as_of` at or after that floor. The opening call of `writer_stores_ordered` has no barrier between it and the first header read, so the first header read can observe a store that an earlier writer made; the floor, with the pair that the reader keeps from the reading that set it, rejects that writer's body.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -185,7 +186,7 @@ struct Clocks {
     offset_high: u64,
 }
 
-/// The suspend evidence of every bracket since construction: the latest bracket's upper bound on the boot offset, the earliest `as_of` that neither construction nor a detected suspend separates from now, and whether a suspend was detected.
+/// The suspend evidence of every bracket since construction: the latest bracket's upper bound on the boot offset, the reader's floor, which is the earliest `as_of` that neither the reader's first ordered snapshot nor a detected suspend separates from now, and whether a suspend was detected.
 #[derive(Debug, Clone, Copy)]
 struct Chain {
     offset_high: u64,
@@ -235,16 +236,19 @@ pub(crate) struct Reader<H> {
     bracket_limit_ns: u64,
     snapshot: Option<(u16, Body, bool)>,
     chain: Option<Chain>,
+    /// True from construction until a reading judges an ordered snapshot, and again behind an attempt that was unordered or read a wiped header: that reading sets the floor to its bracket's m2, or leaves it 1 ns after that m2 where a bracket with that m2 has shown a suspend, whatever the host's writer, and keeps the generation and body it judged in `floored`.
     admitting: bool,
     sampled_at: Option<u64>,
     /// The monotonic sample that precedes the opening `writer_stores_ordered` call of the latest attempt.
     began: Option<u64>,
-    /// The generation and body of the last snapshot that a reading found ahead of the clock: an attempt yielded it, and the monotonic sample the attempt took behind its three reads lay before its `as_of`. `attempt` alone sets the pair. That is enough: the snapshot a verdict judges is the one the last yielding attempt gave, and the verdict's sample is taken behind that attempt's closing sample, so a verdict that finds its snapshot ahead judges the pair this field holds. No later reading trusts that generation and body, and nothing but a later snapshot found ahead replaces the pair.
+    /// The generation and body of the last snapshot that a reading found ahead of the clock: an attempt yielded it, and the monotonic sample the attempt took behind its three reads lay before its `as_of`. `attempt` alone sets the pair. That is enough: the snapshot a verdict judges is the one the last yielding attempt gave, and the verdict's sample is taken behind that attempt's closing sample, so a verdict that finds its snapshot ahead judges the pair this field holds. No later reading trusts that generation and body while the field holds them, and nothing but a later snapshot found ahead replaces the pair.
     ahead: Option<(u16, Body)>,
+    /// The generation and body of the ordered snapshot whose judgment last set the floor: `read` alone sets the pair, where it sets the floor at the bracket that judges the snapshot: to that bracket's m2, or 1 ns after it where a bracket with that m2 has shown a suspend. No reading trusts that generation and body while the field holds them: not the reading that set the floor, whose bracket can equal the body's `as_of`, and not a later one. The pair stays until a later reading sets the floor over an ordered snapshot, the first that judges one behind an attempt that was unordered or read a wiped header, and keeps its own pair here. An unordered attempt alone keeps the pair, and so does a reading whose bracket shows a suspend, unless that reading also sets the floor over an ordered snapshot: that bracket moves the floor and replaces no pair.
+    floored: Option<(u16, Body)>,
 }
 
 impl<H: Host> Reader<H> {
-    /// A reader on `scale` making at most `attempts` attempts a reading, whose suspend brackets admit at most `bracket_limit_ns` between their two monotonic samples; construction takes the first bracket.
+    /// A reader on `scale` making at most `attempts` attempts a reading, whose suspend brackets admit at most `bracket_limit_ns` between their two monotonic samples; construction takes the first bracket and reads no segment, so the reader's first ordered snapshot sets its floor.
     pub(crate) fn new(
         host: H,
         scale: ClockScale,
@@ -252,7 +256,6 @@ impl<H: Host> Reader<H> {
         bracket_limit_ns: u64,
     ) -> Result<Self, SegmentV2Error> {
         admitted_settings(attempts, bracket_limit_ns)?;
-        let admitting = host.writer() != ClockWriter::Target;
         let mut reader = Self {
             host,
             scale,
@@ -260,10 +263,11 @@ impl<H: Host> Reader<H> {
             bracket_limit_ns,
             snapshot: None,
             chain: None,
-            admitting,
+            admitting: true,
             sampled_at: None,
             began: None,
             ahead: None,
+            floored: None,
         };
         let _ = reader.clocks();
         Ok(reader)
@@ -343,7 +347,8 @@ impl<H: Host> Reader<H> {
             && std::mem::take(&mut self.admitting)
             && let Some(chain) = &mut self.chain
         {
-            chain.clean_since = clocks.after;
+            chain.clean_since = chain.clean_since.max(clocks.after);
+            self.floored = Some((snapshot.0, snapshot.1));
         }
         match self.verdict(snapshot, &clocks) {
             Some(cause) => Reading::untrusted(cause),
@@ -433,7 +438,7 @@ impl<H: Host> Reader<H> {
         }
     }
 
-    /// The realtime sample and the suspend bracket after it, or `None` when a sample fails, the bracket is wider than the limit, or boot time reads below the first monotonic sample; a bracket whose lower bound exceeds the previous bracket's upper bound shows a suspend between them, after which only a snapshot written at or after this bracket is trusted.
+    /// The realtime sample and the suspend bracket after it, or `None` when a sample fails, the bracket is wider than the limit, or boot time reads below the first monotonic sample; a bracket whose lower bound exceeds the previous bracket's upper bound shows a suspend between them, after which only a snapshot dated after this bracket's second monotonic sample is trusted.
     fn clocks(&mut self) -> Option<Clocks> {
         let real = self.host.clock(ClockId::Realtime)?;
         let mono = self.host.clock(ClockId::Monotonic)?;
@@ -455,7 +460,7 @@ impl<H: Host> Reader<H> {
             Some(chain) if clocks.offset_low <= chain.offset_high => {
                 (chain.clean_since, chain.suspended)
             }
-            Some(_) => (after, true),
+            Some(_) => (after.saturating_add(1), true),
         };
         self.chain = Some(Chain {
             offset_high: clocks.offset_high,
@@ -465,7 +470,7 @@ impl<H: Host> Reader<H> {
         Some(clocks)
     }
 
-    /// The first cause that leaves `snapshot` untrusted at `clocks`, in the order the module states. The writer-update check passes no snapshot whose generation and body `ahead` holds.
+    /// The first cause that leaves `snapshot` untrusted at `clocks`, in the order the module states. The writer-update check passes no snapshot whose generation and body `ahead` or `floored` holds.
     fn verdict(&mut self, snapshot: (u16, Body, bool), clocks: &Clocks) -> Option<Untrusted> {
         let body = &snapshot.1;
         match body.status {
@@ -494,7 +499,8 @@ impl<H: Host> Reader<H> {
         if u64::from_le_bytes(field(&marker, 16)) != body.marker {
             return Some(Untrusted::MarkerMismatch);
         }
-        let refused = self.ahead == Some((snapshot.0, *body));
+        let pair = Some((snapshot.0, *body));
+        let refused = self.ahead == pair || self.floored == pair;
         match self.chain {
             Some(chain) if body.as_of >= chain.clean_since && !refused => {}
             Some(chain) if chain.suspended => return Some(Untrusted::Suspended),
