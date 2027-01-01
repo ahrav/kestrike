@@ -507,8 +507,8 @@ struct Sealed {
     owned: Option<u64>,
     /// The firings of the alarm row `producer-missing` over the reports, and the second of the first.
     fired: (usize, Option<u64>),
-    /// The first second whose turn left the health bit unhealthy, and the count of such seconds.
-    unhealthy: (Option<u64>, u64),
+    /// The seconds whose turn left the health bit unhealthy.
+    unhealthy: Vec<u64>,
     /// The turns at which the agent refused something, a sync among them.
     refusing: u64,
 }
@@ -523,7 +523,7 @@ impl Sealed {
             missing: missing.to_owned(),
             owned,
             fired: (0, None),
-            unhealthy: (None, 0),
+            unhealthy: Vec::new(),
             refusing: 0,
         }
     }
@@ -569,8 +569,7 @@ fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
         );
         sealed.refusing += u64::from(!out.refused.is_empty());
         if !agent.healthy(now) {
-            sealed.unhealthy.0.get_or_insert(second);
-            sealed.unhealthy.1 += 1;
+            sealed.unhealthy.push(second);
         }
         let Some(bytes) = out.report else {
             continue;
@@ -756,8 +755,8 @@ fn seals_by_load(arm: &str, held: bool, laid: impl Fn(u64) -> (Feed, Vec<(u64, S
         let (feed, records) = laid(load);
         let expected = Sealed {
             unhealthy: match held {
-                true => (Some(8), load),
-                false => (None, 0),
+                true => (8..8 + load).collect(),
+                false => Vec::new(),
             },
             ..Sealed::quiet(marks, missing, Some(owned))
         };
@@ -881,7 +880,7 @@ fn a_designation_behind_a_held_restart(named: &Named, attempts: u32) {
     assert_eq!(sealed, fires(), "control: no standby to the end");
     let records = [&behind[..], &[(16, designated), (serving, served)]].concat();
     let expected = Sealed {
-        unhealthy: (Some(16), 22),
+        unhealthy: (16..serving).collect(),
         ..fires()
     };
     let sealed = seals(&records, &feed, seconds);
