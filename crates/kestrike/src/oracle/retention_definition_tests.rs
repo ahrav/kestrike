@@ -238,7 +238,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 5_661,
+        histories: 5_821,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
@@ -633,6 +633,17 @@ const NAMED: &[Named] = &[
     ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 nxA (2C3@3 )2", REVIVED, 7),
     ("A1 0<A 1<A T<0 D0 T<1 rA hA", PASS, 0),
     ("A1 0<A 1<A T<0 D0 T<1 hA rA", REVIVED, 7),
+    // A tenure below the one that dropped the cut holds nothing from behind the drop, so
+    // what it captures behind the drop hands nothing on. A second drop asks the same again.
+    // Each twin captures ahead of that drop. In the last no one capture answers both drops.
+    ("A1 0<A T<0 rA T<0 D0 1'1<A T<1 rA hA", REVIVED, 10),
+    ("A1 0<A T<0 rA 1'1<A T<0 D0 T<1 rA hA", PASS, 0),
+    ("A1 0<A 1<A T<0 D0 T<1 rA T<1 D1 2'2<A T<2 rA hA", REVIVED, 13),
+    ("A1 0<A 1<A T<0 D0 T<1 rA 2'2<A T<1 D1 T<2 rA hA", PASS, 0),
+    ("A1 0<A 1<A T<0 D0 T<1 2'2<A rA T<1 D1 2'2<A T<2 rA hA", REVIVED, 14),
+    // No capture bars the attempt above the drop. Where it lands, the first one did not,
+    // and the capture ahead of it is no landing of it that the earlier tenure could lose.
+    ("A1w? 0<A T<0 T<0 D0 T A2?", PASS, 0),
     // A refused load with damage on the unit that it names, recorded behind the capture and
     // ahead of the refusal, while the tenure made no use of the cut.
     ("A1 0<A J T<0 L0", PASS, 0),

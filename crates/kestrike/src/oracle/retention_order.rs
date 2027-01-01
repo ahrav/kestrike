@@ -175,7 +175,8 @@ struct Word {
     /// The members in every order that breaks no rule but by a loss, and those in some,
     /// and whether each such order has a capture that holds nothing.
     members: Option<(bool, Vec<u128>, Vec<u128>)>,
-    /// The publications whose entry an order loses that breaks no other rule.
+    /// The publications whose entry an order loses that breaks no other rule. A capture
+    /// that stands ahead of every landing holds no publication's entry.
     lost: Vec<(u8, Fault)>,
     /// The last first fault of an order that the key model admits, and the last
     /// refusal. Of two refusals at one row, the one whose label landed counts as the
@@ -200,6 +201,19 @@ impl Word {
             ever[index] |= held;
         }
     }
+}
+
+/// What the counted drops of the cuts that hold a label say of it. Each of them asks
+/// anew where a later tenure has the label from.
+#[derive(Debug, Clone, Copy)]
+struct GivenUp {
+    /// The tenure of the first drop: the label is given up in each one above it.
+    tenure: Tenure,
+    /// The label's captures ahead of every drop.
+    ahead: u128,
+    /// The captures behind a drop in a tenure that does not stand above it. What such a
+    /// tenure holds it got ahead of that drop, so its capture hands nothing on.
+    behind: u128,
 }
 
 /// An end by expiry at a second that it can have read.
@@ -229,9 +243,8 @@ pub(super) struct Orders<'r, 'l> {
     labels: Vec<Label>,
     /// The captures of each label.
     captures: [u128; LABELS],
-    /// For a label of a dropped cut, the tenure that dropped it and the label's
-    /// captures ahead of the drop.
-    given_up: [Option<(Tenure, u128)>; LABELS],
+    /// For a label of a dropped cut, what its counted drops say of it.
+    given_up: [Option<GivenUp>; LABELS],
     /// For each end by expiry, the seconds that it can have read, the latest first, and
     /// behind them the end with none.
     readings: Vec<Vec<Reading>>,
@@ -339,7 +352,7 @@ impl<'r, 'l> Orders<'r, 'l> {
             && self.log.activations()[index].cut.is_some();
         // A drop speaks of the tenures above the one that dropped the cut, and no row
         // ahead of it reads otherwise for it.
-        let dropped = given_up.is_some_and(|of| at > of.0);
+        let dropped = given_up.is_some_and(|of| at > of.tenure);
         let unheld = !from.resident[label] && dropped;
         let mut broken = None;
         match row.kind {
@@ -347,7 +360,10 @@ impl<'r, 'l> Orders<'r, 'l> {
                 if from.landed[label].is_none() {
                     next.hollow |= 1 << i;
                 }
-                if from.supplied[label] || given_up.is_some_and(|of| of.1 & (1 << i) != 0) {
+                let holds = |captures: fn(&GivenUp) -> u128| {
+                    given_up.is_some_and(|of| captures(&of) & (1 << i) != 0)
+                };
+                if holds(|of| of.ahead) || (from.supplied[label] && !holds(|of| of.behind)) {
                     next.carried |= 1 << i;
                 }
             }
@@ -437,7 +453,7 @@ impl<'r, 'l> Orders<'r, 'l> {
     fn revived(&self, from: &Order, label: usize, step: Step) -> bool {
         self.ops[step.i].outcome == Some(Outcome::Hit)
             && !from.supplied[label]
-            && self.given_up[label].is_some_and(|of| step.at > of.0)
+            && self.given_up[label].is_some_and(|of| step.at > of.tenure)
     }
 
     /// The place of `row`'s label where `row` changes what an order keeps beside
@@ -720,7 +736,8 @@ impl<'r, 'l> Orders<'r, 'l> {
             }
             for label in 0..self.labels.len() {
                 let landed = order.landed[label].filter(|_| !self.witnessed(&order, label));
-                if let (Some(op), Some(fault), false) = (landed, order.lost[label], order.other) {
+                let held = order.lost[label].filter(|of| order.hollow & (1 << of.1) == 0);
+                if let (Some(op), Some(fault), false) = (landed, held, order.other) {
                     word.lost.push((op, fault));
                 }
             }
@@ -998,13 +1015,19 @@ pub(super) fn orders<'r, 'l>(
     for (at, &label) in labels.iter().enumerate().take(LABELS) {
         let of_label = |row: &Row| row.kind == ActionKind::Captured && row.label == Some(label);
         captures[at] = mask(&of_label);
-        let ahead = |of: &Dropped, cut: Option<CutId>| {
-            mask(&|row| {
-                of_label(row) && row.responded < Some(of.at) && (cut.is_none() || row.cut == cut)
-            })
-        };
-        let first = drops.iter().find(|of| ahead(of, Some(of.cut)) != 0);
-        given_up[at] = first.map(|of| (of.tenure, ahead(of, None)));
+        let mut of_it = drops.iter().filter(|of| {
+            mask(&|row| of_label(row) && row.responded < Some(of.at) && row.cut == Some(of.cut))
+                != 0
+        });
+        let behind = of_it.clone().fold(0, |behind, of| {
+            let below = |row: &Row| row.responded > Some(of.at) && log.tag(row) <= of.tenure;
+            behind | mask(&|row| of_label(row) && below(row))
+        });
+        given_up[at] = of_it.next().map(|of| GivenUp {
+            tenure: of.tenure,
+            ahead: mask(&|row| of_label(row) && row.responded < Some(of.at)),
+            behind,
+        });
     }
     let mut idle = mask(&|row| {
         row.kind == ActionKind::Lookup
