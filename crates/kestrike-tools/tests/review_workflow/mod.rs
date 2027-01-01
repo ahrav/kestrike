@@ -1940,6 +1940,39 @@ fn the_first_steps_body_runs_as_a_script_file_of_its_scratch_tree_and_as_no_comm
     assert_eq!(left(children::first_step(body, "main", "main")), script);
 }
 
+/// Git records a linked directory as a link, so the code host finds no workflow at the path where it
+/// looks and no review runs, while an open by that path reaches the regular file behind the link. Each
+/// row puts one directory above the workflow behind a link, and the refusal names that directory. The
+/// same text in directories of the tree's own is taken.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_workflow_behind_a_linked_directory_is_refused_by_the_directorys_name() {
+    let text = Workflow::read().text;
+    for linked in [None, Some(".github"), Some(".github/workflows")] {
+        let tree = Tree::new();
+        let root = tree.path();
+        let workflows = root.join(".github/workflows");
+        directory(&workflows);
+        write(&workflows.join("claude-code-review.yml"), &text);
+        if let Some(linked) = linked {
+            let (at, elsewhere) = (root.join(linked), root.join("elsewhere"));
+            fs::rename(&at, &elsewhere).expect("the directory moves");
+            std::os::unix::fs::symlink(&elsewhere, &at).expect("the link is made");
+        }
+        let refused = panic_of(|| assert_eq!(Workflow::under(root).text, text));
+        match linked {
+            None => assert_eq!(refused, None, "the workflow in the tree's own directories"),
+            Some(linked) => {
+                let refused = refused.unwrap_or_else(|| panic!("{linked} behind a link was taken"));
+                assert!(
+                    refused.ends_with(&format!("/{linked} is a link")),
+                    "{refused}"
+                );
+            }
+        }
+    }
+}
+
 /// The compare of the base branch's name is the job's first step, so it ends the job ahead of the
 /// checkout and of every step that reads the pull request's commit or asks the code host. The
 /// step's keys are `name`, `env` and `run` alone: the job skips a step whose `if` reads false, and
