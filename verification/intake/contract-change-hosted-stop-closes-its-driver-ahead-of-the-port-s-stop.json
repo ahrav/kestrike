@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-hosted-stop-closes-its-driver-ahead-of-the-port-s-stop",
+  "kind": "contract-change",
+  "changed": "The invariant of hosted-stop-closes-its-driver-ahead-of-the-port-s-stop said among its limits that the scripted stages' starts lend a transport no datagram crosses. That holds for the starts whose case wires no mock port behind the scripted port. The helper of the public start's cases, hosted_public_start of native/bringup_tests.rs, now keeps the transport its rig names for a start whose case wired a mock port there, so two cases of the runtime start on the port itself, lent by the polling frame's own arm: the case of the port's loan and the case of an idle polling thread's checks. The sentence now names both kinds of start. A start on a wired port has no owner behind it and holds no request where it stops, so the limit it stood for stays: no case holds the close's send against a scripted port stage. No clause of the rule the record states changes, and none of its cases.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's rule on the stop's close is the same. The change is of one sentence of its limits, which said of every start over the scripted stages what is true of those that wire no mock port. The two starts that wire one are held by their own cases in native/hosted/runtime_tests.rs, a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan and an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods, which read the frames the mock port took and stop with no request pending."
+  }
+}
