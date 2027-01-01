@@ -1140,8 +1140,8 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   bound or by readings of one clock; an absolute expiry names the clock it is minted on and the clock its
   owner checks it against. The read of that send, or of that last instant, is `TBD - BLOCKS EXECUTION` as well. A take of this step owes both reads
   with the bound: the step passes only where the deployment the change leaves gives the bound, the read of the
-  send it counts from and the read of an entry's status published after it. With the bound and without either
-  read, that step's wait still ends by its three proofs alone, and its stop holds the zone's dispatch as it
+  send it counts from, the read of the last instant at which a lost loop could have sent a request that no log names, and the read of an entry's status published after it. With the bound and without one of
+  these reads, that step's wait still ends by its three proofs alone, and its stop holds the zone's dispatch as it
   does with no bound. It ends no hold for an action whose owner's report shows the
   request taken (`received`, `draining`, `withdrawn`, `waiting`, `exited`, `overtaken` or `restarting-*`), and it shows
   nothing of a transfer write an owner already submitted: there that step's three proofs, and for a transfer
@@ -1149,15 +1149,15 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   cancels no request, so without the bound that step keeps a zone's deploy dispatch stopped, a rollback included,
   until an escalation decides.
 - **Expected invariant:** a stated time after which no copy of an abandoned action's request that has reached
-  no owner can start its owner's exit, with the read of the send that time counts from and the read of an
+  no owner can start its owner's exit, with the read of the send that time counts from, or of a lost loop's last possible send, and the read of an
   owner's entry built from a status published after it.
 - **Timeout:** none.
 - **Deviation:** neither holds, or one holds and a read this step owes with it, of the send the bound counts
-  from or of an entry's status published after it, does not exist: the gate stays closed.
+  from, of a lost loop's last possible send or of an entry's status published after it, does not exist: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the transport's stated bound, or the request's expiry field and the check that reads it; and
-  the read that gives the send the bound counts from and the read that shows an entry's status published after
+  the read that gives the send the bound counts from, the read that gives a lost loop's last possible send, and the read that shows an entry's status published after
   the bound, each with one reading, or the words that it reads blocked.
 
 ### Step 8: A retirement proves that its volume is its shard's
