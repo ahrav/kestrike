@@ -51,7 +51,7 @@ reservation command, and a report the host's sealed one.
   Report that a live owner could not send leaves that reading as well.
 
 `docs/runbooks/failover/RB-route-device.md` states the three at its
-revision 89: in its rows of `owner-report-stale`, `serving-window-closed`
+revision 91: in its rows of `owner-report-stale`, `serving-window-closed`
 and `write-failed`, in its section on the page and in step R2. Step R2 of
 that revision reads a tenure's end from `entries.tenure`,
 `entries.serving` and `entries.withdrawal`, each by itself, and from
