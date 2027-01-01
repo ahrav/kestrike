@@ -261,8 +261,9 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) relayed: Vec<(PathBuf, u64)>,
     /// A handle of each of the two transcripts the lane made for its last started case, standard
     /// output's first, kept from ahead of the case's start until the read behind the case takes
-    /// them. While a handle is held its file keeps its device and inode numbers, so that read
-    /// tells the file the lane made from another put at its name.
+    /// them. While a handle is held its file keeps its device and inode numbers, so the read at
+    /// the role's kill point and the read behind the case each tell the file the lane made from
+    /// another put at its name.
     pub(super) transcripts: Option<[File; 2]>,
     pub(super) gate: std::sync::Arc<super::controller::Gate>,
     pub(super) marks: super::controller::Marks,
@@ -646,9 +647,10 @@ pub(super) fn past(stream: &Path, offset: u64, most: u64) -> Option<Vec<u8>> {
     Some(data)
 }
 
-/// The text of a case's transcript at `path` for a read during the case, by the host module's
-/// reader within [`TRANSCRIPT_BYTES`]: none for a transcript the reader does not return and for
-/// one past the budget, of which the lane reads no part as the case's output.
+/// The text of a case's transcript at `path` for the channel's read of a census during the case,
+/// by the host module's reader within [`TRANSCRIPT_BYTES`]: none for a transcript the reader does
+/// not return and for one past the budget, of which the lane reads no part as the case's output.
+/// It holds the file it opens to no handle of the lane's.
 pub(super) fn transcript(path: &Path) -> Option<Text> {
     read_within(path, TRANSCRIPT_BYTES).unwrap_or(None)
 }

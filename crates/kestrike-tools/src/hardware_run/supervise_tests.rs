@@ -4203,6 +4203,7 @@ fn a_case_without_an_interpreter_line_is_unstarted_and_no_shell_runs_it() {
 /// sentence of an output that cannot be read: the lane has read no part of that stream, so it
 /// knows nothing of a notice in it. A read with no bound takes the hole as text with no notice
 /// and lets the kill go out. Both streams within the budget and with no notice withhold nothing.
+/// The case holds each stream's file open, as the lane holds the files it made.
 #[test]
 fn a_transcript_past_the_budget_withholds_the_kill_as_an_output_that_cannot_be_read() {
     let place = Place::new("run-kill-budget");
@@ -4216,10 +4217,14 @@ fn a_transcript_past_the_budget_withholds_the_kill_as_an_output_that_cannot_be_r
     };
     fs::write(place.stdout(), "READY\n").expect("the stream is written");
     fs::write(place.stderr(), "a line\n").expect("the stream is written");
-    assert_eq!(super::withheld(&start), None);
+    let made = [place.stdout(), place.stderr()].map(|stream| {
+        let opened = File::open(stream);
+        opened.expect("the stream's file opens")
+    });
+    assert_eq!(super::withheld(&start, Some(&made)), None);
     let past = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits") + 1;
     let hole = fs::File::options().write(true).open(place.stdout());
     crate::hit_gate::test_support::sparse(&hole.expect("the stream opens"), past);
     let unread = "kill withheld: the case's output cannot be read";
-    assert_eq!(super::withheld(&start), Some(unread));
+    assert_eq!(super::withheld(&start, Some(&made)), Some(unread));
 }

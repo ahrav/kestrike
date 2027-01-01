@@ -18,11 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::held::{Held, held};
-use super::lane::{Case, Error, Lane, failure, past, recorded, transcript};
+use super::lane::{Case, Error, Lane, failure, past, recorded};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, TRANSCRIPT_BYTES, dumping, group_alive, send, unmark_sentinel,
-    write_custody_marker,
+    Clocks, Leader, Marked, POLL, TRANSCRIPT_BYTES, dumping, group_alive, read_made, send,
+    unmark_sentinel, write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -169,8 +169,10 @@ impl<C: Clocks> Lane<'_, C> {
     /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point.
     /// On the turn that point falls due, behind the deadline, the signal and the dump check, it reads
     /// the case's output once, ahead of the kill marker's write, for a custody notice, a line that
-    /// ends with the words of `NOTICE_END`. Where both streams gave their text and neither holds
-    /// one, it returns [`Ended::Kill`]. Otherwise it withholds the kill, since SIGKILL would free
+    /// ends with the words of `NOTICE_END`. It reads each stream by its name and holds the file it
+    /// opens there to the handle the lane kept of the file it made for that stream, so a stream
+    /// whose name holds another file by then gives no text. Where both streams gave their text and
+    /// neither holds one, it returns [`Ended::Kill`]. Otherwise it withholds the kill, since SIGKILL would free
     /// the memory that a parked case keeps with no containment asked. The entry's `stop` then reads
     /// `kill withheld: the case's output holds a custody notice`,
     /// or, where a stream gave no text and the other holds no notice,
@@ -463,7 +465,7 @@ impl<C: Clocks> Lane<'_, C> {
                 // A parked case keeps the memory its device may still reach, and SIGKILL would free
                 // it with no containment asked. An output that gives no text shows nothing of a
                 // park. The caller closes either case in the kill's place.
-                if let Some(withheld) = withheld(start) {
+                if let Some(withheld) = withheld(start, self.transcripts.as_ref()) {
                     let withheld = Text::from(withheld);
                     self.fail(text!(&case.id, ": ", &withheld));
                     entry.insert("stop", Value::String(withheld.clone()));
@@ -792,21 +794,32 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
 
 /// The sentence under which the kill point withholds the kill, from one read of the case's
 /// output, or `None` where the kill goes out. Standard output and standard error are each read
-/// whole, within the lane's budget of a transcript, by [`transcript`], and the lines of each apart, so the last line of
-/// standard output and the first of standard error are never one line. A custody notice is a line
-/// of either that ends with [`NOTICE_END`], and it gives the notice's sentence, also where the
-/// other stream gave no text. With no notice, a stream that gave no text, one past the budget
-/// among them, gives the sentence of an
-/// output that cannot be read: the lane knows nothing of what such a case wrote, and the kill
-/// would free its memory.
+/// whole, within the lane's budget of a transcript, and the lines of each apart, so the last
+/// line of standard output and the first of standard error are never one line. Each stream is
+/// read by its name through [`read_made`], which holds the file it opens there to the file of
+/// `made` that the lane made for that stream and gave the case: the case writes its notice to
+/// the file it was given, whatever stands at the stream's name by then. A custody notice is a
+/// line of either that ends with [`NOTICE_END`], and it gives the notice's sentence, also where
+/// the other stream gave no text. With no notice, a stream that gave no text gives the sentence
+/// of an output that cannot be read: the lane knows nothing of what such a case wrote, and the
+/// kill would free its memory. A stream gives no text where the reader does not return it,
+/// where it is past the budget, where its name holds another file than the one the lane made,
+/// and where the lane holds no file for it.
 ///
 /// The read is one read, on the turn the kill point falls due and ahead of the kill marker's
 /// write. A notice written behind it does not withhold the kill, and neither does a notice that
 /// the case's stream refused, which is in no file. The lane reads no other sign, so a case that
 /// has met a fault and has not yet written its notice is killed.
-fn withheld(start: &Start<'_>) -> Option<&'static str> {
+fn withheld(start: &Start<'_>, made: Option<&[File; 2]>) -> Option<&'static str> {
     let end = Text::from(NOTICE_END);
-    let streams = [start.stdout, start.stderr].map(transcript);
+    let streams = [start.stdout, start.stderr];
+    let read = |at: usize| {
+        let made = &made?[at];
+        read_made(streams[at], made, TRANSCRIPT_BYTES)
+            .ok()
+            .flatten()
+    };
+    let streams = [read(0), read(1)];
     let noticed = |text: &Text| text.splitlines().iter().any(|line| line.ends_with(&end));
     if streams.iter().flatten().any(noticed) {
         Some("kill withheld: the case's output holds a custody notice")
