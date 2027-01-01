@@ -60,31 +60,32 @@ checkpoint and recovery correctness" and names that entry as its source. What
 this contract commits, and the words of a row's judge, stand in the entry of
 2027-01-01 under "What is committed" there.
 
-Limit: 17 paths stand in both lists. Eight are the judge's and the toolchain's:
+Limit: 18 paths stand in both lists. Eight are the judge's and the toolchain's:
 `.cargo/`, `.github/workflows/agent-checks.yml`, `Cargo.lock`, `Cargo.toml`,
 `crates/kestrike-tools/src/tools/verify_receipts.rs`,
 `crates/kestrike-tools/src/verify_receipts/`, `scripts/rust-lane.sh` and
-`scripts/tool.sh`. Nine are under `crates/kestrike/src/`: `net/put.rs`,
+`scripts/tool.sh`. Ten are under `crates/kestrike/src/`: `net/put.rs`,
 `net/put_tests.rs`, `storage/publication_tests.rs`, `storage/record/header.rs`,
 `storage/release.rs`, `storage/volume/authority_tests.rs`,
-`storage/volume/suffix_sim_tests.rs`, `storage/volume/tick.rs` and
-`storage/writable_tests.rs`. A change of one of the 17 still ends the credits of
-both ledgers.
+`storage/volume/suffix_sim_tests.rs`, `storage/volume/tick.rs`,
+`storage/volume/write.rs` and `storage/writable_tests.rs`. A change of one of
+the 18 still ends the credits of both ledgers.
 
 Limit: no check holds the table to the code. The list holds the files that
 five readings and a program found, and it is not proven complete. The program
 follows names from each test through the test modules of the crate. It reads no
 types, so it can name a file that a test does not run and miss one that it does.
-It does not follow a test helper that stands inside a product file. Files of
-that kind were added by hand where the helper sets a geometry, a budget, a
-hasher, a device's acceptance, an authority or a record, drives a step of a
-history or feeds a verdict. They stand under `crates/kestrike/src/storage/`,
-with `net/packet.rs` and `host/agent.rs`, which sets a clock, beside them. Left
-out are those of `net/owner.rs`, `net/client.rs` and `net/serve.rs`, most of
-which read a state, and the others under `host/` and `failover/`. Nor does it
-follow product code: a product file beyond a row's statement, mutant and `code`
-is not followed for that row, and where it stands in the list through another
-row, a change of it opens the whole ledger.
+It does not follow a test helper that stands inside a product file. Those were
+found by a run: in a scratch copy each function of a product file that a test
+build alone holds was marked as deprecated, so that the compiler names each line
+that uses it, and the tests and controls of the rows of the lane `workspace`
+ran with their lines counted. A product file is a helper of a row where a line
+of test code that ran for that row uses such a function of it. Left out are the
+hooks that product code alone calls, test-only constants, types and statics,
+and the lane `loom`, whose one row was read by hand. Nor does the program follow
+product code: a product file beyond a row's statement, mutant and `code` is not
+followed for that row, and where it stands in the list through another row, a
+change of it opens the whole ledger.
 A file that a row rests on and the list lacks is a gap to add, with its row, and
 a credit says what ran at its own commit.
 
