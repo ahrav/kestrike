@@ -1,5 +1,6 @@
 # RB-rollback: rollback and rollback refusal
 
+<!-- figures: bound -->
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
