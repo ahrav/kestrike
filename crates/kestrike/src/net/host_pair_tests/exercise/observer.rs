@@ -2,12 +2,11 @@
 //! the engine client's session to a real owner, with no device of that host bound to a user-space
 //! driver. Its four entry points are ignored by default and run by hand on the client host, as any
 //! user that can read the carried files: `fill` writes the keys of the exercise's text and reads one
-//! back, `write` keeps writing to the owner until its first PUT that is not confirmed published,
-//! `check`
-//! reads the keys back and prints the `RESULT` line, and `read` asks for the keys in turn across a
-//! kill of the owner's serving child and writes no key. Each body is a function over the transport
-//! and a pump, and the plain cases below run the same bodies against made owners on the loopback,
-//! whose side sends from eight source ports.
+//! back; `write` writes them pass behind pass, to the last of its passes, to a stop that is asked
+//! for or to a PUT's error; `check` reads the keys back and prints the `RESULT` line; and `read`
+//! asks for the keys in turn across a kill of the owner's serving child and writes no key. Each
+//! body is a function over the transport and a pump, and the plain cases below run the same bodies
+//! against made owners on the loopback, whose side sends from eight source ports.
 //!
 //! Invariants:
 //!
@@ -19,11 +18,12 @@
 //!   clears, and the parent's `read` waits out its patience where a GET is refused, where a reader
 //!   closes at its end. Each session behind its first is the client's own `session`.
 //! - OWNER'S-SOURCES: the socket is bound to the observer's own address and base port and is never
-//!   connected. It sends each datagram whole, in one send, to the owner's address at the owner's base
-//!   port. It takes as the owner's answer a datagram from the owner's address whose source port is
-//!   that base port or one of the [`FLOWS`] - 1 above it, the ports an owner answers from. Every other
-//!   datagram is handed to no slot and counted, under its source for the first sixteen sources and
-//!   in one sum for every further one.
+//!   connected. It sends each datagram whole, in one send, to the owner's address at the owner's
+//!   base port. It takes as the owner's answer a datagram from the owner's address whose source
+//!   port is that base port or one of the [`FLOWS`] - 1 above it, the ports an owner answers from:
+//!   what it prints as answers taken is a count by source address and port, ahead of any check of
+//!   the client's. Every other datagram is handed to no slot and counted, under its source for the
+//!   first sixteen sources and in one sum for every further one.
 //! - NO-FRAGMENTS: the socket's path-MTU mode forbids IP fragments. A datagram above the path's MTU
 //!   fails its send, which is counted, and never leaves in pieces: an owner turns every fragment down.
 //! - STATES-WHAT-IT-SAW: a line states what was sent and what came back, with whence. No line holds a
@@ -47,17 +47,18 @@
 //! ```
 //!
 //! - `KESTRIKE_OBSERVER` is the observer's own data address and base port, the ones the owner's
-//!   configuration names for this client, and `KESTRIKE_PEER` the serving owner's data address and base
-//!   port. Each is one IPv4 address and a port above 0 with seven ports above it, as `10.0.0.5:9000`:
-//!   a word that is unset, a bare address and a pair of addresses are refused by the word's name,
-//!   ahead of the bind, and so are two words of one station. The observer hears one station:
-//!   `KESTRIKE_PEER` is read once, every datagram goes to it, and an answer is taken from its address
-//!   and its eight ports alone. An owner or a standby at another address or base port is not heard,
-//!   so a check behind a takeover needs the standby's station, and a standby that takes the owner's
-//!   address reads as a restart. Two entry points cannot hold the observer's station at once: the
-//!   second is turned down at its bind. The
-//!   parent's entry points, the hosted client's, read `KESTRIKE_PEER` as an address alone.
-//!   `KESTRIKE_MAPPINGS` is not read.
+//!   configuration names for this client, and `KESTRIKE_PEER` the serving owner's data address and
+//!   base port. Each is one IPv4 address and a port above 0 with seven ports above it, as
+//!   `10.0.0.5:9000`: a word that is unset, a bare address and a pair of addresses are refused by
+//!   the word's name, ahead of the bind, and so are two words of one station and an address that is
+//!   no one host's: the wildcard `0.0.0.0`, the broadcast address and a multicast address. The
+//!   observer hears one station: `KESTRIKE_PEER` is read once, every datagram goes to it, and an
+//!   answer is taken from its address and its eight ports alone. An owner or a standby at another
+//!   address or base port is not heard, so a check behind a takeover needs the standby's station,
+//!   and a standby that takes the owner's address reads as a restart. Two entry points cannot hold
+//!   the observer's station at once: the second is turned down at its bind. The parent's entry
+//!   points, the hosted client's, read `KESTRIKE_PEER` as an address alone. `KESTRIKE_MAPPINGS` is
+//!   not read.
 //! - The key file, the client's index, the words of the load and the open file are the parent's, read
 //!   by its readers: `fill` and `write` read the load as the parent's `fill` does, and `check` and
 //!   `read` as its `check` does.
@@ -72,11 +73,14 @@
 //!   opening and counts from the pump's reading there, and the reading behind an answer is held to
 //!   it once more: an answer that reads behind the end is taken into no row and no count, and
 //!   decides no end word but `time`.
-//! - `KESTRIKE_OPEN_LINE_AHEAD`, where set, is the carried copy of the owner's open file as it stood
-//!   ahead of a kill. `check` then prints `TENURE {...}` behind its `RESULT` line, in the same write:
-//!   `ahead`, that file's tenure, `carried`, the tenure of `KESTRIKE_OPEN_LINE`, and `answered`, the
-//!   tenure of the session that answered, each as `g.a`, or `null` where it did not read. The
-//!   result's own rules hold the carried tenure to the session's; the line decides nothing.
+//! - `KESTRIKE_OPEN_LINE_AHEAD`, where set, is the carried copy of the owner's open file as it
+//!   stood ahead of a kill. `check` then prints `TENURE {...}` behind its `RESULT` line, in the
+//!   same write: `ahead`, that file's tenure, `carried`, the tenure of `KESTRIKE_OPEN_LINE`, and
+//!   `answered`, the tenure of the session that answered, each as `g.a`, or `null` where it did not
+//!   read. A pair of a carried line is held to the owner's types for a tenure before it is printed
+//!   as one: a generation of 0 or above 32 bits, and an epoch that is odd or above the greatest,
+//!   read as no tenure and print `null`. The result's own rules hold the carried tenure to the
+//!   session's; the line decides nothing.
 //!
 //! `fill` runs the parent's load and then reads back the key it filled last. Beside the load's own
 //! lines it prints the count of datagrams of 8,400 bytes, a PUT's full payload, that one send took
@@ -85,27 +89,34 @@
 //! parent's passes, it filled a key, that key read back exact, and one such datagram or more left.
 //! A load whose objects hold two fragments, 16,384 bytes or more, sends one in every PUT. A fill
 //! that a stop ended ahead of its first PUT filled no key and read none back: its closing line says
-//! so and ends in `status=fail`. `write` runs the same load with no wait behind its last pass,
-//! prints each pass at its end with the time, and ends at its first PUT that is not confirmed
-//! published: one that its client did not see published. The owner may hold such a PUT published
-//! all the same where its answer was lost, so no line calls it not published. The closing line
-//! names that PUT's key, generation and outcome and two times of UTC by this host's clock, in
-//! microseconds: the end of the last turn of its last PUT that was confirmed published, and its own
-//! reading behind the PUT that was not. It passes where one PUT or more was confirmed published,
-//! with one error apart: a PUT that ended published with another count of fragments supplied than
-//! its object has is a broken publication, which the closing line names as one and which fails the
-//! writer, also behind a confirmed PUT. Both run under the parent's handler of `SIGTERM`, which ends
-//! a load in order. `check` reads the keys at the one owner and passes where it printed its result,
-//! as the parent's does. It runs under that handler as well and reads no flag, so a `SIGTERM` ends
-//! nothing there.
+//! so and ends in `status=fail`.
 //!
-//! `read` opens its session as the others do and asks for the load's keys in turn, one GET at a time,
-//! the next behind the end of the last, and sends no PUT. Behind a GET that ended with no answer, an
-//! owner's turn-down among them, and
-//! where its client holds no session or routes none, it asks its client for a new session and goes
-//! on with the next key. A session that does not open costs at most the longest wait of one GET: it
-//! is ended where it is not active by then. It writes two lines to standard output, each in one write
-//! behind a line feed, as the `RESULT` line is written, each a word and one JSON object:
+//! `write` runs the same load with no wait behind its last pass and prints each pass at its end
+//! with the time. It ends at one of three. The first is the end of its last pass: the count of its
+//! passes is the word `KESTRIKE_EXERCISE_PASSES`, and with that word unset the load makes one pass,
+//! so a writer that is to write across a kill names a count that outlasts it. The second is a stop
+//! that was asked for, a `SIGTERM` under the parent's handler. The third is a PUT's error, at the
+//! first PUT that is not confirmed published: one that its client did not see published. The owner
+//! may hold such a PUT published all the same where its answer was lost, so no line calls it not
+//! published. The closing line of a PUT's error names that PUT's key, generation and outcome and
+//! two times of UTC by this host's clock, in microseconds: the end of the last turn of its last PUT
+//! that was confirmed published, and its own reading behind the PUT that was not; the closing line
+//! of the two other ends holds the first of those times. It passes, at each of the three, where one
+//! PUT or more was confirmed published, with one error apart: a PUT that ended published with
+//! another count of fragments supplied than its object has is a broken publication, which the
+//! closing line names as one and which fails the writer, also behind a confirmed PUT. Both run
+//! under the parent's handler of `SIGTERM`, which ends a load in order. `check` reads the keys at
+//! the one owner and passes where it printed its result, as the parent's does. It runs under that
+//! handler as well and reads no flag, so a `SIGTERM` ends nothing there.
+//!
+//! `read` opens its session as the others do and asks for the load's keys in turn, one GET at a
+//! time, the next behind the end of the last, and sends no PUT. Behind a GET that ended with no
+//! answer, an owner's turn-down among them, and where its client holds no session or routes none,
+//! it asks its client for a new session and goes on with the next key. A session behind the first
+//! that does not open costs at most the longest wait of one GET: it is ended where it is not active
+//! by then. That bound is a reopening's: the first session's opening waits the parent's patience,
+//! as every entry point's does. It writes two lines to standard output, each in one write behind a
+//! line feed, as the `RESULT` line is written, each a word and one JSON object:
 //!
 //! ```text
 //! READER BEGAN {"pid":P,"tenure":"g.a","first":ANSWER}
@@ -115,18 +126,19 @@
 //! TIME = {"wall_us":N,"boot_us":N}
 //! ```
 //!
-//! `READER BEGAN` is written at the first answer, so a reader that is not reading is known by the
-//! lack of that line. `READER ENDED`, on one line, holds each tenure that answered, in the order of
-//! its first answer, with its first and last answer and the counts of both kinds; the GETs that
-//! ended with no answer, an owner's turn-down among them; the sessions that did not open; `null`,
-//! or the key and the tenure of an answer of other bytes as `{"key":N,"tenure":"g.a"}`; the longest
-//! wait of one GET as its word gave it; and the end. An answer is `exact` or `miss`. A time is a
-//! pair of whole microseconds: the wall clock since the epoch, read between two readings of the
-//! boot clock that lie less than a millisecond apart, and the first of those; a reading that finds
-//! no such two ahead of the reader's end is given with its second boot reading, which ends the
-//! reader at its time. `asked` is read right ahead of the GET's first send and `answered` right
-//! behind its answer, so a step of the wall clock between two answers stands in their pairs, and
-//! the reader judges none.
+//! `READER BEGAN` is written at the first answer that is taken, an exact read or a miss, so a
+//! reader that is not reading is known by the lack of that line. `READER ENDED`, on one line, holds
+//! each tenure that answered, in the order of its first answer, with its first and last answer and
+//! the counts of both kinds; the GETs that ended with no answer, an owner's turn-down among them;
+//! the sessions that did not open; `null`, or the key and the tenure of an answer of other bytes as
+//! `{"key":N,"tenure":"g.a"}`; the longest wait of one GET as its word gave it; and the end. An
+//! answer is `exact` or `miss`. A time is a pair of whole microseconds: the wall clock since the
+//! epoch, read between two readings of the boot clock that lie less than a millisecond apart, and
+//! the first of those; a reading that finds no such two ahead of the reader's end is given with its
+//! second boot reading, which ends the reader at its time. `asked` is read ahead of the GET's
+//! admission to its client, so ahead of its first send, and `answered` behind the return of its
+//! fetch, so behind its answer and its retirement. A step of the wall clock between two answers so
+//! stands in their pairs, and the reader judges none.
 //!
 //! The reader ends by itself, `every-key`, once every key was answered, exact or as a miss, at one
 //! tenure later than the first that answered, and passes there alone. It ends failed at
@@ -155,30 +167,30 @@
 //! end`, counts the GET under `no_answer`, and closes its session, whose `close` line says whether
 //! the CANCELs went out. Nothing that comes behind that close is read.
 //!
-//! Each entry point's last line says what ended, that the socket is closed, and the socket's counts:
-//! datagrams sent, full datagrams sent whole, answers taken and those by source port, datagrams from
-//! other sources by source, answers cut short, the errors of a send and of a receive by kind, and the
-//! socket's receive room. The room is asked of the kernel for a window of whole fragments for each
-//! request slot of the client's session caps, and a kernel that gives less refuses the start.
-//! The line ends in `status=pass` or `status=fail`: for `fill`, `write` and `read` the word is the
-//! case's own end, and for `check` it is the result's `ok`, while the case passes where it printed
-//! its result.
+//! Each entry point's last line says what ended, that the socket is closed, and the socket's
+//! counts: datagrams sent, full datagrams sent whole, answers taken, a count by source address and
+//! port, and those by source port, datagrams from other sources by source, answers cut short, the
+//! errors of a send and of a receive by kind, and the socket's receive room. The room is asked of
+//! the kernel for a window of whole fragments for each request slot of the client's session caps,
+//! and a kernel that gives less refuses the start. The line ends in `status=pass` or `status=fail`:
+//! for `fill`, `write` and `read` the word is the case's own end, and for `check` it is the
+//! result's `ok`, while the case passes where it printed its result.
 //!
 //! What the lines leave unsaid. A panic in one of the parent's helpers, as that of a read with no
-//! outcome inside the patience, loses the last line and the counts, and in `check` the `RESULT` line.
-//! `write`'s passing word does not tell an owner that is gone from a PUT that the owner turned down:
-//! a run's reader holds the outcome's word of the closing line. `answers taken` counts each datagram
-//! from the owner's address and ports, those that the client then drops among them. A datagram that
-//! the kernel drops for want of receive room is counted nowhere. An observer's address of `0.0.0.0`
-//! binds every address of the host. A datagram above a narrower hop than the kernel knows of counts
-//! as sent whole and is lost on the path. A reader whose first session does not open writes neither
-//! of its two lines. A start that is turned down and a body that unwinds print no line with
-//! `status=`, and at a failed end the panic's text stands behind the last line: a run reads the line
-//! that holds `status=`. Every plain case that binds the transport, all but two, needs a receive
-//! room of 134,400 bytes from the kernel. The engine's client keeps one high-water of the tenure
-//! for a shard (`ShardRoutes` of `crates/kestrike/src/net/client/route.rs`) and routes no session
-//! at a tenure below it, so over an owner the end `earlier-tenure-again` is not expected, and a
-//! session at a tenure that the route turns down is counted under `no_session`.
+//! outcome inside the patience, loses the last line and the counts, and in `check` the `RESULT`
+//! line. `write`'s passing word does not tell an owner that is gone from a PUT that the owner
+//! turned down: a run's reader holds the outcome's word of the closing line. `answers taken` counts
+//! each datagram from the owner's address and ports, those that the client then drops among them. A
+//! datagram that the kernel drops for want of receive room is counted nowhere. A datagram above a
+//! narrower hop than the kernel knows of counts as sent whole and is lost on the path. A reader
+//! whose first session does not open writes neither of its two lines. A start that is turned down
+//! and a body that unwinds print no line with `status=`, and at a failed end the panic's text
+//! stands behind the last line: a run reads the line that holds `status=`. Every plain case that
+//! makes the transport needs a receive room of 134,400 bytes from the kernel. The engine's client
+//! keeps one high-water of the tenure for a shard (`ShardRoutes` of
+//! `crates/kestrike/src/net/client/route.rs`) and routes no session at a tenure below it, so over
+//! an owner the end `earlier-tenure-again` is not expected, and a session at a tenure that the
+//! route turns down is counted under `no_session`.
 //!
 //! What a run of the supervised owner's exercise through the observer does not show: "The remote
 //! observer used the engine client over kernel UDP; the supervised lab owner served over its native
@@ -203,7 +215,7 @@ use std::os::fd::AsRawFd as _;
 use std::time::SystemTime;
 
 use super::*;
-use crate::net::ownership::Shard;
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::net::{
     DatagramError, FLOWS, MAX_DATAGRAM, Outgoing, PacketLease, PacketUse, Payload, PeerId, Received,
 };
@@ -229,7 +241,8 @@ struct Counts {
     sent: u64,
     /// Of `sent`, the datagrams of [`MAX_DATAGRAM`] bytes: a PUT DATA frame with one whole fragment.
     full: u64,
-    /// Answers taken from the owner, by the offset of their source port from the owner's base port.
+    /// Datagrams taken as the owner's answers, by the offset of their source port from the owner's
+    /// base port: a count by source address and port, ahead of any check of the client's.
     taken: [u64; FLOWS as usize],
     /// Datagrams from the first [`NAMED`] other sources, each by its source, and `beyond`, those of
     /// every further one.
@@ -553,12 +566,17 @@ impl<'a> Datagrams<'a> for Observer {
 /// # Errors
 ///
 /// The refusal's line, by the word's name: a word that is unset, and a value that is no one address
-/// and port above 0, a bare address among them, or whose port has no [`FLOWS`] - 1 ports above it.
+/// and port above 0, a bare address among them, that names no one host (the wildcard, the broadcast
+/// address or a multicast address), or whose port has no [`FLOWS`] - 1 ports above it.
 fn station(word: &dyn Fn(&str) -> Option<String>, name: &str) -> Result<SocketAddrV4, String> {
     let text = word(name).ok_or_else(|| format!("{name} is not set"))?;
     let station = text.parse::<SocketAddrV4>().ok();
     let station = (station.filter(|station| station.port() != 0))
         .ok_or_else(|| format!("{name}={text} is no IPv4 address and port, as 10.0.0.5:9000"))?;
+    let host = station.ip();
+    if host.is_unspecified() || host.is_broadcast() || host.is_multicast() {
+        return Err(format!("{name}={text} names no unicast address"));
+    }
     let above = station.port().checked_add(FLOWS as u16 - 1);
     above
         .map(|_| station)
@@ -917,14 +935,18 @@ fn checked_over<'m>(
 
 /// The object of the `TENURE` line: the tenure of the open line carried from ahead of a kill, that
 /// of the serving owner's carried open line, and that of the session that answered, each as `g.a`,
-/// or `null` for a line that reads as no accepted open and for a session that did not open.
+/// or `null` for a line that reads as no accepted open, for a carried pair that the owner's types
+/// take as no tenure, and for a session that did not open.
 fn tenures(
     ahead: Option<&OpenLine>,
     carried: Option<&OpenLine>,
     answered: Option<(u64, u32)>,
 ) -> Value {
     let of = |line: Option<&OpenLine>| match line {
-        Some(OpenLine::Accepted(_, tenure)) => Some(*tenure),
+        Some(OpenLine::Accepted(_, (g, a))) => {
+            let tenure = ShardGeneration::new(*g).zip(ActivatedEpoch::new(*a));
+            tenure.map(|(g, a)| (g.get(), a.get()))
+        }
         _ => None,
     };
     let text = |tenure: Option<(u64, u32)>| tenure.map(|(g, a)| format!("{g}.{a}"));
@@ -961,7 +983,7 @@ fn check_lines(
 type Pair = (u64, u64);
 
 /// An answer to one GET of the reader's: the key's number, whether it read exact or was a miss, and
-/// the readings right ahead of the GET's first send and right behind its answer.
+/// the readings ahead of the GET's admission and behind the return of its fetch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Answer {
     key: u8,
@@ -1131,8 +1153,8 @@ fn fetched_by<'m>(
 
 /// The body of `read` over `transport`, as the process `pid`: one session as the other bodies open
 /// it, then the keys of `load` in turn, one GET at a time with a wait of `wait_us`, each the client's
-/// own `get` under [`fetched_by`], and no PUT. `now` is given the reader's end and is read right
-/// ahead of each GET's first send and right behind its answer. Behind a GET that ended with no
+/// own `get` under [`fetched_by`], and no PUT. `now` is given the reader's end and is read ahead of
+/// each GET's admission and behind the return of its fetch. Behind a GET that ended with no
 /// answer, and where the client holds no session or routes none, it asks the client for a new
 /// session, which counts as not opened where it is not active inside `wait_us`, and goes on with
 /// the next key. The reader's end is one instant of the boot clock of `now`: its first reading,
@@ -1944,7 +1966,10 @@ fn a_principal_with_no_put_grant_is_turned_down_with_its_status_word() {
 
 /// A station word is one IPv4 address and a port above 0. A word that is unset is refused by its
 /// name, and so is each value of another form: a bare address, which a reader that filled in a port
-/// of its own would take, a port of 0, a pair of addresses, an IPv6 station, a name and no text. A
+/// of its own would take, a port of 0, a pair of addresses, an IPv6 station, a name and no text. An
+/// address that is no one host's, the wildcard, the broadcast address and a multicast address, is
+/// refused by its word's name as well: a start that bound the wildcard would hear every address of
+/// the host. A
 /// start reads the observer's own word ahead of the owner's and binds nothing where either is refused.
 /// Two words of one station are refused by both names, and a port with no seven ports above it by
 /// its word's name: an owner answers from eight ports in a row. Two stations of one port go on to
@@ -1961,6 +1986,10 @@ fn each_station_word_is_one_address_and_port_or_is_refused_by_its_name() {
     let others = ["10.0.0.5", "10.0.0.5:0", "10.0.0.5,10.0.0.6:7000"];
     for refused in others.into_iter().chain(["[::1]:7000", "owner:7000", ""]) {
         let line = format!("KESTRIKE_PEER={refused} is no IPv4 address and port, as 10.0.0.5:9000");
+        assert_eq!(read(Some(refused)), Err(line));
+    }
+    for refused in ["0.0.0.0:7000", "255.255.255.255:7000", "224.0.0.1:7000"] {
+        let line = format!("KESTRIKE_PEER={refused} names no unicast address");
         assert_eq!(read(Some(refused)), Err(line));
     }
     let only =
@@ -2084,7 +2113,9 @@ fn the_writer_ends_at_its_first_unpublished_put_with_both_times_in_microseconds(
 /// bytes hold each tenure in its own member: one that read the two files in each other's places,
 /// or that gave the carried tenure as the one that answered, would write other bytes. Its last
 /// line there ends in the failing word, which a status that did not follow the result's `ok` would
-/// not.
+/// not. A carried pair is printed as a tenure where the owner's types take it as one, and as none
+/// otherwise: a line that printed each pair as it read would name a generation of 0 or an odd
+/// epoch as a tenure.
 #[test]
 fn the_check_gives_the_parent_s_result_and_each_tenure_in_its_own_member() {
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "observer-check", 0o700);
@@ -2096,6 +2127,14 @@ fn the_check_gives_the_parent_s_result_and_each_tenure_in_its_own_member() {
     std::fs::write(dir.join("KESTRIKE_OPEN_LINE_AHEAD"), ahead).unwrap();
     let later = open_lines(&|word| Some(dir.join(word)));
     std::fs::remove_dir_all(&dir).unwrap();
+    // A carried pair that is no tenure of the owner's types is printed as none: a generation of 0
+    // or of 33 bits, and an odd epoch.
+    let pair = |tenure| OpenLine::Accepted(Opened::Warm, tenure);
+    for none in [(0, 2), (1 << 32, 2), (1, 3)] {
+        let told = tenures(Some(&pair(none)), Some(&pair((1, 4))), Some((1, 2)));
+        let held = json!({ "ahead": null, "carried": "1.4", "answered": "1.2" });
+        assert_eq!(told, held, "{none:?}");
+    }
     let own = [Some(Some(OpenLine::Accepted(Opened::Fresh, (1, 2)))), None];
     let refused = [
         Some(Some(OpenLine::Refused("fenced".to_owned()))),

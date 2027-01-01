@@ -26,7 +26,7 @@ session, of the key rules or of a check. Its cases are the engine's
 client, the loader of the carried key file and the exercise's own load
 and check, over another implementation of the datagram seam.
 
-**What a run through it does not show, and the first still does.** A
+**What a run through it does not show, and what the first still does.** A
 run through the socket reads what an owner answered to a client on a
 kernel socket. That the owner served over its native path, and that a
 restart happened, rest on the run's setup and its other witnesses. It
@@ -34,7 +34,10 @@ shows nothing of the hosted client: not the client's transport over a bound
 interface, its bring-up, the card's receive path on the client host
 and its port's proven stop of DMA, and not a hosted client that
 reconnects behind an owner's restart. The cases of
-`exercise.rs` show those and keep every byte. The module text of
+`exercise.rs` show the first four of those and keep every byte. They
+show no reconnect: each of them opens one session in a process of its
+own, and no case of either file holds a hosted client that reconnects
+behind an owner's restart. The module text of
 `observer.rs` holds the sentence that states this beside a result of
 such a run.
 
