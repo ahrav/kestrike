@@ -3026,34 +3026,37 @@ fn a_source_of_declarations_whose_bracket_never_closes_has_its_verdict() {
 }
 
 /// A word ends at the first byte that is no word byte or that opens white space outside ASCII,
-/// and `word_end` asks for each byte once at the most and for none behind that white space.
-/// The four texts are worked by hand. The letter `a` and U+2028, one hundred times, are 400
-/// bytes: the word is the first `a`, and its end takes four calls at the most, one for the
-/// letter and three for the bytes of the white space. A word of three wide letters runs to its
-/// text's end, seven bytes, each asked for once; two of the letters open with a byte that
-/// opens white space outside ASCII as well. A word that U+0085 ends holds the bytes ahead of
-/// `c2 85`, and an empty text opens with no word. A scan that counts the run of word bytes
-/// ahead of its search for the white space asks for all 400 bytes. One that takes each byte at
-/// or above 0x80 for a word byte and asks for no white space answers 400, and one that ends a
-/// word at its first wide byte answers 0 for the wide letters.
+/// and `word_end` asks for the bytes in their order, for each once at the most and for none
+/// behind that white space. The reader of bytes that the case hands it refuses each offset
+/// that is not above the one before it and each offset at or above a bound. The four texts,
+/// their bounds and their answers are worked by hand. The letter `a` and U+2028, one hundred
+/// times, are 400 bytes: the word is the first `a`, and the white space that ends it closes at
+/// offset 3. A word of three wide letters runs to its text's end, seven bytes; two of the
+/// letters open with a byte that opens white space outside ASCII as well. U+0085 ends a word
+/// of four bytes and closes at offset 5, and the letter at offset 6 stays unread. An empty text
+/// opens with no word and has no byte to ask for. A scan that looks three bytes ahead and
+/// fetches each byte once asks for that letter at offset 6. In the first text, a scan that
+/// counts the run of word bytes ahead of its search for the white space and one that takes each
+/// byte at or above 0x80 for a word byte and asks for no white space both ask for offset 4. One
+/// that ends a word at its first wide byte answers 0 for the wide letters.
 #[test]
 fn the_end_of_a_word_asks_for_no_byte_behind_the_white_space_that_ends_it() {
-    let ending = |text: &[u8]| {
-        let mut calls = 0;
+    let ending = |text: &[u8], bound: usize| {
+        let mut next = 0;
         let byte = |at: usize| {
-            calls += 1;
+            assert!(
+                (next..bound).contains(&at),
+                "offset {at} is asked for where {next}..{bound} stands open"
+            );
+            next = at + 1;
             text[at]
         };
-        (word_end(text.len(), byte), calls)
+        word_end(text.len(), byte)
     };
-    let (end, calls) = ending(&b"a\xe2\x80\xa8".repeat(100));
-    assert_eq!(end, 1);
-    assert!(calls <= 4, "{calls} calls for a word of one byte");
-    let (end, calls) = ending(b"\xc2\xb5\xe2\xb0\x80\xc3\xa9");
-    assert_eq!(end, 7);
-    assert!(calls <= 7, "{calls} calls for 7 bytes");
-    assert_eq!(ending(b"ab\xc3\xa9\xc2\x85c").0, 4);
-    assert_eq!(ending(b"").0, 0);
+    assert_eq!(ending(&b"a\xe2\x80\xa8".repeat(100), 4), 1);
+    assert_eq!(ending(b"\xc2\xb5\xe2\xb0\x80\xc3\xa9", 7), 7);
+    assert_eq!(ending(b"ab\xc3\xa9\xc2\x85c", 6), 4);
+    assert_eq!(ending(b"", 0), 0);
 }
 
 /// A raw literal ends at the first quote that as many marks follow as open it, and the count
