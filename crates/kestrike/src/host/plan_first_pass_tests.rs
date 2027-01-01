@@ -766,3 +766,6 @@ fn a_restart_at_rest_past_half_of_the_region_keeps_each_acknowledged_change_and_
     let last = tenure_behind(at, &mut held, (0, ROUND_US), Leaves::Stop);
     assert_eq!(last.served, before, "{last:?}");
 }
+
+#[path = "plan_capture_cut_tests.rs"]
+mod capture_cut;
