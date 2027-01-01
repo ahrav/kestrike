@@ -739,6 +739,64 @@ fn two_endpoints_due_in_one_turn_are_each_read_through_by_a_count_of_their_own()
     });
 }
 
+/// One endpoint's turns of THE READ-THROUGH are spent while another's stand untouched. Both owners of the two-slot scene stall, and a get of slot 0's key is admitted one round ahead of a get of slot 1's; each ends by its wait, so endpoint 1's silence deadline falls one round behind endpoint 0's. From the first deadline's turn on two datagrams that do not parse stand on each endpoint's link at each turn: every receive draws four and no poll accepts one. The bound is one turn. Endpoint 0 reads up behind its deadline's turn and holds an opening that began one round later. Endpoint 1 still reads up with its deadline behind that later turn, which is its own deadline's, and holds an opening that began one round later again. A count kept once for the driver, raised once a turn while any endpoint's silence is due, is spent in endpoint 0's turn and opens endpoint 1 in its deadline's turn.
+#[test]
+fn two_endpoints_due_a_round_apart_are_each_kept_back_their_own_turn() {
+    owners(0x2512, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        for cell in &mut scene.cells {
+            cell.silent = true;
+        }
+        let first_us = scene.now() + POLICY.silence_floor_us;
+        let second_us = first_us + ROUND_US;
+        let first = scene.submit(key(100), Request::Get, &[], 3 * ROUND_US);
+        scene.round();
+        let second = scene.submit(key(101), Request::Get, &[], 3 * ROUND_US);
+        let waited = [first, second].map(|id| scene.end(id, 4).outcome);
+        let standings = |scene: &Owners<'_>| [0, 1].map(|at| scene.driver.record_of(at).standing);
+        let up = |silence_us| Standing::Up {
+            silence_us: Some(silence_us),
+        };
+        assert_eq!(
+            (waited, standings(&scene)),
+            ([Outcome::Expired; 2], [up(first_us), up(second_us)]),
+            "premise: each get's wait ended it and set its endpoint's deadline one floor past its own admission, a round apart"
+        );
+        while scene.now() < first_us {
+            scene.round();
+        }
+        let drawn = scene.driver.counters().received;
+        let turns = [(); 3].map(|()| {
+            for cell in &scene.cells {
+                for _ in 0..2 {
+                    cell.net.borrow_mut().inject(0, &[0xA5; 40]);
+                }
+            }
+            scene.round();
+            standings(&scene)
+        });
+        assert_eq!(
+            scene.driver.counters().received - drawn,
+            12,
+            "premise: each of the three turns drew its four datagrams"
+        );
+        let opening = |began_us| Standing::Opening { began_us };
+        assert_eq!(
+            turns,
+            [
+                [up(first_us), up(second_us)],
+                [opening(first_us + ROUND_US), up(second_us)],
+                [opening(first_us + ROUND_US), opening(second_us + ROUND_US)],
+            ],
+            "both records behind the turn of endpoint 0's deadline, one round later and two rounds later"
+        );
+    });
+}
+
 /// The rounds the history of THE ROWS' WORD runs beside its dark endpoint: three openings of the fixtures' client, each [`OPEN_US`] long, with the backoffs of one and of two opening times between them.
 const DARK_ROUNDS: u64 = 7 * OPEN_US / ROUND_US;
 
