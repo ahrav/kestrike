@@ -325,7 +325,10 @@ escalate to `{escalation_owner}` with the rows.
   states, and for the read that this step's Rollback asks ahead of a restore that writes `false` that Rollback's
   order holds as it reads. A read that finds no such execution takes away this ground alone: it orders no clear
   and shows no return complete. For the runs of other runbooks the start of the search stays as this Action
-  gives it.
+  gives it. Before writing a first claim, require the store to give and the operator file to state this further
+  property for claims, records of going on and abandonment records: after a successful write, the read-back
+  search by `zone` from the record's `version` returns that record to its writer in the same uninterrupted
+  holding of the lock. Otherwise take the stop for a search by name that cannot be completed.
   For the read-back and for any clear, this Action's search must return each claim recorded under the lock
   to every later holder of the lock searching the
   claim's `zone` from its `version` or below. Where the store does not give that search or the operator file
@@ -488,8 +491,11 @@ escalate to `{escalation_owner}` with the rows.
   `version` that the pass read, the time of that read under the lock, that the run goes on, and the stop or the
   pause behind which it goes on, by the run's last record ahead of it. Where the pass goes on under an inherited
   hold, the claim that it records for that read carries those things and is that record. Where the pass reads
-  the hold as the run's own, or reads `false` and sets the hold, and the run wrote a claim on an earlier pass,
-  the run owes no claim for that read and writes the record of going on in a claim's form, with that the run
+  the hold as the run's own, or reads `false` and sets the hold, a return that owes a record of going on and
+  still lacks a claim that counts as read back writes the combined first claim above and reads it back before
+  any flag write. On either reading, a run that wrote a claim on an earlier pass (for RB-zone-return, a claim
+  that now counts as read back) owes no claim for that read and writes the record of going on in a claim's form,
+  with that the run
   goes on under its own hold in the place of reliance on the hold from that read on: it adds no reliance and
   ends none, and for this Action's searches, for the read-back and for each property that this Action asks of
   the store it counts as a claim of that execution. The run reads the record back as this Action states for a
