@@ -24,7 +24,24 @@ pub const REGISTRY: &str = "verification/quint/expected.json";
 
 const NULL: &Value = &Value::Null;
 
-/// `trees` reads the registry below `top` once through [`read_json`] and takes its `node.install` and
+/// `hosted` turns `registry` into the one that a host of the architecture `machine`, a name of
+/// [`std::env::consts::ARCH`], installs from: each member of `node.<machine>` takes the place of the member
+/// of its name in `node`. A registry without that member stays as it is.
+pub(crate) fn hosted(registry: &mut Object, machine: &str) {
+    let Some(Value::Object(mut node)) = registry.get("node").cloned() else {
+        return;
+    };
+    let Some(Value::Object(own)) = node.get(machine).cloned() else {
+        return;
+    };
+    for (name, value) in own.iter() {
+        node.insert(name.clone(), value.clone());
+    }
+    registry.insert("node", Value::Object(node));
+}
+
+/// `trees` reads the registry below `top` once through [`read_json`], as [`hosted`] gives it for this host,
+/// and takes its `node.install` and
 /// `quint.install` before digesting `node`; it digests `modules` only once the digest of `node` equals
 /// `node.install`. It digests each root in the form [`pure_bytes`] gives, empty and `.` components
 /// dropped. [`install_digest`] treats links below each root as leaves. `trees` compares declared
@@ -53,7 +70,8 @@ pub(super) fn trees_by(
     mut digest: impl FnMut(&Path) -> Result<String, DigestError>,
 ) -> Result<(), Error> {
     let below = Path::new(REGISTRY);
-    let registry = read_json(top, below)?.0;
+    let mut registry = read_json(top, below)?.0;
+    hosted(&mut registry, std::env::consts::ARCH);
     let declared = |tool: &str| member(subscript(&registry, tool)?, "install");
     let (first, second) = declared("node")
         .and_then(|first| Ok((first, declared("quint")?)))
@@ -77,7 +95,7 @@ pub(super) fn trees_by(
 }
 
 /// `installed` verifies each tool tree's SHA-256 digest against the tool's `install` entry in the
-/// registry below `top`, in the order of `tools`.
+/// registry below `top`, as [`hosted`] gives it for this host, in the order of `tools`.
 ///
 /// # Errors
 ///
@@ -85,7 +103,8 @@ pub(super) fn trees_by(
 /// for the first tree whose digest differs. `installed` propagates registry lookup errors and tree
 /// digest errors.
 pub fn installed(top: &Path, tools: [(&str, &Path); 4]) -> Result<(), Error> {
-    let registry = read_json(top, Path::new(REGISTRY))?.0;
+    let mut registry = read_json(top, Path::new(REGISTRY))?.0;
+    hosted(&mut registry, std::env::consts::ARCH);
     for (tool, root) in tools {
         let declared = member(subscript(&registry, tool)?, "install")?;
         listed_whole(root).map_err(digest_error)?;

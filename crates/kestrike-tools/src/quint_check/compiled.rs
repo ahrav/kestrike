@@ -186,7 +186,7 @@ fn extended(jar: &Path, made: &Path, copied: Copied) -> Result<(), String> {
             let reason = "the module holds its line that links a code review not exactly once";
             module = quoted(&module).ok_or_else(|| at(&taken, reason))?;
         }
-        write_new(&made.join(name), module.as_bytes(), false)?;
+        write_new(&made.join(name), module.as_bytes(), None)?;
     }
     Ok(())
 }
@@ -216,7 +216,7 @@ fn compiled(
         .ok_or_else(|| format!("no Quint case is named {}", text.case))?;
     let inputs = loaded.dispatch().inputs(case, source);
     for (name, input) in &inputs.map_err(|refusal| refusal.0)? {
-        write_new(&made.join(plain(name)?), input.as_bytes(), false)?;
+        write_new(&made.join(plain(name)?), input.as_bytes(), None)?;
     }
     let claim = claim_port(free_port, &process::INTERRUPT)
         .map_err(|error| format!("cannot claim a loopback port: {error}"))?;
@@ -243,7 +243,7 @@ fn compiled(
     write_new(
         &made.join(format!("{}.tla", text.main)),
         module.as_bytes(),
-        false,
+        None,
     )
 }
 

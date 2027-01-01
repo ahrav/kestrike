@@ -26,7 +26,10 @@ const PREFIX: &str = "aaaaaaaaaaaa-bbbbbbbbbbbb-cccccccccccc-dddddddddddd-eeeeee
 
 const DECLARATION: &str = concat!(
     "{\"java\": {\"sha256\": \"aaaaaaaaaaaa\", \"url\": \"https://example.invalid/jdk\"},\n",
-    " \"node\": {\"sha256\": \"bbbbbbbbbbbb\", \"url\": \"https://example.invalid/node\"},\n",
+    " \"node\": {\"sha256\": \"bbbbbbbbbbbb\", \"install\": \"ffffffffffff\",\n",
+    "  \"url\": \"https://example.invalid/node-linux-x64.tar.xz\",\n",
+    "  \"aarch64\": {\"sha256\": \"bbbbbbbbbbbb\", \"install\": \"ffffffffffff\",\n",
+    "   \"url\": \"https://example.invalid/node-linux-arm64.tar.xz\"}},\n",
     " \"apalache\": {\"sha256\": \"cccccccccccc\", \"url\": \"https://example.invalid/apalache\",\n",
     "  \"version\": \"0.0.0\"},\n",
     " \"quint\": {\"sha256\": \"dddddddddddd\", \"url\": \"https://example.invalid/quint\",\n",
@@ -707,10 +710,17 @@ fn cached(planted: Option<&str>, unpacked: &str) -> Kept {
         let sha256 = hexdigest(format!("{archive}\n").as_bytes());
         names.push(sha256[..12].to_owned());
         plant(&lane.path("trees").join(archive), program, tool == unpacked);
-        format!(
-            r#""{tool}": {{"sha256": "{sha256}", "url": "https://example.invalid/{archive}", "version": "0.0.0", "install": "{}"}}"#,
-            manifest(program, false)
-        )
+        let pin = |archive: &str| {
+            format!(
+                r#""sha256": "{sha256}", "url": "https://example.invalid/{archive}", "version": "0.0.0", "install": "{}""#,
+                manifest(program, false)
+            )
+        };
+        if tool == "node" {
+            let [x64, arm64] = ["x64", "arm64"].map(|own| pin(&format!("node-linux-{own}.tar.xz")));
+            return format!(r#""{tool}": {{{x64}, "aarch64": {{{arm64}}}}}"#);
+        }
+        format!(r#""{tool}": {{{}}}"#, pin(archive))
     });
     names.push(manifest(".bin/quint", false)[..12].to_owned());
     let entry = lane
@@ -1066,6 +1076,30 @@ fn a_cached_quint_install_that_differs_from_its_declaration_is_refused_with_noth
                 manifest(program, false)
             )
         );
+    }
+}
+
+/// The cached trees are as the registry declares them, and its Node.js archives are of a third architecture, so
+/// the host has no pin: the lane takes nothing of the cache and fetches nothing.
+#[test]
+fn a_cached_quint_install_is_taken_under_a_pin_of_the_host_s_architecture_alone() {
+    let kept = cached(Some("none"), "none");
+    let path = kept.root.join("verification/quint/expected.json");
+    let declared = read(&path);
+    let foreign = declared.replace("-linux-x64.", "-linux-s390x.");
+    let foreign = foreign.replace("-linux-arm64.", "-linux-s390x.");
+    assert_ne!(foreign, declared);
+    fs::write(&path, foreign).expect("the declaration is written");
+    for word in ["quinttools", "quint"] {
+        let (step, starts) = kept.run(word);
+        assert_eq!(step.code, Some(1), "{word}: {}", shown(&step));
+        assert!(
+            shown(&step).contains("no whole Node.js pin for this host"),
+            "{word}: {}",
+            shown(&step)
+        );
+        assert_eq!(starts, None, "{word}");
+        assert_eq!(calls(&kept.lane), "", "{word}");
     }
 }
 
