@@ -1004,7 +1004,7 @@ fn committed_capture_traces_replay() {
         Ok(())
     );
     assert_eq!(
-        taken,
+        Ok(taken),
         replay_trace::choices(STEP),
         "the traces take each choice of the model's step"
     );
@@ -1037,10 +1037,11 @@ pub(super) fn empty() -> Value {
 }
 
 /// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
-/// comment.
+/// comment. So is a `step` whose alternatives stand behind another choice, which the list of their names leaves out.
 #[test]
 fn negative_control_a_capture_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+    replay_trace::refuses_a_choice_ahead(STEP);
 }
 
 /// A driver that makes no call for a `scan` or for a `release` disagrees at the first state that step
