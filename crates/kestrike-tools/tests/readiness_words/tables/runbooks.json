@@ -7953,7 +7953,7 @@
    "region": [{"section": "## State directory"}],
    "order": ["starting it over an older copy accepts that regression.",
              "While the unit runs, the unit alone writes its `watermark`, and a copy goes back over the file of a stopped unit alone.",
-             "A running service does not notice that another writer wrote over its file at the file's own length, as `cp`, `dd conv=notrunc` and `rsync --inplace` write a copy there: a raise in place looks at the link count of its file, at the file that the name holds and at the length, and holds none of the file's bytes against its marks: a slot that stands between two that the raise writes goes back as the raise read it.",
+             "A running service does not notice that another writer wrote over its file at the file's own length, as `cp`, `dd conv=notrunc` and `rsync --inplace` write a copy there: a raise in place looks at the link count of its file, at the file that the name holds and at the length, and holds none of the file's bytes against its marks. Within one block's write span, unchanged slots are written back as read.",
              "The run prints no line on the write and its status shows nothing of it, so no alarm row fires for it, and a later start that loads the file takes its floor from it with no line.",
              "The running process still holds every mark in memory and checks each store result against them.",
              "A raise in place writes the slots of its own marks and leaves every other slot as the copy left it, and a raise that replaces the file whole writes the file's every mark from memory.",

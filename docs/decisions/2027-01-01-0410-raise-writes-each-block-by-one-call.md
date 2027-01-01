@@ -24,8 +24,8 @@ writes the unchanged slots back as read. Every read stands ahead of the
 first write, so a read that fails ends the raise with nothing written.
 That is a new way for a raise to fail: the read's error, `UnexpectedEof`
 where the file was cut behind the look at its length. The log drops its
-open file and the client withdraws under `Log`, as behind every other
-error of the in-place write.
+open file, as behind every other error of the in-place write. The client
+stays withdrawn; its alarm is `Log` if it was clear before the write.
 
 The log reads through the file its writer staged, so
 `HeldDirectory::unnamed_with` of
@@ -35,4 +35,5 @@ file for reading and writing (`O_TMPFILE | O_RDWR`), for every caller.
 Limits: on a file system that writes back in units above 4,096 bytes, as
 one with a larger block does, two calls of one raise can change one
 unit, and the fault stands between them. A write call that lands in part
-can still end inside a slot. The load refuses either file.
+can still end inside a slot. In either case, the load refuses the file if
+a slot's bytes no longer match its digest.
