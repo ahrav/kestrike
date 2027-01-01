@@ -221,17 +221,18 @@ writer and sets the status-change time of the segment's file at each restart, th
 table of audited executables names only executables whose audit confirmed the writer's order and its lock, the
 recorded process is the segment's only writer,
 no program that is no daemon of the audited build writes to the segment's file and that daemon is started by
-its unit alone, and, among the reader's
-other assumptions, that on x86-64 each header read takes the generation from one daemon store and the daemon
-updates fewer than 32,767 times in the one second an attempt may take, and that on
-AArch64, where a header read may take the generation's two bytes from two stores, the daemon updates fewer than
-127 times in that second, the count of updates behind which the generation's low byte
-can repeat. The repository
-establishes none of them, and a claim that relies on a trusted reading of the shipped reader rests on them.
-One more premise stands in the same cell: that each owner process that formed a retained expiry pair ran in
-the time namespace of its host's clock daemon. Step 12 of `docs/runbooks/failover/RB-activation.md` leaves it
-to a record of the deployment and marks the read of that record as blocking execution. A warm claim that
-relies on a retained expiry pair rests on it.
+its unit alone, and, among the reader's other assumptions, that a task's release and acquire chain across a
+CPU migration keeps the program order of two reads that the migration separates, that the counter read behind
+`clock_gettime` is ordered with the reader's loads, that `pread` on the segment's tmpfs file copies by
+explicit loads of the executing CPU from the shared page, that on x86-64 each header read takes the generation
+from one daemon store and the daemon updates fewer than 32,767 times in the one second an attempt may take,
+and that on AArch64, where a header read may take the generation's two bytes from two stores, the daemon
+updates fewer than 127 times in that second, the count of updates behind which the generation's low byte can
+repeat. The repository establishes none of them, and a claim that relies on a trusted reading of the shipped
+reader rests on them. One more premise stands in the same cell: that each owner process that formed a retained
+expiry pair ran in the time namespace of its host's clock daemon. Step 12 of
+`docs/runbooks/failover/RB-activation.md` leaves it to a record of the deployment and marks the read of that
+record as blocking execution. A warm claim that relies on a retained expiry pair rests on it.
 
 ## How to read a row
 
