@@ -290,8 +290,10 @@ shard record's `pages:`.
   load. It counts the entries that the load's conversion skipped: for a missing expiry pair, for an exclusion by
   the tenure's fenced coverage, or for an unusable place on a shared tail page. Saturated pages can account for
   none of that count, for a part of it or for all of it. An entry that the coverage excludes counts here even
-  where its deadline had passed. Entries skipped for their deadline alone are counted in
-  `entries.retention.expired`; where that field is null, `entries.retention.omitted` holds them too. A missing
+  where its deadline had passed. From schema 11 of the report on, entries skipped for their deadline alone are
+  counted in `entries.retention.expired` and not here. A report of schema 10 counts them in both: where both are
+  known, the entries skipped for another cause are `entries.retention.omitted` less `entries.retention.expired`.
+  A report of schema 9 counts them in `entries.retention.omitted` and gives no count of their own. A missing
   account or a null count is unknown, and not zero. A known count reads 0 where the conversion ended early, and
   a finished conversion does not show that the load committed. Send the coverage escalation at once; nothing
   here holds it back. The count names no key. To say that saturation caused the miss of a given key, show three

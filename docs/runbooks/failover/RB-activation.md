@@ -278,33 +278,33 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 | Step 11's launch records | Step 11 | 1587 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
 | Step 11's format sets | Required access | 12 | the declared set of a build whose program answers no word `format-set` |
-| Step 11's format sets | Step 11 | 1776 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set; `build-record write` binds the outputs of a build it made to their digests and their prints, and this mark still waits for a recorded run of it and of `kestrike-inspect formats built` on a deployment |
+| Step 11's format sets | Step 11 | 1779 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set; `build-record write` binds the outputs of a build it made to their digests and their prints, and this mark still waits for a recorded run of it and of `kestrike-inspect formats built` on a deployment |
 | Step 11's reconciler builds | Required access | 12 | the reconciler service's running build and the executables its deployment can start, and the read of a report-sealing build's revision, with their access; the first two wait for a recorded run of `kestrike-reconciler running-file` on a deployment and for a list of kept files that rests on the operator's naming |
 | Step 11's reconciler builds | Step 11 | 1590 | the read of which build each zone's reconciler service runs, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment |
-| Step 11's reconciler builds | Step 11 | 1676 | the read of which build the reconciler service runs and of the executables its deployment can start, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment and for a list of kept files that rests on the operator's naming |
-| Step 11's gate and controller evidence | Step 11 | 1837 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1864 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1891 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1899 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1901 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1908 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1850 | the read that binds a deployed build's digest to its source revision; a build record names the commit of the build it records with each output's digest, and this mark still waits for a recorded run of `build-record write` and of `kestrike-inspect formats built` on a deployment |
-| Step 11's executables | Step 11 | 1700 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1912 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 2025 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 2229 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 1679 | the read of which build the reconciler service runs and of the executables its deployment can start, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment and for a list of kept files that rests on the operator's naming |
+| Step 11's gate and controller evidence | Step 11 | 1840 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1867 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1894 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1902 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1904 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1911 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1853 | the read that binds a deployed build's digest to its source revision; a build record names the commit of the build it records with each output's digest, and this mark still waits for a recorded run of `build-record write` and of `kestrike-inspect formats built` on a deployment |
+| Step 11's executables | Step 11 | 1703 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1915 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 2028 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 2232 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 2222 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 2223 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 2244 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 2261 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 2279 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 2172 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's clock contract | Step 12 | 2225 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 2226 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 2247 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 2264 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 2282 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 2175 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 2291 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 2308 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 2366 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's owner hosts | Step 12 | 2294 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 2311 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 2369 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
 | Step 5's switch | Step 5 | 899 | the act of a switch of the evaluator's build or of the catalog's SHA-256, with the one publication bound to both checked identities |
 
 ### Step 1: The supervisor backs off and keeps retrying
@@ -1615,7 +1615,10 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   `shown`, the evidence must cover the set as well as its members. Compare the checkpoint and post-replay entry
   counts with the layout's entry cap. Check that keys and slots are distinct and each slot number is below the
   target pool's slot count. Check disjoint extents within the addressable payload and compare both the checkpoint
-  and post-replay unit totals with capacity after reserve.
+  and post-replay unit totals with capacity after reserve. For a member whose body ends on a shared tail page,
+  check two things more: that its input gives the place for that member's own allocation, and that the page's
+  unit is below the target pool's bound for tail units and below its payload units. Count each shared page once
+  in the unit totals, apart from the other extents.
 
   For each target index shard, check that the entries to restore there fit its visible limit and have distinct
   fingerprints. Use `not shown` if the evidence covers only some members or limits, or only compares format sets.
