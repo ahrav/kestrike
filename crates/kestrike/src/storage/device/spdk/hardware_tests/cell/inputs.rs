@@ -427,11 +427,15 @@ PLAYS=sealed:<gets> it reads whole where it is unset, and edges is refused. The 
     KESTRIKE_CELL_ATTACHED_HOSTS    the hosts it is attached to, 1 or more. A run of the kind ebs states both beside
                                     KESTRIKE_CELL_ADMITTED_SERIAL
     KESTRIKE_CELL_OWNERS            2 to 8 owners of one local drive in this process, 1 where unset, with
-    KESTRIKE_CELL_OWNERS_STATE      an absolute path from which each owner's state directory is named,
+    KESTRIKE_CELL_OWNERS_STATE      an absolute path with no .. component, below which each owner's state directory
+                                    stands,
     KESTRIKE_CELL_OWNERS_SEATS      each owner's processors, <turn>/<lane, recovery and checks>/<peers>, parted by
                                     semicolons, and
-    KESTRIKE_CELL_OWNERS_RECORD     the file of the process's record, which the line cell-owners prints too. PLAYS
-                                    is refused beside several owners
+    KESTRIKE_CELL_OWNERS_RECORD     the file of the process's record, an absolute path with no .. component that ends
+                                    in a name, neither in nor below the path of KESTRIKE_CELL_STATE or of
+                                    KESTRIKE_CELL_OWNERS_STATE; the caller keeps it apart from a link into either.
+                                    The line cell-owners prints the record too. PLAYS is refused beside several
+                                    owners
     KESTRIKE_CELL_ANSWERS           an existing directory with no entry life-1 or life-2: each life makes its
                                     own there and writes one file of answers a phase
     KESTRIKE_CELL_ZEROED            a count that the record repeats as zeroed_prefix_bytes

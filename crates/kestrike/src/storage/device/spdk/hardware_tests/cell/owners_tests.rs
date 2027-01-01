@@ -1369,7 +1369,7 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
     assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
 }
 
-/// At its end the run replaces a regular file at its record's path in full, so the reader refuses a record in or below a state directory that the same start names. Rejects a compare of the two paths as text, which refuses the sibling directory whose name extends the state directory's, a compare by components that reads past a `..`, and one that takes an empty `STATE` as the start of every path.
+/// At its end the run replaces a regular file at its record's path in full, so the reader refuses a record at, in or below a state directory that the same start names, and one whose last name the word spells as a directory. Rejects a compare of the two paths as text, which refuses the sibling directory whose name extends the state directory's, a compare by components that reads past a `..`, one that takes an empty `STATE` as the start of every path, and one that takes an equal path for one outside. Rejects a reader that asks the standard library's `file_name` alone whether the record ends in a name.
 #[test]
 fn the_record_of_two_owners_lies_outside_each_state_directory_that_the_start_names() {
     const STATE: (&str, &str) = ("STATE", "/var/lib/cell");
@@ -1382,6 +1382,22 @@ fn the_record_of_two_owners_lies_outside_each_state_directory_that_the_start_nam
         (
             &[STATE, ("OWNERS_RECORD", "/var/lib/cell/runs/1/owners.json")],
             "below the state directory",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/cell")],
+            "the state directory itself",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/owners")],
+            "the owners' directory itself",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/tmp/owners.json/")],
+            "a name that a slash spells as a directory",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/tmp/owners.json/.")],
+            "a name that /. spells as a directory",
         ),
         (
             &[STATE, ("OWNERS_RECORD", "/var/lib/owners/owner.0/owners.json")],
@@ -1412,6 +1428,11 @@ fn the_record_of_two_owners_lies_outside_each_state_directory_that_the_start_nam
     }
     let outside = read(&[]).unwrap().expect("several owners");
     assert_eq!(read(&[STATE]), Ok(Some(outside.clone())));
+    assert_eq!(
+        read(&[STATE, ("OWNERS_STATE", "/var/lib/owners/")]),
+        Ok(Some(outside.clone())),
+        "an owners' directory spelled with a slash at its end"
+    );
     let record = "/var/lib/cell-records/owners.json";
     let beside = Several {
         record: PathBuf::from(record),
