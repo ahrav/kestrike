@@ -28,9 +28,10 @@
 //!   no heartbeat, probe, message or repair demand,
 //!   and the agent writes no ownership, durability or fencing state.
 //! - TWO-TAKES: [`Sealer::turn`] takes the cell twice and stops at the first take that gives nothing, so
-//!   both slots of the cell reach the agent in one turn, a status of an incarnation ahead of the final
-//!   status that follows it. The shell is the cell's one taker, and a status reaches the agent by this take
-//!   alone, so the agent's order of incarnations orders every status of the supervised volume.
+//!   both slots of the cell can reach the agent in one turn (`StatusCell::take` says when they do), a status
+//!   of an incarnation ahead of the final status that follows it. The shell is the cell's one taker, and a
+//!   status reaches the agent by this take alone, so the agent's order of incarnations orders every status
+//!   of the supervised volume.
 //! - COUNT-ONCE: the turn that builds the agent's inputs takes the cell's count of the status frames the
 //!   shell refused for their link version (`StatusCell::take_other_version`) and hands it over. The take
 //!   empties the count, so the agent sums each such frame once, and a report states the sum since its

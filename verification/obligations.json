@@ -14671,7 +14671,7 @@
       "tests": [
         "net::takeover_history_tests::fleet::handoff_tests::an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_arm",
         "net::takeover_history_tests::fleet::handoff_tests::a_transfer_to_an_ended_target_parks_it_and_the_designated_host_takes_the_shard_over_warm",
-        "host::agent::tests::the_restart_grace_is_the_constant_unless_a_test_sets_it_and_the_set_value_moves_all_three_reads",
+        "host::agent::tests::the_restart_grace_defaults_to_the_constant_and_a_set_one_dates_silence_a_missing_status_and_eviction",
         "net::takeover_history_tests::fleet::handoff_tests::each_handoff_witness_reads_unrun_by_its_name_when_its_evidence_is_missing",
         "net::takeover_history_tests::fleet::handoff_tests::the_parked_rules_read_a_restart_s_commands_by_its_exit_and_a_period_s_for_every_park",
         "net::takeover_history_tests::fleet::handoff_tests::a_handoff_notes_the_outgoing_tenure_s_withdrawal_before_its_close_and_its_teardown_s_drain",
@@ -17746,13 +17746,13 @@
         "failover::report::tests::a_boot_outside_the_window_drops_until_its_clock_passes_the_oldest_kept_boot",
         "failover::report::tests::an_evicted_boot_s_earlier_reports_drop_after_a_wall_clock_step",
         "failover::report::tests::exit_status_and_build_identity",
-        "host::agent::tests::a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key",
+        "host::agent::tests::a_report_holds_one_entry_per_fresh_status_with_an_admissible_entry_and_verifies_under_its_report_key",
         "host::agent::tests::a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row",
         "host::agent::tests::a_host_with_no_tenure_seals_one_valid_empty_report_per_period",
         "host::agent::tests::an_entry_naming_another_volume_or_shard_is_left_out_and_counted_missing",
         "host::agent::tests::a_parked_owners_report_keeps_its_last_entry_with_the_flip_flag_and_exit_label",
         "host::agent::tests::a_report_before_any_accepted_sync_reads_its_producer_gauge_unavailable_and_a_held_host_unhealthy",
-        "host::agent::tests::a_full_report_seals_every_listed_role_before_an_unlisted_one",
+        "host::agent::tests::a_full_report_seals_every_listed_row_s_entry_before_an_unlisted_row_s",
         "host::agent::tests::a_latch_that_adds_a_listing_takes_no_other_volume_s_place_in_a_full_report",
         "host::agent::tests::a_collided_load_s_latch_keeps_its_volume_s_place_in_a_full_report",
         "host::agent::tests::a_held_restart_s_latch_keeps_its_listed_pass_once_its_row_is_stale",
@@ -33780,6 +33780,31 @@
       "reference": "the constant ORDER of storage/device/spdk/quiet_tests.rs, the proof's calls beside the table's step numbers, whose first sixteen the admitted start's log equals; the refusal lines the proof's own cases hold, written out in the cases beside the standing words on the reboot; the kernel's names of the hugepage counts, sys/vm/nr_overcommit_hugepages under proc and nr_overcommit_hugepages and surplus_hugepages of a size under sys/kernel/mm/hugepages, written out in the case; the bind module's own lock of a controller's address, which the case takes as a bind does; the standing read of the mark (hardware_tests/cell/measure.rs marked), whose results for no mark, another boot's mark and a malformed mark the case holds unchanged; and the source of binding/proof.rs and device.rs for the removal's signature, its one call and the volume's read. The control runs the check of a refused start over a planted read of the mark that removes it on its own word with no call of the controller: the environment starts over a controller whose bus mastering reads set, and the check's first assertion fails. The scripted controller stands in for the function and its kernel: the proof on a controller of the kind that no owner holds, and the driver's attach behind it, are read by the ignored case storage::device::spdk::hardware_tests::quiet_route::the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_driver_attaches_behind_it, which no lane runs"
     },
     {
+      "id": "status-cell-calls-give-what-one-lock-gives",
+      "property": "status-cell-calls-give-what-one-lock-gives",
+      "transition": "StatusCell::publish and StatusCell::take of host/link.rs over Loom's mutexes and atomics, on two threads, in twelve programs: one to three calls of a publisher, which publish an incarnation's status, its final status, also behind a successor's status, a successor's status or the successor's final status, or take, behind the publication of a successor's status or ahead of it, beside one take or two of the agent's caller, behind a cell that is empty, holds one status or holds both",
+      "invariant": "in each execution that Loom explores of those programs at a preemption bound of 3, what the calls of both threads gave and what they left in the cell is what a cell of one lock gives and leaves for one order of them that keeps each thread's own, where a refused call has no effect and a take that gave nothing can have been refused; a successor's status is accepted beside one take of a lone final status, and a final status is accepted beside one take of its incarnation's waiting status, which that take gives",
+      "job": "loom",
+      "module": "link_model",
+      "tests": [
+        "host::link::link_model::a_take_beside_a_retracted_successor_gives_no_superseded_final_status",
+        "host::link::link_model::two_takes_beside_a_publisher_give_what_one_lock_gives",
+        "host::link::link_model::a_take_beside_a_first_slot_that_its_publisher_empties_gives_what_one_lock_gives",
+        "host::link::link_model::a_publication_into_one_slot_and_a_take_of_the_other_refuse_neither"
+      ],
+      "controls": [
+        {
+          "test": "host::link::link_model::negative_control_a_relaxed_clear_lets_a_take_give_a_superseded_final_status",
+          "violation": "no order of the calls gives"
+        },
+        {
+          "test": "host::link::link_model::negative_control_a_relaxed_look_lets_a_take_give_a_superseded_final_status",
+          "violation": "no order of the calls gives"
+        }
+      ],
+      "reference": "the loom model over the production publish and take, at a preemption bound of 3, with at most three calls of the publisher and at most two takes beside them, behind at most two publications; each control relaxes one half of the pair on the first slot's flag, the Release of a take's clear or the Acquire of its load, in the model's own flag type, and runs the program of the first test; the cell's other words and the inbox stand outside the model, and the one-thread cases of host/link_tests.rs hold the same two calls to the same reference in the workspace job"
+    },
+    {
       "id": "stop-proof-gates-driver-and-return",
       "property": "P-E-131",
       "transition": "quiesce and the driver calls after a stop",
@@ -40863,7 +40888,8 @@
         "host::agent::tests::a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry",
         "host::agent::tests::the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_final_status",
         "host::agent::tests::a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape",
-        "host::agent::tests::a_held_restart_s_entry_missed_by_the_first_seal_after_its_hand_over_reaches_the_next",
+        "host::agent::tests::a_held_restart_s_entry_handed_over_with_no_report_due_reaches_the_next_seal_past_its_freshness_bound",
+        "host::agent::tests::a_held_restart_s_latch_that_adds_a_listing_takes_no_place_of_its_own_pass_in_a_full_report",
         "host::agent::tests::a_final_status_the_held_cell_refuses_returns_to_its_caller_and_a_free_cell_takes_it",
         "host::agent::tests::held_status_builds_only_the_held_restart_s_final_status",
         "host::agent_composed_tests::a_restart_held_after_an_unanswered_bump_is_taken_over_by_its_named_standby",
@@ -40897,7 +40923,7 @@
         "failover::rollout::tests::rules::a_restart_held_at_a_device_check_grades_a_refused_restart_from_its_sealed_entry_and_halts_the_gate",
         "host::agent::tests::a_starting_status_whose_label_is_not_held_ends_a_latch_whose_successor_the_cell_lost",
         "host::agent::tests::a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latch_and_no_row",
-        "host::agent::tests::a_latch_carried_by_a_later_starting_status_ends_at_the_restart_grace_and_moves_no_health",
+        "host::agent::tests::a_latch_carried_by_a_later_starting_status_ends_past_the_restart_grace_of_the_first_and_moves_no_health",
         "host::agent::tests::a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_entry",
         "host::agent::tests::a_final_refusal_taken_with_no_status_of_its_run_leaves_the_row_of_a_starting_status",
         "host::agent::tests::a_final_refusal_published_behind_its_untaken_starting_status_reaches_the_agent_behind_it",
