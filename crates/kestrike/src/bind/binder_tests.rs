@@ -7132,11 +7132,17 @@ fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) 
 /// attributes and whatever name the process keeps. `ip` reads a type of
 /// service that no name matches in base 16 whatever opens it, so `c`, `1a`
 /// and `EF` are numbers on a host whose files name none of them. The judge
-/// takes them for names all the same, on one premise: a release hands `ip`
-/// no such number, since it refuses, ahead of its first command, the record
-/// whose word behind `tos` is hexadecimal digits that none of the host's
+/// takes them for names all the same, on one premise: the file `ip` reads
+/// names each such word that a release hands it. A release holds a part of
+/// that premise: it refuses, ahead of its first command, the record whose
+/// word behind `tos` is hexadecimal digits that none of the host's
 /// `rt_dsfield` files names (`respells_tos`). So each such word a release
-/// hands over is a name, which the process keeps like any other.
+/// hands over is a name in one of those files, and the judge takes it for
+/// one that the process keeps like any other. The release does not find out
+/// which of the files `ip` reads (`names::respells_number`): where that file
+/// does not name the word, the word is a number to `ip`, and the judge does
+/// not flag the third command of `blue`, `1a`, `blue`, which `ip` writes at
+/// the number of `1a`.
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
     /// The slot of the realm among the four attributes.
     const REALM: usize = 2;
