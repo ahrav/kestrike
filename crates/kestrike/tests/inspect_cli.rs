@@ -5202,12 +5202,12 @@ mod formats {
     const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...
   each file of listed and compare and each --printed file of built holds sets as format-set prints them, none, one or several
   listed prints each entry of its file
-  compare prints one verdict for each set of the printed file, behind that set's digest line: absent where no listed entry has the set's digest; equal only where each listed entry of that digest and the set hold every family of this inspector's build with the same row, and each further family that either names stands in both with the same row; and otherwise differs with the first family that differs and the side that holds it, listed, printed, both or neither; a printed file of no set gets the one line absent: the printed file states no build; a listed entry whose digest no printed set states gets no line
+  compare prints one verdict for each set of the printed file, behind that set's digest line: absent where no listed entry has the set's digest; equal only where each listed entry of that digest and the set hold every family of this inspector's build with the same row, and each further family that either names stands in both with the same row; and otherwise differs with the first unequal listed entry of that digest, its first differing family, the side that holds it, listed, printed, both or neither, and the row on each side that holds it; a printed file of no set gets the one line absent: the printed file states no build; a listed entry whose digest no printed set states gets no line
   compare says nothing of whether two builds' sets are compatible, which format-compare answers
   built reads a build record, the file that the tool build-record writes of one build, and computes the SHA-256 of each --laid file; each --laid path has a last name, and no two --laid paths share one
   built prints the record's SHA-256 and revision; each output's line of the record with one verdict, by the --laid file whose last name is the output's: equal where the SHA-256 of that file is the line's executable-sha256, differs with the digest computed, unread where the file cannot be opened as a regular file or is not read whole, each with the file's path, and missing where no --laid file has that name; unrecorded for each --laid file of no output's name; for each --printed file the lines that compare prints for it, with the record's sets as the listed entries; and the counts laid=, the outputs that read equal of all outputs, and printed=, the record's sets that an equal set of a --printed file states of all its sets
   built says nothing of the record's source: a record carries no signature
-  a command line that holds --version or -V at any place is answered as a version request ahead of formats: it reads no file, and the three statuses below are not its own
+  with formats as the first argument, --version or -V at any later place, a file's place among them, is answered as a version request: no input of formats is opened, and the three statuses below are not its own
   exit 0: listed printed its file, or compare printed equal for each set of a printed file that holds one or more; built printed equal for each output, unrecorded for no --laid file, and equal for each set of every --printed file, each of which holds one or more
   exit 1: compare printed another verdict, or its printed file holds no set; built printed another verdict, the unread of a --laid file that it cannot read among them, which is no refusal at exit 2, or a --printed file holds no set
   exit 2: an argument, a file of sets or a build record that cannot be read as text or that its reader refuses, or a report that cannot be written";
@@ -5633,17 +5633,18 @@ family=SuffixBound reads=1-2 writes=2-2
     /// backslash doubled, and the same line one byte longer is quoted by its first 128: a word that quoted
     /// 127 bytes or 129 whole, or that escaped a carriage return alone, would print another sentence. A row
     /// of the form the sentence shows with a bound written `01` is refused by the same sentence, which states
-    /// how a bound is written: a reader that took `01` for 1 would read the file and print a verdict. A line
-    /// of 129 bytes in 128 characters is quoted by its start: a word that counted characters would quote it
-    /// whole.
+    /// how a bound is written: a reader that took `01` for 1 would read the file and print a verdict. So is
+    /// a row with a bound written `1.0`, which a reader that took the digits ahead of the point would read. A
+    /// line of 129 bytes in 128 characters is quoted by its start: a word that counted characters would quote
+    /// it whole.
     #[test]
     fn compare_ends_2_for_a_file_its_reader_refuses() {
         /// What the sentence says of a line that is no line of an entry in its place, behind the line's number.
         const PLACE: &str = "is no line of an entry in its place: an entry is the line format-set=1, then \
                              executable-sha256= with 64 lowercase hexadecimal digits, then its rows \
-                             family=<name> reads=<low>-<high> writes=<low>-<high>, with a name of ASCII \
-                             letters and digits and each bound a number from 0 to 4294967295 with no sign \
-                             and no leading zero";
+                             family=<name> reads=<low>-<high> writes=<low>-<high>, with a name of one or \
+                             more ASCII letters and digits and each bound written in ASCII decimal digits, \
+                             at most 4294967295, with no leading zero but for 0";
         let files = Files::new("refused");
         let whole = print(BUILD_A, ROWS);
         let other = print(BUILD_A, &rows_with(CENSUS, "release=1"));
@@ -5662,6 +5663,10 @@ family=SuffixBound reads=1-2 writes=2-2
         let zeroed = print(
             BUILD_A,
             &rows_with(CENSUS, "family=Census reads=01-1 writes=1-1"),
+        );
+        let pointed = print(
+            BUILD_A,
+            &rows_with(CENSUS, "family=Census reads=1.0-2 writes=1-1"),
         );
         // 100 bytes, a backslash and 27 bytes more: 128 in all, the most that is quoted whole.
         let bound = format!("{}\\{}", "x".repeat(100), "y".repeat(27));
@@ -5719,6 +5724,10 @@ family=SuffixBound reads=1-2 writes=2-2
                 format!("line 6 {PLACE}; the line reads \"family=Census reads=01-1 writes=1-1\""),
             ),
             (
+                &pointed,
+                format!("line 6 {PLACE}; the line reads \"family=Census reads=1.0-2 writes=1-1\""),
+            ),
+            (
                 &at_bound,
                 format!(
                     "line 1 {PLACE}; the line reads \"{}\\\\{}\"",
@@ -5765,7 +5774,11 @@ family=SuffixBound reads=1-2 writes=2-2
     /// `compare` gives each build of the printed file its own verdict, in the file's order, and ends 0 only
     /// where each is `equal`; a printed file that holds no build ends 1 with the one line that says so. A
     /// build is held to every listed entry of its digest: where another entry of that digest holds other
-    /// rows, ahead of the equal entry or behind it, the verdict is that entry's first difference.
+    /// rows, ahead of the equal entry or behind it, the verdict is that entry's first difference. Where two
+    /// entries of the digest each hold other rows, the verdict is that of the first of them in the file's
+    /// order, with the family it differs in and the row of each side: a `compare` that took the last unequal
+    /// entry, or the first family of the set in which any entry differs, would name the other family in one
+    /// of the two orders.
     /// `compare` evaluates each printed build independently, even when builds share a digest.
     #[test]
     fn compare_judges_each_printed_build_against_every_listed_entry_of_its_digest() {
@@ -5805,6 +5818,31 @@ family=SuffixBound reads=1-2 writes=2-2
                 "two printed builds of one digest, where a verdict kept for the digest repeats the first: {report}"
             );
         }
+        let receipt = "family=Receipt reads=1-1 writes=1-1";
+        let in_receipt = print(
+            BUILD_A,
+            &rows_with(receipt, "family=Receipt reads=1-2 writes=1-1"),
+        );
+        let in_census = print(
+            BUILD_A,
+            &rows_with(CENSUS, "family=Census reads=1-2 writes=1-1"),
+        );
+        assert_eq!(
+            compare(&files, &format!("{in_receipt}{in_census}"), &whole),
+            differs(
+                "Receipt",
+                "both",
+                "listed family=Receipt reads=1-2 writes=1-1\nprinted family=Receipt reads=1-1 writes=1-1\n"
+            )
+        );
+        assert_eq!(
+            compare(&files, &format!("{in_census}{in_receipt}"), &whole),
+            differs(
+                "Census",
+                "both",
+                "listed family=Census reads=1-2 writes=1-1\nprinted family=Census reads=1-1 writes=1-1\n"
+            )
+        );
     }
 
     /// `listed` and `compare` read a valid file of sets above a mebibyte: 1,164 whole sets of 1,145 bytes
@@ -5984,8 +6022,9 @@ family=SuffixBound reads=1-2 writes=2-2
             refused(
                 "\"bound\": line 1 is no line of an entry in its place: an entry is the line format-set=1, \
                  then executable-sha256= with 64 lowercase hexadecimal digits, then its rows family=<name> \
-                 reads=<low>-<high> writes=<low>-<high>, with a name of ASCII letters and digits and each \
-                 bound a number from 0 to 4294967295 with no sign and no leading zero; the line reads \"\""
+                 reads=<low>-<high> writes=<low>-<high>, with a name of one or more ASCII letters and digits \
+                 and each bound written in ASCII decimal digits, at most 4294967295, with no leading zero \
+                 but for 0; the line reads \"\""
             ),
             "a file at the bound is read, and refused by its first line"
         );
@@ -6710,9 +6749,9 @@ family=SuffixBound reads=1-2 writes=2-2
                 refused(
                     "\"refused.set\": line 1 is no line of an entry in its place: an entry is the line \
                      format-set=1, then executable-sha256= with 64 lowercase hexadecimal digits, then its \
-                     rows family=<name> reads=<low>-<high> writes=<low>-<high>, with a name of ASCII letters \
-                     and digits and each bound a number from 0 to 4294967295 with no sign and no leading \
-                     zero; the line reads \"release=1\""
+                     rows family=<name> reads=<low>-<high> writes=<low>-<high>, with a name of one or more \
+                     ASCII letters and digits and each bound written in ASCII decimal digits, at most \
+                     4294967295, with no leading zero but for 0; the line reads \"release=1\""
                 ),
                 "{captures:?}"
             );

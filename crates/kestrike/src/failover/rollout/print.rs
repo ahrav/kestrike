@@ -102,8 +102,8 @@ impl fmt::Display for RowRefusal {
                 f,
                 "line {number} is no line of an entry in its place: an entry is the line {}, then {} with 64 \
                  lowercase hexadecimal digits, then its rows family=<name> reads=<low>-<high> \
-                 writes=<low>-<high>, with a name of ASCII letters and digits and each bound a number from 0 \
-                 to {} with no sign and no leading zero",
+                 writes=<low>-<high>, with a name of one or more ASCII letters and digits and each bound \
+                 written in ASCII decimal digits, at most {}, with no leading zero but for 0",
                 version::form_line(),
                 version::DIGEST,
                 u32::MAX

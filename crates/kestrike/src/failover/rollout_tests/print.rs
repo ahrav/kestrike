@@ -182,8 +182,8 @@ fn entries_refuses_a_line_that_is_no_form_line_no_digest_line_and_no_row() {
         RowRefusal::Line(6).to_string(),
         "line 6 is no line of an entry in its place: an entry is the line format-set=1, then \
          executable-sha256= with 64 lowercase hexadecimal digits, then its rows family=<name> \
-         reads=<low>-<high> writes=<low>-<high>, with a name of ASCII letters and digits and each bound a \
-         number from 0 to 4294967295 with no sign and no leading zero"
+         reads=<low>-<high> writes=<low>-<high>, with a name of one or more ASCII letters and digits and \
+         each bound written in ASCII decimal digits, at most 4294967295, with no leading zero but for 0"
     );
     let digits = &DIGEST["executable-sha256=".len()..];
     assert_eq!(digits.len(), 64);
