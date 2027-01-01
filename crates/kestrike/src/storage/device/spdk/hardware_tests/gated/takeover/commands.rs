@@ -23,9 +23,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::super::super::cell::binding::Host;
+use super::super::super::cell::boundary::preempt::opened;
 use super::super::super::cell::commands::{self, Var, last_open, own_euid, stated_as, told};
 use super::super::super::cell::exercise::{Exercise, preceding, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
+use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::measure::{clock_us, inside, persisted_by, tagged};
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::rules::Opening;
@@ -39,9 +41,11 @@ use super::super::instants::{Journal, line, recorded};
 use super::super::reading::launched;
 use super::super::successor as overtaking;
 use super::block::{Ranges, ranges};
+use super::desk::PATIENCE_US;
 use super::fence::{Fence, Issuer};
 use super::form::{Form, TAKEOVER, matched};
 use super::late::Late;
+use super::pairing::own_ledger;
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
 use crate::failover::evidence::Pair;
 
@@ -54,9 +58,9 @@ const DEFAULT_READBACK_MS: u64 = 2_000;
 const RESERVE: usize = 8;
 
 /// How a command ends short of its line: the exit and the reason.
-type Cut = (i32, String);
+pub(super) type Cut = (i32, String);
 
-fn unmet(why: String) -> Cut {
+pub(super) fn unmet(why: String) -> Cut {
     (1, why)
 }
 
@@ -268,36 +272,11 @@ impl Asked {
                 )));
             }
             if let Some(record) = record {
-                record.judged(own).map_err(unmet)?;
+                record.judged(own, PATIENCE_US).map_err(unmet)?;
                 return self.synced().map(|()| record);
             }
             pause(WATCH);
         }
-    }
-
-    /// `overtaken` is the pair of the former that this start took the volume over from, as the start's successor record
-    /// states it behind an accepted takeover on a made mark by `own`, this host's pair.
-    ///
-    /// # Errors
-    ///
-    /// 2 with the refusal of the form where no such record stands: this directory is then the former's, whose start took
-    /// nothing over. 1 for a record that does not read or hold beside the start's open, that is of another start or states
-    /// a played mark, that names another pair as the successor's, or that states no pair of the former.
-    fn overtaken(&self, form: Form, own: Pair) -> Result<Issuer, Cut> {
-        let name = overtaking::record_name(self.ordinal);
-        let named = |why: String| unmet(format!("{name}: {why}"));
-        let text = state::read(&self.exercise.base.state, &name)
-            .map_err(|error| named(format!("{:?}", error.kind())))?;
-        let text = text.ok_or_else(|| (2, elsewhere(form)))?;
-        let record = overtaking::Record::parse(&text).map_err(named)?;
-        record.held_to(&self.open).map_err(named)?;
-        let issuer = |(host_id, key)| Issuer { host_id, key };
-        let made = record.made && record.ordinal == self.ordinal;
-        let (former, successor) = record.hosts;
-        let ours = made && successor.map(issuer) == Some(own.into());
-        let none =
-            || named("it states no takeover of this start by this host on a made mark".to_owned());
-        former.filter(|_| ours).map(issuer).ok_or_else(none)
     }
 
     fn read<T: Answer>(&self) -> Result<Option<T>, Cut> {
@@ -349,7 +328,7 @@ impl Asked {
     }
 }
 
-fn cut((exit, why): Cut) -> i32 {
+pub(super) fn cut((exit, why): Cut) -> i32 {
     if exit == 2 {
         return usage(&why);
     }
@@ -374,9 +353,13 @@ fn whole<T: Answer>(record: T, ranges: &Ranges) -> Result<T, Cut> {
 }
 
 /// `answered` prints the record a command asked for as its one line. Its exit is 1 with the line where the record is
-/// not exact.
+/// not exact, and 1 with no line where nothing failed and a command was never tried ([`Answer::untried`]): that record
+/// stands and is no result.
 fn answered<T: Answer>(asked: Result<T, Cut>, out: &mut impl Write) -> i32 {
     let printed = asked.and_then(|record| {
+        if let Some(why) = record.untried() {
+            return Err(unmet(why));
+        }
         let printed = tagged(out, T::TAG, line(&record).trim_end());
         let printed = printed.map(|()| i32::from(!record.exact()));
         printed.map_err(|error| unprinted(&error))
@@ -388,10 +371,41 @@ fn unprinted(error: &std::io::Error) -> Cut {
     unmet(format!("standard output: {:?}", error.kind()))
 }
 
+/// `overtaken` is the former that the start `ordinal` of `dir` took the volume over from, by its pair and with the whole
+/// record: the start's successor record states it behind an accepted takeover on a made mark by `own`, this host's pair.
+/// `open` is that start's open.
+///
+/// # Errors
+///
+/// 2 with the refusal of the form where no such record stands: this directory is then the former's, whose start took
+/// nothing over. 1 for a record that does not read or hold beside the start's open, that is of another start or states
+/// a played mark, that names another pair as the successor's, or that states no pair of the former.
+pub(super) fn overtaken(
+    (dir, ordinal, open): (&Path, u64, &Opening),
+    form: Form,
+    own: Pair,
+) -> Result<(Issuer, overtaking::Record), Cut> {
+    let name = overtaking::record_name(ordinal);
+    let named = |why: String| unmet(format!("{name}: {why}"));
+    let text = state::read(dir, &name).map_err(|error| named(format!("{:?}", error.kind())))?;
+    let text = text.ok_or_else(|| (2, elsewhere(form)))?;
+    let record = overtaking::Record::parse(&text).map_err(named)?;
+    record.held_to(open).map_err(named)?;
+    let issuer = |(host_id, key)| Issuer { host_id, key };
+    let made = record.made && record.ordinal == ordinal;
+    let (former, successor) = record.hosts.clone();
+    let ours = made && successor.map(issuer) == Some(own.into());
+    let none =
+        || named("it states no takeover of this start by this host on a made mark".to_owned());
+    let former = former.filter(|_| ours).map(issuer).ok_or_else(none)?;
+    Ok((former, record))
+}
+
 /// `pending` asks the disk of the last start for its stream over the four named extents below `bound`, the owner's byte
 /// bound, and prints the record of one that runs. A stream's record that stands and is no such tenure's is refused ahead
 /// of both asks. In the forms of a made mark the record states the store as well, whole, and in no other
-/// ([`Pending::listed`]): behind one that was not read whole a further ask gets a listing of its own.
+/// ([`Pending::listed`]): behind one that was not read whole a further ask gets a listing of its own. It states a reading
+/// of the ledger there too, which a further ask repairs for no stream that lost it.
 pub(super) fn pending(
     exercise: &Exercise,
     by: (u32, Form),
@@ -404,7 +418,15 @@ pub(super) fn pending(
         asked.stands::<Pending>(&ranges)?;
         asked.quiet((&mut *clock, &mut *pause))?;
         let record = whole(asked.ask::<Pending>(Act::Pending, (clock, pause))?, &ranges)?;
-        record.listed(by.1).map_err(unmet).map(|()| record)
+        record.listed(by.1).map_err(unmet)?;
+        // The second host starts behind this line, so a reading that bounds no rows of the cycle's ledger is told ahead of it.
+        if let Some(reading) = record.reading() {
+            let path = asked.exercise.base.state.join(LEDGER);
+            let rows = opened(&path, &reading).ok().and_then(|(rows, _)| rows);
+            let own = own_ledger(&asked.exercise).and(rows);
+            own.ok_or_else(|| unmet("the bytes of the ledger that the record states are no whole rows of this cycle's".to_owned()))?;
+        }
+        Ok(record)
     });
     answered(asked, out)
 }
@@ -433,7 +455,7 @@ pub(super) fn former(base: &Base, ordinal: u64) -> Result<u64, String> {
 /// takeover by `own`, the pair of the host that the successor of the form runs on ([`issuing`]). In the form `self` that
 /// start is a restart that the cycle made behind an interrupted one ([`former`]), and it preempted its own host's
 /// registration ([`Fence::preempted`]). In the two other forms it is the second host's, and it preempted the pair that the
-/// carried records state for the former ([`Asked::overtaken`], [`Fence::took`]).
+/// carried records state for the former ([`overtaken`], [`Fence::took`]).
 pub(super) fn successor(
     exercise: &Exercise,
     by: (u32, Form),
@@ -443,7 +465,14 @@ pub(super) fn successor(
 ) -> i32 {
     let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
         let overtaken = match by.1.made() {
-            true => Some(asked.overtaken(by.1, own)?),
+            true => {
+                let of = (
+                    asked.exercise.base.state.as_path(),
+                    asked.ordinal,
+                    &asked.open,
+                );
+                Some(overtaken(of, by.1, own)?.0)
+            }
             false => {
                 former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;
                 None
@@ -545,7 +574,8 @@ pub(super) fn readback(
 
 /// `late` prints what the disk of a displaced owner tried on the named extents below `bound` behind the loss of its
 /// registration. In the form `refused` that is the record of the former's start, whose owner issued its commands as
-/// `own` ([`Asked::late`]). In the two other forms a disk tries nothing there, and the line reads `LATE none`.
+/// `own` ([`Asked::late`]). In the two other forms a disk tries nothing there: the line reads `LATE none`, and an entry at
+/// the record's name contradicts the form and is exit 1 with no line.
 pub(super) fn late(
     exercise: &Exercise,
     by: (u32, Form),
@@ -555,11 +585,26 @@ pub(super) fn late(
 ) -> i32 {
     let asked = Asked::of(exercise, by, 0).and_then(|asked| match by.1 {
         Form::Refused => asked.late(own, &named(bound)?, timing).map(Some),
-        Form::Own | Form::Foreign => Ok(None),
+        Form::Own | Form::Foreign => {
+            untried(&asked.exercise.base, asked.ordinal, by.1).map(|()| None)
+        }
     });
     match asked.transpose() {
         Some(asked) => answered(asked, out),
         None => tagged(out, Late::TAG, "none").map_or_else(|error| cut(unprinted(&error)), |()| 0),
+    }
+}
+
+/// `untried` is an error where an entry stands at the late record's name of the start `ordinal`, whose form `form` tries
+/// nothing late.
+pub(super) fn untried(base: &Base, ordinal: u64, form: Form) -> Result<(), Cut> {
+    let name = record_name(Late::KIND, ordinal);
+    match state::read(&base.state, &name) {
+        Ok(None) => Ok(()),
+        _ => Err(unmet(format!(
+            "{name} stands, and the form {} tries nothing late",
+            form.word()
+        ))),
     }
 }
 
@@ -618,20 +663,21 @@ pub(crate) fn successor_command(var: Var<'_>) -> i32 {
     })
 }
 
-/// `first_host` refuses a form whose successor runs on the second host.
+/// `first_host` admits the form of a check under the event arm: the check judges the first host's own successor and, beside
+/// the peer's records, the second host's.
 ///
 /// # Errors
 ///
-/// The variable with the form.
+/// None for a form of today. A form that no check judges belongs here.
 pub(crate) fn first_host(form: Option<Form>) -> Result<(), String> {
     match form {
-        None | Some(Form::Own) => Ok(()),
-        Some(form) => Err(elsewhere(form)),
+        None => Ok(()),
+        Some(Form::Own | Form::Foreign | Form::Refused) => Ok(()),
     }
 }
 
 fn elsewhere(form: Form) -> String {
-    let rule = "its successor runs on the second host, whose cycle this command does not judge";
+    let rule = "its successor runs on the second host, whose cycle this directory does not hold";
     Reader::refused(TAKEOVER, form.word(), rule)
 }
 

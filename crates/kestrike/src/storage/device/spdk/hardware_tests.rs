@@ -224,7 +224,8 @@ fn owe(line: std::fmt::Arguments<'_>) {
 /// further diagnostic through this writer, of this stop or of a later one, so a standard error that takes
 /// nothing costs the thread one bound for the lines of this writer. The stop routine's lines behind its
 /// dispatch, the outstanding-stop witness and the stop print through it, and
-/// so does a case of the fence premise that says, behind its stop, the line its record refused. With
+/// so does a case of the fence premise that says, behind its stop, the line its record refused, and so do the
+/// persistence case's lines on its writes, which stand between its stop and its readback. With
 /// a standard error that takes every line, each line ends whole on that stream ahead of the next, in the
 /// order of the calls. In a libtest harness that runs a selection of cases the lines go to libtest's capture
 /// of the calling case, as the cell's lines do, and not to the harness's descriptor 2, which carries libtest's
@@ -1173,12 +1174,22 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
 /// observed within the window. The contract writes six units of the derived
 /// profile's size, 16 KiB on EBS: one pair near the volume's start, one near
 /// half its capacity and one near its end. The case fails as inconclusive
-/// when the one completion pick before the disable observed every
-/// outstanding write's completion; a completion that pick missed leaves
-/// its write outstanding in the contract's bookkeeping, so a pass shows the
-/// landing checks ran, with the in-flight status of each write at the
-/// disable known only to the device.
-/// Each `observe:` line prints after the assertion it follows passed.
+/// when the one completion pick before the disable returned the completion
+/// of every rewrite, with success or with a failure; a completion that pick
+/// missed leaves its write outstanding in the contract's bookkeeping, so a
+/// pass shows the landing checks ran, with the in-flight status of each
+/// write at the disable known only to the device. The successor's stop and
+/// teardown come right behind the second half, ahead of its verdict and of
+/// the three lines behind that, so neither a violation nor one of those
+/// lines, which standard error can refuse or hold, leaves the successor
+/// attached; a violation is written through [`diagnose`] ahead of that stop
+/// and ends the case behind it. The inconclusive check comes last, so an
+/// inconclusive run prints every line.
+/// Each `observe:` line prints after the assertion it follows passed. The
+/// lines on the initial pairs and the rewrites go out behind the first half
+/// through [`diagnose`], so a run that fails later has them too, and a
+/// standard error that takes nothing neither ends the run at these lines
+/// nor holds it at them past the bound of one line.
 #[test]
 #[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
@@ -1205,6 +1216,9 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
     let expectation =
         unsafe { super::super::persistence_contract::before_stop(&mut disk, &arena, nonce, pause) }
             .unwrap();
+    for line in expectation.lines() {
+        diagnose(format_args!("{line}"));
+    }
     let report = disk.witness().stop.expect("the disable read the registers");
     assert!(
         report.proven && report.cc & 1 == 0 && report.csts & 1 == 0,
@@ -1223,11 +1237,12 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
         )
     };
     drop(guard);
+    if let Err(violation) = &landed {
+        diagnose(format_args!("{}: {violation:?}", violation.label()));
+    }
+    stop(&mut disk);
+    teardown(registration, disk);
     let landed = landed.unwrap_or_else(|violation| panic!("{}: {violation:?}", violation.label()));
-    assert!(
-        super::super::persistence_contract::sometimes_outstanding(&[expectation.outstanding()]),
-        "inconclusive: every outstanding write's completion was observed before the disable"
-    );
     let landings: Vec<String> = landed
         .landings
         .iter()
@@ -1248,8 +1263,10 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
         landed.landings.len()
     );
     eprintln!("observe: late-landing none within {}", window.as_millis());
-    stop(&mut disk);
-    teardown(registration, disk);
+    assert!(
+        expectation.leaves_one_unreturned(),
+        "inconclusive: the pick ahead of the disable returned all three rewrites"
+    );
 }
 
 #[test]

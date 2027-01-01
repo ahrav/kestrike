@@ -638,6 +638,74 @@ fn a_reading_of_the_configuration_leaves_the_copy_as_it_was_or_is_refused() {
     }
 }
 
+/// The recipe holds the copy to the judged commit behind its last child, the Cargo that reads the
+/// configuration behind the lane's steps, ahead of the lane's receipt, which names that commit. A
+/// stand-in Cargo that starts behind the lane rewrites a tracked file, or commits, and the recipe is
+/// refused by that file and by that `HEAD`: the comparison behind the steps alone has passed by
+/// then. Where a stand-in Git moves the copy during the comparison itself and leaves a link to it, the
+/// recipe is refused by the copy's name. The control, a Cargo that changes nothing, ends at the
+/// receipt step, for which the fixture's commit holds no inventory.
+#[test]
+fn the_copy_is_held_to_the_commit_behind_the_last_reading_of_the_configuration() {
+    let stated: String = WORKFLOW_VALUES
+        .iter()
+        .map(|name| format!("  {name}: \"1\"\n"))
+        .collect();
+    let workflow = format!("env:\n{stated}\njobs:\n  loom:\n");
+    let repository = repository(
+        "row-loom-behind",
+        &[
+            (WORKFLOW, workflow.as_bytes()),
+            (LANE_SCRIPT, b": > ../lane-ran\n"),
+            ("held.txt", b"held\n"),
+        ],
+    );
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let tools = Scratch::new("row-loom-behind-tools");
+    let cargo = tools.0.join("cargo");
+    let moves = "#!/bin/sh\nPATH=/usr/bin:/bin git \"$@\" || exit\n\
+         [ \"$1 $3 $4\" = '-C rev-parse HEAD' ] && [ -e \"$2/../armed\" ] && [ ! -h \"$2\" ] || exit 0\n\
+         mv \"$2\" \"$2-aside\" && ln -s \"$2-aside\" \"$2\"\n";
+    let stand_in = tools.0.join("git");
+    fs::write(&stand_in, moves).expect("the stand-in Git is written");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    let mut path = tools.0.clone().into_os_string();
+    path.push(":/usr/bin:/bin");
+    let (checkout, judge) = (checkout(top), judge(Selection::Record("route-binds")));
+    let commits = "git -c user.name=a -c user.email=a@example.com commit -q --allow-empty -m a";
+    for (acts, said) in [
+        (
+            "echo changed > held.txt",
+            "the scratch copy holds \"held.txt\" otherwise than ",
+        ),
+        (commits, "the scratch copy's HEAD names "),
+        (": > ../armed", "TMPDIR/verify-receipts-row-"),
+        (":", "unreadable "),
+    ] {
+        let Some(scratch) = Temporary::private("row-loom-behind-tmp-") else {
+            return;
+        };
+        let script =
+            format!("#!/bin/sh\n[ ! -e ../lane-ran ] || {{ {acts}; }} || exit 9\necho '{{}}'\n");
+        fs::write(&cargo, script).expect("the stand-in Cargo is written");
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+        let mut environ = tracked_tree::environ();
+        environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+        environ::set(&mut environ, "PATH", path.clone());
+        let mut run = run(&checkout, &environ, &judge);
+        run.commit = &head;
+        run.side = Tree::new(top, &environ).at(&head);
+        let ended = ScratchCopy::within(top, &environ, &head, |copy| {
+            Loom.recipe(&run, copy, &copy.beside("evidence"))
+        });
+        let reason = ended.expect_err("no receipt is saved");
+        let reason = reason.reason().to_string();
+        let reason = reason.replace(&scratch.0.display().to_string(), "TMPDIR");
+        assert!(reason.starts_with(said), "{acts}: {reason}");
+    }
+}
+
 /// The recipe starts no step of the lane behind a home that an earlier step replaced. The
 /// recipe makes the home beside the copy's worktree, and a step can leave a link at its name,
 /// below which the next step would write outside the copy. The case runs the recipe in a copy

@@ -193,6 +193,8 @@ mod hold_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod inside_repair_tests;
+#[cfg(test)]
 mod kept_shard_tests;
 #[cfg(test)]
 mod lost_owner_tests;
