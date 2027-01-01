@@ -255,7 +255,11 @@
 //!    process of the unit's control group, the supervisor and the owner it started. No process of the
 //!    unit is asked to stop and none runs a stop. The part ends once
 //!    `systemctl show --property=ActiveState --value kestrike-owner@<i>.service` prints `failed` or
-//!    `inactive`. The unit stays masked through the cycle's release and for the rest of the running
+//!    `inactive` and the unit's control group holds no process, in it or beneath it:
+//!    `systemctl show --property=ControlGroup --value kestrike-owner@<i>.service` prints nothing, or
+//!    a path `<g>` under which `/sys/fs/cgroup<g>` is gone or `cat /sys/fs/cgroup<g>/cgroup.events`
+//!    prints the line `populated 0`. The group's `cgroup.procs` names its direct members alone and
+//!    does not show it. The unit stays masked through the cycle's release and for the rest of the running
 //!    boot: the mask is that boot's, the host's restoration is a boot, and no case unmasks the unit. On a
 //!    host that is not booted behind the cycle,
 //!    `systemctl unmask --runtime kestrike-owner@<i>.service` follows the release. The owner program's `kill` is not this
@@ -630,13 +634,15 @@
 //!   `LoadState` reads `masked` or does not read. It waits 60 s
 //!   at the most for the unit to read `failed` or `inactive` and reads the record again: that child is
 //!   still the newest, with an end by signal 9 or with no end and no process that runs. It reads the
-//!   unit's control group as well, which holds no process. Only then it prints its readiness line,
+//!   unit's control group as well, by the group's own `cgroup.events`: the group holds no process,
+//!   in it or beneath it, only where that file reads `populated 0` or the group is gone, and every
+//!   other reading is one that did not read. Only then it prints its readiness line,
 //!   `owner killed and its unit held stopped: unit=U state=S`: a child that ended ahead of the kill,
 //!   with the supervisor in its backoff or with a later child started, gives the same state of the unit
 //!   and no such line, and a process that the signal did not end gives none either, since the line
 //!   starts the standby's role: the cycle is then not met, by the child's words where the record's
-//!   child has no end and its process runs, and by words that name the group's processes where the
-//!   group holds one.
+//!   child has no end and its process runs, and by words that say so where the group holds a
+//!   process.
 //!   The record cannot show a child that ended unreaped: a child that had exited and
 //!   stood unreaped at the kill has no `end` line, as a killed child has none where its supervisor ended
 //!   with it. The case then holds the unit masked for
@@ -666,8 +672,8 @@
 //!   with nothing on standard output, and its standard error holds the tool's refusal of a mark of the
 //!   running boot once and, beside it, the owner lock's notes and that refusal's cause and remedy
 //!   alone; the mappings file reads with the SHA-256 it had ahead of the release; and the unit reads
-//!   `failed` or `inactive`, its control group holds no process, and no child of the supervisor's
-//!   record runs. The tool takes the owner
+//!   `failed` or `inactive`, its control group holds no process by the same read, and no child of the
+//!   supervisor's record runs. The tool takes the owner
 //!   lock ahead of its read of the mark, so that refusal also shows that no process held the
 //!   directory's lock. Its last line is
 //!   `observe: release refused under the mark of the running boot B: custody of the owner's devices is
@@ -5709,26 +5715,27 @@ const OWNER_KILLED: &str = "owner killed and its unit held stopped";
 /// The readiness line of the owner's case of a takeover, `owner killed and its unit held stopped:
 /// unit=U state=S`, behind its kill: `state` is the state that the unit `unit` ended in, `child` what
 /// the supervisor's record shows of the killed child ([`killed_child`] with `killed` set), and
-/// `members` the processes that the unit's control group holds ([`group_processes`]). The line starts
+/// `populated` whether the unit's control group holds a process, in it or beneath it
+/// ([`group_populated`]). The line starts
 /// the standby's role, so it is given only where the record shows the child gone and the group holds
 /// no process: a unit can read `failed` beside a process that the signal did not end.
 ///
 /// # Errors
 ///
 /// The words of a cycle that is not met: what the record holds in the child's place, a control group
-/// that did not read, or the processes that the group still holds, by their ids.
+/// that did not read, or a group that holds a process.
 fn held_stopped(
     unit: &str,
     state: &str,
     child: Result<(), String>,
-    members: Option<&[String]>,
+    populated: Option<bool>,
 ) -> Result<String, String> {
     child?;
-    match members {
-        Some([]) => Ok(format!("{OWNER_KILLED}: unit={unit} state={state}")),
-        Some(held) => Err(format!(
-            "the control group of {unit} holds a process behind the kill: {}",
-            held.join(", ")
+    match populated {
+        Some(false) => Ok(format!("{OWNER_KILLED}: unit={unit} state={state}")),
+        Some(true) => Err(format!(
+            "the control group of {unit} holds a process behind the kill, in the group or in a \
+             group beneath it"
         )),
         None => Err(format!(
             "the control group of {unit} does not read behind the kill"
@@ -5907,9 +5914,9 @@ struct Kept<'r> {
     unit: (&'r str, &'r str),
     /// How many children of the supervisor's record run behind the release.
     running: usize,
-    /// How many processes the unit's control group holds behind the release ([`group_members`]),
-    /// `None` where that did not read.
-    members: Option<usize>,
+    /// Whether the unit's control group holds a process behind the release, in it or beneath it
+    /// ([`group_populated`]), `None` where that did not read.
+    populated: Option<bool>,
     /// The running boot's id.
     boot: &'r str,
 }
@@ -5958,15 +5965,16 @@ impl Kept<'_> {
         };
         let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
         let ((unit, state), running, boot) = (self.unit, self.running, self.boot);
-        let stopped = matches!(state, "failed" | "inactive") && self.members == Some(0);
+        let stopped = matches!(state, "failed" | "inactive") && self.populated == Some(false);
         if !(stopped && running == 0) {
-            let members = self
-                .members
-                .map_or_else(|| "unread".to_owned(), |held| held.to_string());
+            let group = match self.populated {
+                Some(false) => "empty",
+                Some(true) => "populated",
+                None => "unread",
+            };
             return Err(format!(
-                "a process of the owner runs behind the refused release: {unit} reads {state}, the \
-                 processes of its control group read {members} and {running} of the supervisor's \
-                 children run"
+                "a process of the owner runs behind the refused release: {unit} reads {state}, its \
+                 control group reads {group} and {running} of the supervisor's children run"
             ));
         }
         Ok([
@@ -5985,46 +5993,44 @@ impl Kept<'_> {
     }
 }
 
-/// The processes that the control group of a unit holds, each by the line of its id, from the service
-/// manager's answer to
-/// `show --property=ControlGroup`, `control` with its status, and `text`, the read of a file: none where
-/// the unit has no control group, where the group is gone, and where its `cgroup.procs` holds no
-/// line, and its lines otherwise. `None` where the answer did not end at 0, where it names no path
-/// from the tree's root, a name that does not open with `/`, where the file
-/// did not read for another cause than its absence, and where it is absent and the tree at
-/// `/sys/fs/cgroup` does not read as a unified hierarchy, by its `cgroup.controllers`: on such a host
-/// every group's path is absent, and an absent path says nothing of the group.
-fn group_processes(
+/// Whether the control group of a unit holds a process, in the group or in a group beneath it, from
+/// the service manager's answer to `show --property=ControlGroup`, `control` with its status, and
+/// `text`, the read of a file. The group's own `cgroup.events` decides: its line `populated 0` is a
+/// group that holds none, and `populated 1` one that holds a process. The group's `cgroup.procs`
+/// names its direct members alone, so an empty list there stands beside a process of a group
+/// beneath, which [`in_unit`] counts as the unit's. A unit with no control group and a group that
+/// is gone hold none. `None` where the answer did not end at 0, where it names no path from the
+/// tree's root, a name that does not open with `/`, where the file did not read for another cause
+/// than its absence, where it holds no line `populated 0` or `populated 1`, and where it is absent
+/// and the tree at `/sys/fs/cgroup` does not read as a unified hierarchy, by its
+/// `cgroup.controllers`: on such a host every group's path is absent, and an absent path says
+/// nothing of the group.
+fn group_populated(
     (status, control): (Option<i32>, &str),
     text: &dyn Fn(&str) -> std::io::Result<String>,
-) -> Option<Vec<String>> {
+) -> Option<bool> {
     let group = control.trim_end();
     if status != Some(0) {
         return None;
     }
     if group.is_empty() {
-        return Some(Vec::new());
+        return Some(false);
     }
     if !group.starts_with('/') {
         return None;
     }
-    match text(&format!("/sys/fs/cgroup{group}/cgroup.procs")) {
-        Ok(members) => Some(members.lines().map(str::to_owned).collect()),
+    match text(&format!("/sys/fs/cgroup{group}/cgroup.events")) {
+        Ok(events) => events.lines().find_map(|line| match line {
+            "populated 0" => Some(false),
+            "populated 1" => Some(true),
+            _ => None,
+        }),
         Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {
             let unified = text("/sys/fs/cgroup/cgroup.controllers").ok();
-            unified.map(|_| Vec::new())
+            unified.map(|_| false)
         }
         Err(_) => None,
     }
-}
-
-/// How many processes the control group of a unit holds ([`group_processes`]), `None` where the group
-/// did not read.
-fn group_members(
-    control: (Option<i32>, &str),
-    text: &dyn Fn(&str) -> std::io::Result<String>,
-) -> Option<usize> {
-    group_processes(control, text).map(|members| members.len())
 }
 
 /// The custody directory of the hardware lane, as the lane's own constant names it (`CUSTODY_DIR` of
@@ -7787,8 +7793,9 @@ fn succeeded(side: Side) {
             });
             let group = ["show", "--property=ControlGroup", "--value", unit.as_str()];
             let (shown, control) = ran("systemctl", &group);
-            let members = group_processes((shown, &control), &|path| std::fs::read_to_string(path));
-            let ready = held_stopped(&unit, &ended, child, members.as_deref());
+            let populated =
+                group_populated((shown, &control), &|path| std::fs::read_to_string(path));
+            let ready = held_stopped(&unit, &ended, child, populated);
             eprintln!("{}", ready.unwrap_or_else(|other| unmet(&other)));
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
@@ -7826,7 +7833,7 @@ fn succeeded(side: Side) {
                     sums: [ahead, sum()],
                     unit: (&unit, active.trim_end()),
                     running: runs.iter().filter(running).count(),
-                    members: group_members((shown, &control), &|path| {
+                    populated: group_populated((shown, &control), &|path| {
                         std::fs::read_to_string(path)
                     }),
                     boot: boot.as_deref().expect("the boot of the mark that was read"),
@@ -8442,19 +8449,16 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     // the child gone and the unit's control group holds no process. A line that rested on the
     // unit's state and the record alone starts the standby's role beside a process that the
     // signal did not end.
-    let members = |held: &[&str]| held.iter().map(|pid| (*pid).to_owned()).collect::<Vec<_>>();
-    let none: Vec<String> = Vec::new();
     let ready = "owner killed and its unit held stopped: unit=kestrike-owner@lab.service \
                  state=failed";
     assert_eq!(
-        held_stopped(unit, "failed", Ok(()), Some(&none)),
+        held_stopped(unit, "failed", Ok(()), Some(false)),
         Ok(ready.to_owned())
     );
-    let stands = "the control group of kestrike-owner@lab.service holds a process behind the kill: \
-                  4242, 4243";
-    let two = members(&["4242", "4243"]);
+    let stands = "the control group of kestrike-owner@lab.service holds a process behind the kill, \
+                  in the group or in a group beneath it";
     assert_eq!(
-        held_stopped(unit, "failed", Ok(()), Some(&two)),
+        held_stopped(unit, "failed", Ok(()), Some(true)),
         Err(stands.to_owned())
     );
     let dark = "the control group of kestrike-owner@lab.service does not read behind the kill";
@@ -8463,17 +8467,8 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
         Err(dark.to_owned())
     );
     assert_eq!(
-        held_stopped(unit, "failed", Err(gone.clone()), Some(&none)),
+        held_stopped(unit, "failed", Err(gone.clone()), Some(false)),
         Err(gone)
-    );
-    // The group's processes are the lines of its `cgroup.procs` ([`group_processes`]).
-    let procs = |path: &str| match path {
-        "/sys/fs/cgroup/system.slice/owner.service/cgroup.procs" => Ok("4242\n4243\n".to_owned()),
-        _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
-    };
-    assert_eq!(
-        group_processes((Some(0), "/system.slice/owner.service\n"), &procs),
-        Some(two)
     );
     // An answer that is no path from the tree's root names no group: on a unified hierarchy the
     // file under such a name is absent, and a read that took that absence for a group that is gone
@@ -8483,12 +8478,12 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
         _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
     };
     assert_eq!(
-        group_processes((Some(0), "system.slice/owner.service\n"), &unified),
+        group_populated((Some(0), "system.slice/owner.service\n"), &unified),
         None
     );
     assert_eq!(
-        group_processes((Some(0), "/system.slice/owner.service\n"), &unified),
-        Some(Vec::new())
+        group_populated((Some(0), "/system.slice/owner.service\n"), &unified),
+        Some(false)
     );
 
     // Behind the kill the unit's end is waited for under a bound ([`unit_ended`]): a read that
@@ -11270,7 +11265,7 @@ fn the_owner_of_a_takeover_keeps_custody_to_the_boot_only_under_its_mark_on_a_ho
             sums,
             unit: (UNIT, state),
             running,
-            members: Some(0),
+            populated: Some(false),
             boot: BOOT,
         }
     }
@@ -11336,46 +11331,88 @@ fn the_owner_of_a_takeover_keeps_custody_to_the_boot_only_under_its_mark_on_a_ho
     }
     // The unit's control group holds no process: a unit that reads `failed` with no child that the
     // probe shows running, and whose control group holds a process or did not read, gives no witness.
-    for (members, read) in [(Some(1), "1"), (None, "unread")] {
+    for (populated, read) in [(Some(true), "populated"), (None, "unread")] {
         let held = Kept {
-            members,
+            populated,
             ..kept(refused, sums, "failed", 0)
         };
         let failed = format!(
-            "a process of the owner runs behind the refused release: {unit} reads failed, the \
-             processes of its control group read {read} and 0 of the supervisor's children run"
+            "a process of the owner runs behind the refused release: {unit} reads failed, its \
+             control group reads {read} and 0 of the supervisor's children run"
         );
         assert_eq!(held.lines(), Err(failed));
     }
-    // The control group's members ([`group_members`]): none for a unit with no group, for a group
-    // that is gone and for one whose `cgroup.procs` holds no line. An answer that did not end at 0,
-    // a file that did not read for another cause, and a group that is absent under a tree that
-    // does not read as a unified hierarchy (`unified`), are no count.
+    // Whether the control group holds a process ([`group_populated`]): none for a unit with no
+    // group, for a group that is gone and for one whose `cgroup.events` reads `populated 0`; one
+    // where it reads `populated 1`. An answer that did not end at 0, a file that did not read for
+    // another cause or that holds neither line, and a group that is absent under a tree that does
+    // not read as a unified hierarchy (`unified`), are no reading.
     let group = "/system.slice/system-kestrike\\x2downer.slice/kestrike-owner@lab.service";
-    let procs = format!("/sys/fs/cgroup{group}/cgroup.procs");
+    let listed = format!("{group}\n");
+    // The group's `cgroup.procs` lists its direct members alone. A read that took an empty list
+    // there for an empty unit gives the readiness line and the kept end beside a process of a
+    // group beneath, which the group's own `cgroup.events` shows.
+    let beneath = |path: &str| {
+        let file = path.strip_prefix("/sys/fs/cgroup");
+        let file = file.and_then(|file| file.strip_prefix(group));
+        match file {
+            Some("/cgroup.procs") => Ok(String::new()),
+            Some("/cgroup.events") => Ok("populated 1\nfrozen 0\n".to_owned()),
+            _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        }
+    };
+    let populated = group_populated((Some(0), &listed), &beneath);
+    let ready = held_stopped(unit, "failed", Ok(()), populated);
+    let end = Kept {
+        populated,
+        ..kept(refused, sums, "failed", 0)
+    };
+    let end = end.lines();
+    assert!(
+        ready.is_err() && end.is_err(),
+        "a process stands in a group beneath the unit's: {ready:?} {end:?}"
+    );
+    let events = format!("/sys/fs/cgroup{group}/cgroup.events");
     let tree = |answer: (Option<i32>, &str), file: Result<&str, std::io::ErrorKind>, unified| {
-        group_members(answer, &|path| {
+        group_populated(answer, &|path| {
             let root = path == "/sys/fs/cgroup/cgroup.controllers";
             let file = match (root, unified) {
                 (true, true) => Ok(""),
                 (true, false) => Err(std::io::ErrorKind::NotFound),
                 (false, _) => file,
             };
-            assert!(root || path == procs, "{path}");
+            assert!(root || path == events, "{path}");
             file.map(str::to_owned).map_err(std::io::Error::from)
         })
     };
     let read = |answer, file| tree(answer, file, true);
     let gone = Err(std::io::ErrorKind::NotFound);
-    let listed = format!("{group}\n");
-    assert_eq!(read((Some(0), &listed), Ok("")), Some(0));
-    assert_eq!(read((Some(0), &listed), gone), Some(0));
+    assert_eq!(
+        read((Some(0), &listed), Ok("populated 0\nfrozen 0\n")),
+        Some(false)
+    );
+    assert_eq!(read((Some(0), &listed), gone), Some(false));
     assert_eq!(tree((Some(0), &listed), gone, false), None);
-    assert_eq!(read((Some(0), &listed), Ok("41\n42\n")), Some(2));
+    assert_eq!(
+        read((Some(0), &listed), Ok("populated 1\nfrozen 0\n")),
+        Some(true)
+    );
+    for unread in [
+        "",
+        "frozen 0\n",
+        "populated 2\n",
+        "populated\n",
+        " populated 0\n",
+    ] {
+        assert_eq!(read((Some(0), &listed), Ok(unread)), None, "{unread:?}");
+    }
     let denied = Err(std::io::ErrorKind::PermissionDenied);
     assert_eq!(read((Some(0), &listed), denied), None);
-    assert_eq!(read((Some(1), &listed), Ok("")), None);
-    assert_eq!(group_members((Some(0), "\n"), &|_| unreachable!()), Some(0));
+    assert_eq!(read((Some(1), &listed), Ok("populated 0\n")), None);
+    assert_eq!(
+        group_populated((Some(0), "\n"), &|_| unreachable!()),
+        Some(false)
+    );
 
     assert_eq!(booted_behind(None, Some(boot)), Ok(None));
     assert_eq!(booted_behind(None, None), Ok(None));
