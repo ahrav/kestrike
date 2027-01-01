@@ -545,7 +545,9 @@ fn undersized_counts(context: &Context) -> Vec<Signal> {
 
 /// Dedicated detectors report findings minted on `job.outcome_attempt()`,
 /// violations, held outcomes, and admitted stops. A finding covers the
-/// attempt it names.
+/// attempt it names. A profile of class `control` fails on purpose: only a
+/// calibration admits one, and its verdict judges a control that ended
+/// `unsuccessful`, so such a job raises nothing here.
 fn outcomes(context: &Context) -> Vec<Signal> {
     let mut groups: BTreeMap<(Domain, &Outcome), Vec<&Job>> = BTreeMap::new();
     for (job, outcome) in settled_or_waiting(context) {
@@ -555,7 +557,9 @@ fn outcomes(context: &Context) -> Vec<Signal> {
         let found = job
             .outcome_attempt()
             .is_some_and(|row| row.finding.is_some() && row.finding == row.attempt);
+        let planted = job.class.as_deref() == Some("control") && outcome.is_unsuccessful();
         let covered = found
+            || planted
             || outcome.is_violation()
             || outcome.is_held()
             || outcome.admitted_stop().is_some();

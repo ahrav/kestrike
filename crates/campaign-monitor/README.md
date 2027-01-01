@@ -78,6 +78,10 @@ failed), `simulator` (the worker or replay disagrees with itself),
 `campaign` (supervisor records), `host` (cgroups, watchdog, disk), or
 `chaos` (controller interruptions).
 
+`campaign calibrate` runs faulty controls that have to fail. That a control
+ended `unsuccessful` is no warning, whether it failed as declared or in
+another way: the verdict that `calibrate` prints says which.
+
 `campaign status` joins findings that hold no failure identity into one
 failure group where their records name one build: `panic` findings at one
 source location, and `watchdog` findings of one profile. A `panic` finding

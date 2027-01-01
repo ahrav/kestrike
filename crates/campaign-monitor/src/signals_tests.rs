@@ -827,6 +827,57 @@ fn simulator_faults_and_campaign_outcomes_are_critical() {
     );
 }
 
+/// A calibration settles two planted controls `unsuccessful` and passes, and
+/// a run of the profile it calibrates then fails under the rule of one.
+/// Rejects a warning that counts a planted failure, and one that drops every
+/// control, a host fault among them.
+#[test]
+fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
+    let failed = |id: &str, profile: &str, class: &str, campaign: &str, rule: &str| {
+        let mut row = job(id, profile, 1, "unsuccessful", None);
+        row["class"] = json!(class);
+        row["campaign"] = json!(campaign);
+        row["purpose"] = json!(campaign);
+        row["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
+        row
+    };
+    let leak = "a healed owner kept the resources of fini";
+    let version = "a key's version counter reached its end";
+    let planted = [
+        failed("k", "cluster-late-leak", "control", "calibration", leak),
+        failed(
+            "v",
+            "cluster-version-end",
+            "control",
+            "calibration",
+            version,
+        ),
+    ];
+    let real = failed("f", "cluster-long", "live", "campaign", leak);
+    let shown = |jobs: &[Value]| detect(&snapshot(json!({"jobs": jobs})), &[]);
+
+    let [leaked, ended] = &planted;
+    let signals = shown(&[leaked.clone(), ended.clone(), real]);
+    let outcome: Vec<_> = of(&signals, "outcome")
+        .into_iter()
+        .map(|signal| (signal.title.as_str(), signal.subjects.clone()))
+        .collect();
+    assert_eq!(
+        outcome,
+        [(
+            "unsuccessful: a healed owner kept the resources of fini in 1 job(s)",
+            vec!["f".to_owned()]
+        )]
+    );
+    assert_eq!(shown(&planted), []);
+
+    let mut starved = job("o", "cluster-late-leak", 1, "oom", None);
+    starved["class"] = json!("control");
+    let signals = shown(&[starved]);
+    assert_eq!(detectors(&signals), ["outcome"]);
+    assert_eq!(signals[0].title, "oom in 1 job(s)");
+}
+
 #[test]
 fn the_new_marker_waits_while_a_history_sample_is_newer_than_the_snapshot() {
     let shown = snapshot(json!({"failure_groups": [group(Some("02aa"))]}));

@@ -86,6 +86,10 @@ impl Outcome {
         self.label == "violation"
     }
 
+    pub fn is_unsuccessful(&self) -> bool {
+        self.label.starts_with("unsuccessful")
+    }
+
     /// The stop of an inconclusive run that ended at a count the campaign
     /// admitted: `recorder cap` or `limit <name>`.
     pub fn admitted_stop(&self) -> Option<&str> {
