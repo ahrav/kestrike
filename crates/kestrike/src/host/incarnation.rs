@@ -1477,7 +1477,7 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     pub clock: Box<dyn ServingClock>,
     /// The volume's recovery status. An incarnation starts from the value its caller gives and does not reset
     /// it: a caller whose incarnation is one process gives `RecoveryStatus::NO_ATTEMPT`, so the attempts a
-    /// status counts are this incarnation's own.
+    /// status counts are this incarnation's own. It names no dropped load: an entry reads that from the shard record.
     pub recovery: &'r mut RecoveryStatus,
     pub attachment: Attachment<'s, P>,
     pub endpoint: Endpoint<'r, 'm, 'a, T>,

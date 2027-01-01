@@ -41,7 +41,9 @@
 //!   (empty for a cold attach), whose charges the one attempt a volume runs holds for the volume's life; attach
 //!   refuses recovery limits that hold less than one window or one guard.
 //! - HOST-LOSS-KEEPS-VOLUME: every end of the attempt withholds, closes or stops the readiness with the media
-//!   unchanged, and keeps the shard record; the volume stays retained for the next attach.
+//!   unchanged, and keeps the shard record; the volume stays retained for the next attach. A composition that drops
+//!   the refused checkpoint behind the attempt writes the record itself, with the attempt's refusal and cause in it
+//!   (`fall_back` of `host::fallback`).
 //! - ALLOCATION-READY: every stage that writes the pool's tables reads the readiness word under the pool gate and
 //!   writes only while it reads `Loading` ([`admits`]), in the same hold; an install's workers run and are joined
 //!   inside that hold. A withdrawal moves the word to `Withheld` by compare-and-swap before it passes the gate, so a
@@ -75,7 +77,8 @@
 //!   that routes more keys to an index shard than its visible limit
 //!   refuses `Limits` at the marks, and a failed data unit that leaves no whole entry of the slot refuses `StaleWrite`,
 //!   whatever the suffix holds, so no empty or suffix-only cache
-//!   replaces the retained set. A refused attempt keeps the volume and its recovery evidence for a later load. A
+//!   replaces the retained set. A refused attempt keeps the volume and its recovery evidence for a later load, until a
+//!   composition drops the checkpoint and the shard record names the refusal and the cause in its place. A
 //!   publication that still finds a shard's chains full past their depth bound ends the attempt `MetadataFailed` after
 //!   the installs, under ENDED-HOLDS.
 //! - EXACT-HELD: the mark workers each own one band of the held bitmap's words, and two restored extents that share a

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 271 |
+| Revision | 272 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; the retained bytes' root format IDs print in the `roots:` line of `kestrike-inspect --image`, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). `device-refused` (ticket) reads the label on the parked entry and enters through [the recovery route guide](RB-route-recovery.md#decision-table); at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1 as well. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1472,8 +1472,10 @@ route. Where none applies, the procedure that replaces a volume no host asked to
 volume and the record as they are.
 
 The drop is one exact-version write of the refusing tenure's own record, on the read its warm source was built
-from (`Client::drop_checkpoint`): it clears checkpoint, cut and ancestry together, keeps `(g, owner, E)` and every
-other field, and writes no coverage page. A record any writer moved since that read, a designation or a takeover
+from (`Client::drop_checkpoint`): it clears checkpoint, cut and suffixes together, stores the refusal and the cause
+of the load that refused the checkpoint in their place, keeps `(g, owner, E)` and every other field, and writes no
+coverage page. A load that names no refusal or no cause sends no such write, and the record keeps its checkpoint. A
+record any writer moved since that read, a designation or a takeover
 included, refuses the write and nothing changes. A record whose named checkpoint carries a capturing epoch of zero
 or an odd number, an epoch that belongs to no session, refuses the write before any request: each incarnation of
 such a record bumps `E`, refuses its load and holds until the record is repaired, and single reach refuses it
@@ -1513,29 +1515,29 @@ refusal before any request, a write the store denies, a hold behind the verdict)
 in `Unbrought::unpublished` for the supervisor's hand-over, and its entry reads `unloadable` as a held load's does;
 an unanswered write, a log write that failed behind the commit and a regression put no held status out. Where the
 attempt itself unwinds, `settle` (module `host::incarnation`) ends the incarnation `Rerun(Unwound)` and puts no held
-status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; the attempt
-records no drop, also where its clear committed. A next incarnation that passes its restart's own checks takes the
+status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; where the
+attempt's clear
+committed, the record holds the load's refusal and cause all the same. A next incarnation that passes its restart's
+own checks takes the
 cold bootstrap where the clear committed, and the warm load again where the record still names the checkpoint. The entry
 of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner,
 reads no `unloadable`, serves an empty index, which refills from the origin, and reads the dropped load's
-`entries.load_refusal` and `entries.load_cause` beside its cold open while the volume's recovery status holds the
-drop's record. The record leaves in two ways. The start that follows the supervisor's acknowledgment of such an
-entry retires it, and the supervisor acknowledges an entry behind the seal of a host report that carries it:
-`RecoveryStatus::acknowledge` takes the value `Writer::carried` returns for that report, with the entry's own
-tenure and host. A later recorded drop replaces the record with its own refusal, cause and tenure, also where no
-entry reported the earlier one. The row `load-refused` fires on a sealed report that carries such an entry, so a
-rollout's grade reads the refusal on the tenure it grades; an owner's status that a later status replaced in the
-agent's kept row before a seal reaches no report and acknowledges nothing. The record stands in the recovery status
-of the process that cleared the checkpoint, and an incarnation holds it only where its caller hands it that
-status (`Composition::recovery` in `host/incarnation.rs`). An incarnation that starts as a process of its own is
-handed none on this tree: its entry reads `entries.metadata` `open` with no `entries.retention` and neither of
-the two fields, and the row `load-refused` does not fire for it. A rollout's grade halts such a tenure
-`load-damage` from that entry where the shard record named a checkpoint at the action's admission
-(`Action::saved`; [RB-wave](RB-wave.md) step 5), and
-[RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
-step 9 holds the carrier of the status as its sixth condition. A sequence that completes with no
-acknowledged entry keeps the record, and an attach that loads a checkpoint warm reports neither field. At this head
-the cases of the crate's test build alone call `RecoveryStatus::acknowledge`. A refusal the fallback does not cover
+`entries.load_refusal` and `entries.load_cause` beside its cold open, from its first entry and for its whole attach.
+It takes both from the shard record that its own restart or takeover completed on: the clear stored them there, in
+shard format 8, and `kestrike-record 'shard#<shard>'` prints them in its `account:` line. So the account stands
+exactly where the clear committed, also where its reply was lost, and each later cold open reports it: of the same
+host, of a standby that takes the shard over behind a lost host, and of an incarnation that starts as a process of
+its own. Every write that keeps the active volume keeps the account. The write that names the shard's next
+checkpoint ends it, and so does a flip or a supersession. A sealed report ends nothing, and no such write waits for
+one: where the host is lost behind that write and ahead of its first sealed report, no place holds the account any
+more. A later drop stores the refusal and the cause of its own load. The row `load-refused` fires on a sealed report
+that carries such an entry. A rollout's grade reads the refusal on the tenure it grades and halts `load-damage`, also
+where the drop is older than the action ([RB-wave](RB-wave.md) step 5). A record that an earlier build cleared reads
+`account: none` beside `checkpoint: none`: the entry of a cold open over it reads `entries.metadata` `open` with no
+`entries.retention` and neither of the two fields, and the row `load-refused` does not fire for it. A rollout's grade
+halts such a tenure `load-damage` from that entry where the shard record named a checkpoint at the action's admission
+(`Action::saved`). An attach that loads a checkpoint warm reports neither field of an earlier drop. A refusal the
+fallback does not cover
 hands over the held final status as before, and its entry reads `unloadable` with its `entries.load_refusal` and
 `entries.load_cause`. An
 entry that reads `unloadable` again on the next incarnation is held: the fallback did not cover it, or its one
@@ -1550,7 +1552,9 @@ The change that opens a gate for a composition that drops states the order of bu
 that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops,
 and every build that can start warm on a shard of the zone orders the refusals of a warm load's conversion,
 so that a pair the clock withholds holds the load whatever else the conversion refuses
-([RB-rollback](RB-rollback.md)).
+([RB-rollback](RB-rollback.md)). The clear of a build of this revision stores shard format 8, so every client of the
+store, every executable that a restart would take and the retained rollback artifact read that format ahead of its
+first drop.
 [RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
 step 9 holds that change to this order and to the other conditions of a composition that drops.
 
