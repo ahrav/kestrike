@@ -52,6 +52,8 @@ struct Watcher {
     records: [ShardRecord; 1],
     now: u64,
     reports: Vec<Sealed>,
+    /// Each status that a run published and the watcher gave the owner's agent, by the time of the turn, taken or not.
+    offered: Vec<(u64, Phase)>,
     /// Each receipt of a status that the owner's agent took into its row of the volume, by the time of its turn, read
     /// from the agent behind each turn: a status that the agent puts aside is none.
     took: Vec<(u64, Phase)>,
@@ -87,6 +89,7 @@ impl Watcher {
             records: [shard_now(&world.store)],
             now: 0,
             reports: Vec::new(),
+            offered: Vec::new(),
             took: Vec::new(),
             unhealthy_at: None,
             standby: None,
@@ -95,6 +98,8 @@ impl Watcher {
     }
 
     fn turn(&mut self, statuses: &[Status]) {
+        let offered = statuses.iter().map(|status| (self.now, status.phase));
+        self.offered.extend(offered);
         let records = self.records;
         let synced = Synced {
             records: &records,
@@ -532,9 +537,10 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
 /// Every reader below takes the reports that the agent sealed. The alarm evaluator reads each decoded report, and
 /// the page `hold-recorded-holder` fires once, on route `device`. The planner takes the sealed bytes through the
 /// loop's own intake, one loop over the whole stream: each tick behind a refusal names the blocker
-/// `DeviceFailureHold` and the status class `blocked`. A loop whose first report of the host is the first refusal names
-/// the blocker at each tick as well, and the class at each but the first, which reads `silent`: a host's first report sets
-/// the loop's baseline, and a report counts as fresh from the next advance on. The grader reads the last decoded report
+/// `DeviceFailureHold` and the status class `blocked`. Where the first refusal is the first report after the loop forgets
+/// the host, as it does at a change of the host's report key, the loop names the blocker at each tick as well, and the
+/// class at each but the first, which reads `silent`: the first report of a host sets the loop's baseline, and a report
+/// counts as fresh from the next advance on. The grader reads the last decoded report
 /// in the place of the zone fixture's for that host, and a restart that a rollout admitted over the record, to the build
 /// that the reports name, grades `RestartRefused`. The reports of the same agent from ahead of the first refusal, which
 /// hold no entry of the shard, give no blocker, the class `silent` and an inconclusive grade.
@@ -618,7 +624,10 @@ fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_repo
     let mut expected = vec![held; behind.len()];
     expected[0].2 = Class::Silent;
     let fresh = planned(behind);
-    assert_eq!(fresh, expected, "a loop that starts at a refusal");
+    assert_eq!(
+        fresh, expected,
+        "the first report after the loop forgets the host is a refusal"
+    );
 
     let (mut around, _, restart) = super::drop_record::restart_admitted(read);
     let ActionKind::Restart { digest, .. } = restart.kind else {
@@ -932,9 +941,10 @@ fn parks_silent(refusal: Local, exit: impl Fn(Target) -> Exit) {
     assert_eq!((ended, end.left), (exit(read), Some(Exit::Stopped)));
     assert_untouched(&world);
     let watcher = sequence.done();
+    let starting = [(0, Phase::Starting)];
     assert_eq!(
-        (&watcher.took[..], end.at_us),
-        (&[(0, Phase::Starting)][..], 90_000_000),
+        (&watcher.offered[..], &watcher.took[..], end.at_us),
+        (&starting[..], &starting[..], 90_000_000),
         "one status at 0, none behind it, and a park to its stop"
     );
     assert_eq!(watcher.unhealthy_at, Some(60_100_000));
