@@ -211,31 +211,34 @@ pub(super) struct Struck {
     pub(super) refilled: Vec<Fill>,
 }
 
-impl Struck {
-    /// Whether the step writes the two lists together for its target over `pattern`: rising fills of the pattern, for a
-    /// unit one a key, no more than its rows and with a refill of a taken key alone, and for a block no refill.
-    fn listed(&self, pattern: &Pattern) -> bool {
-        let fills = pattern.steps().filter(|act| act.op == Op::Fill);
-        let fills: BTreeSet<Fill> = fills.map(|act| (act.key, act.version)).collect();
-        let rising = |list: &[Fill]| {
-            let own = list.iter().all(|fill| fills.contains(fill));
-            own && list.windows(2).all(|pair| pair[0] < pair[1])
-        };
-        let own = match self.target {
-            Target::Lsn(_) => self.refilled.is_empty(),
-            Target::Unit(_) => {
-                let once = |list: &[Fill]| list.windows(2).all(|pair| pair[0].0 < pair[1].0);
-                let taken: BTreeMap<u64, u64> = self.takes.iter().copied().collect();
-                let again =
-                    |(key, version): &Fill| taken.get(key).is_some_and(|own| own <= version);
-                once(&self.takes)
-                    && once(&self.refilled)
-                    && (1..=UNIT_ENTRIES).contains(&(self.takes.len() as u64))
-                    && self.refilled.iter().all(again)
-            }
-        };
-        own && rising(&self.takes) && rising(&self.refilled)
-    }
+/// Whether the step writes the lists `takes` and `refilled` together for `target` over `pattern`: rising fills of the
+/// pattern, for a unit one a key, no more than its rows and with a refill of a taken key alone, and for a block no
+/// refill.
+fn listed(target: Target, [takes, refilled]: [&[Fill]; 2], pattern: &Pattern) -> bool {
+    let fills = filled(pattern);
+    let rising = |list: &[Fill]| {
+        let own = list.iter().all(|fill| fills.contains(fill));
+        own && list.windows(2).all(|pair| pair[0] < pair[1])
+    };
+    let own = match target {
+        Target::Lsn(_) => refilled.is_empty(),
+        Target::Unit(_) => {
+            let once = |list: &[Fill]| list.windows(2).all(|pair| pair[0].0 < pair[1].0);
+            let taken: BTreeMap<u64, u64> = takes.iter().copied().collect();
+            let again = |(key, version): &Fill| taken.get(key).is_some_and(|own| own <= version);
+            once(takes)
+                && once(refilled)
+                && (1..=UNIT_ENTRIES).contains(&(takes.len() as u64))
+                && refilled.iter().all(again)
+        }
+    };
+    own && rising(takes) && rising(refilled)
+}
+
+/// The fills that `pattern` makes.
+fn filled(pattern: &Pattern) -> BTreeSet<Fill> {
+    let fills = pattern.steps().filter(|act| act.op == Op::Fill);
+    fills.map(|act| (act.key, act.version)).collect()
 }
 
 /// The step's record.
@@ -353,7 +356,7 @@ impl Damaged {
             && sum(&damage.before)
             && sum(&damage.after)
             && damage.before != damage.after
-            && damage.listed(pattern)
+            && listed(damage.target, [&damage.takes, &damage.refilled], pattern)
     }
 
     /// The record of the step ahead of start `ordinal`.
@@ -425,8 +428,9 @@ impl Journal {
     }
 }
 
-/// The fills of the entries that a decode met, by the allocation and the session that name each.
-type Names = BTreeMap<delta::Name, Fill>;
+/// What the entries that a decode met are, by the allocation and the session that name each: a fill of the pattern, and
+/// `None` for an entry of another key.
+type Names = BTreeMap<delta::Name, Option<Fill>>;
 
 /// A record of a suffix that decoded whole: the block that ends it, whether that block holds all of it, and what it
 /// removes and inserts, each with its fill of the pattern. A removal states its entry's whole identity or its name alone.
@@ -452,8 +456,8 @@ struct Walk {
     entries: Vec<Entry>,
     /// The LSN of the first hole, or the end of the suffix's range.
     hole: u64,
-    /// The lowest block with a removal whose fill no block read names, which `entries` leaves out.
-    lacks: Option<u64>,
+    /// The lowest block that `entries` does not state whole, with what its record does.
+    lacks: Option<(u64, &'static str)>,
 }
 
 /// The slot and the suffixes that the next load reads, as one pass over the device gave them.
@@ -568,7 +572,8 @@ struct Chosen {
     refilled: Vec<Fill>,
 }
 
-/// The names by which the product's decoders read an [`Image`], and the pattern's keys as they spell them.
+/// The names by which the product's decoders read an [`Image`], and the pattern's keys as they spell them, with its
+/// fills.
 struct Reading<'s> {
     stored: &'s Stored,
     checkpoint: NamedCheckpoint,
@@ -576,11 +581,22 @@ struct Reading<'s> {
     /// The payload units of the device, which bound the extents of an entry.
     payload: u64,
     keys: BTreeMap<[u8; 32], u64>,
+    fills: BTreeSet<Fill>,
 }
 
 impl Reading<'_> {
-    fn fill(&self, key: &[u8; 32], version: u64) -> Option<Fill> {
-        self.keys.get(key).map(|&key| (key, version))
+    /// The fill of the pattern that an entry of `key` at `version` is, and `None` for another key's.
+    ///
+    /// # Errors
+    ///
+    /// The key and the version, for a version of a key of the pattern that the pattern does not fill: the check knows no
+    /// such fill, so no list can state it.
+    fn fill(&self, key: &[u8; 32], version: u64) -> Result<Option<Fill>, Fill> {
+        let own = self.keys.get(key).map(|&key| (key, version));
+        match own {
+            Some(other) if !self.fills.contains(&other) => Err(other),
+            own => Ok(own),
+        }
     }
 
     /// The session of the last tenure, whose reader a load is, and the bounds of that load.
@@ -656,17 +672,26 @@ impl Reading<'_> {
         Ok(report)
     }
 
-    /// The identities of the entries that `load` keeps and that are fills of the pattern.
-    fn kept(&self, load: &SlotLoad) -> Names {
+    /// What each entry is that `load` keeps.
+    ///
+    /// # Errors
+    ///
+    /// The entry of a version that the pattern does not fill.
+    fn kept(&self, load: &SlotLoad) -> Result<Names, String> {
         let chunks = load.shards.iter().flatten();
         let entries = chunks.flat_map(|chunk| chunk.placed().map(|(_, entry, _)| entry.identity));
-        let own = |entry: delta::Identity| {
-            Some((
-                delta::name_of(&entry),
-                self.fill(&entry.key, entry.version)?,
-            ))
+        let named = |entry: delta::Identity| {
+            let fill = self.fill(&entry.key, entry.version);
+            fill.map(|fill| (delta::name_of(&entry), fill))
         };
-        entries.filter_map(own).collect()
+        entries
+            .map(named)
+            .collect::<Result<_, _>>()
+            .map_err(|(key, version)| {
+                format!(
+                    "the slot holds key {key} at version {version}, which the pattern does not fill"
+                )
+            })
     }
 
     /// The data units that hold a row of each fill of the pattern, in the intact slot that `load` read. The cache's
@@ -683,7 +708,7 @@ impl Reading<'_> {
             let first = rows;
             rows += extents.len() as u64;
             let unit = |row: u64| 1 + (row / UNIT_ENTRIES) as u32;
-            if let Some(fill) = self.fill(&entry.identity.key, entry.identity.version) {
+            if let Ok(Some(fill)) = self.fill(&entry.identity.key, entry.identity.version) {
                 placed.insert(fill, unit(first)..=unit(rows - 1));
             }
         }
@@ -742,7 +767,7 @@ impl Reading<'_> {
         matches!(opened, Ok(_) | Err(BlockHole::Content)).then_some(named)
     }
 
-    /// `names` holds the fill of each entry that the slot or an earlier record names by its allocation and session,
+    /// `names` holds what each entry is that the slot or an earlier record names by its allocation and session,
     /// since a short removal states no key. The walk is of a journal that [`replay`](Self::replay) found whole, so a hole
     /// ends an unflushed tail: the walk goes on behind it as the replay does, for what the damaged block's list states.
     fn walked(&self, journal: &Journal, names: &mut Names) -> Walk {
@@ -783,22 +808,28 @@ impl Reading<'_> {
                 None => delta::moved(&body).map(|_| (None, None))?,
             };
             let removed = removed.and_then(|(removed, _)| {
-                let stated = removed.whole();
-                let own = stated.and_then(|entry| self.fill(&entry.key, entry.version));
-                let fill = own.or_else(|| names.get(&removed.name).copied());
-                if fill.is_none() {
-                    walk.lacks.get_or_insert(lsn);
-                }
+                // A whole removal states what it ends, and one of an entry that is no fill of the pattern ends none.
+                let named = match removed.whole() {
+                    Some(entry) => Some(self.fill(&entry.key, entry.version).unwrap_or(None)),
+                    None => names.get(&removed.name).copied(),
+                };
+                let Some(fill) = named else {
+                    let why = "removes an entry whose fill no block read names";
+                    walk.lacks.get_or_insert((lsn, why));
+                    return None;
+                };
                 Some((removed, fill?))
             });
             let inserted = inserted.and_then(|inserted| {
                 let entry = inserted.identity;
-                let (name, fill) = (
-                    delta::name_of(&entry),
-                    self.fill(&entry.key, entry.version)?,
-                );
-                names.insert(name, fill);
-                Some((entry, fill))
+                let Ok(fill) = self.fill(&entry.key, entry.version) else {
+                    let why =
+                        "inserts a key of the pattern at a version that the pattern does not fill";
+                    walk.lacks.get_or_insert((lsn, why));
+                    return None;
+                };
+                names.insert(delta::name_of(&entry), fill);
+                Some((entry, fill?))
             });
             walk.entries.push(Entry {
                 lsn,
@@ -836,7 +867,10 @@ impl Reading<'_> {
                 replay.damage, replay.unread, replay.other, replay.crowded, replay.withheld
             ));
         }
-        let mut names = self.kept(load);
+        if word == Word::None {
+            return Ok(None);
+        }
+        let mut names = self.kept(load)?;
         let walks = image
             .journals
             .iter()
@@ -846,12 +880,10 @@ impl Reading<'_> {
         let counts = |walk: &Walk, at: u64| word != Word::CheckpointUnit || at < walk.hole;
         let lacks = walks
             .iter()
-            .find_map(|walk| walk.lacks.filter(|&at| counts(walk, at)));
-        if word != Word::None
-            && let Some(lacks) = lacks
-        {
+            .find_map(|walk| walk.lacks.filter(|&(at, _)| counts(walk, at)));
+        if let Some((block, why)) = lacks {
             return Err(format!(
-                "the journal states no whole history: block {lacks} removes an entry whose fill no block read names"
+                "the journal states no whole history of the pattern: block {block} {why}"
             ));
         }
         match word {
@@ -1000,6 +1032,7 @@ fn strike<'a, R: CellRig<'a>>(
         seal: (Crc32c::detect(), area.block_write()),
         payload: medium.units().saturating_sub(stored.layout.units),
         keys: (0..pattern.keys).map(|key| (key_bytes(key), key)).collect(),
+        fills: filled(pattern),
     };
     let mut found = Found {
         certified: image.journals.last().map(|newest| newest.certified),
@@ -1013,6 +1046,13 @@ fn strike<'a, R: CellRig<'a>>(
     let Some(chosen) = chosen.map_err(Unstruck::Refused)? else {
         return Ok(found);
     };
+    // The check reads the record by the same rule, so the step writes nothing that it could not state.
+    if !listed(chosen.target, [&chosen.takes, &chosen.refilled], pattern) {
+        return Err(refused(&format!(
+            "the device's entries take {:?} and refill {:?}, which no cycle of the pattern leaves",
+            chosen.takes, chosen.refilled
+        )));
+    }
     let missing = || failed(format!("{:?} is no whole unit of the read", chosen.target));
     let (unit, bytes) = image.target(chosen.target).ok_or_else(missing)?;
     let (at, before) = (unit * UNIT, sha256_of(bytes));

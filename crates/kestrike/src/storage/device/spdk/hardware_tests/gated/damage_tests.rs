@@ -777,7 +777,10 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
 /// The step reads what each record of the journal does to the pattern. A removal ends the incarnation that it names and
 /// no newer one of its key, and it names its fill by itself where it states the whole identity: a whole removal of
 /// another version under the same allocation and session ends nothing. A removal that names no
-/// entry leaves the lists short of what a replay does, and the step refuses it. Behind the hole of an unflushed tail a
+/// entry leaves the lists short of what a replay does, and the step refuses it, but an entry of a key that the pattern
+/// lacks is known and in no list. The lists hold fills that the pattern makes, as the check asks of a record: the step
+/// refuses a version that the pattern does not fill, and a refill older than the fill that it follows. Behind the hole
+/// of an unflushed tail a
 /// load takes nothing, so a record there refills no key of a damaged unit, and it stands in the list of a damaged block.
 /// The records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on, in a
 /// range that the case gives the suffix: how much of it the tenure reserved, and the count of the pattern's own records
@@ -785,7 +788,8 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
 ///
 /// Rejects a step that takes a late removal for the end of the key's newer fill, one that takes a whole removal by its
 /// name alone, one that leaves out a removal of an
-/// entry that it never read, one that takes a record behind a tail's hole for a refill, and one that writes beside a
+/// entry that it never read, one that writes for a list which the check then refuses, one that takes a record behind a
+/// tail's hole for a refill, and one that writes beside a
 /// hole ahead of a later command.
 #[test]
 fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
@@ -805,9 +809,18 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     let unit = layout.prefix_unit(slot, 1).unwrap() as usize * IO_UNIT;
     let unit = &pristine[unit..unit + IO_UNIT];
     let taken = rows(unit, cell.cycle.acts.keys);
-    let [(a, _), (b, b1), (c, _), (d, d1), (e, _), (f, _), ..] = taken[..] else {
+    // A second round of the pattern gives each key a fill at version 11 and a key of two fills one at version 12.
+    let acts = &mut cell.cycle.acts;
+    *acts = acts.clone().behind(acts.acts().len(), 11).unwrap();
+    let mut twice = taken.iter().filter(|fill| fill.1 == 2);
+    let [Some(&(a, _)), Some(&(f, _))] = [twice.next(), twice.next()] else {
+        panic!("the unit holds two keys of two fills: {taken:?}");
+    };
+    let others = taken.iter().filter(|fill| ![a, f].contains(&fill.0));
+    let [&(b, b1), &(c, _), &(d, d1), &(e, _), ..] = others.collect::<Vec<_>>()[..] else {
         panic!("the unit holds rows of six fills: {taken:?}");
     };
+    let foreign = cell.cycle.acts.keys;
     let entry = |key: u64, slot: usize, version: u64| CaptureEntry {
         key: key_bytes(key),
         session: suffix.session,
@@ -825,20 +838,26 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         insert(a, 230, 11),
         remove(a, 230, 11),
         insert(a, 231, 12),
-        insert(b, 232, 13),
+        insert(b, 232, 11),
         old(b),
-        insert(c, 233, 14),
-        remove(c, 233, 14),
+        insert(c, 233, 11),
+        remove(c, 233, 11),
         old(d),
-        remove(e, 234, 15),
-        insert(f, 235, 17),
-        remove(f, 235, 16),
+        remove(e, 234, 11),
+        insert(f, 235, 12),
+        remove(f, 235, 11),
+        insert(foreign, 236, 1),
+        remove(foreign, 237, 1),
     ]
     .map(|record| record.body().unwrap());
+    let forgotten = short_body(&entry(foreign, 236, 1), Cause::Evict, suffix.session, None);
+    let bodies = [&bodies[..], &[forgotten]].concat();
     cell.journaled(first, &bodies);
     let damage = cell.struck(CheckpointUnit).unwrap().damage.unwrap();
     assert_eq!(damage.takes, taken);
-    assert_eq!(damage.refilled, [(a, 12), (b, 13), (f, 17)]);
+    let mut refilled = [(a, 12), (b, 11), (f, 12)];
+    refilled.sort_unstable();
+    assert_eq!(damage.refilled, refilled);
 
     let restored = |cell: &mut Cell<'_>, bodies: &[(u8, Vec<u8>)]| {
         cell.rig.media.borrow_mut().copy_from_slice(&pristine);
@@ -848,17 +867,18 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     cell.certified_to(first + bodies.len() as u64);
     let damage = cell.struck(JournalCertified).unwrap().damage.unwrap();
     assert_eq!(damage.target, Target::Lsn(first));
-    let listed = [
+    let mut listed = [
         (a, 11),
         (a, 12),
         (b, b1),
-        (b, 13),
-        (c, 14),
+        (b, 11),
+        (c, 11),
         (d, d1),
-        (e, 15),
-        (f, 16),
-        (f, 17),
+        (e, 11),
+        (f, 11),
+        (f, 12),
     ];
+    listed.sort_unstable();
     assert_eq!(damage.takes, listed);
 
     let refused = |cell: &mut Cell<'_>, words: &[Word], holds: &str| {
@@ -872,7 +892,7 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
             assert!(cell.device() == ahead, "{word:?}");
         }
     };
-    let unnamed = short_body(&entry(e, 234, 15), Cause::Evict, suffix.session, None);
+    let unnamed = short_body(&entry(e, 234, 11), Cause::Evict, suffix.session, None);
     restored(&mut cell, &[bodies[0].clone(), unnamed]);
     cell.certified_to(first + 2);
     let block = first + 1;
@@ -883,6 +903,19 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         &format!("block {block} removes an entry"),
     );
     assert_eq!(cell.struck(Word::None).unwrap().damage, None);
+
+    let other = insert(b, 232, 13).body().unwrap();
+    restored(&mut cell, &[bodies[0].clone(), other]);
+    let holds = format!("block {block} inserts a key of the pattern at a version");
+    refused(&mut cell, &words, &holds);
+    let earlier = insert(a, 232, 1).body().unwrap();
+    restored(&mut cell, &[earlier]);
+    cell.certified_to(first + 1);
+    refused(
+        &mut cell,
+        &[CheckpointUnit],
+        "which no cycle of the pattern leaves",
+    );
 
     restored(&mut cell, &bodies[..3]);
     cell.placed(block, &[0; IO_UNIT]);
@@ -895,7 +928,7 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         session: suffix.session,
         lsn: first + 4,
     };
-    let landed = packed_in(first + 3, own, [(0, &insert(b, 232, 13))]);
+    let landed = packed_in(first + 3, own, [(0, &insert(b, 232, 11))]);
     let tailed = |cell: &mut Cell<'_>| {
         restored(cell, &bodies[..3]);
         cell.placed(own.lsn, &landed[0][..]);
@@ -906,7 +939,9 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     assert_eq!((damage.takes, damage.refilled), (taken, vec![(a, 12)]));
     tailed(&mut cell);
     let damage = cell.struck(JournalCertified).unwrap().damage.unwrap();
-    assert_eq!(damage.takes, [(a, 11), (a, 12), (b, 13)]);
+    let mut listed = [(a, 11), (a, 12), (b, 11)];
+    listed.sort_unstable();
+    assert_eq!(damage.takes, listed);
 }
 
 /// Asserts what the check beside the serving owner printed, sent and published for a cycle that its rule passes, and
