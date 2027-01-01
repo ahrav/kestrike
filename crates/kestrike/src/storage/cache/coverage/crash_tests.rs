@@ -2152,7 +2152,11 @@ fn a_reread_below_the_fence_at_the_known_version_withdraws_as_a_regression() {
 /// That page lacks an entry the known page holds, so the successor rule refuses it as well. The second row shows the
 /// compare at the known version by itself, on each road: the store loses the tenure's write, refuses the next one and
 /// then takes a page that holds the known entry and one more, at the version of the lost write. That page keeps the
-/// successor rule over the known one. Behind a size rejection no saturated write commits.
+/// successor rule over the known one. Behind a size rejection no saturated write commits. The row runs a second time
+/// on each road with a lost write of two entries, and the page the store then takes holds those two entries in the
+/// other order: the blocked set, the entry count and the saturation of the known page, in other bytes. A compare of
+/// the entry count and the saturation in place of the page's value takes that page. In each run the reply shows the
+/// regression to [`Fencing::shown`] ahead of the step that answers it.
 ///
 /// The third row shows the compare by the saturation alone, behind a size rejection: the store goes back to what it
 /// held ahead of the tenure's fence and takes, at the version of the fence write, the fence write's page with its
@@ -2229,13 +2233,21 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
     );
     assert!(!client.withdrawn(), "the answer is the fencing's");
 
-    for (road, limit) in roads() {
+    let rows = [false, true].into_iter();
+    for (reversed, (road, limit)) in rows.flat_map(|row| roads().map(|road| (row, road))) {
+        let row = if reversed {
+            "two entries reversed"
+        } else {
+            "an entry more"
+        };
+        let road = &format!("{road}, {row}");
+        let acknowledged: &[Entry] = if reversed { &[lost, held] } else { &[lost] };
         let store = seeded();
         let mut client = process(&store, &MemLog::default());
         let mut fencing = fenced(&mut client, &earlier());
         store.schedule(Arm::LostWrite);
         assert_eq!(
-            fencing.cover_page(&mut client, &[lost]),
+            fencing.cover_page(&mut client, acknowledged),
             Ok(Progress::Done),
             "{road}"
         );
@@ -2259,14 +2271,25 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
         let Ok(Cover::Next(reread)) = fencing.cover_end(write) else {
             panic!("{road}: the refused write re-reads its page");
         };
+        let mut stored = decode_entries(&known.value().entries).unwrap();
+        if reversed {
+            stored.reverse();
+        } else {
+            stored.push(held);
+        }
         let planted = CoveragePage {
-            entries: super::encode_entries(&[lost, held]),
+            entries: super::encode_entries(&stored),
             ..*known.value()
         };
         assert_eq!(
             planted.succeeds(known.value()),
             Ok(()),
             "{road}: premise, the planted page keeps the successor rule over the known page"
+        );
+        assert_eq!(
+            (stored.len(), known.value().succeeds(&planted).is_ok()),
+            (2, reversed),
+            "{road}: premise, the reversed page holds the known page's two entries and blocks no more than it"
         );
         assert_ne!(&planted, known.value(), "{road}");
         store.0.borrow_mut().limit = ITEM_LIMIT;
@@ -2282,6 +2305,11 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
             "{road}: the re-read returns the planted page at the known version under the session's fence: {:?}",
             reread.answer
         );
+        assert_eq!(
+            fencing.shown(&reread),
+            Some(regressed()),
+            "{road}: the reply shows the regression ahead of its step"
+        );
         let answer = fencing.cover_end(reread);
         assert_eq!(
             answer.as_ref().err(),
@@ -2291,7 +2319,7 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
         assert_eq!(fencing.known(0), Some(&known), "{road}");
         assert!(fencing.complete() && fencing.coverage().is_none(), "{road}");
         let mut holds = unfenced(&earlier());
-        for covered in [lost, entry(0, 5, 9)] {
+        for &covered in acknowledged.iter().chain(&[entry(0, 5, 9)]) {
             holds.hold(covered);
         }
         assert_eq!(
