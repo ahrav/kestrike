@@ -226,23 +226,43 @@ fn a_run_plays_its_spans_under_the_record_it_wrote_and_ends_at_its_limit() {
 /// The end of a tenure that nobody asked to stop cuts the span that it stood in. Behind a hit span that had closed it cuts
 /// the fill span alone, and the hit span stands as it ended. Where the hit span was cut, or had not ended, the tenure's end
 /// stands behind that span's own cut, and the fill span keeps the text of the wait that it never left.
+///
+/// A tenure whose driver's stop is unproven leaves that word on the cut of the span that it stood in, whether that span was
+/// cut already or not, and on no other.
 #[test]
 fn a_tenure_that_ends_in_the_fill_span_cuts_that_span_alone() {
     let ended = |cut: Option<&str>, waits: Option<&str>| {
         let (mut hit, mut fill) = (spanned(), filled().span);
         (hit.cut, fill.cut) = (cut.map(Cut::new), waits.map(Cut::new));
+        let mut unproven = (hit.clone(), fill.clone());
         cut_by(Cut::new("the tenure: Fault"), (&mut hit, &mut fill));
+        cut_by(
+            Cut::unproven("the tenure: Fault"),
+            (&mut unproven.0, &mut unproven.1),
+        );
+        let proven = [&hit, &fill].map(|span| span.cut.as_ref().is_some_and(|cut| cut.unproven));
+        assert_eq!(proven, [false, false]);
         let what = |span: Spanned| span.cut.map(|cut| cut.what);
-        (what(hit), what(fill))
+        let left = [&unproven.0, &unproven.1];
+        let left = left.map(|span| span.cut.as_ref().is_some_and(|cut| cut.unproven));
+        let told = (what(hit), what(fill));
+        assert_eq!(told, (what(unproven.0), what(unproven.1)));
+        (told, left)
     };
     let text = |text: &str| Some(text.to_owned());
-    assert_eq!(ended(None, None), (None, text("the tenure: Fault")));
+    assert_eq!(
+        ended(None, None),
+        ((None, text("the tenure: Fault")), [false, true])
+    );
     assert_eq!(
         ended(None, Some("plays")),
-        (None, text("plays; stop the tenure: Fault"))
+        ((None, text("plays; stop the tenure: Fault")), [false, true])
     );
     assert_eq!(
         ended(Some("loads"), Some("waits")),
-        (text("loads; stop the tenure: Fault"), text("waits"))
+        (
+            (text("loads; stop the tenure: Fault"), text("waits")),
+            [true, false]
+        )
     );
 }

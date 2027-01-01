@@ -706,19 +706,34 @@ fn a_run_that_is_not_whole_prints_no_line_and_its_record_says_why() {
     }
 }
 
-/// A run that holds no lock to publish under writes nothing into the directory and has nothing judged.
+/// A run that holds no lock to publish under leaves each entry of the directory with its bytes, has nothing judged and
+/// writes one line, its `RECORD`.
 #[test]
 fn a_run_with_no_lock_to_publish_under_writes_nothing_and_prints_no_line() {
     let stand = Stand::new("baseline", &JUDGED, 0);
-    let before = names(&held_state(&stand.lock));
+    let held = || -> Vec<(String, Vec<u8>)> {
+        let state = held_state(&stand.lock);
+        let read = |name: String| (name.clone(), std::fs::read(state.join(name)).unwrap());
+        names(&state).into_iter().map(read).collect()
+    };
+    let before = held();
     let behind = Behind::of(Ok((Ok(left()), Stopped::Clean)), whole);
     let ended = stand.end(false, LATE_US).ended(behind, stated());
+    let record = ended.record.clone();
     let mut printed = Vec::new();
     let exit = finished_held(&stand.inputs, ended, false, &mut printed, || ());
     let printed = String::from_utf8(printed).unwrap();
-    let alone = printed.trim_start().starts_with("RECORD ");
-    assert_eq!((exit, alone), (1, true), "{printed}");
-    assert_eq!(names(&held_state(&stand.lock)), before);
+    let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty()).collect();
+    let [line] = lines[..] else {
+        panic!("{printed}");
+    };
+    let line = line.strip_prefix("RECORD ").map(serde_json::from_str);
+    let line: Value = line.unwrap().unwrap();
+    assert_eq!((exit, &line["exit"]), (1, &json!(1)), "{printed}");
+    let spans = |record: &Value| record["duties"]["spans"].clone();
+    assert_eq!(spans(&line), spans(&record));
+    assert!(before.iter().any(|(name, _)| name == "printed"));
+    assert_eq!(held(), before);
 }
 
 /// A samples file of the fill span that is of another run is judged under no row, whichever of the four names in its header
