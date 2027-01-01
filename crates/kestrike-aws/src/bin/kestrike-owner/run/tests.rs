@@ -767,7 +767,8 @@ fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead
     assert_eq!((run(), table.calls()), ((2, unseeded.to_owned()), (1, 0)));
     assert_eq!(table.opens(), 2, "each run opens its store once");
     // A record whose layout the configuration does not plan: the fixture's 64 entries, where the file's
-    // 1,024 keys plan 1,088. The run plans from the record and ends refused, ahead of the lock.
+    // 1,024 keys plan 1,156, the keys with 64 spare objects and 68 removal slots above them. The run plans
+    // from the record and ends refused, ahead of the lock.
     seed_volume(&state, &mapping(DeviceKind::Ebs, 0x8061), seed_layout());
     let (status, lines) = run();
     let unplanned = "kestrike-owner: run: the configuration is refused for the mapped ebs device \

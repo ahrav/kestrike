@@ -23,7 +23,8 @@
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and removes the store session's watermark log and the volume's
-//!   local records, empties the file store's directory of the state directory, which an earlier build or
+//!   local records, empties the file store's directory of the state directory, which is the cycle's store
+//!   under several owners of one drive and under one owner holds what an earlier build or
 //!   the soak's bound run wrote, and behind them, in place, the supervisor's record, the open file and the
 //!   registrant file. Last, where the configuration names one owner, it records the session's empty
 //!   watermark, the log's first record, so a `run`

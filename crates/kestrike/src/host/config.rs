@@ -916,8 +916,8 @@ impl Config {
         })
     }
 
-    /// The instance the file names for the owner host `host`, the lookup of a peer's instance; `None` for a
-    /// host with no `host.<n>` line.
+    /// The instance the file names for the owner host `host`; `None` for a host with no `host.<n>` line. The
+    /// seed word reads its own host's instance by it, and no lookup of a peer's instance answers from it.
     pub fn instance(&self, host: Host) -> Option<InstanceId> {
         let listed = self.hosts.iter().find(|(number, _)| *number == host);
         listed.map(|(_, instance)| *instance)
