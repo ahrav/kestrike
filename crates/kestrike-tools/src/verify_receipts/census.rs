@@ -178,7 +178,8 @@ fn staged(
 /// `document` installs a [`Terminations`] guard, makes a private directory under `root`,
 /// runs [`staged`] on it, attempts to remove the files of [`Made`] below the directory that it
 /// holds open and then the directory, ignoring a removal's error, and ends the guard. A directory
-/// that cannot be opened is not held, so it stays, empty, and the fault names it. A signal the
+/// that cannot be opened is not held, so its removal goes by its path alone, which takes an empty
+/// directory and nothing else. A signal the
 /// guard recorded ends the start, and the guard hands the signal on after the removal attempt.
 /// `document` accepts a JSON object with `refusals` and `reported` arrays when exit 0
 /// accompanies an empty `refusals` array or exit 1 accompanies a nonempty one. A parse of the
@@ -196,7 +197,10 @@ fn document(
     let ran = make_temp_dir(&format!("{TOOL}-"), root)
         .map_err(|error| crash(format!("{SHOWN} cannot start: {error}")))
         .and_then(|directory| {
-            let held = File::open(&directory).map_err(|error| Fault::system(&directory, &error))?;
+            let held = File::open(&directory).map_err(|error| {
+                let _ = fs::remove_dir(&directory);
+                Fault::system(&directory, &error)
+            })?;
             let mut made = Made::new();
             let ran = staged(starts, &directory, catalog, inventory, &mut made);
             let _ = unmade(&directory, &held, &made);
