@@ -1456,8 +1456,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 !(fits(read.value(), session, layout) && own_chain(owner, read.value()))
             });
         if let Some(roll) = self.rolling.as_mut() {
-            // No bound roll starts from an unfit view. An exit that runs reads each view of its tenure and judges it
-            // itself, so a transfer still sees that its target is no longer the standby.
+            // No bound roll starts from an unfit view: it stops the open, and a roll starts at `Opened` alone. So one
+            // that arrives while an exit runs is left to that exit, which reads each view of its tenure and judges it
+            // itself: a transfer still sees that its target is no longer the standby. The view that builds the set is
+            // the open's own to judge.
             roll.viewed = (shard.as_ref().map(|read| *read.value()))
                 .filter(|_| names && (!unfit || roll.planned.is_some()));
             roll.volume_read = volume.is_some();

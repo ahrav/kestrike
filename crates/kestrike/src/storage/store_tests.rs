@@ -906,9 +906,9 @@ fn a_page_fence_that_names_no_tenure_refuses_at_the_client_and_leaves_its_mark()
 
 /// PAGE-FENCE holds for the marks a client raises and not for one that its log already holds. A build whose decoder
 /// took every fence could raise a mark to one that breaks the rule. On such a log the damaged page at the marked
-/// version is a regression and no codec refusal, and so is the page that repairs it, at each open: every fence that
-/// passes the rule lies below the mark. On a log with no such mark the same two reads refuse the codec and read the
-/// repair.
+/// version is a regression and no codec refusal, and so is a page that repairs it at a fence below the mark, at each
+/// open; here the mark stands at the last generation, above every session. On a log with no such mark the same two
+/// reads refuse the codec and read the repair.
 #[test]
 fn a_logged_mark_of_a_refused_fence_loads_and_refuses_the_page_that_repairs_the_damaged_one() {
     use crate::storage::store::Tracked;
