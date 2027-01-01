@@ -25,9 +25,11 @@
 //! `receipt-sha256` and `register-sha256` name the readiness receipt and its exception register. A rollback decision
 //! states `kind=rollback`, `color=any` and `rollback=none`: it covers each color of its release's order.
 //!
-//! - ONE-ENCODING: [`Authorization::read`] takes exactly the bytes that the writer of this module writes, at most
-//!   [`DECISION_BYTES`] of them. It refuses an absent, a further, a repeated or a reordered line, an uppercase digit,
-//!   a leading zero and an absent last line feed. A name is 1 to 128 printable ASCII characters with no space.
+//! - ONE-ENCODING: each statement that [`Authorization::read`] accepts has one spelling, of at most
+//!   [`DECISION_BYTES`] bytes. The reader refuses an absent, a further, a repeated or a reordered line, an uppercase
+//!   digit, a leading zero and an absent last line feed. A name is 1 to 128 printable ASCII characters with no space.
+//!   The tests' writer gives that spelling for a statement that the reader accepts, and it also writes one that the
+//!   reader refuses.
 //! - ONE-VERSION: version 1 is the one version. Another number is refused by that number and never read as version 1.
 //! - ONE-CONSTRUCTOR: [`Authorization::read`] alone makes an [`Authorization`] in a build that ships. The fields are
 //!   private to this module, so no caller states one that a file did not.
@@ -73,7 +75,7 @@ pub enum DecisionRefusal {
     Length,
     /// The file states this version, and the reader takes version 1 alone.
     Version(u32),
-    /// The first line, counted from 1, at which the file is none that the writer writes (ONE-ENCODING).
+    /// The first line, counted from 1, that is not in its one form, whatever stands behind it (ONE-ENCODING).
     Line(usize),
     /// The decision names another zone than the wave's, or a start names another color.
     Wave,
@@ -145,16 +147,14 @@ fn optional(value: &str) -> Option<Option<[u8; 32]>> {
 
 impl<'a> Statement<'a> {
     /// The fields of the file `bytes` (ONE-ENCODING). Each line has one key and each value one spelling, so one set of
-    /// fields has one file.
+    /// fields has one file. The lines are those of the longest start of `bytes` that is UTF-8 text, so a line that
+    /// holds another byte has no end there and is refused by itself.
     fn read(bytes: &'a [u8]) -> Result<Self, DecisionRefusal> {
         if bytes.len() > DECISION_BYTES {
             return Err(DecisionRefusal::Length);
         }
-        let rest = std::str::from_utf8(bytes).map_err(|error| {
-            let ahead = bytes[..error.valid_up_to()].iter();
-            DecisionRefusal::Line(1 + ahead.filter(|&&byte| byte == b'\n').count())
-        })?;
-        let mut lines = Lines { rest, at: 0 };
+        let text = bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+        let mut lines = Lines { rest: text, at: 0 };
         let version = lines.next("wave-decision", number)?;
         if version != VERSION {
             return Err(DecisionRefusal::Version(version));
@@ -185,7 +185,7 @@ impl<'a> Statement<'a> {
             until_s: lines.next("until", number)?,
         };
         match lines.rest {
-            "" => Ok(statement),
+            "" if text.len() == bytes.len() => Ok(statement),
             _ => Err(DecisionRefusal::Line(lines.at + 1)),
         }
     }
@@ -262,9 +262,9 @@ pub struct Authorization {
 }
 
 impl Authorization {
-    /// The authorization of `wave` that the decision file `bytes` gives. `wall_s` is the wall clock in seconds since
-    /// 1970 and `now_us` the clock of the gate that will decide the command, both of one reading. The authorization
-    /// ends at `until_us` on the gate's clock, or at the decision's own end where that comes first.
+    /// The authorization of `wave` that the decision file `bytes` gives. `wall_us` is the wall clock in microseconds
+    /// since 1970 and `now_us` the clock of the gate that will decide the command, both of one reading. The
+    /// authorization ends at `until_us` on the gate's clock, or at the decision's own end where that comes first.
     ///
     /// # Errors
     ///
@@ -273,20 +273,23 @@ impl Authorization {
         bytes: &[u8],
         wave: Wave,
         until_us: u64,
-        wall_s: u64,
+        wall_us: u64,
         now_us: u64,
     ) -> Result<Self, DecisionRefusal> {
         let stated = Statement::read(bytes)?;
         if stated.zone != wave.zone || stated.color.is_some_and(|color| color != wave.color) {
             return Err(DecisionRefusal::Wave);
         }
-        if wall_s < stated.issued_s {
+        // A file may state any `u64` of seconds, whose microseconds a `u64` does not hold.
+        let stated_us = |seconds: u64| u128::from(seconds) * 1_000_000;
+        let (wall_us, end_us) = (u128::from(wall_us), stated_us(stated.until_s));
+        if wall_us < stated_us(stated.issued_s) {
             return Err(DecisionRefusal::Early);
         }
-        if wall_s >= stated.until_s {
+        if wall_us >= end_us {
             return Err(DecisionRefusal::Ended);
         }
-        let left_us = (stated.until_s - wall_s).saturating_mul(1_000_000);
+        let left_us = u64::try_from(end_us - wall_us).unwrap_or(u64::MAX);
         Ok(Self {
             wave,
             kind: stated.kind,
@@ -342,7 +345,8 @@ impl Authorization {
 
 #[cfg(test)]
 impl fmt::Display for Statement<'_> {
-    /// The decision's file.
+    /// The file of the statement, in the one spelling that the reader takes. The statement is not checked: one that the
+    /// reader refuses is written as well.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self.kind {
             Kind::Start => "start",
@@ -382,13 +386,29 @@ pub(crate) const MADE_ROLLBACK: [u8; 32] = [0xB4; 32];
 impl Statement<'_> {
     /// A decision of `kind` for `release`, issued at `issued_s`, with no end and, for a start, no way back.
     pub(crate) fn of(kind: Kind, release: &Release, wave: Wave, issued_s: u64) -> Self {
+        let descriptor = Sha256::digest(release_text(release)).into();
+        Self::toward(
+            kind,
+            (release.id, release.target, descriptor),
+            wave,
+            issued_s,
+        )
+    }
+
+    /// [`Statement::of`] for the release of this id, target and descriptor.
+    fn toward(
+        kind: Kind,
+        (release, target, descriptor): (u64, [u8; 32], [u8; 32]),
+        wave: Wave,
+        issued_s: u64,
+    ) -> Self {
         Self {
             kind,
             zone: wave.zone,
             color: (kind == Kind::Start).then_some(wave.color),
-            release: release.id,
-            target: release.target,
-            descriptor: Sha256::digest(release_text(release)).into(),
+            release,
+            target,
+            descriptor,
             rollback: None,
             receipt: [0x61; 32],
             register: [0x62; 32],
@@ -397,6 +417,13 @@ impl Statement<'_> {
             issued_s,
             until_s: u64::MAX,
         }
+    }
+
+    /// The authorization of `wave`, with the end `until_us`, that the statement's file gives at its time of issue.
+    pub(crate) fn taken(&self, wave: Wave, until_us: u64) -> Authorization {
+        let (file, wall_us) = (self.to_string(), self.issued_s * 1_000_000);
+        Authorization::read(file.as_bytes(), wave, until_us, wall_us, 0)
+            .expect("the tests' decision reads")
     }
 }
 
@@ -411,19 +438,21 @@ impl Authorization {
             static ISSUED: std::cell::Cell<u64> = const { std::cell::Cell::new(4_000_000_000) };
         }
         let issued_s = ISSUED.replace(ISSUED.get() + 1);
-        let file = Statement::of(Kind::Start, release, wave, issued_s).to_string();
-        let mut read = Self::read(file.as_bytes(), wave, until_us, issued_s, 0)
-            .expect("the tests' decision reads");
+        let decision = Statement::of(Kind::Start, release, wave, issued_s);
+        let mut read = decision.taken(wave, until_us);
         read.digest = MADE_START;
         read
     }
 
-    /// The same authorization from a rollback decision, under [`MADE_ROLLBACK`]. Two of them for one release and one
-    /// end are equal, as two reads of one file are.
-    pub(crate) fn returning(mut self) -> Self {
-        (self.kind, self.digest) = (Kind::Rollback, MADE_ROLLBACK);
-        self.issued_s = 0;
-        self
+    /// The authorization of a rollback decision written for the same release and read back for the same wave and end,
+    /// under [`MADE_ROLLBACK`]. Each call states one time of issue, so two of them for one release, wave and end are
+    /// reads of one file.
+    pub(crate) fn returning(self) -> Self {
+        let release = (self.release, self.target, self.descriptor);
+        let decision = Statement::toward(Kind::Rollback, release, self.wave, 4_000_000_000);
+        let mut read = decision.taken(self.wave, self.until_us);
+        read.digest = MADE_ROLLBACK;
+        read
     }
 
     /// The same decision read again for the end `until_us`.

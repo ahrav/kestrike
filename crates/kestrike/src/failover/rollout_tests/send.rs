@@ -169,6 +169,12 @@ fn brief(wave: &Option<(Release, Authorization)>) -> Option<(u64, Color, u64)> {
     (wave.as_ref()).map(|(release, granted)| (release.id, granted.wave().color, granted.until_us()))
 }
 
+/// What an installed wave shows of its row in [`grant`]: the release, the color and the end.
+fn shown(wave: &Option<(Release, Authorization)>) -> Option<(Release, Color, u64)> {
+    (wave.as_ref())
+        .map(|(release, granted)| (release.clone(), granted.wave().color, granted.until_us()))
+}
+
 fn walk(table: &[Entry]) -> Vec<String> {
     let mut failures = Vec::new();
     let stands = std::iter::once(None).chain(State::ALL.map(Some));
@@ -204,6 +210,9 @@ fn walk(table: &[Entry]) -> Vec<String> {
                 let (was, now) = (brief(&ahead), brief(&held(&gate)));
                 let holds = format!("the gate holds {now:?} behind {was:?}");
                 failures.push(format!("{pair}: the entry states {stated}, {holds}"));
+            }
+            if *installs && shown(&held(&gate)) != shown(&Some(grant(send))) {
+                failures.push(format!("{pair}: the installed wave is not its row's"));
             }
         }
     }
