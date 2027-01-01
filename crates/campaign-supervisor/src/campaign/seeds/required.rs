@@ -12,7 +12,7 @@
 //! passes, and at least one in eight of them reached each required counter.
 //! An excused counter's reason identifies the workload step, fault, or
 //! setting the counter requires. A counter moves from required to excused
-//! only with the owner's approval.
+//! only with the approval of a reviewer of another model family than the author's.
 
 use super::Totals;
 

@@ -738,6 +738,11 @@
       "deeper-suffix: depth=7 children=2 faults=12 advances=16: 254 nodes credited, 128 leaves walked alike, 281 unexplored, deepest leaf 7, 0 problems",
       "deeper-suffix: 2 trees complete within their bounds, every leaf passing"
     ],
+    "grace-other-seeds": [
+      "grace-seeds: 0x16a00,0x26a00,0x36a00,0x46a00,0x56a00,0x66a00,0x76a00,0x86a00,0x96a00,0xa6a00,0xb6a00,0xc6a00,0xd6a00,0xe6a00,0xf6a00,0x106a00: 16 traces replayed, 256 steps",
+      "grace-seeds: 17 pairs of action and outcome reached: begin Ok, complete Start, elsewhere closes, elsewhere open, init, observe Gone, observe Visible, pin Active, pin Ok, pin Terminal, release Held, remove Ok, retire closes, retire open, unpin Ok, visit inactive, visit pin",
+      "grace-seeds: control: seed 0x36a00 under UnpinDropped: words at 5: (9223372036854775807, 0, [0, 9223372036854775806], None)"
+    ],
     "x86-crc-chains": [
       "isa: crc-chains ran 1905 times; x86_64 sse4.2=true pclmulqdq=true"
     ],

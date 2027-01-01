@@ -25,19 +25,53 @@ provisional numbers".
 
 ## ebs-hit-path
 
-**The unit's records are of older sources than this tree's.** The calibration record
-`campaign-perf/controls/ebs-hit-path.calibration.json` and the audit
-`campaign-perf/audit/ebs-hit-path.json` bind the files under `campaign-perf/bench/` and
-the cell's start recipe by blob, and files of both differ from those blobs in this
-tree. The freeze stage refuses the unit until it is enrolled anew. An enrollment needs a
-measured run on the unit's cell.
+**What the next enrollment reads.** The committed calibration record
+`campaign-perf/controls/ebs-hit-path.calibration.json` and the committed audit
+`campaign-perf/audit/ebs-hit-path.json` are of older sources than this tree's, and the
+freeze stage refuses the unit until it is enrolled anew. At its own base commit, on the
+declared host class, the next enrollment reads three things of the measuring binary
+`kestrike-measure` that `check build` publishes:
+
+- The mean run of `busy_ns_per_hit` and its noise, from the runs of the calibration's
+  null sessions.
+- The ratio for `share.value`, from a profile of one measure run: the part of the owner
+  thread's samples that pass through the surface, those of idle turns with them, divided by
+  the busy fraction of the run. "Share of attributed cost" below states the rule.
+- The generator's share of the saturation, `generator.share_ppm` of each run's
+  `cell-record`, against the bound of 250,000 below.
+
+**What the audit answers to.** The next enrollment's audit states these three matters as
+they stand here:
+
+- What `WORK` covers. For the load, the saturation and the refill the digest holds each
+  distinct row of op, key, bytes and outcome. For the steady and the restart phase it
+  holds the set of pairs of op and outcome alone. There a wrong result changes `WORK`
+  where it adds the first or removes the last occurrence of a pair in that phase. A stored
+  key that reads `miss` adds no pair where an absent key of the tape read `miss` in that
+  phase too. `check verify` fails a run with a `mismatched` get in any phase, so such a run
+  prints no `WORK` line.
+- The idle turns' work reaches the busy time. An owner thread whose idle turns carry
+  vector work can hold the processor's fast vector state, and then its busy figure falls
+  with no line of the hit changed. A kept change that alters the work of the idle turns is
+  read for that: its audit flags that the gain can come from that state. The counts and
+  the span of the `BUSY` line do not tell such a gain from less work in a turn, so the
+  audit answers "not determined" on this point where no controlled comparison and no
+  reading of the state tells the two apart.
+- The two citations of the harness's verdict on a hit, both in `cell/ops.rs` under
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/`. In a run that compares whole
+  and asks for the version, as each run of this unit does, `Local::deliver` compares each
+  chunk with its key's pattern, and `judge` answers `Hit` only where every chunk compared
+  equal and the read's key, version, split and length are the ones asked. The calibration
+  record and the audit hold no pin of that file, and its digest among the `inputs` of
+  `bench/workload.json` is of an earlier text. So the audit cites the commit, the function
+  and the line there as the enrollment finds them.
 
 **The driver and the check are shared.** The contract `campaign-perf/nvme/` of the units
 `nvme-hit-path` and `nvme-fill-path` runs them on its own inputs. A unit's run file names
 its directory of inputs as `inputs`, a path of plain names from the root of the checkout,
 and the correctness command names it as `--inputs`; both read the device kind from the
 workload there. For the kind `ebs` the check starts the measure's word `measure`. The
-driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, on either
+driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, on each
 kind, and this unit's row reads the first. A change of the shared driver or check makes
 this unit's records stale, since they bind those files.
 
@@ -363,10 +397,11 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   time counted: 779 of the 18,002 samples of the first survey's saturation profile,
   whose command and sums `survey/profile.md` holds. That profile is of the first
   survey's build, which holds no count, and a sample there names no turn, so no figure
-  of the surface's time inside a busy turn stands. The enrollment reads the share again
-  from a profile of its own commit: the samples through the surface's files over the
-  owner thread's samples, divided by the busy share of that run, with the surface's
-  samples in idle turns counted in.
+  of the surface's time inside a busy turn stands. The enrollment reads `share.value`
+  again as a ratio from a profile of its own commit: the samples through the surface's
+  files, those of idle turns with them, over the owner thread's samples, divided by the
+  busy fraction of that run. That ratio is not the measured part of the busy time spent in
+  the surface, since its numerator holds idle turns.
 - Artifact: `target/campaign-perf/measure`, the measure executable `check build`
   publishes. The bench command is `target/campaign-perf/driver` followed by a run file
   under `campaign-perf/bench/`.
