@@ -10651,7 +10651,9 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 /// the name. The test executable's own `-Z` behind the `--` is an option of the run, and the
 /// reader takes its command. Cargo and the test executable end with an error at a value joined to an
 /// option that takes none, as in `--tests=oops`, and the reader takes neither command, where it takes
-/// one with a value joined to `--message-format` and `--color`. Each row holds a command's words
+/// one with a value joined to `--message-format` and `--color`. Cargo also refuses a command in which
+/// `-p` or `--test` has a flag or nothing for its value, and one with `--doc` beside an option that
+/// selects the library's target or a test target. Each row holds a command's words
 /// and two lists of problems.
 /// - The first is of the command with a test of the keeper `gate.rs`. On a command that runs no
 ///   test the name is refused as a path that no command explains, though the command selects the
@@ -10663,6 +10665,9 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 ///   keeper keeps its problem that no lane names a test of it, beside the refusal of the path.
 ///
 /// A reader that takes one of these commands leaves no problem where its row expects one.
+///
+/// The two commands behind the table hold `--doc` beside a test target, with the name in quotes, which
+/// keep the line from the form of a documentation step.
 #[test]
 fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
     defined("kestrike/src/storage/gate.rs", GATE_CASE);
@@ -10704,6 +10709,10 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --all-targets=oops -- --exact"),
         unrun("-p kestrike --lib --offline=oops -- --exact"),
         unrun("-p kestrike --lib -- --include-ignored=oops --exact"),
+        unrun("-p --workspace --lib -- --exact"),
+        unrun("-p kestrike --lib --test --no-run -- --exact"),
+        unrun("-p kestrike --lib --test= -- --exact"),
+        unrun("-p kestrike --lib --doc -- --exact"),
         (
             "-p kestrike --lib --message-format=json -- --color=never --exact",
             vec![],
@@ -10727,7 +10736,20 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
             )
         })
         .collect();
-    assert_eq!(found, commands);
+    assert_eq!(
+        (
+            found,
+            sole_witness(&format!(
+                "-p kestrike --doc --tests -- --exact \"{CHURN_CASE}\""
+            )),
+            commanded("-p kestrike --doc --test storage_unit -- \"storage::hit_tests::\""),
+        ),
+        (
+            commands.to_vec(),
+            vec![unnamed, unread(CHURN_CASE)],
+            vec!["the test storage::hit_tests:: of storage that a lane runs in the library's target by name builds in storage_unit".to_owned()],
+        )
+    );
 }
 
 /// Behind the command's `--`, an option of the test executable that takes a value takes the next

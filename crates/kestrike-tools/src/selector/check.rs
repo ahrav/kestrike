@@ -6541,7 +6541,8 @@ const VALUED: [&str; 7] = [
 /// alone: a word that holds a brace, `*`, `?`, `[` or `~` outside quotes, which Bash can expand
 /// into other words, leaves the command unread as `$`, a backquote, an operator and a quote or a
 /// backslash that the line leaves open do: the reader joins no lines. One `-p` or
-/// `--package` names a package by a plain name. Cargo reads a package from `-pNAME` and from a
+/// `--package` names a package by a plain name, which opens with no `-`: Cargo refuses a flag in the
+/// place of a value. Cargo reads a package from `-pNAME` and from a
 /// group of short options that ends in `p` as well, as in `-qp NAME`, where the options ahead of
 /// `p` are of `q`, `r` and `v`, which take no value: the reader takes no command with such a
 /// word, so it counts no package short. A command with `--workspace` or
@@ -6585,8 +6586,11 @@ const VALUED: [&str; 7] = [
 /// by a `--test` of its own, and the library's target with every test target of the package by
 /// `--tests` or by `--all-targets`. Under `--benches` Cargo runs the library's test executable
 /// while the `[lib]` table of the package's manifest does not set `bench` to `false`, and it runs
-/// no test target. A `--test` value is read without its quotes and names a target by a plain
-/// name, as `-p` names a package: the reader takes no command with another value, such as a
+/// no test target. Cargo runs documentation cases alone under `--doc` and refuses that option beside
+/// any other that selects a target: the reader takes no command with `--doc` and one that selects the
+/// library's target or a test target. A `--test` value is read without its quotes and names a
+/// target by a plain name, as `-p` names a package: the reader takes no command with another value,
+/// such as a
 /// pattern, since it lists no test targets of a package that a pattern could match. The reader
 /// lists no default targets of a package: on a command that names
 /// no target, a name that another unit-test target alone builds is refused, though Cargo would
@@ -6603,10 +6607,11 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     }
     let (mut packages, mut tests) = (Vec::new(), Vec::new());
     let (mut library, mut every, mut others) = (false, false, false);
+    let mut documentation = false;
     let mut names = words.len();
     let plain = |name: &str| {
         let part = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
-        !name.is_empty() && name.chars().all(part)
+        !name.is_empty() && !name.starts_with('-') && name.chars().all(part)
     };
     let mut rest = (test + 1..words.len()).map(|at| (at, words[at].text.as_str()));
     while let Some((at, word)) = rest.next() {
@@ -6640,7 +6645,8 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
             "--workspace" | "--all" => return None,
             "--no-run" | "--help" => return None,
             "--config" | "--target" | "--manifest-path" => return None,
-            "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--bench" => others = true,
+            "--doc" => documentation = true,
+            "--bins" | "--bin" | "--examples" | "--example" | "--bench" => others = true,
             glued
                 if glued.strip_prefix('-').is_some_and(|flags| {
                     flags
@@ -6656,6 +6662,9 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     let [package] = &packages[..] else {
         return None;
     };
+    if documentation && (library || every || !tests.is_empty()) {
+        return None;
+    }
     if words[names..].iter().any(|word| word.text == "--") {
         return None;
     }
@@ -6706,7 +6715,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     let reach = if package == "kestrike" && skips && !exact {
         Reach::Unread
     } else if package == "kestrike" {
-        let library = library || every || (tests.is_empty() && !others);
+        let library = library || every || (tests.is_empty() && !others && !documentation);
         Reach::Kernel {
             library,
             tests,
