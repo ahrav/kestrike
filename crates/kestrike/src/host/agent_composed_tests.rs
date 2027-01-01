@@ -2246,8 +2246,6 @@ fn watch(scene: Scene) -> Seen {
         (scene.window).map(|rounds| Windowed::of(rounds * ROUND_US)),
     );
     staged_over(volume, |mut stage| {
-        // The owner's authority stands; C's is built under the double's own period and window.
-        drop(settings);
         let ahead = Rc::new(Cell::new(0));
         let clock = Moved {
             rounds: Rc::clone(&stage.rounds.now),
@@ -2259,7 +2257,10 @@ fn watch(scene: Scene) -> Seen {
             .find_map(|entry| entry.holder.then_some(entry.pair))
             .expect("the owner's pair holds the table");
         let (mut owner, mut standby) = agents(&store);
+        // `Periods::new` holds the duties' periods to the owner's own window (POLL-WITHIN-WINDOW), as a host's
+        // configuration does. C's authority and duties are built under the double's own period and window.
         let mut duties = linked_duties(&stage, records(), owner.link);
+        drop(settings);
         let (turns, round_now) = (Cell::new(0), Cell::new(0));
         let anchor = Cell::new(None::<(u64, usize, usize)>);
         // The medium commands up to the newest poll, and those of the polls whose turn reads `SERVES`.
@@ -2532,21 +2533,25 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
 
     // No Report is certified behind the preempt, so none withdraws the owner. `Machine::renew` puts the window's
     // end one window behind the last certified Report's submission, two rounds ahead of the anchor, and a Report
-    // past its deadline moves it nowhere: the window's length, and not that deadline, decides whether the owner
-    // refuses ahead of its deposition.
+    // past its deadline moves it nowhere. A serving clock 40 rounds on reads that end ahead of the owner's
+    // deposition and an unmoved one does not: the window's end, and not that deadline, decides whether the owner
+    // refuses ahead of it.
     let silent = u64::MAX;
     let unanswered = |scene| Scene { silent, ..scene };
     let timed_out = Some(ReportedRefusal::ReportTimeout);
-    let window = Some(10);
+    let (window, serving_moves) = (short, 40);
     let ends_ahead = Seen {
         turns: vec![(SERVES, 8), (TIMED_OUT, 13)],
         sealed: vec![(sealed_serving(timed_out), ROSE)],
         reports: 1,
         ..serves_on()
     };
-    let seen = watch(unanswered(Scene { window, ..TAKEN }));
-    assert_eq!(seen, ends_ahead);
-    let window = short;
+    let near = Scene {
+        window,
+        serving_moves,
+        ..TAKEN
+    };
+    assert_eq!(watch(unanswered(near)), ends_ahead);
     let outlasts = Seen {
         reports: 1,
         ..serves_on()
