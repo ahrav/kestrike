@@ -213,8 +213,9 @@ shard, and hears nothing of it while its clock stands still.
   The owner's unit repeats `the host reports <bytes> bytes of memory, fewer than the <bytes> bytes the budgets of its owners admit`
   on its error stream, or the older `MemAvailable` line: the host's memory does not hold its owners. Move or stop one owner
   that the line names, or place this one on another host ([RB-activation](RB-activation.md), step 9); the `MemAvailable`
-  line names no owner, so read the host's running owners with `kestrike-inspect owners`. There a process that serves
-  several ranges of one drive shows one line for each range, named by its directory `owner.<k>`, and one for the thread
+  line names no owner, so read the host's running owners with `kestrike-inspect owners`. There, and in each of the
+  unit's two lines that name owners, a process that serves several ranges of one drive has one entry for each range,
+  named by its directory `owner.<k>`, and one for the thread
   that holds the drive, named by the configuration: that last one is no owner that moves by itself, and a stop of the
   process ends each of its ranges. Or the unit repeats
   `this start's permitted processors number <n> and the host's running owners leave <n> of them free`, a line that

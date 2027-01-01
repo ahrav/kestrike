@@ -936,7 +936,11 @@
   [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) stands for
   this unit, under the unit's lock and by the rule in that step's Action, which states the lock, when a hold
   stands, when it has ended and what a file that cannot be read shows:
-  `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`, then `cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole`, then `exec 8<&-`. A read
+  `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`, then `cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole`, then `exec 8<&-`. At each read of this
+  step that printed `locked`, and ahead of that release, record the time and read
+  `systemctl is-enabled kestrike-reconciler` and `systemctl is-active kestrike-reconciler`, each by a command of its
+  own; keep each word that is printed, also where its command exits above 0. So a record pairs a hold with the unit as
+  it stood under the same lock. A read
   without `whole` is no read of the holds, and the file stands as a hold: this step appends no line and
   cuts no torn tail. A repair
   of the directory file takes `{directory_lock}` first, by part 1 of
@@ -1101,16 +1105,23 @@
     The start rule, for every start of this step. While a return of R1 that an exit refused is outstanding, a later
     exit does not clear that exit: start only where the branches of both permit it. Read the unit's retained withdrawals, each
     behind the `Started` line of its run, by the command with which the branch for exit 3 reads every run that the
-    journal holds, with `Started|ClientWithdrawn` as its pattern, under `pipefail`. Where the read fails, issue no
+    journal holds, with `Started|ClientWithdrawn|code=exited, status=3/` as its pattern, under `pipefail`. An ending
+    with status 3 whose run has no `ClientWithdrawn` line is an unread alarm: issue no start, and record and
+    escalate it with any kept label to `{escalation_store}` as the branch for exit 3 does. Only a recorded clearance of
+    `{escalation_store}` for that run lifts this stop, and the other checks of a start still apply. Where the read
+    fails, issue no
     start and send `{escalation_owner}` its result with any kept label and its source. Where a read that succeeded
     prints no `Started` line, or a `Log` withdrawal in it has no `Started` line ahead of it, or a kept `log` label
     has no `Log` withdrawal in it, or the three conditions are not read from a time that is shown to lie at or ahead
     of the start of the label's run, issue no start and escalate to `{escalation_owner}` with the line or the label
     and its source. Where the unit's journal, or a
     label that [RB-route-store](RB-route-store.md) kept, shows an earlier run that withdrew under `Log`, and either
-    this start follows that kept label or no start since then is shown to have met the `Log` branch's three
-    conditions, those conditions hold for this start too, over the whole time from the start of that run to this
-    reading. With one of them open or failed, issue no start and leave the unit stopped. A lost or replaced watermark
+    this start follows that kept label or no start since then is shown to have met that run's `Log` branch in
+    full, this start needs the readings of that branch, its case with no line `the watermark did not record: <error>`
+    among them. Where the branch refuses a start or hands the case over, issue none. Where it permits one, the repair
+    that it asks is shown made, and its three conditions hold for this start too, over the whole time from the start of
+    that run to this reading. With one of them open or failed, issue no start and leave the unit stopped. A lost or
+    replaced watermark
     file, or a cause of the failed write that you cannot confirm, goes to the step that the `Log` branch names for it.
     Every other case of a start refused on these conditions goes to `{escalation_owner}` with the reason, the
     journal's line and the readings. If R1 recorded a boot setting withheld on refusal, include that run

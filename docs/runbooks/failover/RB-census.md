@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 67 |
+| Revision | 68 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -468,9 +468,12 @@
   once where none is owed, `{oncall}` releases `{directory_lock}` and resumes the deploy dispatch from the stop
   that this step set, as each stop of this step ahead of the restart does (the Deviation), and records both
   with their times.
-  Where the hold was read and the unit's `systemctl is-active kestrike-reconciler` word at that read is `active`,
-  `activating`, `reloading` or `deactivating`, also send `{escalation_owner}` the hold's lines, that word with the
-  unit's `systemctl is-enabled kestrike-reconciler` word, and the time of the read.
+  Where the hold was read, read the unit's `systemctl is-active kestrike-reconciler` and
+  `systemctl is-enabled kestrike-reconciler` words, each by a command of its own, and the time directly behind that read,
+  ahead of any put-back and of the release of the unit's lock; keep each word that is printed, also where its command
+  exits above 0. Where the first
+  reads `active`, `activating`, `reloading` or `deactivating`, also send `{escalation_owner}` the hold's lines, both words
+  and the time of the read.
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) says how that contact reaches the
   restore's run; the unit is not referred there. This read stops no unit: a unit in one of those four states may run on
   until a run of [step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) or the restore's
@@ -634,8 +637,10 @@
   `{config}` untouched and starts nothing; report the edit as still installed only if shown. If the lock is taken and
   a hold stands by step R1's rule, identify this pass's install, put the kept copy back under the lock, show equality
   and start nothing. The second stop is after the put-back and the wait, at the locked hold read immediately ahead of
-  the start. If a hold stands, the lock is not taken, or an `end` line marked `left` stands there for whose run no
-  later checked start of this unit on this host is recorded, this step leaves the returned file untouched and gives no
+  the start. If a hold stands, the lock is not taken, or a return of step R1 for this unit on this host is outstanding
+  by the whole rule of [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s Action, an
+  `end` line marked `left`, an owed boot setting and an unread record among them, this step leaves the returned file
+  untouched and gives no
   start. After either stop, once every hold has ended and no restore is owed, if the unit is still stopped, go to
   [RB-control-plane](RB-control-plane.md) step 3 by exit status. Before a start it calls for, that step must obtain
   `Table.TableId` matching the recorded `TableId` for each outstanding `left` run where due. An unidentified run, a
@@ -646,7 +651,8 @@
   not owed, `{oncall}` releases the locks this step holds, including `{directory_lock}`, and resumes the dispatch from
   the stop this step set; record both dispositions and their times in `{evidence_store}`. If the unit's lock was not
   taken or the comparison failed while a restore is still owed, do not treat it as completed: hand the unresolved
-  restore, the held directory lock and this step's dispatch stop, as applicable, to `{escalation_owner}` and record
+  restore, each lock that this step still holds, the unit's lock and `{directory_lock}` alike, and this step's dispatch
+  stop, as applicable, to `{escalation_owner}` and record
   that handoff. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
   opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects

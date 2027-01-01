@@ -259,7 +259,10 @@
   certificate of a public authority alone.
 - **Expected invariant:** the unit runs and `client` reads `Admitted`: an outage withdraws no client.
 - **Timeout:** none for the step; 10 s for each of its two reads on `{reconciler_host}`.
-- **Deviation:** by the client that withdrew, or by the unit's state where none did:
+- **Deviation:** by the client that withdrew, or by the unit's state where none did. Ahead of each case by the unit, its
+  journal or `client`, read the unit's holds as the case for a held unit below states. That case takes a unit under a hold
+  of [step R1](#step-r1-stop-the-reconciler-before-the-restore) whose `<run>` word does not open with `to:`, a unit whose
+  lock another run holds and a unit whose file stands as a hold; a `to:` hold keeps the road that it has below:
   - No client withdrew, the unit runs, and its journal line names a code. `AccessDeniedException`: the role
     the service signs as lacks `dynamodb:GetItem`, and a role that holds `dynamodb:DescribeTable` alone starts
     and then fails every read; it goes to the role's owner: escalate to `{escalation_owner}` with the line, as
@@ -299,6 +302,10 @@
     reconciler's journal does not carry it: a `ClientWithdrawn` line there names the reconciler's own alarm.
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
     [a host owner's failed watermark log](#a-host-owners-failed-watermark-log).
+  - The unit is stopped on exit 3 and its journal shows no `ClientWithdrawn` line for that run: its alarm is unread.
+    Follow the branch for exit 3 of [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) for
+    an unread alarm, which changes nothing and escalates to `{escalation_store}`, and read the outage from the hosts'
+    entries and the provider's check of this step.
   - No client withdrew and the unit does not run: it reads `failed` after exit 2, 4 or 126 and after a stop
     that outlasted `TimeoutStopSec`, `inactive` after a stop whose run exits 0, or `activating (auto-restart)` between
     two runs, since it starts again every 75 s after exit 1,
@@ -1027,7 +1034,7 @@ them.
   records account for them and show no outstanding return. This rollback still requires `describe-table` to show the
   `TableId` it recorded. Decide the return from the table, jobs, state and exit records before either act, and
   hold a start to the [start rule](RB-control-plane.md#step-3-restart-a-stopped-service) of RB-control-plane step 3 on
-  an earlier withdrawal under `Log`. If the
+  an earlier withdrawal under `Log` and on an earlier exit 3 whose alarm is unread. If the
   table check refuses, or if a start owed by the saved state is refused by that rule, or for an exit, an unread outcome
   or a unit not
   shown stopped, enable nothing and start nothing. Under this run's written hold, confirm `disabled`, using the
