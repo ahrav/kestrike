@@ -408,6 +408,8 @@ pub(super) struct Script {
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
     /// A case's act on the polling thread where the claim's stop answered an asking of the scripted stages ([`Stages::stop_function`]), ahead of everything the stages do behind that answer.
     pub(super) at_answer: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A case's act on the polling thread where the scripted environment's stage returns, behind everything the stage does and ahead of everything its caller does with the answer.
+    pub(super) at_exit: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
     listed: RefCell<Vec<Listed>>,
@@ -541,6 +543,66 @@ struct Scripted {
 }
 
 impl Scripted {
+    /// The scripted environment's stage, whose return the stages' [`environment`](Stages::environment) gives its caller behind the script's act at that return.
+    fn initialized(
+        &mut self,
+        config: &EnvConfig<'_>,
+        reservation: &mut Option<Reservation<'static>>,
+    ) -> Result<Environment, EnvError> {
+        assert_eq!(config.core, CORE, "the environment's core is the caller's");
+        assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
+        let allowed = self.script.listing.borrow().clone();
+        let inventory = || allowed_devices(&mappings(self.script.volume.get()));
+        assert_eq!(config.allowed, allowed.unwrap_or_else(inventory));
+        let refused = self.script.up(Stage::Environment);
+        self.script.room();
+        if let Some(command) = self.script.function.get() {
+            self.pci.set_command(command);
+        }
+        // The stage keeps the scripted native log for its start, whatever its outcome.
+        if let Some(log) = self.script.probe.get() {
+            self.script.kept.keep(log.to_owned());
+        }
+        let initialization = self.script.initialization.take();
+        let initialized = initialization.map(|run| run(&self.script.kept));
+        let unconfigured = [Plant::Unconfigured, Plant::UnconfiguredUnmappable];
+        if refused
+            && unconfigured
+                .into_iter()
+                .any(|plant| self.script.plants(plant))
+        {
+            // A refused configuration leaves the reservation in the start's slot.
+            return Err(EnvError::Config);
+        }
+        // The process latches at its first initialization past the configuration checks, whatever its outcome.
+        let reservation = reservation.take();
+        reservation
+            .expect("the start holds its reservation")
+            .spent();
+        // The native initialization maps the libraries' first pages, whatever it then returns.
+        if let Some(made) = self.script.made.borrow().as_ref() {
+            for page in STARTED {
+                made.library.take(page, LIBRARY_PAGE);
+            }
+            made.started();
+            // As the environment's own initialization does at its native step's return: a page hold the pin refused names the failure, and behind a step that returned 0 the environment goes back live and not ready.
+            if let Some(unheld) = pin::refused() {
+                return match refused {
+                    true => Err(EnvError::Pin(unheld)),
+                    false => Ok(Environment::unready(unheld)),
+                };
+            }
+        }
+        if refused {
+            return Err(initialized.unwrap_or(EnvError::Init(-libc::ENOMEM)));
+        }
+        self.script.card.probed();
+        for listed in self.script.listed.borrow().iter() {
+            listed.card.probed();
+        }
+        Ok(Environment::detached())
+    }
+
     /// The script's port at the recorded address as the next reading gives it: what the case set for that reading, where it set the readings one by one; else the ENA driver's name with the recorded MAC, or with another where the script says so; none where the script holds none; and none at the first reading, the environment's, where the port stands only from the later readings on. What a reading shows of the start's control is the custody's own judgment.
     fn reading(&mut self) -> PortReading {
         let at = self.readings as usize;
@@ -782,58 +844,11 @@ impl Stages<TestPlatform> for Scripted {
         config: &EnvConfig<'_>,
         reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Environment, EnvError> {
-        assert_eq!(config.core, CORE, "the environment's core is the caller's");
-        assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
-        let allowed = self.script.listing.borrow().clone();
-        let inventory = || allowed_devices(&mappings(self.script.volume.get()));
-        assert_eq!(config.allowed, allowed.unwrap_or_else(inventory));
-        let refused = self.script.up(Stage::Environment);
-        self.script.room();
-        if let Some(command) = self.script.function.get() {
-            self.pci.set_command(command);
+        let initialized = self.initialized(config, reservation);
+        if let Some(act) = self.script.at_exit.borrow_mut().as_mut() {
+            act();
         }
-        // The stage keeps the scripted native log for its start, whatever its outcome.
-        if let Some(log) = self.script.probe.get() {
-            self.script.kept.keep(log.to_owned());
-        }
-        let initialization = self.script.initialization.take();
-        let initialized = initialization.map(|run| run(&self.script.kept));
-        let unconfigured = [Plant::Unconfigured, Plant::UnconfiguredUnmappable];
-        if refused
-            && unconfigured
-                .into_iter()
-                .any(|plant| self.script.plants(plant))
-        {
-            // A refused configuration leaves the reservation in the start's slot.
-            return Err(EnvError::Config);
-        }
-        // The process latches at its first initialization past the configuration checks, whatever its outcome.
-        let reservation = reservation.take();
-        reservation
-            .expect("the start holds its reservation")
-            .spent();
-        // The native initialization maps the libraries' first pages, whatever it then returns.
-        if let Some(made) = self.script.made.borrow().as_ref() {
-            for page in STARTED {
-                made.library.take(page, LIBRARY_PAGE);
-            }
-            made.started();
-            // As the environment's own initialization does at its native step's return: a page hold the pin refused names the failure, and behind a step that returned 0 the environment goes back live and not ready.
-            if let Some(unheld) = pin::refused() {
-                return match refused {
-                    true => Err(EnvError::Pin(unheld)),
-                    false => Ok(Environment::unready(unheld)),
-                };
-            }
-        }
-        if refused {
-            return Err(initialized.unwrap_or(EnvError::Init(-libc::ENOMEM)));
-        }
-        self.script.card.probed();
-        for listed in self.script.listed.borrow().iter() {
-            listed.card.probed();
-        }
-        Ok(Environment::detached())
+        initialized
     }
 
     fn register<'a>(

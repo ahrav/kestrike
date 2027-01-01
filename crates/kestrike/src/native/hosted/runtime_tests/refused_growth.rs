@@ -20,6 +20,7 @@ use crate::native::hosted_tests::LIVE;
 const ASKED: &str = "native::hosted::runtime_tests::refused_growth::a_start_refused_every_allocation_behind_its_initialization_s_return_ends_with_that_result_and_its_function_asked";
 const EACH: &str = "native::hosted::runtime_tests::refused_growth::a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_lines_of_the_kept_log_and_nothing_else";
 const PARKED: &str = "native::hosted::runtime_tests::refused_growth::a_start_refused_every_allocation_to_its_asking_s_return_whose_function_is_not_shown_stopped_is_contained_and_parks";
+const UNREADY: &str = "native::hosted::runtime_tests::refused_growth::a_start_whose_environment_came_back_live_and_not_ready_is_asked_with_nothing_asked_of_the_allocator";
 
 /// What the scripted initialization of a failed start returns.
 const FAILED: i32 = -libc::EIO;
@@ -389,5 +390,106 @@ fn a_start_refused_every_allocation_to_its_asking_s_return_whose_function_is_not
         assert!(held, "the refusal at the asking's return");
         let left = steps.behind_asking();
         assert_eq!(left, Some(LIVE), "nothing is written to the function");
+    });
+}
+
+/// A hosted start whose environment came back live and not ready asks its function with nothing asked of the allocator from the environment stage's return to the asking's answer. The environment's probe ran, so the function's bus mastering is on where the stage returns, and the release asks the claim's stop at its port's stop stage, inside the bring-up's call, behind the reading that shows whether the start controls the function. In a child process of the case's own, the start runs over the made kernel and library on a host with no guest IOMMU, which refuse the hold of the first page the library takes inside the initialization: the scripted initialization returns 0 and the environment goes back live and not ready. No port of the start holds the function, whose register reads bus mastering off. Where the environment's stage returns, the test allocator refuses every allocation of the process, and the polling thread's count of allocation calls is read; it is read again where the asking answered, ahead of the growth that reads whether the refusal still stands and of the refusal's lift. The start ends with the page hold's refusal as the environment's, its release runs the port's stop, the environment's finish and the arena's release, the function is asked once and reads as it stood, the refusal stood at the answer, and the two counts are the same.
+///
+/// The case rejects a diagnostic that is formed on the heap between the stage's return and the answer, at the reading or at the stop of what the environment was allowed, which meets the refusal and ends the child; and a reservation that is tried there and whose failure is ignored, which the count reads.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_environment_came_back_live_and_not_ready_is_asked_with_nothing_asked_of_the_allocator()
+ {
+    use std::sync::atomic::AtomicUsize;
+
+    use crate::instrument::allocations;
+    use crate::native::bringup::ReleaseStage;
+    use crate::native::dma::DmaPolicy;
+    use crate::native::pin::{PinError, PinStep};
+    use crate::native::pin_tests::Made;
+    run_in_scratch(UNREADY, Duration::from_secs(120), || {
+        harness_waits();
+        let steps: Arc<Mutex<Option<Arc<Steps>>>> = Arc::default();
+        let stood = Arc::new(AtomicBool::new(false));
+        // The polling thread's count of allocation calls where the environment's stage returned, and where the asking answered.
+        let calls = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let mut made = Made::new();
+        // The second hold the start asks for is the first page its library takes inside the initialization.
+        made.refuse = Some((2, libc::ENOMEM));
+        let prepare = {
+            let (steps, stood) = (Arc::clone(&steps), Arc::clone(&stood));
+            let calls = Arc::clone(&calls);
+            move |script: &Script| {
+                *steps.lock().unwrap() = Some(Arc::clone(&script.counted));
+                script.physical.set(true);
+                script.made.replace(Some(made));
+                script.unheld.set(true);
+                script.function.set(Some(QUIET));
+                let returned = Arc::clone(&calls);
+                script.at_exit.replace(Some(Box::new(move || {
+                    refuse_behind(0);
+                    returned[0].store(allocations(), Ordering::SeqCst);
+                })));
+                script.at_answer.replace(Some(Box::new(move || {
+                    calls[1].store(allocations(), Ordering::SeqCst);
+                    let refused = Vec::<u8>::new().try_reserve_exact(1).is_err();
+                    refuse_every(false);
+                    stood.store(refused, Ordering::SeqCst);
+                })));
+                Box::new(|_| {}) as Box<dyn FnMut(u64)>
+            }
+        };
+        let mut admitting = config();
+        admitting.dataplane.dma = DmaPolicy {
+            allow_no_iommu: true,
+        };
+        let ended = hosted_start_observed(admitting, process_latch(), prepare, || Box::new(()));
+        let Some(StartError::Stage(refusal)) = ended.err() else {
+            panic!("the environment's stage refuses the start");
+        };
+        let StageRefusal {
+            stage,
+            cause,
+            release,
+            ..
+        } = *refusal;
+        assert_eq!(stage, Stage::Dataplane(bringup::Stage::Environment));
+        let unheld = PinError {
+            step: PinStep::Page,
+            code: libc::ENOMEM,
+        };
+        let result = bringup::StartError::Environment(EnvError::Pin(unheld));
+        assert_eq!(cause, Failure::Dataplane(result), "the page hold's refusal");
+        let release = release.unwrap_or_else(|held| panic!("the release ran to its end: {held:?}"));
+        let down = [
+            ReleaseStage::PortStop,
+            ReleaseStage::EnvironmentFinish,
+            ReleaseStage::ArenaRelease,
+        ];
+        assert_eq!(
+            release.stages, down,
+            "the stop is asked ahead of the finish"
+        );
+        let steps = steps.lock().unwrap().clone();
+        let steps = steps.expect("the start reached its stages");
+        assert_eq!(steps.clears(), 1, "the function is asked once");
+        assert_eq!(
+            steps.behind_asking(),
+            Some(QUIET),
+            "nothing is written to the function"
+        );
+        assert!(
+            stood.load(Ordering::SeqCst),
+            "the refusal at the asking's answer"
+        );
+        let [returned, answered] = [&calls[0], &calls[1]].map(|count| count.load(Ordering::SeqCst));
+        assert_ne!(returned, 0, "the premise: the environment's stage returned");
+        assert_eq!(
+            answered, returned,
+            "the polling thread's allocation calls from the stage's return to the asking's answer"
+        );
     });
 }
