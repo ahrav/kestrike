@@ -32,4 +32,15 @@ than its capacity. Retired slots return under the lower of the certain
 end and the journal's durable prefix. A view that the duties do not take
 for their read supplies nothing.
 
-This replaces no decision.
+This replaces a clause of each of two entries of 2026-12-27 in
+[Decisions](../DECISIONS.md), where the step's write committed. The
+entry that opens "Behind a suffix step's store error the duties send one
+view and one step ahead of their periods" says that the step behind the
+view "commits over that read". The entry that opens "A store step raises
+the certified and the reserved end of the tenure's suffix by one
+conditional write" says that the certification waits for "the step at
+the period, whose commit settles the record". Where the write committed,
+the turn that adopts the view raises the log to the ends the view read,
+and neither end waits for a later step's commit. The write itself still
+moves no end of the log; the view that the duties take for their read
+does.
