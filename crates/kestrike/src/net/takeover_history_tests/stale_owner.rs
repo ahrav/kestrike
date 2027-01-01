@@ -1068,6 +1068,10 @@ enum Beside {
 struct Lost {
     /// What C's INVALIDATE left, read behind D's fence.
     left: Left,
+    /// The entries D's load installed and those it omitted.
+    loaded: (u64, u64),
+    served: Vec<u8>,
+    judged: Result<Vec<Preserved>, Verdict>,
     /// D's fenced page of object 2, decoded apart from [`left`]: whether it is saturated, and the count of its
     /// entries.
     page: (bool, usize),
@@ -1075,10 +1079,6 @@ struct Lost {
     /// checkpoint of this run captured it in.
     excluded: Vec<Option<u64>>,
     allocation: u64,
-    /// The entries D's load installed and those it omitted.
-    loaded: (u64, u64),
-    served: Vec<u8>,
-    judged: Result<Vec<Preserved>, Verdict>,
     /// D's restore of object 2, by its row in the history of the object's key group.
     restored: Option<OpId>,
 }
@@ -1302,12 +1302,12 @@ fn lost_beside(
     );
     Lost {
         left,
-        page,
-        excluded,
-        allocation: captured(&world, n).allocation,
         loaded,
         served,
         judged,
+        page,
+        excluded,
+        allocation: captured(&world, n).allocation,
         restored,
     }
 }
@@ -1331,12 +1331,17 @@ fn an_owner_lost_at_each_cut_of_an_invalidate_leaves_its_entry_out_exactly_where
     let ran = cases.map(|(cut, landed, loaded)| (cut, landed, loaded, lost_at(cut, landed, Some)));
     for (cut, landed, loaded, lost) in ran {
         let name = format!("{cut:?}, removal landed {landed}: {lost:?}");
-        let read = match loaded {
-            (4, _) => lost.left == Left::Neither,
-            (_, 1) => lost.left == Left::Covered,
-            _ => matches!(lost.left, Left::Removed { .. }),
+        let left = match loaded {
+            (4, _) => Left::Neither,
+            (_, 1) => Left::Covered,
+            _ => Left::Removed {
+                frozen: lost.allocation,
+            },
         };
-        assert!(read, "{name}");
+        assert_eq!(lost.left, left, "{name}");
+        if landed {
+            assert_eq!(lost.excluded, [Some(lost.allocation)], "{name}");
+        }
         assert_eq!(lost.loaded, loaded, "{name}");
         let kept: Vec<u8> = (1..=OBJECTS).filter(|&n| n != 2 || loaded.0 == 4).collect();
         assert_eq!(lost.served, kept, "{name}");

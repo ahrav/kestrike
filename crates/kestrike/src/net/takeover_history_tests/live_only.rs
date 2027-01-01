@@ -245,13 +245,17 @@ fn witness(world: &mut World, n: u8) {
 /// group and then the one of object 4's own. Evicted behind the first restore, object 4 passes in its own group and
 /// fails the whole-history judgment. The control evicts it behind the third, and its own group fails. An eviction
 /// ahead of every restore is the recovery's refusal and passes, and the summed account counts each of the three
-/// members once.
+/// members once. An eviction whose row records none pairs no two groups.
 #[test]
 fn an_eviction_behind_the_first_restore_of_another_key_group_shows_a_held_live_only_entry() {
     let held = (Obligation::Restart, "a recovery restored a live-only entry");
     let tenure = Tenure { g: 3, a: 10 };
-    for (ahead, group_fails, whole_fails) in [(0, false, false), (1, false, true), (3, true, true)]
-    {
+    for (ahead, durable, group_fails, whole_fails) in [
+        (0, true, false, false),
+        (1, true, false, true),
+        (1, false, false, false),
+        (3, true, true, true),
+    ] {
         let mut world = World::new(COUNT, false);
         witness(&mut world, LIVE_ONLY);
         let mut groups = world.key_groups();
@@ -276,7 +280,7 @@ fn an_eviction_behind_the_first_restore_of_another_key_group_shows_a_held_live_o
             Event::Evict {
                 n: LIVE_ONLY,
                 label: first(LIVE_ONLY),
-                durable: true,
+                durable,
             },
         );
         for (n, bytes) in trusted() {
@@ -298,7 +302,7 @@ fn an_eviction_behind_the_first_restore_of_another_key_group_shows_a_held_live_o
                 assert_eq!((kept.members, kept.served), (members, members));
             }
         }
-        if group_fails || !whole_fails {
+        if ahead != 1 {
             continue;
         }
         // Each group fits the bound of one history and the pair does not. Its reason is the verdict, and no pass.
@@ -312,6 +316,10 @@ fn an_eviction_behind_the_first_restore_of_another_key_group_shows_a_held_live_o
         }
         assert!(groups.iter().all(|group| world.judged_group(group).is_ok()));
         let judged = world.judged_history();
+        if !durable {
+            assert!(judged.is_ok(), "{judged:?}");
+            continue;
+        }
         let Err(Verdict::Inconclusive(Inconclusive::HistoryBound { .. })) = judged else {
             panic!("{judged:?}");
         };

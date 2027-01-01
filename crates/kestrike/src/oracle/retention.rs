@@ -85,21 +85,30 @@
 //! the list of stored rows, since [`check`](super::checker::check) orders them by
 //! their response ordinals, which admission holds apart.
 //!
-//! A search takes [`SEARCH_BOUND`](super::bounds::SEARCH_BOUND) steps. One that
-//! stops there gives that reason, never a pass and no failure of its own, and a
-//! failure of another key stands ahead of it. An end by expiry stands on the latest
-//! second that its tenure is known to have read. Where a later second rests on a sample
-//! that two tenures could hold, the key is judged without that sample and with it. It
-//! passes or fails where both readings do, and where they part that sample is the reason.
+//! A search takes [`SEARCH_BOUND`](super::bounds::SEARCH_BOUND) steps over at most 128
+//! operations and 128 activations. The key's operations and captures count among the
+//! first, and so does each later activation that a row of an earlier tenure is open
+//! across, once for each such tenure. A search that stops at a bound gives that reason
+//! and never a pass. Any proved violation stands ahead of it: one of another key, of a
+//! tenure's start, or of the same key by the search of its live rows alone.
 //!
-//! Two keys are judged apart, each by an order of its own rows. Where a row of one key
-//! is open across a capture of its entry and only a sample of the other key orders the
-//! two, the check can pass wrongly, so a pass says nothing for such a history. An end
-//! by expiry reads the samples that were answered ahead of its request alone, so one
-//! that is open while the other key takes a later sample can fail wrongly. It passes no
-//! key whose loss that sample would show: there too the sample is the reason. And an
+//! An end by expiry stands on a second that its tenure is known to have read
+//! and that it can have read in the order: where the order takes an operation behind the
+//! end, and that one comes ahead of a sample, the end has not read the sample. Where a
+//! later second rests on a sample that two tenures could hold, the key is judged without
+//! that sample and with it. It passes or fails where both readings do, and where they
+//! part that sample is the reason.
+//!
+//! Two keys are judged apart, each by an order of its own rows. An order reads the other
+//! key's clock samples alone. The seconds of one tenure are read from one clock that does
+//! not go back, so an operation that is requested behind a reply stands at no less than the
+//! second which that reply read. Each tenure has a clock of its own, so a sample of another
+//! tenure binds nothing. An end by expiry can have read a sample that is open beside it. It
+//! takes the least second that explains it, and what stands behind it stands at no less. An
 //! acknowledged publication is held to its deadline by the samples whose tenure their own
-//! rows record.
+//! rows record. A key that no capture and no recovered cut reaches is judged by the key
+//! search alone. That search gives an end by expiry no sample of the other key that is still
+//! open at the end's answer, so there such an end can fail wrongly.
 //!
 //! # What a recorder has to keep
 //!
@@ -173,7 +182,7 @@
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty: the drop releases that activation's tenure from restoring the dropped cut's entries.
-//! A label that the dropped cut captured ahead of the drop is held in a later tenure by a row alone: a publication that lands there, or a restore from a cut that captured the label ahead of the drop or in a tenure that held it since. A hit of it there that no order of the key supplies so fails as the revival of a recovery-safe exclusion ([`Orders`]). An end or an expired lookup of it in a tenure that held it by no row shows that the tenure held it all the same and is no failure by itself, and the orders that need the fewest such rows decide the key. No capture of such a label bars an attempt of a tenure above the one that dropped the cut. At and below that tenure the drop changes nothing.
+//! A label that the dropped cut captured ahead of the drop is held in a later tenure by a row alone: a publication that lands there, or a restore from a cut that captured the label ahead of the drop or in a tenure that held it since. Each counted drop of a cut that held the label asks this anew, and of a cut that captured the label more than once, one capture has to answer all of them. A tenure at or below the one that dropped the cut holds nothing since, so a capture that it records behind the drop hands nothing on. A hit of the label there that no order of the key supplies so fails as the revival of a recovery-safe exclusion ([`Orders`]). An end or an expired lookup of it in a tenure that held it by no row shows that the tenure held it all the same and is no failure by itself, and the orders that need the fewest such rows decide the key. No capture of such a label bars an attempt of a tenure above the one that dropped the cut. At and below that tenure the drop changes nothing.
 //! [`dropped_count`] gives the number of entries that cut captured before the activation, each key and label once however many capture rows of the cut name it, and 0 for an activation whose tenure did not drop its cut. A capture of the cut recorded after the activation does not count, though the rule on a later hit reads the dropped cut's entries up to the drop.
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
 //! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
@@ -248,7 +257,13 @@ const fn fail(op: OpId, rule: RuleText) -> Violation {
 /// Whether every legal order places `first` before `last` when both take
 /// effect in `segment`: real time or the segment's clock orders them
 /// directly, or orders each around one operation of that clock domain.
-fn precedes(rows: &[&Row], first: &Row, last: &Row, segment: Tenure, log: &ActivationLog) -> bool {
+pub(super) fn precedes(
+    rows: &[&Row],
+    first: &Row,
+    last: &Row,
+    segment: Tenure,
+    log: &ActivationLog,
+) -> bool {
     let by_time = |a: &Row, b: &Row| a.interval().1 < b.interval().0;
     let by_clock = |a: &Row, b: &Row| a.sample().zip(b.sample()).is_some_and(|(a, b)| a < b);
     by_time(first, last)
@@ -399,7 +414,7 @@ fn damaged_before_serving(
 /// restore that a script leaves open, and it could raise a doubt where a move
 /// follows the restore.
 ///
-/// Three limits keep an excuse that a read behind the damage makes false. A
+/// Five limits keep an excuse that a read behind the damage makes false. A
 /// read that began again behind the damage on a lease that a refused read
 /// returned retires nothing. Where one cut captured the entry on two payload
 /// units, its captures are not judged together against a delivery, though it
@@ -407,8 +422,13 @@ fn damaged_before_serving(
 /// delivery whose lookup comes after no restore of its tenure retires nothing
 /// where no capture says where the tenure's own copy stands, also in a tenure
 /// that never published the label, whose answer the restored copy alone can have
-/// supplied; the [definition](super::retention_definition) judges no delivery,
-/// so no comparison with it shows this one.
+/// supplied. Nor does one whose tenure had evicted the entry ahead of the lookup,
+/// where a capture says that the own copy stood on another unit: that copy was
+/// gone, and it still counts as one that can have answered. And a lookup of the
+/// recovery's own evidence can order two rows by its clock sample, which nothing
+/// holds to the samples of the live rows, so it can put an answer ahead of the
+/// restore that supplied it. The [definition](super::retention_definition) judges
+/// no delivery, so no comparison with it shows the last four.
 ///
 /// Evidence from after the activation, in a later tenure, judges only later
 /// activations.
@@ -774,15 +794,21 @@ impl Joined {
     }
 
     /// Whether an order that breaks no rule bears `key` out. It is a legal order of
-    /// the key's operations as well, so the key search has one.
+    /// the key's operations as well, so the key search has one. Where two readings of a
+    /// sample part, one of them has such an order, and the sample stays the reason.
     pub(super) fn bears_out(&self, key: KeyId) -> bool {
-        self.keys
-            .iter()
-            .any(|(of, judged)| *of == key && matches!(judged, Ok(Ok(_))))
+        let stands = |judged: &Judged| {
+            matches!(judged, Ok(Ok(_)) | Err(Inconclusive::UnplacedSample { .. }))
+        };
+        (self.keys.iter()).any(|(of, judged)| *of == key && stands(judged))
     }
 
-    /// Each claim's membership in the orders of a key that stands.
-    pub(super) fn claims(&self) -> impl Iterator<Item = &Member> {
+    /// What each retained set holds of its cut, for every key that stands: each captured
+    /// entry that an activation names the cut of, with whether the orders of its key all
+    /// keep it in the set and whether some do. An entry that none keeps is an exclusion:
+    /// an eviction, an expiry or a visibility end, an acknowledged invalidation or a
+    /// replacement took it out, or its landing is live-only.
+    pub(super) fn retained_set(&self) -> impl Iterator<Item = &Member> {
         let kept = self.keys.iter().filter_map(|(_, judged)| match judged {
             Ok(Ok(kept)) => Some(&kept.claims),
             _ => None,
@@ -827,21 +853,21 @@ fn drops(rows: &[&Row], log: &ActivationLog) -> Vec<(Activation, Ordinal)> {
         .collect()
 }
 
-/// Each claim's membership in the orders of `key`, with each effect of unknown
-/// outcome that `refuses` picks refused. These orders are a part of those that the
-/// account read, so a search of them stops nowhere that the account's did not. An order
-/// that loses an entry counts here as well, so no fact is asked for.
-pub(super) fn refusing(
+/// Each claim's membership in the orders of `entry`'s key in which no effect of unknown
+/// outcome that `settled` picks covers the entry. Such an effect may still have landed for
+/// another version of the key. A search of these orders that stops at its bound gives no
+/// claim. An order that loses an entry counts here as well, so no fact is asked for.
+pub(super) fn sparing(
     rows: &[&Row],
     log: &ActivationLog,
-    key: Option<KeyId>,
-    refuses: &dyn Fn(&Row) -> bool,
+    entry: &Row,
+    settled: &dyn Fn(&Row) -> bool,
 ) -> Vec<Member> {
     let drops = drops(rows, log);
-    let keys = each_key(rows, &[], log, &drops, key, |orders| {
-        orders.refusing(refuses)
+    let keys = each_key(rows, &[], log, &drops, entry.key(), |orders| {
+        orders.sparing(entry.label, settled)
     });
-    Joined { drops, keys }.claims().copied().collect()
+    Joined { drops, keys }.retained_set().copied().collect()
 }
 
 /// Judges the cut that each activation names, or the cold start where it names
@@ -933,26 +959,20 @@ fn each_key(
                 here && (taken || !elsewhere)
             }
     };
-    // Whether an end can have read an effect's sample, and whether it need not have. A
-    // sample of another key that is open across the end excuses no end, so it counts where
-    // `open` asks for what it would admit, and there it stays open.
-    let reads = |effect: &Row, end: &Row, open: bool| {
-        let may = log.may_sample_before(effect, end, end.responded);
-        let open =
-            open && !may && effect.key() != end.key() && effect.interval().0 < end.interval().1;
-        if !may && !open {
+    // Whether an end can have read an effect's sample, and whether it need not have. An
+    // effect that began ahead of the end's answer can stand ahead of the end, and the order
+    // says whether it does ([`Orders::date`]). The key's own rows are operations of the
+    // order, whose clock has their seconds.
+    let reads = |effect: &Row, end: &Row| {
+        if effect.key() == end.key() || effect.interval().0 > end.interval().1 {
             return (false, false);
         }
-        let (here, elsewhere) = match log.clock_domain(effect) {
-            None if open || log.branch_samples_before(effect, end, end.responded) => {
-                placed(effect, end)
-            }
-            tenure => (may || tenure == log.clock_domain(end), false),
-        };
-        (here, elsewhere || open)
+        match log.clock_domain(effect) {
+            None => placed(effect, end),
+            tenure => (tenure == log.clock_domain(end), false),
+        }
     };
-    let derived = Derived::reading(&live, |effect, end| reads(effect, end, false));
-    let wide = Derived::reading(&live, |effect, end| reads(effect, end, true));
+    let derived = Derived::of(&live, log);
     // An activation takes effect at its answer, whenever its request went out.
     let restarts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
     let restarts = restarts.map(|&row| {
@@ -982,22 +1002,28 @@ fn each_key(
         if recovered || captured {
             // An end can rest on a sample that two tenures could hold. The key is then judged
             // without that sample and with it, since each reading can admit a landing that
-            // the other refuses. Where the two part, the sample is the reason. A pass is held
-            // against the samples that are open across an end as well.
+            // the other refuses. Where the two part, the sample is the reason.
             let ops = key_ops(&live, &derived, key);
-            let mut judge = |ops: &[&Row], taken: bool| {
+            let mut judge = |taken: bool| {
                 let read = (&*live, rows, &*restarts);
-                let mut orders = orders(read, log, key, ops, &claims, &drops);
+                let mut orders = orders(read, log, key, &ops, &claims, &drops);
+                orders.date(&live, &|effect, end| {
+                    let (here, elsewhere) = reads(effect, end);
+                    here && (taken || !elsewhere)
+                });
                 orders.refuse(&|row| live.iter().any(|effect| bars(effect, row, taken)));
                 judge(&mut orders)
             };
-            let judged = judge(&ops, false).and_then(|without| {
-                let reading = if without.is_ok() { &wide } else { &derived };
-                let ops = key_ops(&live, reading, key);
-                let Some(branched) = reading.branched(&ops) else {
+            let unplaced = |end: &&Row| {
+                let mut sampled = live.iter().filter(|effect| effect.sample().is_some());
+                sampled.any(|effect| reads(effect, end) == (true, true))
+            };
+            let unplaced = ops.iter().filter(|row| row.ends_by_expiry()).any(unplaced);
+            let judged = judge(false).and_then(|without| {
+                if !unplaced {
                     return Ok(without);
-                };
-                match (without, judge(&branched, true)?) {
+                }
+                match (without, judge(true)?) {
                     (Ok(_), Err((_, failed))) | (Err((_, failed)), Ok(_)) => {
                         Err(Inconclusive::UnplacedSample { op: failed.op })
                     }

@@ -2455,9 +2455,10 @@ enum Step {
 /// passed and one that stands as recovery evidence with no live request leave
 /// the binding to decide.
 ///
-/// An invalidation of one version that is not the entry's takes it out only
-/// where an exclusion of the judged recovery records it, and `check` then asks a
-/// tenure that left the entry out for no restore of it, with or without damage. No
+/// An entry whose version is nonzero and outside the interval of an invalidation leaves
+/// under it only where an exclusion of the judged recovery records the removal, and
+/// `check` then asks a tenure that left the entry out for no restore of it, with or
+/// without damage. No
 /// miss shows that the tenure held it, also where the miss names the entry's label.
 /// `check` itself fails an owed entry that is neither restored nor excused, at its
 /// capture: with no fact, with a binding, with an exclusion of another hypothesis, and
@@ -2498,7 +2499,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     // The tenure of each account with its members, its served and its excused, or the violated rule, or `None` for an
     // unknown exclusion.
     type Expected = Result<&'static [(Tenure, u32, u32, usize)], Option<&'static str>>;
-    let cases: [(&[Step], Expected); 56] = [
+    let cases: [(&[Step], Expected); 58] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok(&[(T1, 0, 0, 0)]),
@@ -2778,6 +2779,31 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             ],
             Err(None),
         ),
+        // The latest exclusion stands behind the fence of the binding, which disputes the
+        // earlier one alone. The first load is from another cut, so it owes nothing.
+        (
+            &[
+                InvalidatedAt(7),
+                Excluded(A),
+                Bound,
+                ActivatedElsewhere,
+                Excluded(A),
+                ActivatedAbove,
+                Missed,
+            ],
+            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
+        ),
+        (
+            &[
+                InvalidatedAt(7),
+                Excluded(A),
+                Bound,
+                ActivatedElsewhere,
+                ActivatedAbove,
+                Missed,
+            ],
+            Err(None),
+        ),
         // The acknowledged one takes the entry out in every order, whatever the facts say.
         (
             &[
@@ -2791,7 +2817,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             Ok(&[(T1, 0, 0, 0)]),
         ),
         // A page with no room for the entry, or the applied record of its removal, took it
-        // out. The later request for its version was sent behind the activation, and with no
+        // out. The later request that names it was sent behind the activation, and with no
         // row of the removal it leaves a loss.
         (
             &[
@@ -2998,6 +3024,10 @@ fn an_omission_passes_only_where_one_of_its_two_excuses_is_whole() {
         for excluded in [None, Some(true), Some(false)] {
             for version in [3, 7] {
                 for cover in places {
+                    // With no acknowledged request the version stands in no row.
+                    if cover.is_none() && version == 7 {
+                        continue;
+                    }
                     let mut s = Script::new();
                     let mut publication = s.begin_publish(K, A, BODY, None);
                     publication.set_version(3);
@@ -3051,8 +3081,8 @@ fn an_omission_passes_only_where_one_of_its_two_excuses_is_whole() {
             }
         }
     }
-    // The removal is whole in 8 of the 48, and a cover in 12, of which 2 hold both.
-    assert_eq!(judged, [30, 18]);
+    // The removal is whole in 7 of the 42, and a cover in 12, of which 2 hold both.
+    assert_eq!(judged, [25, 17]);
 }
 
 /// The members and the served of each account, or the violated rule, or `None` where
@@ -3097,16 +3127,15 @@ fn a_fact_decides_an_entry_only_under_the_hypothesis_of_its_capture_and_its_acti
             attached("declared-512", IDENTITY),
         ],
     ];
-    let orders = pairs.iter().flat_map(|pair| {
-        let pairs = pair
-            .iter()
-            .flat_map(move |a| pair.iter().map(move |b| (a, b)));
-        pairs.flat_map(move |(captured, activated)| {
-            pair.iter()
-                .map(move |read| [captured[0], read[1], activated[2]])
-        })
-    });
-    for [captured, read, activated] in orders {
+    // Which scope of the pair the capture, the fact and the activation stand under. The fact
+    // is evidence of the load where the three are one, by these numbers and not by the
+    // scope that the judgment reads from a row.
+    let scopes = (0..8).map(|of| [of & 1, of >> 1 & 1, of >> 2]);
+    let orders = pairs
+        .iter()
+        .flat_map(|pair| scopes.clone().map(move |of| (pair, of)));
+    for (pair, of) in orders {
+        let [captured, read, activated] = [0, 1, 2].map(|row| pair[of[row]][row]);
         for (fact, restored, due) in [
             (DurableFact::RecoveryExclusion, false, Ok(vec![(0, 0)])),
             (DurableFact::Binding, false, Err(Some(NEVER_SERVED))),
@@ -3129,7 +3158,7 @@ fn a_fact_decides_an_entry_only_under_the_hypothesis_of_its_capture_and_its_acti
             } else {
                 s.lookup(K, MISSING, None);
             }
-            let of_this = [captured, activated].map(Evidence::scope) == [read.scope(); 2];
+            let of_this = of == [of[1]; 3];
             let due = if of_this || restored { due } else { Err(None) };
             let under = (captured, read, activated, fact, restored);
             assert_eq!(accounts(&s.finish(), op), due, "{under:?}");
@@ -3582,6 +3611,60 @@ fn a_binding_settles_no_acknowledged_cover_that_only_some_orders_place_behind_th
         } else {
             let failed = judged.expect_err("an unserved member").violated();
             assert_eq!(failed, Some((Obligation::Restart, NEVER_SERVED)));
+        }
+    }
+}
+
+/// A binding says that no settled invalidation covered the entry. It does not say that
+/// they landed nowhere. B has not expired, so its end shows that the first invalidation
+/// landed, on a version that is not A's, and the second one is held from A by the binding
+/// alone: A is a member, and no lookup serves it. With no binding the second may have taken
+/// A out. In the last two the one invalidation that B's end shows covers both versions, so
+/// the rows contradict the binding, and nothing is decided. That holds as well where A's
+/// publication got no answer: its capture shows that it landed, so an order that refuses it
+/// explains nothing. No recorder of the tree writes such rows.
+#[test]
+fn a_binding_holds_a_settled_invalidation_from_its_own_entry_alone() {
+    use super::preservation::{NEVER_SERVED, preserved};
+    let (first, second) = (Cover::Range { lo: 1, hi: 1 }, Cover::Range { lo: 2, hi: 2 });
+    for (covers, bound, answered, settled) in [
+        (&[first, second][..], true, true, true),
+        (&[first, second][..], false, true, false),
+        (&[second][..], true, true, true),
+        (&[Cover::All][..], true, true, false),
+        (&[Cover::All][..], true, false, false),
+    ] {
+        let mut s = Script::new();
+        let mut earlier = s.begin_publish(K, B, BODY, Some(5));
+        earlier.set_version(1);
+        s.close(earlier, Some(ACK));
+        let mut later = s.begin_publish(K, A, BODY, None);
+        later.set_version(2);
+        let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+        s.close(later, Some(if answered { ACK } else { timed_out }));
+        let op = s.captured(RECOVERED, (K, A), CutId(0), (0, 1));
+        for (at, &cover) in covers.iter().enumerate() {
+            let mut unanswered = s.begin_invalidate(K);
+            unanswered.set_covers(cover);
+            s.close_custody(unanswered, Outcome::NoInformation(NoInformation::TimedOut));
+            if at == 0 && cover != second {
+                s.ended(K, B, VisibilityCause::Expiry);
+            }
+        }
+        if bound {
+            s.fact(RECOVERED, K, A, DurableFact::Binding);
+        }
+        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), Some(CutId(0)));
+        s.lookup(K, MISSING, None);
+        let history = s.finish();
+        assert!(matches!(check(&history), Verdict::Pass(_)), "{covers:?}");
+        let judged = preserved(&history).expect_err("an unserved member");
+        if settled {
+            let failed = Some((Obligation::Restart, NEVER_SERVED));
+            assert_eq!(judged.violated(), failed, "{covers:?}");
+        } else {
+            let unknown = Verdict::Inconclusive(Inconclusive::UnknownExclusion { op });
+            assert_eq!(judged, unknown, "{covers:?}, {bound}");
         }
     }
 }

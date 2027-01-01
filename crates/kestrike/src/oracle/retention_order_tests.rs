@@ -9,13 +9,14 @@ use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::checker::{check, check_within};
 use super::coverage::Cover;
-use super::golden::{A, BODY, HIT, J, K, MISSING, RECOVERED};
-use super::ids::{CutId, OpId, Ordinal, Tenure};
+use super::golden::{A, ACK, B, BODY, HIT, J, K, MISSING, RECOVERED};
+use super::ids::{ClockSample, CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
-use super::outcome::LoadCause;
+use super::outcome::{LoadCause, VisibilityCause};
 use super::preservation::{NEVER_SERVED, preserved};
 use super::retention_definition::{
-    COVERED_HIT, COVERED_RESTORE, LIVE_ONLY, LOST, REVOKED, STALE, UNCAPTURED, definition,
+    COVERED_HIT, COVERED_RESTORE, LIVE_ONLY, LOST, REVOKED, STALE, UNCAPTURED, UNRECORDED_CUT,
+    definition, judged,
 };
 use super::retention_notation::{Act, Step, rows, steps, stored};
 use super::script::Script;
@@ -487,20 +488,16 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
 
 /// With the sample in the later tenure only the plain attempt can have landed. It expired
 /// ahead of its capture, and the next tenure lost it. Without the sample the live-only one
-/// landed, and nothing is owed. So the key does not pass. The controls record the sample's
-/// tenure, and let a later second of that tenure refuse it. In the second history only the
-/// earlier tenure can have read the sample, from behind the activation, so the end that it
-/// makes legal stands behind the activation too and takes nothing out of the cut. In the
-/// last two the sample is open across the end.
+/// landed, and nothing is owed. So the key does not pass, with the sample ahead of the end
+/// and open beside it. Three controls lose the entry by a sample of one tenure: one records
+/// its tenure, one bears it out alone, and in the second only the earlier tenure can have
+/// read it, from behind the activation, so the end that it makes legal stands behind the
+/// activation too and takes nothing out of the cut. In the next a later second of the
+/// tenure refuses the sample.
 #[test]
 fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
     let unplaced = "T<0 A1w?<5 A2?<9 m@5 C3?~@10 nxA 1<A T<1";
-    for history in [
-        unplaced,
-        "A1<5 0<A (1nxA T<0 C2?~@10 )1 m@1",
-        "A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 0<A T<0",
-        "A1w?<5 A2?<9 m@5 (1C3@10 nxA )1 0<A T<0",
-    ] {
+    for history in [unplaced, "T<0 A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1"] {
         let said = failure(&steps(history));
         assert!(
             matches!(said, Err(Inconclusive::UnplacedSample { .. })),
@@ -518,8 +515,13 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
         ),
         "{account:?}"
     );
-    let placed = steps("T<0 A1w?<5 A2?<9 m@5 C3?@10 nxA 1<A T<1");
-    assert_eq!(word(&placed), Ok(Some(LOST)));
+    for placed in [
+        "T<0 A1w?<5 A2?<9 m@5 C3?@10 nxA 1<A T<1",
+        "A1<5 0<A (1nxA T<0 C2?~@10 )1 m@1",
+        "A1w?<5 A2?<9 m@5 (1C3@10 nxA )1 0<A T<0",
+    ] {
+        assert_eq!(word(&steps(placed)), Ok(Some(LOST)), "{placed}");
+    }
     let refused = steps("T<0 A1w?<5 A2?<9 m@5 C3?~@10 m@6 nxA 1<A T<1");
     assert_eq!(failure(&refused), Ok(None));
     // At second 7 the plain attempt is ahead of its deadline, so the pass stands, with the
@@ -532,20 +534,97 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
     }
 }
 
-/// A sample of the other key that is open across an expiry end excuses no failure, by the
-/// key search's rule. So the check fails a restore that the definition passes: behind that
-/// sample the plain attempt can have landed and expired. The register holds the word that
-/// the check gives, and a cure of the rule turns it.
+/// An end by expiry can have read a sample of the other key that is open beside it. Behind
+/// that second the plain attempt can have landed and expired, so the restore gives back its
+/// entry and not the live-only one. Where two tenures could hold the sample it excuses no
+/// end for certain, and no end fails by the other reading alone: the sample is the reason.
 #[test]
-fn a_sample_open_across_an_end_excuses_no_restore_that_it_would_explain() {
+fn a_sample_open_beside_an_end_explains_the_restore_of_what_expired() {
     for history in [
         "A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1 rA",
-        "T<0 A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1 rA",
+        "A1w?<5 A2?<9 m@5 (1C3@10 nxA )1 1<A T<1 rA",
+        "T<0 A1w?<5 A2?<9 m@5 (1C3?@10 nxA )1 1<A T<1 rA",
     ] {
         let rows = rows(&steps(history)).expect(history);
         assert!(definition(&rows, K).is_none(), "{history}");
-        assert_eq!(word(&steps(history)), Ok(Some(LIVE_ONLY)), "{history}");
+        assert_eq!(failure(&steps(history)), Ok(None), "{history}");
     }
+    for history in [
+        "A1w<5 0<A T<0 B2<5 (1C3?~@10 nxB )1",
+        "A1w<5 0<A (1nxA T<0 (2C3?~@10 )1 )2",
+    ] {
+        let said = failure(&steps(history));
+        assert!(
+            matches!(said, Err(Inconclusive::UnplacedSample { .. })),
+            "{history}: {said:?}"
+        );
+        let rows = rows(&steps(history)).expect(history);
+        assert!(definition(&rows, K).is_none(), "{history}");
+    }
+}
+
+/// Two lookups of the other key are open beside the end and read seconds 5 and 9. Second 5
+/// explains the end, so a publication behind it with a deadline at second 7 stands. A rule
+/// that hands the latest second on would refuse it, and one that hands none on would pass the
+/// deadline at second 5.
+#[test]
+fn an_end_by_expiry_hands_on_the_least_second_that_explains_it() {
+    for (deadline, due) in [
+        (7, None),
+        (5, Some("a publication at or past its deadline")),
+    ] {
+        let mut s = Script::new();
+        let first = s.begin_publish(K, A, BODY, Some(5));
+        s.close(first, Some(ACK));
+        s.captured(RECOVERED, (K, A), CutId(0), (0, 1));
+        let late = s.begin_lookup(J, ClockSample::Seconds(9));
+        let early = s.begin_lookup(J, ClockSample::Seconds(5));
+        let end = s.begin_ended(K, A, VisibilityCause::Expiry);
+        s.close(end, None);
+        let next = s.begin_publish(K, B, BODY, Some(deadline));
+        s.close(next, Some(ACK));
+        s.end_lookup(early, MISSING, None);
+        s.end_lookup(late, MISSING, None);
+        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), Some(CutId(0)));
+        let history = s.finish();
+        let defined = judged(history.rows(), &[K, J]).map(|fault| fault.text);
+        assert_eq!(defined, due, "{deadline}");
+        let passes = matches!(check(&history), Verdict::Pass(_));
+        assert_eq!(passes, due.is_none(), "{deadline}");
+    }
+}
+
+/// The first tenure records generation 2 and the second one none, so the second is
+/// generation 3. The drop is the first tenure's, which used its cut, and it excuses nothing of
+/// the second.
+#[test]
+fn a_start_with_no_recorded_tenure_follows_the_generation_ahead_of_it() {
+    let (first, cut) = (Tenure { g: 2, a: 0 }, CutId(0));
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), cut, (0, 1));
+    s.activate(RECOVERED, Some(first), Some(cut));
+    s.in_tenure(Some(first));
+    s.restore(K, A, cut);
+    s.in_tenure(None);
+    s.activate(RECOVERED, None, Some(cut));
+    s.dropped(RECOVERED, (first, cut), LoadCause::Saved);
+    let history = s.finish();
+    let defined = judged(history.rows(), &[K]).map(|fault| fault.text);
+    assert_eq!(defined, Some(LOST));
+    let Verdict::Violation(said) = check(&history) else {
+        panic!("the later tenure dropped no cut");
+    };
+    assert_eq!(said.rule.text(), LOST);
+}
+
+/// The rows name no key, and the second start takes up a cut that the first one dropped.
+#[test]
+fn a_start_is_judged_where_no_key_is() {
+    let rows = rows(&steps("T<0 D0 T<0")).expect("a script");
+    let defined = judged(&rows, &[]).map(|fault| fault.text);
+    assert_eq!(defined, Some(UNRECORDED_CUT));
+    assert_eq!(word(&steps("T<0 D0 T<0")), Ok(defined));
 }
 
 /// The captures take the joined search past a bound that the key search of the live rows

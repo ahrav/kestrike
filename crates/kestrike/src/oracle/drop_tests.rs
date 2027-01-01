@@ -1868,6 +1868,17 @@ fn revived_at(served: &History, hit: OpId) -> bool {
     (failed.obligation, failed.rule.text(), failed.op) == (Obligation::Restart, revived, hit)
 }
 
+/// Whether the check refuses a restore in `served` of an entry that its cut never captured. Where a
+/// tenure above a drop attempts the label again and that attempt is what a hit ahead of the restore
+/// can have read, the label landed there and not below, so the older cut captured no entry of it.
+fn restored_what_landed_above(served: &History) -> bool {
+    let Verdict::Violation(failed) = check(served) else {
+        return false;
+    };
+    let uncaptured = "a recovery restored an entry its cut never captured";
+    (failed.obligation, failed.rule.text()) == (Obligation::Restart, uncaptured)
+}
+
 #[test]
 fn a_restore_that_completes_inside_the_lookup_holds_the_member_before_the_hit() {
     let (served, hit) = served_behind_the_drop(Shape::RestoredInsideTheHit);
@@ -2848,10 +2859,11 @@ fn a_cover_open_around_a_restore_behind_the_expiry_end_excuses_no_end() {
             unexpected.push(format!("{covered:?}: {:?}", check(&served)));
         }
     }
-    let landing = check(&beside(Covered::PendingAcrossARestoreAheadOfTheEnd).0);
-    if !matches!(landing, Verdict::Pass(_)) {
+    let (landing, _) = beside(Covered::PendingAcrossARestoreAheadOfTheEnd);
+    if !restored_what_landed_above(&landing) {
         unexpected.push(format!(
-            "a cover that may land behind the restore: {landing:?}"
+            "a cover that may land behind the restore: {:?}",
+            check(&landing)
         ));
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
@@ -3028,15 +3040,15 @@ fn a_restore_behind_the_removal_leaves_an_expiry_end_ahead_of_the_deadline_unexc
     if !revived_at(&served, hit) {
         unexpected.push(format!("BehindTheEviction: {:?}", check(&served)));
     }
-    for legal in [
+    for explained in [
         Restored::AheadOfTheEviction,
         Restored::InsideTheEviction,
         Restored::BehindTheEnd,
         Restored::AheadOfASecondEviction,
     ] {
-        let reached = check(&restored(legal).0);
-        if !matches!(reached, Verdict::Pass(_)) {
-            unexpected.push(format!("{legal:?}: {reached:?}"));
+        let (served, _) = restored(explained);
+        if !restored_what_landed_above(&served) {
+            unexpected.push(format!("{explained:?}: {:?}", check(&served)));
         }
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
@@ -3557,15 +3569,16 @@ fn an_unversioned_invalidation_above_the_landing_tenure_leaves_the_capture_unvou
         (served, hit)
     };
     let mut unexpected = Vec::new();
-    let (served, hit) = above(Unversioned::AboveTheLanding);
-    if !revived_at(&served, hit) {
-        unexpected.push(format!("AboveTheLanding: {:?}", check(&served)));
-    }
-    for vouched in [
-        Unversioned::Absent,
-        Unversioned::BehindTheHit,
+    for unvouched in [
+        Unversioned::AboveTheLanding,
         Unversioned::AheadOfTheServedCapture,
     ] {
+        let (served, _) = above(unvouched);
+        if !restored_what_landed_above(&served) {
+            unexpected.push(format!("{unvouched:?}: {:?}", check(&served)));
+        }
+    }
+    for vouched in [Unversioned::Absent, Unversioned::BehindTheHit] {
         let held = check(&above(vouched).0);
         if !matches!(held, Verdict::Pass(_)) {
             unexpected.push(format!("{vouched:?}: {held:?}"));
@@ -4227,6 +4240,7 @@ fn a_removal_ends_the_hold_of_the_only_restore_that_can_supply_it() {
         (None, false),
         (Some(9), false),
         (Some(1), true),
+        (Some(1), false),
         (Some(0), false),
     ] {
         let (served, hit) = restored_inside_an_expiry_behind_a_retry(deadline, used);
@@ -4252,54 +4266,40 @@ fn a_removal_ends_the_hold_of_the_only_restore_that_can_supply_it() {
             unexpected.push(format!("{deadline:?} {used}: {:?}", check(&served)));
         }
     }
-    let supplied = check(&restored_inside_an_expiry_behind_a_retry(Some(1), false).0);
-    if !matches!(supplied, Verdict::Pass(_)) {
-        unexpected.push(format!("a retry the expiry can remove: {supplied:?}"));
-    }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
 #[test]
 fn a_cover_at_the_hit_rules_out_the_retry_that_would_supply_the_removal() {
-    let covered = |version: u64| {
-        let (served, hit) =
-            restored_inside_an_expiry_behind_a_covered_retry(Some(1), false, Some(version));
-        let rows = served.rows();
-        let retry = (rows.iter())
-            .filter(|row| row.kind == ActionKind::Publish)
-            .nth(1)
-            .expect("the warm tenure's retry");
-        let expiry = (rows.iter())
-            .find(|row| row.kind == ActionKind::Expire)
-            .expect("the expiry");
-        let restore = (rows.iter())
-            .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
-            .expect("the restore");
-        let invalidation = (rows.iter())
-            .find(|row| row.kind == ActionKind::Invalidate)
-            .expect("the invalidation");
-        let lookup = (rows.iter())
-            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
-            .expect("the hit");
-        assert_eq!((retry.version, retry.deadline), (Some(2), Some(1)));
-        assert!(retry.custody_end < expiry.invoked);
-        assert!(expiry.invoked < restore.responded && restore.responded < expiry.responded);
-        assert_eq!(expiry.sample(), Some(1));
-        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
-        let cover = Cover::Range {
-            lo: version,
-            hi: version,
-        };
-        assert_eq!(invalidation.covers, Some(cover));
-        assert!(!invalidation.evidence.is_recovery());
-        assert!(invalidation.responded < lookup.invoked);
-        assert_eq!(invalidation.tenure.or(lookup.tenure), None);
-        (served, hit)
-    };
-    let (served, hit) = covered(2);
+    let (served, hit) = restored_inside_an_expiry_behind_a_covered_retry(Some(1), false, Some(2));
+    let rows = served.rows();
+    let retry = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Publish)
+        .nth(1)
+        .expect("the warm tenure's retry");
+    let expiry = (rows.iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let restore = (rows.iter())
+        .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .expect("the restore");
+    let invalidation = (rows.iter())
+        .find(|row| row.kind == ActionKind::Invalidate)
+        .expect("the invalidation");
+    let lookup = (rows.iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+        .expect("the hit");
+    assert_eq!((retry.version, retry.deadline), (Some(2), Some(1)));
+    assert!(retry.custody_end < expiry.invoked);
+    assert!(expiry.invoked < restore.responded && restore.responded < expiry.responded);
+    assert_eq!(expiry.sample(), Some(1));
+    assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+    let cover = Cover::Range { lo: 2, hi: 2 };
+    assert_eq!(invalidation.covers, Some(cover));
+    assert!(!invalidation.evidence.is_recovery());
+    assert!(invalidation.responded < lookup.invoked);
+    assert_eq!(invalidation.tenure.or(lookup.tenure), None);
     assert!(revived_at(&served, hit), "{:?}", check(&served));
-    let supplied = check(&covered(3).0);
-    assert!(matches!(supplied, Verdict::Pass(_)), "{supplied:?}");
 }
 
 fn restored_twice_across_two_expiries(third: bool) -> (History, OpId) {
@@ -4467,20 +4467,24 @@ fn restored_beside_removals(beside: Beside) -> (History, OpId) {
 
 #[test]
 fn each_removal_ahead_of_a_restore_takes_a_supply_no_other_removal_took() {
+    type Due = fn(&History, OpId) -> bool;
     let mut unexpected = Vec::new();
+    let passes = |served: &History, _| matches!(check(served), Verdict::Pass(_));
+    let above = |served: &History, _| restored_what_landed_above(served);
+    let (passes, above): (Due, Due) = (passes, above);
     let shapes = [
-        (Beside::AcrossOneRestore, 2, 1, 1, true),
-        (Beside::AroundACompletedExpiry, 2, 1, 1, true),
-        (Beside::BehindACompletedExpiry, 2, 2, 0, true),
-        (Beside::BehindTwoSuppliers, 2, 2, 1, true),
-        (Beside::AcrossTheRetry, 2, 2, 1, true),
-        (Beside::AroundAVisibilityEnd, 1, 1, 1, false),
-        (Beside::EachBehindARestore, 2, 3, 0, false),
-        (Beside::AcrossARestoreEach, 2, 2, 1, false),
-        (Beside::AheadOfALaterRestore, 2, 2, 0, false),
-        (Beside::AtTheTenuresStart, 3, 3, 0, false),
+        (Beside::AcrossOneRestore, 2, 1, 1, above as Due),
+        (Beside::AroundACompletedExpiry, 2, 1, 1, above),
+        (Beside::BehindACompletedExpiry, 2, 2, 0, revived_at),
+        (Beside::BehindTwoSuppliers, 2, 2, 1, revived_at),
+        (Beside::AcrossTheRetry, 2, 2, 1, revived_at),
+        (Beside::AroundAVisibilityEnd, 1, 1, 1, above),
+        (Beside::EachBehindARestore, 2, 3, 0, passes),
+        (Beside::AcrossARestoreEach, 2, 2, 1, revived_at),
+        (Beside::AheadOfALaterRestore, 2, 2, 0, passes),
+        (Beside::AtTheTenuresStart, 3, 3, 0, passes),
     ];
-    for (beside, expiries, restores, retries, revived) in shapes {
+    for (beside, expiries, restores, retries, due) in shapes {
         let (served, hit) = restored_beside_removals(beside);
         let rows = served.rows();
         let of = |kind: ActionKind| -> Vec<&_> {
@@ -4532,10 +4536,8 @@ fn each_removal_ahead_of_a_restore_takes_a_supply_no_other_removal_took() {
             assert!(restored[0].responded < one.responded && one.responded < two.responded);
             assert!(two.responded < restored[1].responded && restored[1].responded < open.invoked);
         }
-        let verdict = check(&served);
-        if revived != revived_at(&served, hit) || !(revived || matches!(verdict, Verdict::Pass(_)))
-        {
-            unexpected.push(format!("{beside:?}: {verdict:?}"));
+        if !due(&served, hit) {
+            unexpected.push(format!("{beside:?}: {:?}", check(&served)));
         }
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
@@ -4546,10 +4548,10 @@ fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
     let within = |history: &History, steps: u32| {
         check_within(history, Geometry::GOLDEN, &mut SearchBudget::new(steps))
     };
-    let (served, hit) = restored_beside_removals(Beside::AcrossOneRestore);
+    let (served, hit) = restored_beside_removals(Beside::BehindACompletedExpiry);
     assert!(revived_at(&served, hit), "{:?}", check(&served));
     let bounded = within(&served, 1);
-    let supplied = within(&restored_beside_removals(Beside::AcrossARestoreEach).0, 1);
+    let supplied = within(&restored_beside_removals(Beside::EachBehindARestore).0, 1);
     let behind = within(&restored_beside_removals(Beside::AheadOfALaterRestore).0, 1);
     let spent = Inconclusive::SearchBound { limit: 1 };
     for (name, verdict) in [
@@ -4562,7 +4564,7 @@ fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
             "{name}: {verdict:?}"
         );
     }
-    let again = check(&restored_beside_removals(Beside::AcrossARestoreEach).0);
+    let again = check(&restored_beside_removals(Beside::EachBehindARestore).0);
     assert!(matches!(again, Verdict::Pass(_)), "{again:?}");
     let (searched, _) = restored_across_an_expiry_ahead_of_a_cold_start(false);
     let (lost, cold) = restored_across_an_expiry_ahead_of_a_cold_start(true);
@@ -5404,9 +5406,9 @@ fn an_invalidation_behind_the_restore_leaves_the_eviction_waiting_for_the_keys_c
             unexpected.push(format!("{waited:?}: {:?}", check(&served)));
         }
     }
-    let held = check(&beside(Cleared::AheadOfTheRestore).0);
-    if !matches!(held, Verdict::Pass(_)) {
-        unexpected.push(format!("AheadOfTheRestore: {held:?}"));
+    let (held, _) = beside(Cleared::AheadOfTheRestore);
+    if !restored_what_landed_above(&held) {
+        unexpected.push(format!("AheadOfTheRestore: {:?}", check(&held)));
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
@@ -6521,10 +6523,12 @@ fn ended_beside_a_lookup_of_another_key(across: bool) -> (History, OpId) {
     (s.finish(), hit)
 }
 
-/// The search of one key samples an expiry end at the latest sample of its tenure that ended before the
-/// end responded, so a lookup of another key that is still open at that response is no evidence for the end.
+/// The lookup of another key read the second of the end's deadline, and it is open when the end responds. One
+/// clock had reached that second while both were open, so the end can have read it, and the retry explains the
+/// hit. The search of one key alone, which no capture reaches, samples an expiry end at the latest sample of its
+/// tenure that ended before the end responded, and refuses the history with the lookup still open there.
 #[test]
-fn a_sample_of_another_key_that_is_open_when_the_expiry_end_responds_excuses_no_end() {
+fn an_expiry_end_can_have_read_a_sample_of_another_key_that_is_open_when_it_responds() {
     let beside = |across: bool| {
         let (served, hit) = ended_beside_a_lookup_of_another_key(across);
         let rows: Vec<_> = served.rows().iter().collect();
@@ -6546,10 +6550,13 @@ fn a_sample_of_another_key_that_is_open_when_the_expiry_end_responds_excuses_no_
         assert_eq!(ended.responded < sampled.responded, across);
         (served, hit)
     };
-    let (open, hit) = beside(true);
-    assert!(revived_at(&open, hit), "{:?}", check(&open));
-    let answered = check(&beside(false).0);
-    assert!(matches!(answered, Verdict::Pass(_)), "{answered:?}");
+    for across in [true, false] {
+        let (served, _) = beside(across);
+        let judged = check(&served);
+        assert!(matches!(judged, Verdict::Pass(_)), "{across}: {judged:?}");
+        let alone = key_search(&retry_alone(&served));
+        assert_eq!(alone.is_ok_and(|admitted| admitted.is_ok()), !across);
+    }
 }
 
 fn restored_around_the_hit(around: bool) -> (History, OpId) {
@@ -6785,9 +6792,10 @@ fn restored_inside_an_expiry_end_ahead_of_its_sample(lapsed: Lapsed) -> (History
 }
 
 /// A visibility end by expiry of a label published in its tenure takes effect at a sample at or past the
-/// deadline, so an end whose only such sample follows the restore takes out that restore's hold.
+/// deadline. An end that is open across a restore can only be explained by the retry, so the label landed
+/// in the tenure, and the restore from the older cut is refused wherever the sample stands.
 #[test]
-fn an_expiry_end_whose_only_sample_follows_the_restore_ends_the_hold_of_that_restore() {
+fn a_restore_over_an_attempt_of_its_own_tenure_is_refused_wherever_the_open_end_reads_its_second() {
     let across = |lapsed: Lapsed| {
         let (served, hit) = restored_inside_an_expiry_end_ahead_of_its_sample(lapsed);
         let rows: Vec<_> = served.rows().iter().collect();
@@ -6836,15 +6844,15 @@ fn an_expiry_end_whose_only_sample_follows_the_restore_ends_the_hold_of_that_res
         assert_eq!(log.domain(cover), T1_THIRD);
         (served, hit)
     };
-    for behind in [
+    for lapsed in [
+        Lapsed::AheadOfTheRestore,
         Lapsed::BehindTheRestore,
         Lapsed::BehindTheRestoreOfAnAcknowledgedRetry,
     ] {
-        let (served, hit) = across(behind);
-        assert!(revived_at(&served, hit), "{behind:?}: {:?}", check(&served));
+        let (served, _) = across(lapsed);
+        let refused = restored_what_landed_above(&served);
+        assert!(refused, "{lapsed:?}: {:?}", check(&served));
     }
-    let held = check(&across(Lapsed::AheadOfTheRestore).0);
-    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
 }
 
 fn restored_behind_two_retries(carrying: bool, supplying: bool) -> (History, OpId) {
@@ -7191,7 +7199,9 @@ fn a_retry_the_key_search_refuses_as_the_labels_one_publication_explains_no_hit(
 }
 
 /// The expiry-end rules stand in for the key model's judgment of the retry: a hit fails as revived exactly
-/// where the key search does not admit the history once the retry is the label's only publication.
+/// where the key search does not admit the history once the retry is the label's only publication. The two part
+/// where a sample of another key is open beside the end, which
+/// [`an_expiry_end_can_have_read_a_sample_of_another_key_that_is_open_when_it_responds`] holds.
 #[test]
 fn the_expiry_end_rules_agree_with_the_key_search_of_the_retry_alone() {
     let unbound = Place::AtLeast(Tenure::INITIAL);
@@ -7242,10 +7252,8 @@ fn the_expiry_end_rules_agree_with_the_key_search_of_the_retry_alone() {
             served,
         );
     }
-    for across in [true, false] {
-        let served = ended_beside_a_lookup_of_another_key(across);
-        hold(format!("a lookup of another key, {across}"), served);
-    }
+    let served = ended_beside_a_lookup_of_another_key(false);
+    hold("a lookup of another key".to_string(), served);
     for shape in UNLANDABLE.into_iter().chain([LANDABLE]) {
         let served = retried_where_the_key_search_decides(shape);
         hold(format!("{shape:?}"), served);
