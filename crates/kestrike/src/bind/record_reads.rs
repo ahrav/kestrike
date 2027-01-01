@@ -1,9 +1,10 @@
 use std::fs;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::binder::Trusted;
+use super::binder::{Last, Trusted, followed};
 use super::eni::is_eni_id;
 use super::held_directory::HeldDirectory;
 use super::host::{Host, InstanceMark, Kernel, volume_id_of};
@@ -149,12 +150,12 @@ pub fn record_reads(
     };
     let walked = Trusted::read(owner)
         .map_err(|_| (dir.to_owned(), None))
-        .and_then(|owners| match owners.canonical(dir) {
-            Ok(_) => Ok(owners),
+        .and_then(|owners| match owners.judged(dir) {
+            Ok((_, judged)) => Ok((owners, judged)),
             Err(refused) => Err((refused.path, refused.cause)),
         });
-    let owners = match walked {
-        Ok(owners) => owners,
+    let (owners, judged) = match walked {
+        Ok(walked) => walked,
         Err((path, Some(cause))) => {
             return said(
                 out,
@@ -173,7 +174,11 @@ pub fn record_reads(
             );
         }
     };
-    let held = match HeldDirectory::open(dir) {
+    // The record is read below the directory the walk judged, whatever `dir` names behind the walk. The
+    // kernel resolves `dir` once as well, as the open of it did: the walk passes a link that the kernel
+    // follows for nobody.
+    let held = followed(dir, Last::Followed).and_then(|_| HeldDirectory::duplicate(judged.as_fd()));
+    let held = match held {
         Ok(held) => held,
         Err(error) => {
             return said(out, &format!("record: unread: opening {dir:?}: {error}"));
