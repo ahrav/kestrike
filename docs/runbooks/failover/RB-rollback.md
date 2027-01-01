@@ -1157,7 +1157,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   build, and on
   attaches by possible writers of `0x8005`
   ([a possible writer of the sealed root](#a-possible-writer-of-the-sealed-root)), an entry whose kind reads unknown
-  among them, where the earlier artifact's declared recovery block read range leaves `0x8005` out, and by builds whose `family=SuffixRun` writes pass the artifact's reads, and on runs against `{store_table}` by builds that declare writes of a receipt format, 2, 3 or 4, that lies outside
+  among them, where the earlier artifact's declared recovery block read range leaves `0x8005` out, and by builds whose `family=RecordHeader`, `family=ClockContract` or `family=SuffixRun` writes lie outside the artifact's reads, and on runs against `{store_table}` by builds that declare writes of a receipt format, 2, 3 or 4, that lies outside
   the receipt read range that the earlier artifact's set or the set of a reconciler of the zone (step 1)
   declares, a reconciler that becomes startable while the hold stands among them. The
   hold stands as well on a run against `{store_table}`, as an owner or as a standby, and on an attach of a device
