@@ -5981,9 +5981,10 @@ without words prints the rows, the states, the words of a void pair and of a ref
   on a drive prints `null`, with the cause under `left.unread` of the series' entry.
 - Raw sides in order whose most gives more than 1.03 of the least show no repeatable state of a full drive: the
   rows read `no verdict`, and the series' entry prints both rates under `in_order`.
-- A row of a full series counts where its cache sides ran with the journal `open` and the clock `segment`.
-  Another series reads `characterization`: its rows print their figures beside both words and give no verdict,
-  since its share holds no journal write.
+- A row of a full series counts where its cache sides ran with the journal `open` and the running clock, which
+  reads `segment`, or `segment-untrusted` in a pair that the clock's own rule voids. Another series reads
+  `characterization`: its rows print their figures beside both words and give no verdict, since a share with
+  the journal closed holds no journal write.
 - The record of a full side counts each phase's `requests`, its `refused` by cause and its `failed`. The causes
   of pressure are those that a phase of fills may count. They void nothing. Past 1 in 1,000 of the requests of
   one whole cache side the latency rows read `missed, by pressure`, since a refused request has no latency, and
