@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use super::{DERIVED, SAMPLES, samples, scenario_lines, stored, test_lanes};
 use crate::json::Value;
 use crate::selector::command::load_declared;
-use crate::selector::fleet_scenarios::tests::judged_lines;
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -101,7 +100,8 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
     };
     assert!(starts(&lines[closing - rows..closing], "fleet: process "));
     assert!(starts(&lines[closing + 1..], "fleet: scenario-digest "));
-    let judged = judged_lines(row, &lines).expect("the judge reads the row");
+    let judged = crate::selector::fleet_scenarios::tests::judged_lines(row, &lines)
+        .expect("the judge reads the row");
     assert_eq!(judged, Vec::<Text>::new());
 }
 
@@ -124,7 +124,7 @@ fn fleet_sample() -> (Value, Vec<Text>) {
 }
 
 fn reasons(row: &Value, lines: &[Text]) -> Vec<String> {
-    judged_lines(row, lines)
+    crate::selector::fleet_scenarios::tests::judged_lines(row, lines)
         .expect("the judge reads the row")
         .iter()
         .map(ToString::to_string)
@@ -566,7 +566,7 @@ fn fault(change: impl FnOnce(&mut crate::json::Object)) -> String {
         panic!("the row is an object");
     };
     change(object);
-    match judged_lines(&row, &lines) {
+    match crate::selector::fleet_scenarios::tests::judged_lines(&row, &lines) {
         Err(crate::selector::Error::Fault(sentence)) => sentence.to_string(),
         other => panic!("a fault, not {other:?}"),
     }
@@ -861,7 +861,7 @@ fn three_equal_rows_of_a_scenario_are_credited_in_the_credit_it_requires_and_in_
         panic!("the foreign entry");
     };
     foreign.remove("credit");
-    match judged_lines(&row, &lines) {
+    match crate::selector::fleet_scenarios::tests::judged_lines(&row, &lines) {
         Err(crate::selector::Error::Fault(sentence)) => assert_eq!(
             sentence.to_string(),
             "the judge cannot read `credit` of the hostile entry foreign: it is absent"
