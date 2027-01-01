@@ -282,7 +282,11 @@ with any code but 4 or 5, an archive whose build record's
 `record.provenance` does not name the head as its `revision` with `dirty`
 false and `untracked` 0, and an `archive.tar` past 5,000,000,000 bytes or a
 binary past 4 GiB publish nothing. The publisher skips that head on
-later passes. After fixing the cause, restart the publisher to retry
+later passes. Of a build step that failed, the `reason` holds the first
+three lines in which Cargo or a build script names an error or its cause,
+and the step's last line; the unit's log, `journalctl -u sim-host-publish`,
+holds the last 64 KiB of what the step wrote to standard error. After
+fixing the cause, restart the publisher to retry
 the same head. A later head gets its own attempt when `verified`
 advances. Under `--locked` a head whose manifests ask for more
 than its tracked `Cargo.lock` holds is such a build: Cargo exits 101 and

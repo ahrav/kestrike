@@ -282,6 +282,10 @@ pub const CASES: &[(&str, fn())] = &[
         an_unbuilt_binary_or_an_unclean_archive_publishes_nothing,
     ),
     (
+        "a_refused_head_names_what_cargo_said_of_the_failed_build",
+        a_refused_head_names_what_cargo_said_of_the_failed_build,
+    ),
+    (
         "a_failed_fetch_publishes_nothing_until_a_fetch_succeeds",
         a_failed_fetch_publishes_nothing_until_a_fetch_succeeds,
     ),
@@ -4180,6 +4184,57 @@ fn an_unbuilt_binary_or_an_unclean_archive_publishes_nothing() {
         2,
         "only the clean head stores its archive and binary: {puts:#?}"
     );
+}
+
+/// A head whose worker does not build is refused with what Cargo said of it, in the record and in the
+/// publisher's log. The first head's `cargo build` cannot fetch a crate, whose cause stands under
+/// Cargo's error, and the second head's archive build stops in a dependency's build script, whose own
+/// error stands behind the one that Cargo gives for it. Each command ends with a line that names no
+/// cause, as the real ones do.
+fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
+    let case = Case::new("publish-cause");
+    let heads = ["1".repeat(40), "2".repeat(40)];
+    let fetch = "    Updating crates.io index\nerror: failed to get `serde` as a dependency\n\n\
+                 Caused by:\n  the download was reset by the peer\n";
+    let script = "   Compiling spdk-sys v0.1.0\nerror: failed to run custom build command for \
+                  `spdk-sys v0.1.0`\n\nCaused by:\n  process didn't exit successfully\n  --- stdout\n  \
+                  cargo::rerun-if-changed=build.rs\n\n  --- stderr\n  error: no usable pkg-config \
+                  metadata\n";
+    fs::write(case.dir.join("cargo.stderr"), fetch).expect("what the build says");
+    fs::write(case.dir.join("archive.stderr"), script).expect("what the archive says");
+    case.script("cargo.codes", "101 0");
+    case.script("archive.codes", "3");
+    let publisher = publish(&case);
+    let causes = [
+        "the download was reset by the peer",
+        "no usable pkg-config metadata",
+    ];
+    let mut reasons = Vec::new();
+    for head in &heads {
+        fs::write(case.dir.join("git.head"), head).expect("the head");
+        let refused = |case: &Case| {
+            publisher_records(case)
+                .into_iter()
+                .map(|(_, record)| record)
+                .find(|record| record["outcome"] == "refused" && record["head"] == head.as_str())
+        };
+        case.wait_for("the refused head", |case| refused(case).is_some());
+        reasons.push(refused(&case).expect("the record")["reason"].clone());
+    }
+    let log = stop(publisher).stderr;
+    let log = String::from_utf8_lossy(&log);
+    for (reason, cause) in reasons.iter().zip(causes) {
+        let reason = reason.as_str().expect("a reason");
+        assert!(
+            reason.contains(cause),
+            "the record names the cause: {reason}"
+        );
+        assert!(
+            log.contains(&format!("{cause}\n")),
+            "the log holds it: {log}"
+        );
+    }
+    assert!(log.contains("cargo::rerun-if-changed=build.rs"), "{log}");
 }
 
 /// A failed fetch can leave a stale tracking ref. The publisher builds

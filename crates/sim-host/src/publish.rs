@@ -296,6 +296,29 @@ impl From<String> for Failure {
     }
 }
 
+/// The most bytes of a failed build step's standard error that the publisher passes on to its own.
+const SAID: usize = 64 << 10;
+
+/// What the standard error `said` of a build step gives as its cause: its first three lines that open
+/// with `error` or stand under a `Caused by:`, as Cargo and the build scripts it runs write them, and
+/// its last line, which alone often names none. Each is cut at 512 characters.
+fn cause(said: &str) -> String {
+    let lines: Vec<&str> = said
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let last = lines.len().saturating_sub(1);
+    let named = (0..last)
+        .filter(|&at| lines[at].starts_with("error") || at > 0 && lines[at - 1] == "Caused by:")
+        .take(3);
+    named
+        .chain((!lines.is_empty()).then_some(last))
+        .map(|at| lines[at].chars().take(512).collect())
+        .collect::<Vec<String>>()
+        .join("; ")
+}
+
 fn run(
     program: &Path,
     checkout: &Path,
@@ -314,18 +337,24 @@ fn run(
     if output.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
+    let git = program == Path::new("git");
+    let said = String::from_utf8_lossy(&output.stderr);
     // Git can report a second failure during maintenance after the fetch.
     let detail = if args.first() == Some(&"fetch") {
-        String::from_utf8_lossy(&output.stderr)
-            .lines()
+        said.lines()
             .map(str::trim)
             .find(|line| {
                 line.starts_with("error:") || line.starts_with("fatal:") || line.starts_with('!')
             })
             .map(|line| line.chars().take(512).collect())
             .unwrap_or_else(|| output.reason())
-    } else {
+    } else if git {
         output.reason()
+    } else {
+        // The reason holds four lines at most, so the log takes what a person reads behind them.
+        let kept = said.len().saturating_sub(SAID);
+        eprintln!("{}", said[said.ceil_char_boundary(kept)..].trim_end());
+        cause(&said)
     };
     let reason = format!("{name} {} exited {}: {detail}", args.join(" "), output.code);
     let archive = args.first() == Some(&"sim");

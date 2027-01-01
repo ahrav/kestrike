@@ -274,6 +274,13 @@ fn dispose(args: &[String], code: u64) -> u64 {
     0
 }
 
+/// Prints the case's file `name` to standard error, as a command does that says more than its last line.
+fn said(case: &Path, name: &str) {
+    if let Ok(text) = fs::read_to_string(case.join(name)) {
+        eprint!("{text}");
+    }
+}
+
 fn archive(case: &Path, args: &[String]) -> u64 {
     let Some(output) = flag(args, "--output") else {
         return 2;
@@ -286,6 +293,7 @@ fn archive(case: &Path, args: &[String]) -> u64 {
             case,
             &json!({"event": "archive-failed", "command": "campaign", "t": now_ms(), "code": code}),
         );
+        said(case, "archive.stderr");
         eprintln!("campaign sim archive: a scripted failure with code {code}");
         return code;
     }
@@ -987,6 +995,7 @@ fn cargo(case: &Path, args: &[String]) -> u64 {
         || !hold.exists(),
     );
     if code != 0 {
+        said(case, "cargo.stderr");
         eprintln!("error: could not compile `campaign-supervisor`");
         return code;
     }
