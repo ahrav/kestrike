@@ -1160,7 +1160,7 @@ fn full_table(config: OwnerConfig, removed: bool, body: impl FnOnce(Scene<'_, '_
         assert_eq!(
             scene.storage.awaits_certified(),
             removed,
-            "premise: the removed key's slot waits for a certified end, which no step of the scene raises"
+            "premise: the removed key's slot waits for the certain end, which no step of the scene raises"
         );
         body(scene, pins);
     });
@@ -1199,7 +1199,7 @@ fn a_prepare_that_finds_no_slot_while_a_removal_waits_for_its_certified_end_wait
                     vec![],
                     (1, 1, before.reserve_refused, before.reserve_refused_slots)
                 ),
-                "the PREPARE finds no slot while a removed key's slot waits for its certified end: it waits with \
+                "the PREPARE finds no slot while a removed key's slot waits for the certain end: it waits with \
              no reply and counts no refusal; the wrong form ends it StoragePressure in the PREPARE's turn"
             );
             assert_eq!(super::owner_entry_tests::uploads(&mut scene).1, Some(1));
@@ -1406,7 +1406,7 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
         assert_eq!(
             wait.to_string(),
             format!(
-                "fills: 1 uploads wait for room behind a removal that waits for the certified end, the first \
+                "fills: 1 uploads wait for room behind a removed object's slot that is not free yet, the first \
                  since {since} us"
             )
         );
@@ -1437,7 +1437,7 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
                 ),
                 0
             ),
-            "the certified end never comes: the PUT ends at the span of its wait with the status of its \
+            "the certain end never rises: the PUT ends at the span of its wait with the status of its \
              refusal, counted for a slot, and nothing waits behind it; the wrong form waits to the client's \
              own deadline: {report:?}"
         );

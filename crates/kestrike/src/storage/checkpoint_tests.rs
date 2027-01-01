@@ -3988,7 +3988,8 @@ fn suffix(session: u64, start: u64, certified: u64, end: u64) -> crate::failover
 
 /// A publish writes the proof's cut and keeps every suffix ending above it; once the publish settles the set, the
 /// floor it names is the cut, and a publish whose cut reaches a suffix's end drops the suffix. For a fresh stage, a
-/// proof cut below the publishing tenure's first suffix LSN or below the record's cut refuses.
+/// proof cut below the publishing tenure's first suffix LSN or below the record's cut refuses, and one at exactly
+/// the record's cut publishes.
 #[test]
 fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     let (store, mut host, own) = tenure(1, &[]);
@@ -4174,6 +4175,11 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     assert_eq!(possible.slots(), slots, "the reservation is kept");
     assert!(possible.admits(&stage), "the stage is kept");
     assert_eq!(stored(&store).1.cut, 14);
+    // A proof at exactly the record's cut lowers nothing, so the kept stage publishes with it.
+    proof.cut_at(14);
+    let intact = (proof.intact((shard(), SESSION), CaptureEpoch::default())).unwrap();
+    let (known, cut) = ((own, Some(named(2, 2))), (&intact, CaptureEpoch::default()));
+    publish(&mut host, &mut possible, &current, known, cut, &mut stage).unwrap();
 }
 
 /// A floor is settled only while the set holds the committed checkpoint alone: an unknown Publish of another slot

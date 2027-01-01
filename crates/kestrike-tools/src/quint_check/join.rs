@@ -478,8 +478,8 @@ pub(crate) const CAPTURE_SUFFIX: Replay = Replay {
             ],
         ),
         // The storage returns a removed entry's unit only below the certain end, the larger of the adopted record's
-        // cut and the certified end that the store acknowledged. This pass seals its cut ahead of the removal, so a
-        // `certify` stands ahead of the reuse. The model admits the reuse without it.
+        // cut and the certified end of the tenure's own first suffix in that record. This pass seals its cut ahead
+        // of the removal, so a `certify` stands ahead of the reuse. The model admits the reuse without it.
         (
             "witnessReuseAfterDurable",
             SLOT_1_FIRST,

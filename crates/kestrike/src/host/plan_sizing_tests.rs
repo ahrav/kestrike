@@ -2844,7 +2844,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!(share, 16);
     page.states(&format!(
         "Each holds the {} units that a mapped kind keeps over a volume of this size for removals that wait \
-         for their certified end, one part in {share} of the payload.",
+         for the certain end, one part in {share} of the payload.",
         grouped(kept)
     ));
     let rates = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd]

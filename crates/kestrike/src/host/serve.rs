@@ -1763,7 +1763,7 @@ impl std::fmt::Display for FillsWait {
         if let Some((waiting, began_us)) = self.waiting {
             let separator = if self.held.is_some() { ";" } else { "" };
             let behind = match self.awaits_certified {
-                true => " behind a removal that waits for the certified end",
+                true => " behind a removed object's slot that is not free yet",
                 false => "",
             };
             write!(

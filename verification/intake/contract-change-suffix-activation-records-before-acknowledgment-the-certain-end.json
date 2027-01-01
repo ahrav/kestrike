@@ -1,11 +1,11 @@
 {
   "id": "contract-change-suffix-activation-records-before-acknowledgment-the-certain-end",
   "kind": "contract-change",
-  "changed": "One clause of the invariant of suffix-activation-records-before-acknowledgment. The old words: \"until the certified end that the store acknowledged lies past the block\". The new words: \"until the certain end, the larger of the adopted record's cut and the certified end that the store acknowledged, lies past the block\". The code is unchanged and was the meant one: the host's duties raise the volume's value from each adopted record to certain_end of crates/kestrike/src/storage/checkpoint.rs, which is the record's cut where the cut stands above the certified end of the tenure's first own suffix or the record holds no suffix of the tenure. A replay of a record reads no block below its cut.",
+  "changed": "One clause of the invariant of suffix-activation-records-before-acknowledgment. The old words: \"until the certified end that the store acknowledged lies past the block\". The new words: \"until the certain end, the larger of the adopted record's cut and the certified end of the tenure's own first suffix in that record, lies past the block\". The code is unchanged and was the meant one: the host's duties raise the volume's value from each adopted record to certain_end of crates/kestrike/src/storage/checkpoint.rs, which is the record's cut where the cut stands above the certified end of the tenure's first own suffix or the record holds no suffix of the tenure. A replay of a record reads no block below its cut.",
   "property_action": {
     "action": "added",
     "place": "obligation",
     "reference": "suffix-activation-records-before-acknowledgment",
-    "reason": "The invariant states the bound that slot service takes. storage::checkpoint::tests::the_certain_end_is_the_larger_of_the_cut_and_the_own_first_suffix_s_certified_end holds the value over five records, and the record does not list that case. No test, control, judgment or test outcome changes."
+    "reason": "The invariant states the bound that slot service takes. storage::checkpoint::tests::the_certain_end_is_the_larger_of_the_cut_and_the_own_first_suffix_s_certified_end holds the value over five records, and the record does not list that case. The record's lists of tests and controls are unchanged. One case that it lists, storage::checkpoint::tests::a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs, gains one refused publish, at a cut below the record's. It gains one publish that goes through as well, at exactly the record's cut."
   }
 }

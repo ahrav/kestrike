@@ -728,9 +728,9 @@ impl<P: Platform> Storage<P> {
         // call makes on it.
         let prefix = live.journal_words().prefix.load(Ordering::Acquire);
         let closed = self.is_closed();
-        // Acquire pairs with the release raise to an adopted record's certain end, so the store
-        // acknowledged a cut or a certified end above every block the value counts before any return
-        // this call makes on it.
+        // Acquire pairs with the release raise to an adopted record's certain end, so a record that
+        // the store returned holds a cut or an own certified end above every block the value counts
+        // before any return this call makes on it.
         let under = prefix.min(self.returns.certain.load(Ordering::Acquire));
         self.maintain.judged_under(under);
         // The order's first slot is due once the bound passed its block or admission closed. The retired pass

@@ -1,7 +1,7 @@
 {
   "id": "contract-change-reuse-needs-no-refs-and-a-durable-retire-verified-the-certain-end",
   "kind": "contract-change",
-  "changed": "The first clause of the invariant of reuse-needs-no-refs-and-a-durable-retire-verified. The old words: \"which slot service loads as the lower of the durable prefix and the certified end that the store acknowledged\". The new words: \"which slot service loads as the lower of the durable prefix and the certain end, the larger of the adopted record's cut and the certified end that the store acknowledged\". The code is unchanged and was the meant one: Storage::service_passes of crates/kestrike/src/storage/release.rs passes the lower of the two values it loads, and the second is raised to certain_end of crates/kestrike/src/storage/checkpoint.rs. The contract of reusable holds for any bound and is unchanged, as is its body.",
+  "changed": "The first clause of the invariant of reuse-needs-no-refs-and-a-durable-retire-verified. The old words: \"which slot service loads as the lower of the durable prefix and the certified end that the store acknowledged\". The new words: \"which slot service loads as the lower of the durable prefix and the certain end, the larger of the adopted record's cut and the certified end of the tenure's own first suffix in that record\". The code is unchanged and was the meant one: Storage::service_passes of crates/kestrike/src/storage/release.rs passes the lower of the two values it loads, and the second is raised to certain_end of crates/kestrike/src/storage/checkpoint.rs. The contract of reusable holds for any bound and is unchanged, as is its body.",
   "property_action": {
     "action": "added",
     "place": "obligation",

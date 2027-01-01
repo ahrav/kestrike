@@ -51,7 +51,7 @@ hold. The layout's `entries` are `keys_max`, 64 more and, above those, 68 at
 1,024 keys, 260 at 4,096 and 7,016 from 112,192 keys on: one slot for each
 16 of the first two, for removed objects, whose slots wait until the certain
 end stands above their removal: the larger of the adopted record's cut and
-the certified end that the store acknowledged. Those slots and the
+the certified end of the tenure's own first suffix in that record. Those slots and the
 64 stay free, so a full cache of 4,096 keys rests 4,096 objects. A sizing
 whose entry cap, volume or engine budget does not hold those slots is laid
 out without them, as the most keys of the table below are and as every
@@ -1911,7 +1911,7 @@ is permitted.
 
 Its low-unit mark is 20,468 units where the mark of an owner of 4 puts is 18,386,
 both under an `object_bytes` of 253,888. Each holds the 16,119 units that a mapped
-kind keeps over a volume of this size for removals that wait for their certified
+kind keeps over a volume of this size for removals that wait for the certain
 end, one part in 16 of the payload. That part is the whole reserve of a table
 under 241,344 slots on `nvme`, 160,928 on `ebs` and 21,712 on `hdd`, and of a
 payload under 4,031,248, 2,687,488 and 362,800 units. A larger volume keeps
