@@ -607,17 +607,17 @@ const UNCLEAN: &str = "the ready case ended inside its grace behind SIGTERM with
 /// with that text, and the reading a sweep makes of the directory holds the host by the marker.
 /// The entry holds neither `device_stop` nor `killed`, the log holds no `killed` event, and no
 /// kill marker stands. The role's end then exits 4, the status of a held host, whatever code
-/// its cases gave it.
+/// its cases gave it. `row` names the case's row in each failure.
 fn held_for_the_device(
     bench: &Bench,
     execution: Execution<'_>,
     ran: &Ran,
-    group: u32,
-    custody: &str,
+    (group, custody): (u32, &str),
+    row: &str,
 ) {
     let name = format!("device-e1-{group}.json");
-    assert_eq!(ran.held, [(0, Text::from(custody))]);
-    assert_eq!(ran.markers, [name.as_str()]);
+    assert_eq!(ran.held, [(0, Text::from(custody))], "{row}");
+    assert_eq!(ran.markers, [name.as_str()], "{row}");
     let marker = fs::read_to_string(bench.place.custody.join(&name)).expect("the marker reads");
     let Value::Object(marker) = crate::json::parse(&marker).expect("the marker is JSON") else {
         panic!("the marker is an object: {marker}");
@@ -641,7 +641,7 @@ fn held_for_the_device(
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = execution.finish(Ok(UNCREDITED), &mut out, &mut err);
-    assert_eq!(code.expect("the role's lines are written"), 4);
+    assert_eq!(code.expect("the role's lines are written"), 4, "{row}");
 }
 
 /// A kill that the watch withheld for the case's output leaves the host held by the device
@@ -715,7 +715,8 @@ fn a_kill_withheld_for_the_case_s_output_leaves_the_host_held_however_the_case_e
         }
         assert_eq!(found, containment, "{label}");
         let custody = unproven_custody(&withheld_kill(read));
-        held_for_the_device(&bench, execution, &ran, leader(&bench), &custody);
+        let held = (leader(&bench), custody.as_str());
+        held_for_the_device(&bench, execution, &ran, held, label);
     }
 }
 
@@ -757,5 +758,49 @@ fn a_ready_case_that_ends_inside_its_grace_with_no_clean_close_leaves_the_host_h
         Some(&text("exit 0: contained other"))
     );
     let custody = unproven_custody(UNCLEAN);
-    held_for_the_device(&bench, execution, &ran, leader(&bench), &custody);
+    let held = (leader(&bench), custody.as_str());
+    held_for_the_device(&bench, execution, &ran, held, "ending-unclean");
+}
+
+/// A ready case whose leader exits 0 inside its grace behind a census of its group that fails
+/// is not shown to have closed cleanly. The lane reads the bench's built process table, where
+/// a record that is no UTF-8 stands once the case is ready, so the census behind the exit is an
+/// error. The close writes the device marker for an end with no clean close ahead of that
+/// error's return and holds its row. The ending step's hold fails on the same record, so the
+/// role halts with the device marker beside the group's.
+///
+/// The case rejects a close that returns the census's error ahead of the marker: the role then
+/// halts with the group's marker alone, which the next reading of the custody directory drops
+/// once the group has gone.
+#[test]
+fn a_census_that_fails_behind_an_exit_0_inside_the_grace_leaves_the_host_held() {
+    let closing = profile(
+        r#"{"ready":"READY","closing":"CLOSING"}"#,
+        r#"{"closes_on_sigterm":true,"grace":5}"#,
+    );
+    let bench = Bench::new("ending-unclean-census", closing);
+    bench.set("out", "");
+    let then = format!(
+        "trap 'exit 0' TERM\necho $$ > '{}/leader'\necho READY\nwhile :; do /usr/bin/sleep 0.05; \
+         done\n",
+        bench.root()
+    );
+    bench.set("then", &then);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], &bench.place.proc);
+    let record = bench.place.proc.join("1");
+    let ran = closed_behind(&mut execution, &bench, || {
+        fs::create_dir(&record).expect("the record's directory is made");
+        fs::write(record.join("stat"), b"1 (init) \xff").expect("the record is written");
+    });
+    let group = leader(&bench);
+    let _ended = Group(group);
+    assert_eq!(ran.halt, Some(2), "{:?}", ran.failure);
+    assert_eq!(ran.get("grace"), text("exited within grace"));
+    assert_eq!(ran.get("containment"), Value::Null);
+    assert_eq!(ran.held, [(0, Text::from(unproven_custody(UNCLEAN)))]);
+    assert_eq!(
+        ran.markers,
+        [format!("{group}.json"), format!("device-e1-{group}.json")]
+    );
 }
