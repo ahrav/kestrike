@@ -127,9 +127,10 @@ const USAGE: &str = concat!(
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  13  a stop of a device was not proven on a host that may run without an IOMMU, inside the ",
     "incarnation's stop, at a deadline, behind an unwind or in the release behind the run's end, which ",
-    "the line names and whose status this one replaces, but for statuses 1 and 9: a next start that ",
-    "finds the mark of the boot proves the devices quiet or asks for a reboot of the host, and one that ",
-    "finds none goes on\n",
+    "the line names and whose status this one replaces, but for statuses 1, 6 and 9; where that ",
+    "release or an unwind ends the run of one volume and a line was not written whole, status 8 stands ",
+    "ahead of this one: a next start that finds the mark of the boot proves the devices quiet or asks ",
+    "for a reboot of the host, and one that finds none goes on\n",
     "  behind a start or a stop that leaves a device unproven on a host with an IOMMU the process does ",
     "not end: it keeps its custody, and its line asks for its end",
 );
@@ -3964,20 +3965,26 @@ const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner
                           on where it finds none";
 
 /// Each end with no proven stop of a device, on a listed host, by its end and the words its line opens with.
-/// A start that was refused keeps its end, and a cycle's end keeps its own, since the operator's reset is
-/// owed first. Every other body that returned ends as a left device whatever its own end was: an
-/// incarnation that a stop ended, one whose tenure ended as planned, and a standby's run, which returns its
-/// transport with no stop, each behind a release held at the registration's undo. The line keeps the body's
-/// own words and the held stage ahead of the words of reach. The stopped body behind a release that is held
-/// past both proven stops and the undo leaves no device in reach: it is released with the incarnation's end,
-/// and the reading says that the owner lock stays with the process.
+/// Three ends keep their own: a start that was refused; a cycle's end, since the operator's reset is owed
+/// first; and a fault, which is no orderly end and whose status names the label its starter's record keeps.
+/// Every other body that returned ends as a left device whatever its own end was: an incarnation that a
+/// stop ended, one whose tenure ended as planned, a rerun, a hold, a deposal, and a standby's run, which
+/// returns its transport with no stop, each behind a release held at the registration's undo. A stopped
+/// body ends so as well where the undo itself refused, behind the stages a release runs ahead of it. The
+/// line keeps the body's own words and the held stage ahead of the words of reach. The stopped body behind
+/// a release that is held past both proven stops and the undo leaves no device in reach: it is released
+/// with the incarnation's end, and the reading says that the owner lock stays with the process.
 ///
-/// A reading that ends a stopped body alone as a left device fails the rows of the planned end and of the
-/// standby's run. One that ends every left device so fails the rows of a refused start and of the lost
-/// cycle. One that reads each held release of a listed host as a left device fails the released end.
+/// A reading that ends a stopped body alone as a left device fails the rows of the planned end, of the
+/// rerun, of the hold, of the deposal and of the standby's run. One that ends every left device so fails
+/// the rows of a refused start, of the lost cycle and of the fault. One that ends a left device so for the
+/// port's cause alone fails the row of the undo that refused. One that reads each held release of a listed
+/// host as a left device fails the released end.
 #[test]
 fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host() {
-    use ReleaseStage::{CallerDetach, CallerStop, PayloadPool, PortBack, PortStop, Undo};
+    use ReleaseStage::{
+        CallerDetach, CallerStop, HeaderPool, PayloadPool, PortBack, PortStop, ReceivePool, Undo,
+    };
     let ended = |body, stage, cause, ran: &[ReleaseStage]| {
         let ran = ran.to_vec();
         Some(Ended {
@@ -4002,6 +4009,24 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
         cycle: Cycle::Whole,
         install: None,
         late: None,
+    });
+    let whole = |exit| {
+        Ok(Outcome::Ended {
+            exit,
+            left: None,
+            cycle: Cycle::Whole,
+            install: None,
+            late: None,
+        })
+    };
+    let held = Exit::Held { recovery: target() };
+    let fault = Exit::Fault("clock: the boot clock gave no reading".to_owned());
+    // The registration's undo refused at its unmap, behind the stages a release runs ahead of the undo.
+    let unmapped = Cause::Registration(RegistrationError {
+        step: RegistrationStep::Unmap,
+        code: Some(libc::EBUSY),
+        page: None,
+        retained: true,
     });
     let words = || Cause::Caller("its controller kept".to_owned());
     let state = || Cause::Port(PortError::State);
@@ -4067,6 +4092,49 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
             End::Left,
             "the records name this host standby; this build runs no standby's wait, and no recovery \
              ran; its release is held at Undo"
+                .to_owned(),
+        ),
+        (
+            "the undo behind a rerun",
+            ended(
+                whole(Exit::Rerun(Rerun::ControllerEvent)),
+                Undo,
+                state(),
+                &[CallerStop, PortStop],
+            ),
+            End::Left,
+            "ended rerun: Rerun(ControllerEvent); its release is held at Undo".to_owned(),
+        ),
+        (
+            "the undo behind a hold",
+            ended(whole(held.clone()), Undo, state(), &[CallerStop, PortStop]),
+            End::Left,
+            format!("ended held: {held:?}; its release is held at Undo"),
+        ),
+        (
+            "the undo behind a deposal",
+            ended(whole(Exit::Deposed), Undo, state(), &[CallerStop, PortStop]),
+            End::Left,
+            "ended deposed: Deposed; its release is held at Undo".to_owned(),
+        ),
+        (
+            "the undo behind a fault",
+            ended(whole(fault), Undo, state(), &[CallerStop, PortStop]),
+            End::Fault,
+            "ended fault: Fault(\"clock: the boot clock gave no reading\"); its release is held at Undo"
+                .to_owned(),
+        ),
+        (
+            "the undo that refused",
+            ended(
+                stopped(Cycle::Whole),
+                Undo,
+                unmapped,
+                &[CallerStop, PortStop, ReceivePool, HeaderPool, PayloadPool],
+            ),
+            End::Left,
+            "ended stopped: Stopped; its release is held at Undo behind [CallerStop, PortStop, \
+             ReceivePool, HeaderPool, PayloadPool]: Registration(RegistrationError { step: Unmap"
                 .to_owned(),
         ),
         (
@@ -4302,14 +4370,19 @@ fn handled() {
 /// An exit handler of the native library's could close the device that the end left, or give its memory back.
 /// A device is left behind a bring-up that unwound and behind an incarnation that a stop ended whose release
 /// is held at the registration's undo: each child ends at the status of a left device with the mark standing.
+/// The second child's one line holds the stopped body's words and the held stage ahead of the words of reach.
 #[test]
 fn no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end() {
     if child::is_child(HANDLER_CASE) {
         return handled();
     }
+    let undo = format!(
+        "run: ended stopped: Stopped; its release is held at Undo behind [CallerStop, PortStop]: \
+         Port(State); a device is left in reach of memory; {LEFT_WORDS}"
+    );
     let rows = [
         ("left", 13, LEFT_WORDS),
-        ("undo", 13, LEFT_WORDS),
+        ("undo", 13, undo.as_str()),
         ("proven", 4, "run: a proven end"),
     ];
     for (row, status, words) in rows {
