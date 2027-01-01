@@ -167,11 +167,11 @@ pub struct Readings {
     /// the runtime counted between the client's answer at the same phase's [`Bound::Begin`]
     /// and this one, so that the count of turns and the longest turn of a phase's two lines
     /// speak of one range of turns. A turn's length is the wall time of the turn's call on
-    /// the runtime's clock, from the turn's own time to a reading at the call's return, and
-    /// holds no wait between two turns. `None` where no turn was counted in the range, and
-    /// where the last counted turn had not returned from its call while the client waited at
-    /// the bound. At [`Bound::Begin`] the driver reads no such member: the call there is
-    /// where the client opens the phase's range.
+    /// the runtime's clock, from the turn's own time to a reading behind the turn's
+    /// publication, and holds no wait between two turns. `None` where no turn was counted in
+    /// the range, and where the last counted turn had not returned from its call while the
+    /// client waited at the bound. At [`Bound::Begin`] the driver reads no such member: the
+    /// call there is where the client opens the phase's range.
     pub longest_us: Option<u64>,
 }
 

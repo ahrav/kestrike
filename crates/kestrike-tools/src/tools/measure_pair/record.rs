@@ -96,8 +96,9 @@
 //! the three phases `poll` holds `longest_span`, one fixed word for what `longest_us` spans,
 //! `turn-call`: the call of one turn of the polling thread. The span opens at the turn's own
 //! time, which the thread reads as the turn takes the table's work, and ends at one reading
-//! of the same clock that the turn makes as its last act, behind the publication of what it
-//! decided and that publication's wakes. It leaves out the wait for the table's lock ahead of
+//! of the same clock that the turn makes behind the publication of what it decided, that
+//! publication's wakes and its count of refused reports. It leaves out the wait for the
+//! table's lock ahead of
 //! the turn's time, the recovery of the port, the look at the port with its read of the
 //! port's counts, and the wait between two turns. It is wall time in whole microseconds on
 //! the runtime's clock, so it holds time in which the system had the thread off its
@@ -202,8 +203,9 @@ fn counters(run: &Run) -> String {
 
 /// The word of the record's `longest_span`, which says what a phase's `longest_us` spans: the
 /// call of one turn of the polling thread, from the turn's own time to one reading of the
-/// same clock at the call's return, behind the turn's publication. It holds no recovery of
-/// the port, no look at the port and no wait between two turns, as the module's text states.
+/// same clock behind the turn's publication, ahead of the fold and of the call's return. It
+/// holds no recovery of the port, no look at the port and no wait between two turns, as the
+/// module's text states.
 const LONGEST_SPAN: &str = "turn-call";
 
 /// The record's `poll` of a driver's run: for each phase the CPU time that the thread that

@@ -6424,8 +6424,9 @@ over the phase. A CPU time that does not
 move over a phase is a reading and is stated as 0. Behind
 the phases stands `longest_span`, the fixed word `turn-call`: a longest turn is the call of one
 turn of the polling thread. It opens at the turn's own time, which the thread reads as the turn
-takes the table's work, and ends at one reading of the same clock as the call returns, behind the
-turn's publication and its wakes. It leaves out the wait for the table's lock ahead of the turn's
+takes the table's work, and ends at one reading of the same clock behind the turn's publication,
+that publication's wakes and its count of refused reports. It leaves out the wait for the table's
+lock ahead of the turn's
 time, the recovery of the port, the look at the port with its read of the port's counts, and the
 wait between two turns. It is wall time in whole microseconds on the runtime's clock, so it holds
 time in which the system had the thread off its processor; it is taken over each turn that the

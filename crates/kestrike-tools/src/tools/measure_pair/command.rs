@@ -312,7 +312,8 @@ poll took in it, the count of that thread's turns in it and its longest turn of 
 where the phase's lines state no reading for it and never 0 in its place, and behind them
 longest_span, the fixed word turn-call for what a longest turn spans: the call of one turn of
 the polling thread, from the turn's own time, read as it takes the table's work, to one reading
-of the same clock as the call returns, behind the turn's publication and its wakes. It leaves
+of the same clock behind the turn's publication, that publication's wakes and its count of
+refused reports. It leaves
 out the wait for the table's lock ahead of the turn's time, the recovery of the port, the look
 at the port and the wait between two turns; it is wall time in whole microseconds on the
 runtime's clock, which holds time the thread spent off its processor; and it is taken over

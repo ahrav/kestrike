@@ -1269,7 +1269,7 @@ fn a_second_containment_leaves_the_first_notice_standing_with_its_stages() {
     assert_eq!(shell.tell.told(), told);
 }
 
-/// One made turn of `us` microseconds on `shell`: its report, which counts it, and behind it its return, which folds its length from two readings `us` apart.
+/// One made turn of `us` microseconds on `shell`: its report, which counts it, and behind it its fold, which takes its length from two readings `us` apart.
 fn timed_turn(shell: &Shell, us: u64) {
     reported(shell);
     shell.turned(1_000, 1_000 + us);
