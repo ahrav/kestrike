@@ -4,8 +4,8 @@
 use super::tests::{
     ARM, Card, Fault, Plant, anchored, below_the_empty_page, ending_later_at, fences, holder, host,
     named_later_at, named_later_of, own, past_limit, restart, sample, shard_now, shard_record,
-    standby_host, standby_pair, store as seeded, suffixed, volume_id, volume_record, with_plant,
-    with_standby,
+    standby_host, standby_pair, store as seeded, suffixed, twice_suffixed_below_the_empty_page,
+    volume_id, volume_record, with_plant, with_standby,
 };
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
@@ -672,30 +672,50 @@ fn control_the_same_lineage_restart_over_a_record_the_layout_holds_completes() {
 
 /// The lineage arm holds the record of its last shard read to step 1's check of a suffix under no checkpoint. The
 /// restart starts over a record that holds neither, and a record put in place at the bumped tenure behind the arm's
-/// bump holds a suffix and names no checkpoint. The arm refuses it as its confirmation of `SuffixOnly`, with no
+/// bump holds suffixes and names no checkpoint. The arm refuses it as its confirmation of `SuffixOnly`, with no
 /// flip and the bumped tenure as the recovery hint, and returns no capability. The refusal follows Report #2 with no
-/// further command and leaves every coverage page at the fence it was seeded with. A last read judged by
-/// `completable` alone passes the record and fences every page.
+/// further command and leaves every coverage page at the fence it was seeded with. Row 0's record holds one suffix,
+/// and a last read judged by `completable` alone passes it and fences every page. Row 1's holds two and a page cap
+/// that `completable` refuses, so a check behind `completable` and one of a single suffix each answer it by the cap.
 #[test]
 fn a_lineage_restart_refuses_a_last_read_that_holds_a_suffix_under_no_checkpoint() {
+    type Replace = fn(ShardRecord) -> ShardRecord;
     let start = shard_record(5);
     assert!(start.checkpoint.is_none() && start.ancestry.as_slice().is_empty());
     let unfenced = fences(&seeded(start, handed()));
-    let (result, card, store) = restarted_from(start, Some(suffixed));
-    assert_eq!(
-        shard_now(&store),
-        suffixed(shard_record(6)),
-        "the last read's record decodes at the bumped tenure"
-    );
-    let refused = result.expect_err("the last read's record is refused ahead of the completion");
-    let held = Refused {
-        check: Check::Lineage(Lineage::Confirm(Box::new(Check::SuffixOnly))),
-        flip: None,
-        recovery: Some(Target::of(&shard_record(6))),
-    };
-    assert_eq!(refused, held);
-    assert_eq!(card.log, UNLISTED, "no command after Report #2");
-    assert_eq!(fences(&store), unfenced, "no coverage page is fenced");
+    let rows: [(Replace, bool); 2] = [
+        (suffixed, false),
+        (twice_suffixed_below_the_empty_page, true),
+    ];
+    for (at, (replace, capped)) in rows.into_iter().enumerate() {
+        let (result, card, store) = restarted_from(start, Some(replace));
+        let stored = shard_now(&store);
+        assert_eq!(
+            stored,
+            replace(shard_record(6)),
+            "row {at}: the last read's record decodes at the bumped tenure"
+        );
+        let completes = completable(&stored, &handed().layout);
+        assert_eq!(
+            matches!(completes, Err(Check::Coverage(_))),
+            capped,
+            "row {at}: {completes:?}"
+        );
+        let refused =
+            result.expect_err("the last read's record is refused ahead of the completion");
+        let held = Refused {
+            check: Check::Lineage(Lineage::Confirm(Box::new(Check::SuffixOnly))),
+            flip: None,
+            recovery: Some(Target::of(&shard_record(6))),
+        };
+        assert_eq!(refused, held, "row {at}");
+        assert_eq!(card.log, UNLISTED, "row {at}: no command after Report #2");
+        assert_eq!(
+            fences(&store),
+            unfenced,
+            "row {at}: no coverage page is fenced"
+        );
+    }
 }
 
 /// Control of the last read's suffix check: no suffix under a checkpoint is refused by it. Over the same start, a

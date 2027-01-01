@@ -266,6 +266,25 @@ pub(crate) fn suffixed(record: ShardRecord) -> ShardRecord {
     }
 }
 
+/// `record` with two certified suffixes, of the attempt before its own and of its own session, in place of its
+/// ancestry, and with a page cap one byte below the encoded empty page, which `completable` refuses.
+pub(crate) fn twice_suffixed_below_the_empty_page(record: ShardRecord) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    let generation = record.generation.get() as u32;
+    let suffix = |epoch, start, end| Suffix {
+        session: crate::net::ownership::session_of(generation, epoch),
+        start,
+        certified: end,
+        end,
+    };
+    let own = 2 * record.attempts;
+    ShardRecord {
+        page_cap: below_the_empty_page(),
+        ancestry: Ancestry::new(&[suffix(own - 2, 0, 3), suffix(own, 3, 6)]).unwrap(),
+        ..record
+    }
+}
+
 /// [`suffixed`] with a checkpoint of the suffix's session beside it, which the fixture's layout holds.
 pub(crate) fn anchored(record: ShardRecord) -> ShardRecord {
     let suffixed = suffixed(record);
