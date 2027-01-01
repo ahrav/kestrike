@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 118 |
+| Revision | 119 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -368,12 +368,14 @@
     the document's `tick` or above, this build's reader takes the seal under the key file as it stands now. That
     shows nothing of the evaluator's reader, which keeps the stamps it took and can refuse a repeat. A `tick`
     does not show the seal's age: tick numbers repeat across runs, and the file stays in `{state_dir}` after a
-    run ends. The stamps of one run do not fall, and neither do those of a run that accepted the seal of the run
-    before it at its start, so behind a stamp read first the `tick` is of a status sealed at that stamp or
-    later. A run that found no seal at its start, or one it could not read or refused, holds to no earlier stamp
-    and can seal below one behind a step back of the wall clock: its journal holds a line that ends
-    `so this run's seals carry the wall clock's reading`, and a stamp read ahead of such a start bounds nothing
-    behind it. A stamp below the `observed_at_us` of the document that counts is no seal of that document's
+    run ends. The stamps of one run of the service do not fall, so where both reads lie in one continuous run
+    over one state directory, the `tick` read behind the stamp is of a status sealed at that stamp or
+    later. That is the whole of the bound. Across a restart of the host or of the service between the two
+    reads, or a changed `state` of `{config}`, discard the pair and read both again: a start can take up an
+    earlier seal than the one a read saw, also with no line in its journal, and a run that found no seal at
+    its start, or one it could not read or refused, says so by a line that ends
+    `so this run's seals carry the wall clock's reading`. The bound is on the stamps' values and measures no
+    time that passed behind a step of the clock. A stamp below the `observed_at_us` of the document that counts is no seal of that document's
     tick; a stamp at or above it does not show which tick sealed it. Record the stamp beside the `tick`. Use what
     standard output holds behind an exit 0 alone, and discard it behind every other exit. Read the capture of a run
     that ends otherwise by its label, with step 2's reads and one more:

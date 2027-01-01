@@ -32,8 +32,8 @@ Reason. The status files stay in the state directory after a run ends,
 and the word printed a field of a status of any age at exit 0 with
 nothing in its answer to show the age. The form is the smallest that
 shows it: it leaves the default output and every reader of it alone.
-The stamps of one run do not fall, and neither do those of a run that
-accepted the seal of the run before it at its start, so a stamp read
+The stamps of one run of the service do not fall, so where both reads
+lie in one continuous run over one state directory, a stamp read
 ahead of a field bounds the field's seal time from below and its age
 from above: the field is of a status sealed at that stamp or later.
 
@@ -49,10 +49,15 @@ one or one microsecond above the stamp of the seal it accepted at its
 start. It is no time of the publish, and the
 runbooks call it weak evidence against a stepped clock: the journal's proof
 of a publish stays the runbooks' proof, and the stamp is one read more
-beside it. A run that found no seal at its start, or one it could not
-read or refused, holds to no earlier stamp and can seal below one behind
-a step back of the wall clock; its journal says that its seals carry the
-wall clock's reading, and a stamp read ahead of such a start bounds
-nothing behind it. Two runs of the word are two reads of the file, between which
+beside it. The bound's premise is one continuous run of the service over
+one state directory. Across a restart of the host or of the service
+between the two reads, or a changed state path, the pair is discarded
+and read again: a start can take up an earlier seal than the one a read
+saw, as behind a loss of power between a publish's rename and the
+directory's sync, and it prints no line for a seal it accepted; a run
+that found no seal at its start, or one it could not read or refused,
+says in its journal that its seals carry the wall clock's reading. The
+bound is on the stamps' values, and no case holds it against a loss of
+power. Two runs of the word are two reads of the file, between which
 a running service can publish; the order above, the stamp first, is
 what keeps the pair a bound.

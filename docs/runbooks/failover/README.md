@@ -800,14 +800,18 @@ for a held gate, and a member below a gauge that reads `null` prints
 `null`. No name stands below `zones.rows`, which prints whole. A part and a field of it carry no time,
 and the file stays in `{state_dir}` after a run ends, so a field alone
 does not show whether it is ten seconds or ten days old. Read
-`sealed_at_us` ahead of a field, in the order of the lines above: the stamps of one run do not
-fall, and neither do those of a run that accepted the seal of the run
-before it at its start, so the field read behind it is of a status sealed at that stamp or
-later. A run that found no seal at its start, or one it could not read or
-refused, holds to no earlier stamp and can seal below one behind a step
-back of the wall clock: its journal holds a line that ends
-`so this run's seals carry the wall clock's reading`, and a stamp read
-ahead of such a start bounds nothing behind it. For a seal that pairs with a document the stamp equals the
+`sealed_at_us` ahead of a field, in the order of the lines above: the stamps of one run of the service do not
+fall, so where both reads lie in one continuous run over one state
+directory, the field read behind the stamp is of a status sealed at that stamp or
+later. That is the whole of the bound. Across a restart of the host or of
+the service between the two reads, or a changed `state` of `{config}`,
+discard the pair and read both again: a start can take up an earlier seal
+than the one a read saw, also with no line in its journal, and a run that
+found no seal at its start, or one it could not read or refused, says so
+by a line that ends
+`so this run's seals carry the wall clock's reading`. The bound is on the
+stamps' values and measures no time that passed behind a step of the
+clock. For a seal that pairs with a document the stamp equals the
 document's `observed_at_us` or lies above it
 ([the reconciler guide](../../agents/reconciler.md#status-output)), and a
 stamp at or above it does not show which tick sealed it. The

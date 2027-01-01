@@ -824,12 +824,12 @@ configuration, and no command ends by that signal.
   object of both. The stamp and the part are of the one status that the
   one read accepted. The status files stay in the state directory after a
   run ends, and a part carries no time: read `sealed_at_us` ahead of a
-  field, since the stamps of one run do not fall, nor those of a run that
-  accepted the seal of the run before it at its start
-  ([Status output](#status-output)), and the field read behind it is then
-  of a status sealed at that stamp or later. A run that found no seal at
-  its start, or one it could not read or refused, holds to no earlier
-  stamp, and a stamp read ahead of such a start bounds nothing behind it.
+  field, since the stamps of one run of the service do not fall
+  ([Status output](#status-output)): where both reads lie in one
+  continuous run over one state directory, the field read behind the
+  stamp is then of a status sealed at that stamp or later. Across a
+  restart of the host or of the service between the two reads, or a
+  changed state path, the pair bounds nothing and is read again.
   The stamp is the writer's
   wall clock as it read at the start of the tick that sealed, or a higher
   stamp that the run held; a step of the clock moves it, and it is no time
