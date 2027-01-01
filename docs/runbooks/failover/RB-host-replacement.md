@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (with hosts lost across partitions and `holds.zone_host` true, one shard can still name a standby lost earlier while another keeps its lost owner and shows `SelfSuspect` for its surviving standby; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). Of a host lost without notice, this runbook holds the retirement alone: once no shard record names it owner or standby, [step 4](#step-4-retire-the-old-host) retires it by its part on a host lost with no drain. |
@@ -78,7 +78,10 @@
   entry of the host and no live attach of it stands beside a shard record of single reach, by the read of
   [step 4's precondition](#step-4-retire-the-old-host), which lists the shard records by the scan of
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any
-  added host number, and escalate to `{escalation_owner}` as that precondition states.
+  added host number, and escalate to `{escalation_owner}` as that precondition states. Ahead of the drain look at
+  step 4's last round of checks: where `{recovery_wait}` once for each shard that the host owns now, or has handed
+  off ahead of this drain, does not fit inside the age that the serving check admits for the first pair, start no
+  drain and escalate to `{escalation_owner}`.
 - **Target proof:** the host's number and instance in `{directory_file}`, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks, in which the file's `zone` is
   `{zone_name}`'s number. Record the number and the instance: step 4 retires the host that this edit left
@@ -146,7 +149,8 @@
   condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild (`Gate::check`).
   Until no shard record names the old host owner, and each shard that a handoff took from it has a record that
   names another host owner whose entry at the record's tenure reads `entries.recovery.outcome` `completed` and
-  which passes [the serving check](README.md#the-serving-check), an `Abandon` of its action or no `Abandon`, do not stop, start
+  which passes [the serving check](README.md#the-serving-check), in the round that step 4 makes for its stop, an
+  `Abandon` of its action or no `Abandon`, do not stop, start
   or reboot the old host's instance: the target
   of a handoff completes its recovery by preempting the old host's registration, and its restart refuses `unheld`
   and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3). The start of an
@@ -374,15 +378,25 @@
   record's tenure reads `entries.recovery.outcome` `completed` and passes
   [the serving check](README.md#the-serving-check).
   `entries.served` is no part of this read. That owner has then preempted the old
-  host's registration. A shard that lacks this read holds the stop: escalate it to `{escalation_owner}` once
-  `{wave_progress_us}` has passed behind its handoff. Then read `gate.unreleased` beside `gate.rebuilt` in
+  host's registration. The check behind a handoff of this drain has to have passed by the deadline that the handoff recorded
+  ([RB-handoff](RB-handoff.md) step 4, Timeout): a shard that lacks it holds the stop, so escalate it to
+  `{escalation_owner}`. For an earlier handoff whose required read cannot be established, keep the host running and
+  escalate before the gate wait. Then read `gate.unreleased` beside `gate.rebuilt` in
   `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)): zero beside true shows
   that the gate holds no unreleased action. On another reading wait `{wave_progress_us}` for the release. Behind
   that wait the stop goes ahead only where the gate's action list, or the controller's action log where `gate` reads
   `null`, shows no unreleased handoff whose target is the old host, as the Precondition asks: a count above zero
   does not show that. Where a handoff's action stays unreleased, proof 3 of [RB-wave](RB-wave.md) step 7, taken whole,
   can hold for it with no stop, and proof 1 only behind a stop of the instance, not of its supervisor
-  alone. Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
+  alone. Behind the gate's wait make the read of each of those shards again, in one round for all of them: a pair
+  from ahead of the wait, or from the handoff itself, can be older at the stop than the age that the serving check
+  admits. The shards are read one behind the other. Set the round's deadline when the round begins, by the shards
+  that it checks: `{recovery_wait}` once for each, one of an earlier handoff and one that the host took over during
+  the drain included. Where that set has grown since step 1 and its time no longer fits inside that age for the first
+  pair, keep the host running and escalate to `{escalation_owner}`.
+  The stop rests on this round alone. A shard that does not pass in it holds the stop: escalate it to
+  `{escalation_owner}` with the record and the entries read.
+  Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
   become an owner role in the wait: where a record names the old host owner, make no stop and go back to step 2.
   The stop ends new nominations of the old host. The loop
   can still start a fence of an owner from the last report it holds for the host, or from a survey it already

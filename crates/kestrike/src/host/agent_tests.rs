@@ -6445,8 +6445,9 @@ fn a_latched_held_unsent_entry_counts_its_owned_role_missing() {
 /// The final entry of a held load behind a restart through the lineage arm, whose recovery part is a completed one of
 /// kind `lineage`: the agent seals it past the status's freshness bound, the reader decodes it in the held load's
 /// shape and no other, and it credits no owned role in the producer-missing gauge. The alarm evaluator reads the
-/// agent's own decoded reports. On the first, `load-refused` fires alone; over four of them it has fired once and
-/// `producer-missing` once. `hold-recorded-holder`, which reads the kind `lineage` too, stays quiet.
+/// agent's own decoded reports. On the first, `load-refused` fires alone; over three of them it has fired once and
+/// `producer-missing` once, and the fourth raises neither again. `hold-recorded-holder`, which reads the kind
+/// `lineage` too, stays quiet.
 #[test]
 fn a_held_load_behind_a_lineage_restart_seals_in_its_shape_and_pages_no_recorded_holder() {
     use crate::failover::report::alarm_tests::report_rows_over;
@@ -6484,9 +6485,11 @@ fn a_held_load_behind_a_lineage_restart_seals_in_its_shape_and_pages_no_recorded
     let refused = ("load-refused".to_owned(), 1);
     assert_eq!(fired(&reports[..1]), std::slice::from_ref(&refused));
     let missing = ("producer-missing".to_owned(), 1);
-    let mut both = fired(&reports);
-    both.sort();
-    assert_eq!(both, [refused, missing]);
+    for reports in [&reports[..3], &reports[..]] {
+        let mut both = fired(reports);
+        both.sort();
+        assert_eq!(both, [refused.clone(), missing.clone()]);
+    }
 }
 
 /// The control: under the plant `held-credit` the gauge credits the final held entry of a restart whose bump was

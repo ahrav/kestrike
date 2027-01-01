@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-takeover-history-omits-a-live-only-member-what-shares-the-omitted-count",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of takeover-history-omits-a-live-only-member-on-the-scripts-witness changes, and no other clause changes. It read: \"the load's omitted count is one count shared with expired and covered entries\". It reads: \"the load's omitted count is one count shared with covered entries and with members of a shared tail page for which the load has no usable tail unit, while the load counts expired entries apart\". No code and no test changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The conversion of a warm load tests an entry for the absent pair and for coverage ahead of its expiry (convert of crates/kestrike/src/storage/volume/warm.rs). Those two count as omitted, as does a tail member with no usable unit, and an entry that its expiry alone keeps out counts as expired. The clause is a limit of what the count shows. The history asserts the same count of one, and no test, control, judgment or test outcome changes."
+  }
+}
