@@ -6809,7 +6809,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// After [`Owner::close`], when the volume is lost ([`Owner::lost`]), or during [`DrainStage::Mutations`], `invalidate` preserves the mapping and returns `Closed`. Otherwise, if the owner has refused mutations via [`Owner::refuse_mutations`], `invalidate` returns `Closed` if storage is closed, `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases. In all remaining cases, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
+    /// After [`Owner::close`], when the volume is lost ([`Owner::lost`]), or during [`DrainStage::Mutations`], `invalidate` preserves the mapping and returns `Closed`. Otherwise, if the owner has refused mutations via [`Owner::refuse_mutations`], `invalidate` returns `Closed` if storage is closed, `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases. Otherwise, while readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap, `invalidate` removes nothing and returns `Contended`: the load can still install and publish a restored binding of the key after the removal. In all remaining cases, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
     /// With `mutations_refused` set, `invalidate` returns `Closed` if admission is `Closed` or the volume is lost ([`Owner::lost`]), `draining()` is `Some(DrainStage::Mutations)`, or storage is closed. Otherwise, `invalidate` returns `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases.
     pub fn invalidate(
         &mut self,
@@ -6818,6 +6818,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         budget: &mut WorkBudget,
     ) -> Result<Invalidation, InvalidateError> {
         self.remove(key, None, tries, budget)
+    }
+
+    /// Whether the attach can still install and publish a restored binding: readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap. The load publishes over an earlier removal, so the owner acknowledges none in that time.
+    fn may_restore(&self) -> bool {
+        self.readiness().initializing() && self.volume.warms()
     }
 
     /// When both `coverage` and `interval` are present, `remove` preserves any resident or fill whose cache version [`Fencing::spares`] accepts for `(key, interval)`.
@@ -6848,6 +6853,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 return Err(InvalidateError::Withdrawn);
             }
             return Err(InvalidateError::History);
+        }
+        if self.may_restore() {
+            return Err(InvalidateError::Contended);
         }
         let fencing = self.coverage.as_ref().zip(interval);
         let spares = |version| {
@@ -7173,7 +7181,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         ) {
             return Err(InvalidateError::Withdrawn);
         }
-        if self.readiness().initializing() && self.volume.warms() {
+        if self.may_restore() {
             return Err(InvalidateError::Contended);
         }
         if self.mutations_refused {

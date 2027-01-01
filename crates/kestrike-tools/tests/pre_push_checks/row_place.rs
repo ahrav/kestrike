@@ -2,10 +2,13 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN};
+use super::chaos_checks::{
+    CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN, PROJECT, VALIDATOR_ROOT,
+    contract_command,
+};
 use super::exits::WHERE;
 use super::push::{
-    Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable,
+    Fixture, HOLDS_LOCK, ROW_LOCK, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable,
 };
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
@@ -351,7 +354,8 @@ fn the_mixed_tip_shares_its_lock_with_cargo_and_uses_private_base_worktrees() {
         (VALIDATOR, &format!("# env\n{STUB}")),
     ]);
     fx.wrap_git_around(&format!(
-        "{HOLDS_LOCK}if [ \"$1\" = worktree ]; then printf '%s %s\\n' \"$2\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi"
+        "{HOLDS_LOCK}if [ \"$1\" = worktree ]; then printf '%s %s\\n' \"$2\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi\n\
+         if [ \"$3\" = worktree ]; then printf '%s %s\\n' \"$4\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi"
     ));
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -463,8 +467,8 @@ fn a_worktree_whose_directory_of_git_was_replaced_stays_and_the_checks_decide_th
 /// registered with one line, and the directory that the link leads to holds no build directory.
 #[test]
 fn no_check_starts_in_a_worktree_that_is_not_the_one_the_tool_added() {
-    let moved = "mv \"$5\" \"$5-aside\" && ln -s \"$5-aside\" \"$5\"";
-    let nameless = "mv \"$5/.git\" \"$5/.git-aside\"";
+    let moved = "mv \"$7\" \"$7-aside\" && ln -s \"$7-aside\" \"$7\"";
+    let nameless = "mv \"$7/.git\" \"$7/.git-aside\"";
     for (leaves, stays) in [
         (moved, " stays, since another entry stands at "),
         (nameless, "/.git cannot be read: No such file or directory"),
@@ -472,7 +476,7 @@ fn no_check_starts_in_a_worktree_that_is_not_the_one_the_tool_added() {
         let fx = Fixture::checking();
         let head = fx.commit(&[("chaos/notes.md", "n\n")]);
         fx.wrap_git_around(&format!(
-            "if [ \"$1 $2\" = 'worktree add' ]; then\n\
+            "if [ \"$3 $4\" = 'worktree add' ]; then\n\
              \"${{0%/*}}/../delegate/git\" \"$@\" && {leaves}\nexit\nfi"
         ));
         let run = fx.push(&[(&head, &fx.base)]);
@@ -485,6 +489,240 @@ fn no_check_starts_in_a_worktree_that_is_not_the_one_the_tool_added() {
             let built = own(&fx).join(&name).join("target");
             assert!(!built.exists(), "{leaves}: the tool wrote {built:?}");
         }
+    }
+}
+
+/// A check is started only in a worktree that holds the pushed tip, since its result is reported
+/// against that tip. The contract check, which runs ahead of the judges' cases, leaves the tip's
+/// worktree with a changed tracked file or at another commit: the cases do not start, and the
+/// push fails by that file and by that `HEAD`. A file that the tip does not name refuses nothing,
+/// as a build that a check leaves is one, and neither does the push of an annotated tag, whose
+/// worktree stands at the commit that the tag leads to.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_check_starts_in_a_worktree_that_an_earlier_check_left_at_other_files_or_another_commit() {
+    let changed = "its worktree holds \"chaos/notes.md\" otherwise than ";
+    let commits = "git -c user.name=a -c user.email=a@example.com commit -q --allow-empty -m a";
+    for (leaves, said) in [
+        ("echo changed > chaos/notes.md", Some(changed)),
+        ("rm chaos/notes.md", Some(changed)),
+        (commits, Some("the HEAD of its worktree names ")),
+        (": > chaos/left.md", None),
+    ] {
+        let fx = Fixture::checking();
+        let head = fx.commit(&SELECTED);
+        fx.git(&["tag", "-a", "-m", "a tag", "annotated", &head]);
+        let tag = fx.git(&["rev-parse", "annotated"]);
+        let acts = format!("[ ! -f chaos/notes.md ] || {{ {leaves}; }} || exit 9\n");
+        ahead_of_checks(&fx, &acts);
+        for tip in [&head, &tag] {
+            fx.clear();
+            let run = fx.push(&[(tip, &fx.base)]);
+            assert_eq!(run.code, Some(i32::from(said.is_some())), "{}", run.stderr);
+            let judged = fx.ran().iter().filter(|ran| **ran == JUDGES_RUN).count();
+            let started = if said.is_some() { 0 } else { 2 };
+            assert_eq!(judged, started, "{leaves}: {}", run.stderr);
+            let failed: Vec<String> = said
+                .iter()
+                .map(|said| format!("{JUDGES_RUN}: {said}"))
+                .collect();
+            let failures = run.failures();
+            assert_eq!(failures.len(), failed.len(), "{}", run.stderr);
+            for (failure, failed) in failures.iter().zip(&failed) {
+                assert!(failure.starts_with(failed), "{failure}");
+            }
+            assert_eq!(fx.worktrees(), 1);
+        }
+    }
+}
+
+/// The comparison with the commit starts Git in the worktree and passes through a link at its name,
+/// so the worktree is asked for once more behind it. The stand-in Git moves the worktree behind the
+/// comparison's first question and leaves a link to it there: no check starts, the push fails by
+/// that link, and the moved directory holds no build directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_check_starts_in_a_worktree_that_was_moved_during_its_comparison() {
+    let fx = Fixture::checking();
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    fx.wrap_git_around(
+        "case \"$1:$2:$3:$4\" in -C:*/kestrike-pre-push-*:rev-parse:HEAD)\n\
+         \"${0%/*}/../delegate/git\" \"$@\" || exit\n\
+         [ -h \"$2\" ] || { mv \"$2\" \"$2-aside\" && ln -s \"$2-aside\" \"$2\"; }\nexit;;\nesac",
+    );
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    let failures = run.failures();
+    assert_eq!(failures.len(), 1, "{}", run.stderr);
+    assert!(
+        failures[0].contains("another entry stands at "),
+        "{}",
+        failures[0]
+    );
+    let moved = entries(&own(&fx));
+    let moved = moved.iter().filter(|name| name.ends_with("-aside"));
+    let moved: Vec<_> = moved.map(|name| own(&fx).join(name)).collect();
+    assert_eq!(moved.len(), 1, "the comparison ran");
+    assert!(!moved[0].join("target").exists(), "nothing is built there");
+}
+
+/// A worktree holds each file of its commit also where the checkout that is pushed from is sparse.
+/// Git gives a new worktree the sparse patterns of the one that it is added from, and the tool's add
+/// turns them off. The checkout leaves out `crates/`, the contract check finds a file of that
+/// directory in the tip's worktree and in the base's, and the push passes. The case refuses an add
+/// without the option: its worktree lacks the file, so the comparison with the commit stops each
+/// check on Linux, and the check's own look fails it elsewhere.
+#[test]
+fn a_push_from_a_sparse_checkout_runs_its_checks_over_the_whole_commit() {
+    let fx = Fixture::checking();
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    fx.git(&["sparse-checkout", "set", "--no-cone", "/*", "!/crates/"]);
+    let left_out = fx.repo.join("crates/plain.rs");
+    assert!(!left_out.exists(), "the checkout is sparse");
+    ahead_of_checks(&fx, "[ -f crates/plain.rs ] || exit 9\n");
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
+}
+
+/// What a base's tree lacks is read of its commit, and its worktree is held to the base ahead of the
+/// base's check. The stand-in Git leaves another state behind the add of the base's worktree: one
+/// without the ledger, or a link at its name to a directory that holds none. The push fails by the
+/// file and by the link, and the base's check does not start. What the tip adds is read of its
+/// commit too: a check that takes the ledger out of the tip's worktree leaves a base without one
+/// skipped as before.
+#[test]
+fn a_base_s_worktree_that_does_not_hold_the_base_decides_no_comparison() {
+    let ledger = [
+        ("chaos/ledger.json", "{}\n"),
+        ("chaos/project.yaml", PROJECT),
+    ];
+    for (leaves, said) in [
+        (
+            "rm \"$7/chaos/ledger.json\"",
+            "its worktree holds \"chaos/ledger.json\" otherwise than ",
+        ),
+        (
+            "mv \"$7\" \"$7-aside\" && mkdir \"$7-other\" && cp \"$7-aside/.git\" \"$7-other\" \
+             && ln -s \"$7-other\" \"$7\"",
+            "another entry stands at ",
+        ),
+    ] {
+        let fx = Fixture::checking();
+        let base = fx.commit(&[&ledger[..], &[(VALIDATOR_ROOT, "v\n")]].concat());
+        let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+        fx.wrap_git_around(&format!(
+            "if [ \"$3 $4 $8\" = 'worktree add {base}' ]; then\n\
+             \"${{0%/*}}/../delegate/git\" \"$@\" && {leaves}\nexit\nfi"
+        ));
+        let run = fx.push(&[(&head, &base)]);
+        assert_eq!(run.code, Some(1), "{leaves}: {}", run.stderr);
+        assert_eq!(fx.ran(), [CONTRACT_CHECK], "the tip's check alone starts");
+        let failures = run.failures();
+        assert_eq!(failures.len(), 1, "{}", run.stderr);
+        assert!(failures[0].contains(said), "{}", failures[0]);
+    }
+    let fx = Fixture::checking();
+    let head = fx.commit(&ledger);
+    ahead_of_checks(&fx, "rm chaos/ledger.json || exit 9\n");
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK], "the tip's check alone starts");
+    let adds = ": the tip adds chaos/ledger.json to this commit's tree, so ";
+    assert!(run.stderr.contains(adds), "{}", run.stderr);
+    let compared = |failure: &&str| failure.starts_with(&contract_command());
+    assert!(!run.failures().iter().any(compared), "{}", run.stderr);
+}
+
+/// A file that the checkout leaves in the base's worktree under the ledger's name, and that the base
+/// does not hold, is not the base's: the comparison with the commit passes such a file over. The
+/// stand-in Git leaves one behind the add, and the base is skipped as one that the tip adds the
+/// ledger to, with no contract check started in its worktree.
+#[test]
+fn a_marker_that_stands_in_the_base_s_worktree_alone_is_not_the_base_s() {
+    let fx = Fixture::checking();
+    let base = &fx.base;
+    let head = fx.commit(&[
+        ("chaos/ledger.json", "{}\n"),
+        ("chaos/project.yaml", PROJECT),
+    ]);
+    fx.wrap_git_around(&format!(
+        "if [ \"$3 $4 $8\" = 'worktree add {base}' ]; then\n\
+         \"${{0%/*}}/../delegate/git\" \"$@\" && mkdir -p \"$7/chaos\" && echo '{{}}' > \"$7/chaos/ledger.json\"\n\
+         exit\nfi"
+    ));
+    let run = fx.push(&[(&head, base)]);
+    let ran = fx.ran();
+    let contract = ran.iter().filter(|ran| **ran == CONTRACT_CHECK).count();
+    assert_eq!(
+        contract, 1,
+        "the tip's contract check alone starts: {ran:?}"
+    );
+    let adds = ": the tip adds chaos/ledger.json to this commit's tree, so ";
+    assert!(run.stderr.contains(adds), "{}", run.stderr);
+}
+
+/// The base's worktree is asked for behind its add, directly ahead of its build, and the markers are
+/// listed ahead of that add, while the directory that the tool made for the worktree stands empty.
+/// The stand-in Git puts another empty directory at that name while it lists the base's entry of the
+/// validator, and the add goes into that one: the push fails by that directory, the base's check
+/// does not start, and nothing is built there.
+#[test]
+fn a_base_s_worktree_that_is_replaced_while_its_marker_is_read_gets_no_build() {
+    let fx = Fixture::checking();
+    let base = fx.commit(&[
+        ("chaos/ledger.json", "{}\n"),
+        ("chaos/project.yaml", PROJECT),
+        (VALIDATOR_ROOT, "v\n"),
+    ]);
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    let named = fx.temp.join("base-worktree");
+    let (at, made) = (named.display(), own(&fx).display().to_string());
+    fx.wrap_git_around(&format!(
+        "if [ \"$1 $4\" = 'ls-tree {base}' ]; then\n\
+         for tree in '{made}'/kestrike-pre-push-*; do\n\
+         case \"$tree\" in *-aside) continue;; esac\n\
+         [ ! -d \"$tree\" ] || [ -e \"$tree/.git\" ] || {{ mv \"$tree\" \"$tree-aside\" && mkdir \"$tree\" \
+         && printf '%s' \"$tree\" > '{at}' || exit 9; }}\n\
+         done\nfi"
+    ));
+    let run = fx.push(&[(&head, &base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK], "the tip's check alone starts");
+    let failures = run.failures();
+    assert_eq!(failures.len(), 1, "{}", run.stderr);
+    assert!(
+        failures[0].contains("another entry stands at "),
+        "{}",
+        failures[0]
+    );
+    let replaced = fs::read_to_string(&named).expect("the worktree's path is read");
+    let replaced = Path::new(&replaced);
+    assert!(replaced.join(".git").is_file(), "the add went elsewhere");
+    assert!(!replaced.join("target").exists(), "nothing is built there");
+}
+
+/// The name of a worktree that Git has removed is free for the next one, so the tool removes nothing
+/// by it. The stand-in Git runs the removal and puts another directory with a file at the name, and
+/// that directory stays, whether Git then reports the removal as made or as failed.
+#[test]
+fn a_directory_that_takes_the_name_of_a_removed_worktree_stays() {
+    for status in [0, 1] {
+        let fx = Fixture::checking();
+        let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+        fx.wrap_git_around(&format!(
+            "if [ \"$1 $2\" = 'worktree remove' ]; then\n\
+             \"${{0%/*}}/../delegate/git\" \"$@\" && mkdir \"$5\" && : > \"$5/theirs\" || exit 9\n\
+             exit {status}\nfi"
+        ));
+        let run = fx.push(&[(&head, &fx.base)]);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        let left = entries(&own(&fx));
+        let whole = |name: &&String| own(&fx).join(name).join("theirs").is_file();
+        let whole = left.iter().filter(whole).count();
+        assert_eq!((left.len(), whole), (2, 2), "{left:?}");
+        let failed = run.stderr.matches("pre-push: could not remove worktree ");
+        assert_eq!(failed.count(), 2 * status, "{}", run.stderr);
     }
 }
 
