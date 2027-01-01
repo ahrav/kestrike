@@ -100,12 +100,16 @@ titled `panic at <place>`, and its detail names the build and quotes the
 line of the group's first run, `the run panicked at <place>: <payload>`;
 the detail of a joined `watchdog` group names the build and quotes its
 first run's line. The Findings tab shows that line for both. A group of
-one place in two builds reads as two groups, and the one a history sample
-lacks reads `NEW`.
+one place in two builds reads as two groups, each `NEW` by itself.
+
+A group reads `NEW` while the newest history sample at least an hour older
+than the snapshot lacks it, so for its first hour, and for each reader of
+one history alike. Where no sample is that old, the oldest one counts; with
+no earlier sample nothing reads `NEW`.
 
 The history key of a joined group names its build with its place or its
 profile, so a group that an earlier sample keyed by its first finding
-reads `NEW` once. A row that lacks its place or its profile, or whose
+reads `NEW` for an hour. A row that lacks its place or its profile, or whose
 build with that text passes 512 bytes, is keyed by its first finding, as
 a group with no join is. A monitor built before the join reads a joined
 group by its first finding and words it as one failure identity, so
@@ -155,6 +159,10 @@ one. Use it in cron or CI.
 campaign-monitor check --state /data/dst/state          # text
 campaign-monitor check --state /data/dst/state --json   # one JSON object
 ```
+
+A `check` that runs less often than once an hour beside an open watch can
+miss the hour in which a failure group reads `NEW`, since both share one
+history. With a `--history` of its own it compares with its last run.
 
 | Exit | Meaning |
 | --- | --- |

@@ -374,28 +374,30 @@ mod tests {
     }
 
     /// Two monitors on one history: a sample the other monitor recorded
-    /// while this one was fetching decides whether a group is NEW.
+    /// while this one was fetching decides whether a group is NEW. The marker
+    /// compares with the newest sample at least an hour old, so the three
+    /// observations lie an hour apart.
     #[test]
     fn check_detects_against_the_sample_another_monitor_recorded_during_its_fetch() {
         let dir = scratch("shared-history");
         let path = dir.join("h.jsonl");
         let group = json!({"kind": "violation", "identity": "02aa", "findings": ["a-0001"],
                            "profiles": ["get"], "runs": [0], "unresolved": 1});
-        let with_group = |observed_ms: u64| {
+        let with_group = |hour: u64| {
             crate::state::tests::complete(json!({
-                "observed_ms": observed_ms, "state": "/s", "failure_groups": [group],
+                "observed_ms": hour * 3_600_000, "state": "/s", "failure_groups": [group],
             }))
         };
         let mut stale = History::open(&path).unwrap();
         let empty: Snapshot = serde_json::from_value(crate::state::tests::complete(
-            json!({"observed_ms": 3, "state": "/s"}),
+            json!({"observed_ms": 3_600_000, "state": "/s"}),
         ))
         .unwrap();
         stale.record(Sample::of(&empty)).unwrap();
         let mut other = History::open(&path).unwrap();
-        let earlier: Snapshot = serde_json::from_value(with_group(5)).unwrap();
+        let earlier: Snapshot = serde_json::from_value(with_group(2)).unwrap();
         other.record(Sample::of(&earlier)).unwrap();
-        std::fs::write(dir.join("s.json"), with_group(7).to_string()).unwrap();
+        std::fs::write(dir.join("s.json"), with_group(3).to_string()).unwrap();
         let (code, report) = run_check(
             &format!("check --json --file {}/s.json", dir.display()),
             stale,
@@ -410,6 +412,47 @@ mod tests {
             .collect();
         assert_eq!(titles.len(), 1, "{titles:?}");
         assert!(!titles[0].starts_with("NEW "), "{titles:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A check records an empty sample, an open watch on the same history
+    /// then records a poll each 15 seconds and sees a group from its 20th
+    /// poll on, and a second check runs ten minutes behind the first. Rejects
+    /// a marker that the watch's last poll takes from the check.
+    #[test]
+    fn a_check_beside_an_open_watch_names_the_group_that_came_since_the_last_check() {
+        let dir = scratch("beside-watch");
+        let path = dir.join("h.jsonl");
+        let start: u64 = 10_000_000;
+        let observed = |after_ms: u64, grouped: bool| {
+            let groups = if grouped {
+                json!([{"kind": "violation", "identity": "02aa", "findings": ["a-0001"],
+                        "profiles": ["get"], "runs": [0], "unresolved": 1}])
+            } else {
+                json!([])
+            };
+            crate::state::tests::complete(json!({
+                "observed_ms": start + after_ms, "state": "/s", "failure_groups": groups,
+            }))
+        };
+        let run = |after_ms: u64, grouped: bool| {
+            let file = dir.join("s.json");
+            std::fs::write(&file, observed(after_ms, grouped).to_string()).unwrap();
+            run_check(
+                &format!("check --json --file {}", file.display()),
+                History::open(&path).unwrap(),
+            )
+        };
+        assert_eq!(run(0, false).0, 0);
+        let mut watch = History::open(&path).unwrap();
+        for poll in 1..40 {
+            let seen: Snapshot =
+                serde_json::from_value(observed(poll * 15_000, poll >= 20)).unwrap();
+            watch.record(Sample::of(&seen)).unwrap();
+        }
+        let (code, report) = run(600_000, true);
+        assert_eq!(code, EXIT_CRITICAL);
+        assert_eq!(report["signals"][0]["title"], "NEW violation in get");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

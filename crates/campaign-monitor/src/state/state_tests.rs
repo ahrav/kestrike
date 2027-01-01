@@ -1065,6 +1065,8 @@ fn an_unchanged_observation_keeps_the_age_of_its_first_fetch() {
 
 /// Two monitors on one history: a sample the other monitor recorded while
 /// this one was fetching decides whether a group is NEW in watch mode too.
+/// The three observations lie an hour apart, the least age of the sample
+/// that the marker prefers.
 #[test]
 fn observe_detects_against_the_sample_another_monitor_recorded_during_the_fetch() {
     let dir = std::env::temp_dir().join(format!(
@@ -1075,23 +1077,23 @@ fn observe_detects_against_the_sample_another_monitor_recorded_during_the_fetch(
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("h.jsonl");
     let finding = format!("{}-0001", id(1));
-    let with_group = |observed_ms: u64| {
+    let with_group = |hour: u64| {
         let mut snapshot = with_groups(
             vec![settled(1, "p", "violation")],
             vec![group("violation", "02aa", std::slice::from_ref(&finding))],
         );
-        snapshot.observed_ms = observed_ms;
+        snapshot.observed_ms = hour * 3_600_000;
         snapshot
     };
     let mut stale = History::open(&path).unwrap();
     let mut empty = snapshot(Vec::new());
-    empty.observed_ms = 3;
+    empty.observed_ms = 3_600_000;
     stale.record(crate::history::Sample::of(&empty)).unwrap();
     let mut other = History::open(&path).unwrap();
     other
-        .record(crate::history::Sample::of(&with_group(5)))
+        .record(crate::history::Sample::of(&with_group(2)))
         .unwrap();
-    let derived = Derived::observe(with_group(7), &mut stale);
+    let derived = Derived::observe(with_group(3), &mut stale);
     let titles: Vec<&str> = derived
         .signals
         .iter()

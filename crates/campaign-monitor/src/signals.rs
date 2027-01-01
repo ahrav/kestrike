@@ -94,21 +94,27 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// The NEW marker compares against the newest history sample strictly
-    /// older than the snapshot. `previous()` returns `None` when no such
-    /// sample exists or the last history sample is newer than the snapshot.
+    /// The sample that the NEW marker compares against: the newest one at
+    /// least [`BASELINE_MS`] older than the snapshot, else the oldest one
+    /// older than it. A group is then NEW for its first hour to each reader
+    /// of the history; against the last sample the next poll of any reader
+    /// would end the marker for all. `None` when no sample is older or the
+    /// last one is newer than the snapshot.
     fn previous(&self) -> Option<&Sample> {
+        let now = self.snapshot.observed_ms;
         if self
             .history
             .last()
-            .is_some_and(|sample| sample.observed_ms > self.snapshot.observed_ms)
+            .is_some_and(|sample| sample.observed_ms > now)
         {
             return None;
         }
         self.history
             .iter()
             .rev()
-            .find(|sample| sample.observed_ms < self.snapshot.observed_ms)
+            .find(|sample| now.saturating_sub(sample.observed_ms) >= BASELINE_MS)
+            .or_else(|| self.history.first())
+            .filter(|sample| sample.observed_ms < now)
     }
 }
 
@@ -137,8 +143,9 @@ const IDLE_MS: u64 = 600_000;
 /// Running attempts raise `stuck-attempt` when their age exceeds the
 /// configured wall limit plus `STUCK_GRACE_MS`.
 const STUCK_GRACE_MS: u64 = 60_000;
-/// The least age of the history sample a fill projection compares against.
-const PROJECTION_WINDOW_MS: u64 = 3_600_000;
+/// The least age of the history sample that a fill projection compares
+/// against, and of the one the NEW marker prefers.
+const BASELINE_MS: u64 = 3_600_000;
 /// A projected fill within this long raises a space warning.
 const FILL_HORIZON_MS: u64 = 24 * 3_600_000;
 /// The most items [`list`] names before it prints the total.
@@ -246,8 +253,8 @@ fn kind_domain(kind: &str) -> Option<Domain> {
 }
 
 /// `failure_groups` emits one critical signal per unresolved failure group
-/// with a recognized kind. A group is NEW when an older history sample
-/// exists and the newest such sample lacks the group's key.
+/// with a recognized kind. A group is NEW when [`Context::previous`] gives
+/// a sample and that sample lacks the group's key.
 fn failure_groups(context: &Context) -> Vec<Signal> {
     let previous = context.previous();
     let state = shell_quote(&context.snapshot.state);
@@ -750,7 +757,7 @@ fn space(context: &Context) -> Vec<Signal> {
     }
     let Some((elapsed, old_free)) = context.history.iter().rev().find_map(|sample| {
         let elapsed = snapshot.observed_ms.checked_sub(sample.observed_ms)?;
-        (elapsed >= PROJECTION_WINDOW_MS).then_some((elapsed, sample.free_bytes?))
+        (elapsed >= BASELINE_MS).then_some((elapsed, sample.free_bytes?))
     }) else {
         return Vec::new();
     };

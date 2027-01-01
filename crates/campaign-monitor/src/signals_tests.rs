@@ -972,6 +972,36 @@ fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
+/// A group that an hour-old sample holds is old, and one that came behind that
+/// sample is NEW. Rejects a comparison with the last sample, which ends the
+/// word at the next poll, and one with the first sample, which never ends it.
+#[test]
+fn a_failure_group_is_new_for_its_first_hour() {
+    let now = 10_000_000;
+    let at = |age_ms: u64, groups: Value| {
+        Sample::of(&snapshot(
+            json!({"observed_ms": now - age_ms, "failure_groups": groups}),
+        ))
+    };
+    let held = || json!([group(Some("02aa"))]);
+    let shown = snapshot(json!({"observed_ms": now, "failure_groups": held()}));
+    let new = |history: &[Sample]| detect(&shown, history)[0].title.starts_with("NEW ");
+    let (hour, second) = (3_600_000, 1_000);
+    let empty = |age_ms: u64| at(age_ms, json!([]));
+    assert!(new(&[
+        empty(hour),
+        at(hour - 1, held()),
+        at(second, held())
+    ]));
+    assert!(new(&[empty(600 * second), at(second, held())]));
+    assert!(!new(&[
+        empty(2 * hour),
+        at(hour, held()),
+        at(second, held())
+    ]));
+    assert!(!new(&[at(600 * second, held()), at(second, held())]));
+}
+
 #[test]
 fn the_new_marker_waits_while_a_history_sample_is_newer_than_the_snapshot() {
     let shown = snapshot(json!({"failure_groups": [group(Some("02aa"))]}));
