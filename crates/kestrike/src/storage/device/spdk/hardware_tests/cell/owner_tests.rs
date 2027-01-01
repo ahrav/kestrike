@@ -9125,7 +9125,7 @@ fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_of_the_admitted_li
     }
 }
 
-/// When `RETIRING` identifies the kept store, removal of the live store must fail, and vice versa. Substituting a directory at the marked path between the first two mount checks must preserve both stores and both markers.
+/// At the first directory mount check, a substitute takes the path of the store `RETIRING` identifies and holds it until removal returns. The admitted store's identity must still cause removal of the other store to fail, preserving both stores and both markers.
 #[test]
 fn a_removal_beside_a_store_the_retirement_marker_names_is_refused_though_a_substitute_takes_that_store_s_name_behind_its_admission()
  {
@@ -9153,12 +9153,29 @@ fn a_removal_beside_a_store_the_retirement_marker_names_is_refused_though_a_subs
         let (line, keeping) = (identity_of(&dir.join(marked)), keep_marker(dir));
         let substitute = held_at(dir, "other-store");
         let checks = std::cell::Cell::new(0);
-        let mounted = swapped_for_one_check(dir, marked, 1, &checks);
+        let mounted = |root: &std::fs::File| {
+            if !root.metadata()?.is_dir() {
+                return Ok(false);
+            }
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 {
+                std::fs::rename(dir.join(marked), dir.join("moved-store"))?;
+                std::fs::rename(dir.join("other-store"), dir.join(marked))?;
+            }
+            Ok(false)
+        };
         let removed = match marked == kept {
             true => remove_store_with(dir, &mounted),
             false => owner::remove_kept_store_with(dir, &mounted),
         };
-        assert!(checks.get() >= 2, "premise: both swaps ran: {case}");
+        assert!(checks.get() >= 2, "premise: the swap ran: {case}");
+        assert_eq!(
+            held_at(dir, marked),
+            substitute,
+            "premise: the substitute holds the marked name as the removal returns: {case}"
+        );
+        std::fs::rename(dir.join(marked), dir.join("other-store")).unwrap();
+        std::fs::rename(dir.join("moved-store"), dir.join(marked)).unwrap();
         let retiring = state::read(dir, RETIRING).unwrap();
         assert_eq!(retiring, Some(line), "the marker's line: {case}");
         assert_eq!((held_at(dir, live), held_at(dir, kept)), stores, "{case}");
