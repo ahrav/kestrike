@@ -30,8 +30,10 @@ fire. In a run that admitted a directory with no host in the zone the warm-up ca
 those of the shards whose owner's host the directory lists as retired and whose instance the listing shows shutting down
 or terminated, stopping or stopped for at least `stopped_dwell_us`, or absent from `absent_ticks` complete listings in a
 row. They run only while the last survey that could tell read the store table as this zone's. A survey on which the
-census, or a record that it asks for a shard, stays unread cannot tell. An earlier reading as this zone's then stands,
-so a page can name another fleet's shard.
+census, or a record that it asks for a shard, stays unanswered cannot tell. An earlier reading as this zone's then
+stands. A survey that can tell reads the table as this zone's also where no active volume's record that it reads holds a
+live attach entry that binds an instance, as where this build decodes none of them. In both cases a page can name
+another fleet's shard.
 
 The loop keeps one clock a shard (`failover/zone_loop/unserved.rs`). The shard is served while the last report of its
 record's owner is fresh and holds a serving entry, with no refusal and nothing withheld, for the active volume at the

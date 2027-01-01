@@ -21,7 +21,11 @@ refused counts nothing. An answer that no report stands is an answer: the
 clock then counts for an owner of whom no report was ever seen. A survey on
 which the census, or a record that it asks for a shard, stays unanswered
 cannot tell, and the reading ahead of it stands. Where that was this zone's,
-the clock of another fleet's shard runs until a survey can tell.
+the clock of another fleet's shard runs until a survey can tell. A survey
+that can tell can also be wrong: where no active volume's record that it
+reads holds a live attach entry that binds an instance, it reads the table
+as this zone's. Where this build decodes none of another fleet's volume
+records, that fleet's shard pages as this zone's would.
 
 Before this, a last report that the loop refused stopped the clock for as
 long as nobody replaced it. A host whose instance has ended writes no later
