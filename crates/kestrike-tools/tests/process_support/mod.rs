@@ -585,6 +585,20 @@ fn exited(held: &OwnedFd) -> bool {
     unsafe { libc::poll(&mut polled, 1, 0) == 1 }
 }
 
+/// [`Pinned::signal`] through the pidfd `held`.
+fn signalled(held: &OwnedFd, signal: libc::c_int) -> io::Result<bool> {
+    let words = [held.as_raw_fd().into(), signal.into(), 0, 0, 0, 0];
+    // SAFETY: `pidfd_send_signal` with a null `siginfo` and zero flags sends `signal` to the
+    // process that the pidfd `held` names.
+    if unsafe { raw(libc::SYS_pidfd_send_signal, words) } == 0 {
+        return Ok(true);
+    }
+    match io::Error::last_os_error() {
+        error if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+        error => Err(error),
+    }
+}
+
 impl Pinned {
     /// `child` pins a child the caller holds unreaped, whose id therefore names it alone.
     ///
@@ -717,29 +731,7 @@ impl Pinned {
     ///
     /// `signal` returns the send's error unless it is `ESRCH`.
     pub(crate) fn signal(&self, signal: libc::c_int) -> io::Result<bool> {
-        // SAFETY: `pidfd_send_signal` with a null `siginfo` and zero flags sends `signal` to the
-        // process that the pidfd `self.held` names.
-        let sent = unsafe {
-            raw(
-                libc::SYS_pidfd_send_signal,
-                [
-                    libc::c_long::from(self.held.as_raw_fd()),
-                    libc::c_long::from(signal),
-                    0,
-                    0,
-                    0,
-                    0,
-                ],
-            )
-        };
-        if sent == 0 {
-            return Ok(true);
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(false);
-        }
-        Err(error)
+        signalled(&self.held, signal)
     }
 
     /// [`report`] for the process of the pidfd, whatever process has its number.
@@ -753,23 +745,26 @@ impl Pinned {
     }
 
     /// `killed` ends the child by `SIGKILL` through the pidfd, takes its status and releases the pin,
-    /// also where it fails. A child whose status the kernel or another wait took has ended as well.
+    /// also where it fails. It returns the report of the end, or `None` for a child whose status the
+    /// kernel or another wait took, which has ended as well.
     ///
     /// # Errors
     ///
     /// The send's error, where the child is polled once and not waited for, a poll's error, and
     /// `TimedOut` for a child that runs on for `within` behind the send.
-    pub(crate) fn killed(self, within: Duration) -> io::Result<()> {
-        let sent = self.signal(libc::SIGKILL).map(drop).map_err(|error| {
+    pub(crate) fn killed(self, within: Duration) -> io::Result<Option<(i32, i32)>> {
+        let sent = self.signal(libc::SIGKILL).map_err(|error| {
             io::Error::new(error.kind(), format!("its SIGKILL is not sent: {error}"))
         });
         let begun = Instant::now();
         let ended = loop {
             match self.report(libc::WEXITED) {
-                Ok(Some(_)) => break sent,
-                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => break sent,
+                Ok(Some(report)) => break sent.map(|_| Some(report)),
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
+                    break sent.map(|_| None);
+                }
                 Err(error) if error.kind() != io::ErrorKind::Interrupted => break Err(error),
-                _ if sent.is_err() => break sent,
+                _ if sent.is_err() => break sent.map(|_| None),
                 _ if begun.elapsed() >= within => {
                     let what = format!("it runs on {within:?} behind its SIGKILL");
                     break Err(io::Error::new(io::ErrorKind::TimedOut, what));
@@ -894,26 +889,67 @@ pub(crate) fn handing_itself(command: &mut Command) -> UnixDatagram {
     socket
 }
 
+/// How long a child may take to end behind a `SIGKILL`.
+const REAPED: Duration = Duration::from_secs(10);
+
 /// Starts `command` and returns the child with a pin by the handle that the child opened on itself
 /// ([`handing_itself`]), so no process is opened by a number: another wait can take the child, and
 /// another process its number, ahead of this return.
 ///
+/// A spawn waits with no bound until the child's program runs or the child has ended, and a child
+/// can stand stopped or blocked ahead of both. A thread beside the spawn bounds it by `within`. At the
+/// bound it kills the child through the handle that the child sent, which ends the spawn. Where no
+/// handle came, or the spawn still stands [`REAPED`] behind the kill, this process holds nothing that
+/// can end the child or the spawn: the thread says so on standard error and aborts the process. The
+/// other cases of the test executable end with it, as they would behind a hang.
+///
 /// # Errors
 ///
-/// The spawn's error, the error of [`received`] or the error of [`Pinned::handed`].
-pub(crate) fn started(mut command: Command) -> io::Result<(Child, Pinned)> {
-    let socket = handing_itself(&mut command);
-    let child = command.spawn()?;
+/// The spawn's error, `TimedOut` for a child killed at the bound, with the outcome of its reap, the
+/// error of [`received`] or the error of [`Pinned::handed`].
+pub(crate) fn started(mut command: Command, within: Duration) -> io::Result<(Child, Pinned)> {
+    use std::io::Write;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let socket = &handing_itself(&mut command);
+    let (returned, spawning) = channel::<()>();
+    let (spawned, late) = std::thread::scope(|scope| {
+        let watch = scope.spawn(move || {
+            let stands = |bound| spawning.recv_timeout(bound) == Err(RecvTimeoutError::Timeout);
+            if !stands(within) {
+                return None;
+            }
+            let killed = received(socket)
+                .and_then(|handle| signalled(&handle, libc::SIGKILL).map(|_| handle));
+            if killed.is_ok() && !stands(REAPED) {
+                return killed.ok();
+            }
+            let what = "a child's program did not start, and nothing held here ends its spawn";
+            let _ = writeln!(io::stderr(), "{what}: {within:?}, {killed:?}");
+            std::process::abort()
+        });
+        let spawned = command.spawn();
+        drop(returned);
+        (
+            spawned,
+            watch.join().expect("the thread beside the spawn ends"),
+        )
+    });
+    let child = spawned?;
     let id = child.id();
-    let pin = received(&socket)
-        .and_then(|handle| Pinned::handed(id, handle))
-        .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("the handle of the child {id}: {error}"),
-            )
-        })?;
-    Ok((child, pin))
+    let pin = match late {
+        None => received(socket).and_then(|handle| Pinned::handed(id, handle)),
+        Some(handle) => {
+            let ended = Pinned::handed(id, handle).and_then(|pin| pin.killed(REAPED));
+            let what = format!("its program did not start within {within:?}; its end: {ended:?}");
+            Err(io::Error::new(io::ErrorKind::TimedOut, what))
+        }
+    };
+    pin.map(|pin| (child, pin)).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("the handle of the child {id}: {error}"),
+        )
+    })
 }
 
 /// Runs `command` with an empty standard input to its end, or to the bound `within`, where it is
@@ -926,7 +962,7 @@ fn supervised(mut command: Command, within: Duration) -> (io::Result<(i32, i32)>
     rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK).expect("premise: its flag");
     let errors = sink.try_clone().expect("premise: a second writer");
     command.stdin(Stdio::null()).stdout(sink).stderr(errors);
-    let (_, pin) = started(command).expect("premise: the child starts");
+    let (_, pin) = started(command, within).expect("premise: the child starts");
     let (begun, mut said) = (Instant::now(), Vec::new());
     let report = loop {
         let polled = pin.report(libc::WEXITED).transpose();
@@ -936,7 +972,7 @@ fn supervised(mut command: Command, within: Duration) -> (io::Result<(i32, i32)>
             break report;
         }
         if begun.elapsed() >= within {
-            let ended = pin.killed(Duration::from_secs(10));
+            let ended = pin.killed(REAPED);
             let what = format!("it ran past {within:?}; its end: {ended:?}");
             break Err(io::Error::new(io::ErrorKind::TimedOut, what));
         }
@@ -2018,6 +2054,82 @@ fn an_answered_open_that_names_no_descriptor_is_refused_ahead_of_its_adoption() 
     assert!(
         closed(dead),
         "{leg}: the refusal left a descriptor at {dead}"
+    );
+}
+
+/// A command whose child blocks ahead of its program, at its first call of number `call`, and ends by
+/// `SIGALRM` 20 seconds behind its start. The child puts a filter on itself that reports the call to a
+/// listener, and the one listener is a descriptor of the child that nobody reads.
+fn blocked_at(call: libc::c_long) -> Command {
+    let mut command = Command::new("true");
+    let flags = libc::c_long::try_from(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER).expect("a flag");
+    // SAFETY: between fork and exec the child makes the calls `alarm`, `prctl` and `seccomp`, which are
+    // async-signal-safe. `filtered` builds its filter on the stack and allocates only where it panics.
+    unsafe {
+        command.pre_exec(move || {
+            libc::alarm(20);
+            match filtered(call, libc::SECCOMP_RET_USER_NOTIF, flags) {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        });
+    }
+    command
+}
+
+/// [`started`] bounds a spawn whose child does not reach its program. A child that blocks at its exec
+/// has sent its handle: the start kills it, reaps it and fails. A child that blocks at the send itself
+/// is named by nothing that the process holds: the process ends by `SIGABRT` behind its words on
+/// standard error, so that run is made in one more process. A start with no bound comes back in both
+/// rows when the alarm ends the child, 20 seconds behind its start.
+#[test]
+fn a_start_whose_child_reaches_no_program_fails_within_its_bound() {
+    let name = "a_start_whose_child_reaches_no_program_fails_within_its_bound";
+    let Some(row) = leg(name, &["at its exec", "at its send"]) else {
+        return;
+    };
+    let (bound, begun) = (Duration::from_secs(1), Instant::now());
+    match row.as_str() {
+        "at its exec" => {
+            let refused = started(blocked_at(libc::SYS_execve), bound).map(|(_, pin)| pin);
+            let left = waitid(libc::P_ALL, 0, libc::WEXITED | libc::WNOWAIT);
+            assert_eq!(
+                refused.map_err(|error| error.kind()).err(),
+                Some(io::ErrorKind::TimedOut)
+            );
+            assert_eq!(
+                left.map_err(|error| error.raw_os_error()),
+                Err(Some(libc::ECHILD)),
+                "the start leaves no child of the case's process"
+            );
+        }
+        "at its send" => {
+            let mut again = Command::new(std::env::current_exe().expect("the test executable"));
+            let module = module_path!()
+                .split_once("::")
+                .map_or("", |(_, module)| module);
+            again
+                .args(["--exact", &format!("{module}::{name}"), "--nocapture"])
+                .env(ANSWERED, "aborts");
+            let (report, said) = supervised(again, Duration::from_secs(30));
+            assert!(
+                matches!(report, Ok((libc::CLD_KILLED, libc::SIGABRT)))
+                    && said.contains("did not start"),
+                "{report:?}: {said}"
+            );
+        }
+        _ => {
+            let (none, unused): (libc::c_ulong, libc::c_ulong) = (0, 0);
+            // SAFETY: `PR_SET_DUMPABLE` takes its arguments by value.
+            let set = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, none, unused, unused, unused) };
+            assert_eq!(set, 0, "premise: the abort writes no core");
+            let _ = started(blocked_at(libc::SYS_sendmsg), bound);
+        }
+    }
+    let took = begun.elapsed();
+    assert!(
+        took < Duration::from_secs(15),
+        "{row}: the start comes back {took:?} behind its call, ahead of the child's alarm"
     );
 }
 

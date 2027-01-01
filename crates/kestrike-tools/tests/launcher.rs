@@ -398,7 +398,10 @@ fn status((code, status): (i32, i32)) -> ExitStatus {
 /// The helper takes its handle from the child and opens no process by a number. By
 /// [`handing_itself`] the child opens a handle on itself ahead of its program and sends it over a
 /// socket pair that the helper made ahead of the spawn. Behind the spawn's return the helper
-/// receives that handle, and [`Pinned::handed`] requires that it shows the child's id. [`held`] is
+/// receives that handle, and [`Pinned::handed`] requires that it shows the child's id. [`started`]
+/// makes those steps. It bounds the spawn by [`LIMIT`], whatever `limit` is: a child that reaches no
+/// program by then is killed and the helper panics, and a child that sent no handle by then ends the
+/// test process. [`held`] is
 /// the helper's next call: a look that shows that a wait of the calling thread can still take the
 /// leader's status. Where the child cannot open or send the handle, the spawn fails and no program
 /// runs. Where the receive or the check of the handle fails, as the check does for a leader that
@@ -437,7 +440,7 @@ fn finish_within(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let (child, handle) =
-        started(command).unwrap_or_else(|error| panic!("the call does not start: {error}"));
+        started(command, LIMIT).unwrap_or_else(|error| panic!("the call does not start: {error}"));
     let group = child.id();
     let handle = held(handle, "");
     // The standard child waits and kills by its number, so the helper keeps the handle and the
@@ -1750,7 +1753,7 @@ fn read_by_its_own_thread() -> u32 {
         .env_clear()
         .env("PATH", PATH_TAIL)
         .stdin(Stdio::null());
-    let (child, handle) = started(command).expect("the sleeper starts");
+    let (child, handle) = started(command, LIMIT).expect("the sleeper starts");
     let id = child.id();
     // The standard child kills and waits by its number, so the case keeps its two pins alone.
     drop(child);
