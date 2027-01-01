@@ -3715,9 +3715,11 @@ record, no earlier start and no mark as showing a disable.
 
 **The target.** The step reads the root pair, the slot that the shard record names and each suffix that the next
 load replays, with the cache's own decoders. It refuses a volume record whose slots or journal end past the metadata
-prefix, so every unit that it reads or writes is one of that prefix and no payload unit. It refuses a root pair that
-the next start's cold open would not write over, by the cache's own decision under the record's label: over such a
-pair the cold fallback holds the checkpoint, and the cycle would show no drop. It reads the two root slots and no
+prefix, so every unit that it reads or writes is one of that prefix and no payload unit. It refuses a root pair over
+which the next start's warm attach does not reach its load. Under a journal word it also refuses one that the cold
+open behind the drop would not write over: over such a
+pair the cold fallback holds the checkpoint, and the cycle would show no drop. Both are the cache's own decisions under
+the record's label. It reads the two root slots and no
 other block of the root area. Ahead of its driver it refuses a shard record whose attempts or generation leave the
 starts behind it none.
 

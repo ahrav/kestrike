@@ -93,6 +93,7 @@ use crate::storage::recovery::delta::{self, Assembler, Block, BlockHole};
 use crate::storage::recovery::delta_replay::{Fold, SuffixReport, replayed};
 use crate::storage::recovery::{
     Decision, LoadCause, LoadLimits, LoadRefusal, Probed, Session, decide_under, session_at,
+    warm_gate_under,
 };
 use crate::storage::store::Key;
 use crate::storage::{IO_UNIT, OpenReason};
@@ -508,14 +509,23 @@ impl Stored {
         }
     }
 
-    /// Whether the next start's cold open may write over the root slots `a` and `b`, by the product's own decision
-    /// under the record's label and by the format that the label asks for. Over another pair the cold fallback holds
-    /// the checkpoint, and a damaged journal then shows no drop, whatever the recovery does.
+    /// Whether the next starts go over the root slots `a` and `b` to what `word` asks of them, by the product's own
+    /// decisions under the record's label. Every word asks a warm attach that reaches its load. A journal word also asks
+    /// that the cold open behind the drop may write over the pair, in the format that the label asks for: over another
+    /// pair the cold fallback holds the checkpoint, and a damaged journal then shows no drop, whatever the recovery does.
     ///
     /// # Errors
     ///
     /// The decision, for another pair.
-    fn resettable(&self, a: &Probed, b: &Probed, next: &Session) -> Result<(), String> {
+    fn rooted(&self, [a, b]: [&Probed; 2], word: Word, next: &Session) -> Result<(), String> {
+        if let Some(gated) = warm_gate_under(a, b, labeled(&self.shard)) {
+            return Err(format!(
+                "the root pair is none that a warm attach of this shard loads over: {gated:?}"
+            ));
+        }
+        if matches!(word, Word::CheckpointUnit | Word::None) {
+            return Ok(());
+        }
         let decided = decide_under(a, b, next, labeled(&self.shard));
         match decided {
             Decision::Reset { format, .. } if identity(&self.shard, Some(format)) => Ok(()),
@@ -1006,8 +1016,8 @@ impl Reading<'_> {
 ///
 /// [`Unstruck::Refused`] with nothing written: for a shard record whose counters leave the starts behind the step no room
 /// ([`Stored::next`]), ahead of the driver, for one with no checkpoint, a layout whose slots or journal
-/// end past the metadata prefix ([`Stored::slot`]), a root pair that no cold open writes over
-/// ([`Stored::resettable`]), a slot or a journal that the next load does not install whole ahead of the step, a journal
+/// end past the metadata prefix ([`Stored::slot`]), a root pair that the starts behind the step do not go over as the
+/// word asks ([`Stored::rooted`]), a slot or a journal that the next load does not install whole ahead of the step, a journal
 /// that states no whole history ([`Walk`]) and a device that holds no target of the word. [`Unstruck::Failed`] for a
 /// driver that did not start, a command that failed, a decode of the slot or a replay of the journal that did not end,
 /// an attempt that did not stand, a read behind the write that shows another damage than the word's, and a stop that is
@@ -1047,7 +1057,8 @@ fn strike<'a, R: CellRig<'a>>(
     let slot = stored.slot(checkpoint).map_err(Unstruck::Refused)?;
     let area = medium.area(stored.layout.units).map_err(failed)?;
     let [a, b] = medium.roots(&area).map_err(failed)?;
-    stored.resettable(&a, &b, next).map_err(Unstruck::Refused)?;
+    let rooted = stored.rooted([&a, &b], word, next);
+    rooted.map_err(Unstruck::Refused)?;
     let mut image = Image::read(medium, stored, (checkpoint, slot)).map_err(failed)?;
     let reading = Reading {
         stored,

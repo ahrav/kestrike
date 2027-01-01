@@ -685,7 +685,7 @@ fn mutated(acts: &[Act], lsn: u64) -> Vec<(u64, u64)> {
 /// fill while another stands on other units, and the step lists the fills with a row there, both as the slot's own
 /// bytes show them. For a block of the journal the list is what the pattern's own acts from there on insert or remove.
 /// Over a volume record whose prefix ends inside the slot the step refuses, since the slot's later units are payload
-/// there.
+/// there. Over two roots of two formats it damages a unit, and the next start opens warm.
 ///
 /// Rejects a step that damages nothing, one that writes outside its target, one that writes past the prefix, one that
 /// takes another unit than the lowest, one that lists what a load of the damaged slot loses, and one that leaves out an
@@ -771,6 +771,17 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
             };
             assert!(why.contains("BelowFloor"), "{left:?} {word:?}: {why}");
             assert!(cell.device() == pristine, "{left:?} {word:?}");
+        }
+        if left == Left::Slot {
+            cell.reformatted();
+            let found = cell.struck(CheckpointUnit).unwrap();
+            assert!(found.damage.is_some());
+            let (next, ()) = cell.tenured(2, || {});
+            assert_eq!(
+                next.open,
+                Opened::Warm,
+                "over two roots of two formats: {next:?}"
+            );
         }
     }
 }
@@ -1544,9 +1555,10 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
 
 /// P-DM-4, the step's part, with the refusals of the other two targets. The step takes a block above the certified
 /// end only where a block of a later command stands behind it, and refuses with the device as it stood. A later block of
-/// the target's own command is none, and a target needs no record of the pattern at or behind it. The step refuses a
-/// root pair of two formats too, over which no cold open can follow a drop, and ahead of its driver a shard record whose
-/// counters leave the starts behind it no attempt.
+/// the target's own command is none, and a target needs no record of the pattern at or behind it. Under a journal word
+/// the step refuses a root pair of two formats too, over which no cold open can follow a drop, and it takes that pair
+/// under the control, which drops nothing. Over a pair that bars a warm attach from its load it refuses each word. Ahead
+/// of its driver it refuses a shard record whose counters leave the starts behind it no attempt.
 ///
 /// Under every word it refuses a journal that the next load does not install whole ahead of the step: a hole below the
 /// certified end with no block behind it, and a block that passes its checks and holds an invalid record ahead of a
@@ -1681,8 +1693,19 @@ fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
     assert!(cell.device() == pristine);
 
     cell.reformatted();
-    for word in Word::ALL {
+    let control = cell.struck(Word::None).unwrap();
+    assert_eq!(control.damage, None, "the control drops and resets nothing");
+    for word in [Word::JournalCertified, Word::JournalUncertified] {
         refused(&mut cell, word, "Refused(FormatMismatch)");
+    }
+    // A whole root of an earlier version in each slot, over which no warm attach reaches its load.
+    let former = include_bytes!("../../../../../sim/fixtures/root-empty-range.block");
+    for slot in [Slot::A, Slot::B] {
+        let at = slot.block() as usize * former.len();
+        cell.rig.media.borrow_mut()[at..at + former.len()].copy_from_slice(former);
+    }
+    for word in Word::ALL {
+        refused(&mut cell, word, "ForeignFormat");
     }
 }
 
