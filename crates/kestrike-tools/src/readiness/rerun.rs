@@ -26,7 +26,7 @@ use std::process::{Child, ExitStatus, Stdio};
 use crate::environ::{self, Environ};
 use crate::fixtures::{close, fits};
 use crate::git;
-use crate::hit_gate::{Form, Refusal, read_file};
+use crate::hit_gate::{Form, Kind, Refusal, read_file};
 use crate::json::{self, Object, Value};
 use crate::measure::sha256::is_hex;
 use crate::plants::files::strerror;
@@ -86,8 +86,9 @@ const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 /// file is longer than the soft `RLIMIT_FSIZE`; if an output file can neither be opened as an
 /// anonymous file nor be created under a fresh name, or its name cannot be unlinked; if an output file
 /// cannot be shared with the child; if a variable name holds `=` behind its first byte; if the child
-/// fails to start; if the wait reports a stopped child or returns an error other than `ECHILD`; or if
-/// an output file cannot be read or closed. A symbolic link at the scratch directory's name, or a
+/// fails to start; if the wait reports a stopped child or returns an error other than `ECHILD`; if
+/// an output file cannot be read or closed; or if the read or the parse of the child's record is a
+/// fault, as [`ended`] states. A symbolic link at the scratch directory's name, or a
 /// failed removal of the scratch directory, replaces the earlier result with a fault.
 ///
 /// # Panics
@@ -153,15 +154,23 @@ pub fn rerun(
 ///   `HELD` or code 1 accompanies another verdict. It refuses mismatched code and verdict pairs.
 /// - Every other code, and code 0 or 1 without such a record, gives `missing` with the code and the
 ///   last line.
+///
+/// # Errors
+///
+/// At code 0 or 1, the fault of the record's read or parse, a refusal of [`Kind::Fault`]: a status,
+/// a block size, a read or a close that failed, or a reservation the allocator refused, whose
+/// fault can be [`Refusal::unfit`]. A read that failed says nothing of the record, so it is no
+/// `missing` that a caller could grade. A refusal of [`Kind::Refused`], as for a record that is
+/// absent, is no regular file or is no JSON, is no record.
 pub fn ended(
     code: Option<i32>,
     printed: &[u8],
     said: &[u8],
     written: &Path,
     evidence: &Text,
-) -> Value {
+) -> Result<Value, Refusal> {
     let Some(code) = code else {
-        return with_image(Text::from(LOST), Value::Null);
+        return Ok(with_image(Text::from(LOST), Value::Null));
     };
     concluded(code, image_line(printed), said, written, evidence)
 }
@@ -174,7 +183,7 @@ fn concluded(
     said: &[u8],
     written: &Path,
     evidence: &Text,
-) -> Value {
+) -> Result<Value, Refusal> {
     // A launcher's exit 126 or 127 reports that the tool did not run, so `image` names no image of
     // the tool and the result holds null.
     let image = match image {
@@ -202,10 +211,10 @@ fn concluded(
             ": ",
             refused
         );
-        return with_image(sentence, image);
+        return Ok(with_image(sentence, image));
     }
     if matches!(code, 0 | 1)
-        && let Some(record) = parsed(written)
+        && let Some(record) = parsed(written)?
         && let Some([seal, run_status, verdict]) = identity(&record)
     {
         if (code == 0) != (*verdict == "HELD") {
@@ -215,7 +224,7 @@ fn concluded(
                 " contradicts its record's verdict ",
                 verdict.clone()
             );
-            return with_image(sentence, image);
+            return Ok(with_image(sentence, image));
         }
         let mut named = Object::new();
         named.insert("seal_sha256", Value::String(seal.clone()));
@@ -225,7 +234,7 @@ fn concluded(
         result.insert("record", record);
         result.insert("identity", Value::Object(named));
         result.insert("image_sha256", image);
-        return Value::Object(result);
+        return Ok(Value::Object(result));
     }
     let said = decoded();
     let sentence = text!(
@@ -236,7 +245,7 @@ fn concluded(
         ": ",
         last_line(&said)
     );
-    with_image(sentence, image)
+    Ok(with_image(sentence, image))
 }
 
 fn last_line(said: &str) -> &str {
@@ -248,13 +257,25 @@ fn last_line(said: &str) -> &str {
 /// It returns `None` if reading, parsing or shape validation fails, and checks the record's shape
 /// alone.
 pub fn judged_record(path: &Path) -> Option<Value> {
-    parsed(path).filter(|record| identity(record).is_some())
+    let record = parsed(path).ok().flatten();
+    record.filter(|record| identity(record).is_some())
 }
 
-fn parsed(path: &Path) -> Option<Value> {
+/// The record at `path` where it reads whole and parses, and `None` where the read or the parse
+/// refuses the file with [`Kind::Refused`]: no file, no regular file, bytes that are no JSON.
+///
+/// # Errors
+///
+/// The fault of the read or the parse, a refusal of [`Kind::Fault`], passed on as it came: a read
+/// that failed says nothing of the file, so it is no absent or bad record.
+fn parsed(path: &Path) -> Result<Option<Value>, Refusal> {
     let what = Text::from(RECORD_WHAT);
-    let bytes = read_file(path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT)).ok()?;
-    recovery_packages::parse(&bytes, &what).ok()
+    let read = read_file(path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT));
+    match read.and_then(|bytes| recovery_packages::parse(&bytes, &what)) {
+        Ok(record) => Ok(Some(record)),
+        Err(unread) if unread.kind() == Kind::Fault => Err(unread),
+        Err(_) => Ok(None),
+    }
 }
 
 /// `identity` returns `seal.sha256`, `run_status` and `verdict` of `record` where each is a string and
@@ -420,7 +441,7 @@ fn inside(
             strerror(&error)
         ))
     })?;
-    Ok(match ran {
+    match ran {
         Ran::Lost => ended(None, &[], &[], &paths.record, request.evidence),
         Ran::Ended { code, image, said } => concluded(
             code,
@@ -429,7 +450,7 @@ fn inside(
             &paths.record,
             request.evidence,
         ),
-    })
+    }
 }
 
 struct Paths {

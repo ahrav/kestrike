@@ -22,44 +22,94 @@ What changes:
   with fallible reservations and hands it to `Refusal::unreserved` of
   `crates/kestrike-tools/src/hit_gate/refusal.rs`. Where the sentence's bytes find
   room, the fault holds the sentence it held before. Where the allocator refuses
-  them as well, the fault is `Refusal::unfit`, the marked fault. The sources:
-  `read_sized` of `hit_gate/read.rs` for a file's bytes, `room` and `grow` of
-  `hit_gate/statistics.rs`, the run ids of `grouped` in `hit_gate/judgment.rs`,
+  them as well, the fault is `Refusal::unfit`, the marked fault. Either fault
+  answers `Refusal::found_no_room`, which a fault of another cause does not. The
+  sources: `read_sized` of `hit_gate/read.rs` for a file's bytes, `room` and `grow`
+  of `hit_gate/statistics.rs`, the run ids of `grouped` in `hit_gate/judgment.rs`,
   `reserve` of `measurement_frame/samples.rs`, `median` of
   `measurement_frame/moments.rs`, the child's output in `measurement_frame/child.rs`
   and the limbs of `natural.rs`. The reader's own error for a refused reservation is
   an error kind with no words, which asks nothing of the allocator, and the reader
   asks for no place of a refused read.
+- **The read's path.** The reader holds no spelling of the path across the read: a
+  sentence spells the path when it is written, borrowed in the text form and written
+  into one fallible reservation in the pure form, and the place is asked for behind
+  a read that returned its bytes, as before. So during the read the reader keeps
+  live what the bytes and the last block's scratch take, as it did.
 - **The line.** `Refusal::line_to` reserves the line of a refusal that holds a
-  sentence fallibly and hands it to the stream by one call, so an unbuffered
-  standard error still takes the line in one write. Where the allocator refuses the
-  line's room, it writes the same bytes in pieces, with no request of the allocator.
+  sentence fallibly and hands it to the stream by one `write_all`. Where the
+  allocator refuses the line's room, it writes the same bytes in pieces, each by a
+  `write_all` of its own, with no request of the allocator. A stream that takes
+  every byte has taken the same bytes either way.
 - **The words on the way.** Three places write a refusal again under another name:
   `as_given` and `renamed` of `readiness/judges.rs`, `unread` of
   `readiness/receipt.rs` and `of_input` of `sizing_worksheet/admit.rs`. Each
   reserves its sentence fallibly and returns the refusal as it came where the
-  allocator refuses that room.
+  allocator refuses that room. `unread` and `of_input` return the marked fault as it
+  came ahead of any request, so no name stands ahead of a sentence that found no
+  room. A fault of a refused reservation stays one under its new sentence
+  (`Refusal::fault_saying`), and `unread` keeps it a fault where it makes every
+  other refusal of the rehearsal judge one of the refused kind.
 - **The place.** `placed` of `readiness/command.rs` returns every fault as it came,
   ahead of both lookups. No fault had a place: each lookup compares with a refusal
-  of the refused kind.
+  of the refused kind. A rehearsal record whose bytes find no room is such a fault,
+  so no lookup runs behind it.
+- **The rerun's record.** `ended` of `readiness/rerun.rs` returns the fault of the
+  record's read or parse where it dropped every refusal of them: a status, a block
+  size, a read or a close that failed, or a reservation the allocator refused. A
+  refusal of the refused kind, as for a record that is absent, no regular file or no
+  JSON, is no record, as before. This is a change of behavior beyond the refused
+  reservation, stated under "What a caller sees".
+- **The receipts' command.** `verify-receipts` reads an imported receipt through the
+  same reader, and no file of it changes. It words each refusal of that read as a
+  fault of the class `Refusal`, as before. So a read whose bytes and sentence both
+  find no room, which ended the process, is a fault of that class with no words: it
+  ends the command at exit 2, and no derived receipt is credited in the imported
+  one's place. No case of this change holds that.
 
 The marked fault's line stays fixed text with no request of the allocator, and both
-outcomes of a write stay: 2 where the line is written and flushed, 120 where the
-write or the flush fails.
+outcomes of a write stay: 2 where the line is written and flushed, 120 where a write
+or the flush fails.
 
 Reason: the refusal line and exit 2 are what a caller of these tools is told to
 expect, and a process that ends by a signal leaves an earlier receipt in place with
-no line that says why. The piecewise write is a second path beside the one write,
-kept for one case alone: the single buffer is what keeps a refusal line whole on a
-stream that other writers share, and where that buffer is refused the alternative
-is the end of the process.
+no line that says why. The one `write_all` is the form the six handlers had. The
+piecewise write is a second road beside it, kept for one case alone: where the
+line's room is refused, the alternative is the end of the process. A read that
+failed says nothing of the record it was to read, so the rerun grades no `missing`
+from it.
 
-What a caller sees: no line, receipt or exit that a run wrote before changes. A run
-that ended by a signal at one of those requests now ends at exit 2 with
-`<tool>: refused: <sentence>`, or with `<tool>: refused: ` where the sentence found
-no room. Inside a judgment that records a fault and goes on, `reason` of
-`hit_gate/judgment.rs` words such a fault `MemoryError: ` where the process ended
-before.
+What a caller sees:
+
+- With room for every request, each refusal line and each exit of the six commands
+  is what it was.
+- A run that ended by a signal at one of the requests named above now writes
+  `<tool>: refused: <sentence>`, or `<tool>: refused: ` where the sentence found no
+  room, and exits 2 where that line is written and flushed and 120 where a write or
+  the flush fails. `reason` of `hit_gate/judgment.rs` words the marked fault
+  `MemoryError: ` inside a judgment that records a fault and goes on; `judged` of
+  `acceptance/judge.rs` and `called` of `readiness/receipt.rs` record a fault as
+  `refused: Fault: ` and its sentence, which is empty for the mark.
+- `readiness-admission`: where the game-day judge ended at 0 or 1 and the read of
+  its record failed, the rerun answered `missing` with the exit and the last line,
+  and the command printed its document at exit 0. It now prints
+  `readiness-admission: ` and the fault's sentence on standard error, prints no
+  document and exits 1.
+- `readiness judge`: for the same rerun the receipt held the rerun's `missing` with
+  the exit and the last line, beside the image's digest. It now holds
+  `refused: Fault: ` and the fault's sentence with the digests of the call's reads,
+  and null for the game-day judge among the owning judges, as for each other fault
+  of the rerun. Neither credits the record.
+- A receipt written before this change pins the digests of the build that wrote it,
+  and the six judges' move here. A receipt of the new build differs from it in those
+  pins. `measurement-frame ticket` refuses a stored receipt whose bytes the campaign
+  does not derive under the running build. The sizing worksheet takes a comparison
+  receipt that pins the frame's earlier digest as one judged by another frame: it
+  records that as the receipt's reason, gives each measured input as missing for it
+  with no read of its evidence, and still writes its worksheet.
+- A refusal that no reservation caused names its file through the same fallible
+  builder, whose refusal ends the process with no line of the runtime, where the
+  runtime printed its line for the name's own request.
 
 Three alternatives were left:
 
@@ -67,42 +117,76 @@ Three alternatives were left:
   sentence out of the refusal line and out of the receipts: `reason` would write
   `MemoryError: ` where it writes `<what> do not fit in memory`, and the receipt
   verifier's read of an imported receipt, which goes through the same reader, would
-  give a fault with no words.
-- Every refusal line in pieces. It asks nothing, and it splits each refusal line of
-  six tools across several writes.
+  give a fault with no words for every read that finds no room.
+- Every refusal line in pieces. It asks nothing, and it hands each refusal line of
+  six tools to its stream by several `write_all` calls where one does with room.
 - A fallback of the handler to the marked fault's line. That line would then stand
   for a refusal that holds a sentence.
 
-Limits. No run has exhausted a host's memory: each case limits the allocator of its
-own thread. A fault that a judgment records is copied into the receipt by `reason`,
-by `judged` of `acceptance/judge.rs` or by `called` of `readiness/receipt.rs`, each
-with a request that ends the process where it is refused; `posix` of
-`readiness/adapters.rs` stands on that road alone and is unchanged. A close that
-fails behind a refused read, and a stop of a child that fails behind its refused
-output, word their fault with such requests. `checked_samples` of
-`hit_gate/binding.rs` and of `measurement_frame/samples.rs` go on parsing the lines
-behind a refused reservation, by their stated order of refusals. A request that is
-refused first, with no refused reservation ahead of it, still ends the process,
-the sentence of every other refusal among them. The line of a failed write to
-standard output is formatted, and `readiness-admission` formats its own line.
+Limits. No run has exhausted a host's memory: each case that refuses a request
+limits the size of the requests of its own thread, and no case limits the bytes that
+are live, so none shows a read that fits one budget and misses another. A fault that
+a judgment records is copied into the receipt by `reason`, by `judged` of
+`acceptance/judge.rs` or by `called` of `readiness/receipt.rs`, each with a request
+that ends the process where it is refused; `posix` of `readiness/adapters.rs` stands
+on that road alone and is unchanged. A close that fails behind a refused read, and a
+stop of a child that fails behind its refused output, word their fault with such
+requests. `checked_samples` of `hit_gate/binding.rs` and of
+`measurement_frame/samples.rs` go on parsing the lines behind a refused reservation,
+by their stated order of refusals. The sentence of every refusal that no reservation
+caused is built with requests that end the process where they are refused, whether
+or not a refused reservation stands ahead of it; the line's own reservation is
+fallible, so a refusal there goes to the pieces. The line of a failed write to
+standard output is formatted, and `readiness-admission` formats its own line, that
+of a rerun's fault among them. A rehearsal read keeps its fault through `unread`
+only where the refusal answers for a refused reservation; a read that fails for
+another reason is refused under the runbook's name and looked up, as before.
 
-The cases: `the_line_of_a_refusal_with_a_sentence_is_written_in_pieces_where_its_room_is_refused`
-of `hit_gate/command_tests.rs` and
-`the_line_of_a_refusal_with_a_sentence_is_written_where_its_room_is_refused` of the
-five other `command_tests.rs`; `a_read_whose_bytes_and_sentence_find_no_room_is_the_marked_fault`
-of `hit_gate/read_tests.rs`; `a_refused_reservation_whose_sentence_finds_no_room_is_the_marked_fault`
-of `hit_gate/statistics_tests.rs` and of `measurement_frame/samples_tests.rs`;
-`a_refused_reservation_keeps_its_sentence_or_is_the_marked_fault` of
-`hit_gate/judgment_tests.rs`; `a_median_whose_buffer_and_sentence_find_no_room_is_the_marked_fault`
-of `measurement_frame/moments_tests.rs`; `output_whose_room_and_sentence_are_refused_is_the_marked_fault`
-of `measurement_frame/child_tests.rs`; `limbs_whose_room_and_sentence_are_refused_are_the_marked_fault`
-of `natural_tests.rs`; `a_refusal_of_a_read_stands_as_it_came_where_its_new_name_finds_no_room`
-of `readiness/judges_tests.rs`; `a_refusal_of_the_rehearsal_judge_stands_as_it_came_where_its_name_finds_no_room`
-of `readiness/receipt_tests.rs`; `a_fault_of_an_input_stands_as_it_came_where_its_name_finds_no_room`
-of `sizing_worksheet/admit_tests.rs`; and `a_fault_skips_placement_and_no_lookup_places_one`
-of `readiness/command_tests.rs`. Each file stands under `crates/kestrike-tools/src/`.
+The cases, each under `crates/kestrike-tools/src/`:
 
-Each `command.rs` is a file of its judge's digest, and so is each other changed file
-under a judge's directory, so the digests of `measurement_frame`, `sizing_worksheet`,
-`hit_gate`, `acceptance`, `readiness` and `recovery_packages` move. No receipt
-schema, campaign id, grading rule or recorded document changes.
+- The line: `the_line_of_a_refusal_with_a_sentence_is_written_in_pieces_where_its_room_is_refused`
+  of `hit_gate/command_tests.rs` and
+  `the_line_of_a_refusal_with_a_sentence_is_written_where_its_room_is_refused` of the
+  five other `command_tests.rs`.
+- The sources: `a_read_whose_bytes_and_sentence_find_no_room_is_the_marked_fault`,
+  `a_read_under_its_whole_path_asks_nothing_for_the_path_ahead_of_its_bytes`,
+  `the_sentence_of_a_read_that_finds_no_room_spells_the_path_in_its_form` and
+  `the_fallible_spelling_of_a_path_is_its_spelling` of `hit_gate/read_tests.rs`;
+  `a_refused_reservation_whose_sentence_finds_no_room_is_the_marked_fault` of
+  `hit_gate/statistics_tests.rs` and of `measurement_frame/samples_tests.rs`;
+  `a_refused_reservation_keeps_its_sentence_or_is_the_marked_fault` of
+  `hit_gate/judgment_tests.rs`;
+  `a_median_whose_buffer_and_sentence_find_no_room_is_the_marked_fault` of
+  `measurement_frame/moments_tests.rs`;
+  `output_whose_room_and_sentence_are_refused_is_the_marked_fault` of
+  `measurement_frame/child_tests.rs`;
+  `limbs_whose_room_and_sentence_are_refused_are_the_marked_fault` of
+  `natural_tests.rs`.
+- The words on the way: `a_refusal_of_a_read_stands_as_it_came_where_its_new_name_finds_no_room`
+  of `readiness/judges_tests.rs`;
+  `a_refusal_of_the_rehearsal_judge_stands_as_it_came_where_its_name_finds_no_room`
+  of `readiness/receipt_tests.rs`;
+  `a_fault_of_an_input_stands_as_it_came_where_its_name_finds_no_room` and
+  `an_evidence_file_that_finds_no_room_is_a_fault_of_its_input_for_the_refused_reservation`
+  of `sizing_worksheet/admit_tests.rs`.
+- The place: `a_fault_skips_placement_and_no_lookup_places_one` and
+  `a_rehearsal_read_that_finds_no_room_comes_to_its_line_with_no_lookup` of
+  `readiness/command_tests.rs`. The case of `readiness/entry_tests.rs` that reads a
+  fault's place sets no limit.
+- The rerun: `a_record_whose_read_fails_is_a_fault_of_the_rerun_and_no_missing_record`
+  of `readiness/rerun_tests.rs`.
+- A whole command: `an_inputs_file_whose_bytes_find_no_room_is_a_fault_with_its_line_and_exit_2`
+  of `sizing_worksheet/command_tests.rs`.
+
+The digests of `measurement_frame`, `sizing_worksheet`, `hit_gate`, `acceptance`,
+`readiness` and `recovery_packages` move. Each reads the files under its judge's
+directory whose names end in `.rs` or `.json`, but for those that `build.rs` of the
+tools crate holds to be test files: a name that ends in `_tests.rs`, `_support.rs`
+or `_recorded.json`, a name that opens with `recorded` and ends in `.json`, and the
+files of its list `TEST_ONLY`. It reads the files of the list `PRODUCTION` beside
+them. Each changed file under a judge's directory that is no test file by that rule
+is a file its judge's digest reads. The changed test files,
+`readiness/judges_support.rs` and this file are read by no digest, `natural.rs`
+stands under no judge's directory, and no file that the verifier's digest or the
+two chaos judges' digests read changes. No receipt schema, campaign id, grading
+rule or recorded document changes.

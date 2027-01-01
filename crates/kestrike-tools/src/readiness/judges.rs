@@ -508,8 +508,8 @@ fn as_given(refusal: Refusal, what: &str, name: &OsStr, named: &Text) -> Refusal
 }
 
 /// `renamed` writes `named` in place of `lead` at the start of the sentence of `refusal`, keeping
-/// its kind. It reserves the new sentence fallibly and returns `refusal` as it came where the
-/// allocator refuses that room.
+/// its kind and what it answers to [`Refusal::found_no_room`]. It reserves the new sentence
+/// fallibly and returns `refusal` as it came where the allocator refuses that room.
 fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
     let sentence = refusal.sentence();
     if lead == named || !sentence.starts_with(lead) {
@@ -527,7 +527,7 @@ fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
     rewritten.push_range(sentence, rest);
     match refusal.kind() {
         Kind::Refused => Refusal::refused(rewritten),
-        Kind::Fault => Refusal::fault(rewritten),
+        Kind::Fault => refusal.fault_saying(rewritten),
     }
 }
 

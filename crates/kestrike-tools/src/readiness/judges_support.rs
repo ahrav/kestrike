@@ -253,7 +253,8 @@ impl Rerunning {
                 said.as_bytes(),
                 &record,
                 evidence,
-            );
+            )
+            .expect("the record's read meets no refused reservation");
         }
         let catalog = scratch.0.join("catalog.json");
         let profiles = scratch.0.join("profiles.json");
@@ -276,5 +277,6 @@ impl Rerunning {
             &record,
             evidence,
         )
+        .expect("the record's read meets no refused reservation")
     }
 }

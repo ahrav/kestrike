@@ -294,6 +294,7 @@ fn ended_row(row: &Object, at: &Path) -> Value {
         &record,
         evidence,
     )
+    .expect("the record's read meets no refused reservation")
 }
 
 fn holds_its_rows(case: &str) {
@@ -658,6 +659,67 @@ fn the_limit_of_the_rerun_s_read_of_its_record_lies_above_the_default_read_limit
         "{JUDGED_RECORD_LIMIT} bytes"
     );
     assert_eq!(JUDGED_RECORD_LIMIT, u64::MAX);
+}
+
+/// A record whose read fails is a fault of the rerun and no `missing`. The first record is a good
+/// one padded past the limit, so the limit refuses the room for its bytes alone, and with room the
+/// same file is admitted. With the sentence's requests granted the fault names the record and says
+/// its bytes do not fit; under a limit eight bytes above the path's length it is the marked fault.
+/// Both answer for the refused reservation. The second record is the process's memory file, whose
+/// read the system fails: a fault in the system's words, which answers for no reservation. An
+/// absent record under the first limit is still `missing` with the exit and the last line, so the
+/// faults come from the reads and not from the limit.
+#[test]
+fn a_record_whose_read_fails_is_a_fault_of_the_rerun_and_no_missing_record() {
+    const WORDS: usize = 1 << 14;
+    let scratch = Scratch::new("readiness-rerun-no-room");
+    let path = scratch.0.join("record.json");
+    let mut record = record_text("a seal").into_bytes();
+    record.resize(2 * WORDS, b' ');
+    put(&path, &record);
+    let evidence = Text::from("ev");
+    let read = |record: &Path| ended(Some(0), b"", b"", record, &evidence);
+
+    let admitted = read(&path).expect("with room the record reads");
+    assert!(
+        matches!(&admitted, Value::Object(result) if result.get("record").is_some()),
+        "{admitted:?}"
+    );
+
+    let worded = crate::heap::limited(WORDS, || read(&path)).expect_err("the bytes find no room");
+    assert_eq!(
+        (worded.kind(), worded.found_no_room(), worded.to_string()),
+        (
+            Kind::Fault,
+            true,
+            format!(
+                "the game-day judge's record '{}' cannot be read: the bytes do not fit in memory",
+                path.display()
+            )
+        )
+    );
+
+    let spelled = path.as_os_str().len();
+    let marked = crate::heap::limited(spelled + 8, || read(&path));
+    assert_eq!(marked, Err(Refusal::unfit()));
+    assert!(Refusal::unfit().found_no_room());
+
+    let failed = read(Path::new("/proc/self/mem")).expect_err("the system fails the read");
+    let opens = "the game-day judge's record '/proc/self/mem' cannot be read: ";
+    assert_eq!(
+        (failed.kind(), failed.found_no_room()),
+        (Kind::Fault, false)
+    );
+    assert!(failed.to_string().starts_with(opens), "{failed}");
+
+    let absent = crate::heap::limited(WORDS, || read(&scratch.0.join("absent")));
+    let absent = absent.expect("an absent record is no fault");
+    assert_eq!(
+        members(&absent).get("missing"),
+        Some(&Value::String(Text::from(
+            "the game-day judge fails on the evidence directory 'ev': exit 0: "
+        )))
+    );
 }
 
 #[test]

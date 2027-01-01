@@ -306,11 +306,20 @@ const SUPPLIED: &str = "the rehearsal record supplied for runbook ";
 
 /// `unread` is the refusal of a record the rehearsal judge cannot read, for the runbook `name`:
 /// the words of [`SUPPLIED`], `name`, ` does not read: ` and the sentence of `refusal`, the judge's.
-/// The judge's refusal can stand behind a reservation the allocator has just refused, so `unread`
-/// reserves its sentence fallibly and returns `refusal` as it came where the allocator refuses it.
-fn unread(name: &Text, refusal: Refusal) -> Refusal {
-    let named = try_text!(SUPPLIED, name, " does not read: ", refusal.sentence());
-    named.map_or(refusal, Refusal::refused)
+/// The judge's refusal can stand behind a reservation the allocator has just refused. So `unread`
+/// returns [`Refusal::unfit`] as it came, ahead of any request; it reserves its sentence fallibly
+/// and returns `refusal` as it came where the allocator refuses it; and a fault of a refused
+/// reservation ([`Refusal::found_no_room`]) stays that fault under the new sentence, which the
+/// command returns with no lookup of its place.
+pub(super) fn unread(name: &Text, refusal: Refusal) -> Refusal {
+    if refusal.is_unfit() {
+        return refusal;
+    }
+    match try_text!(SUPPLIED, name, " does not read: ", refusal.sentence()) {
+        Err(_) => refusal,
+        Ok(named) if refusal.found_no_room() => refusal.fault_saying(named),
+        Ok(named) => Refusal::refused(named),
+    }
 }
 
 /// `supplied` returns what the rehearsal judge reads of the record at `path`, which the inputs
@@ -320,8 +329,9 @@ fn unread(name: &Text, refusal: Refusal) -> Refusal {
 ///
 /// `supplied` refuses, naming `name`, a record the judge cannot read, with the judge's sentence, as
 /// [`unread`] writes it, and a record whose `record_sha256` is not the one the entry's rehearsal
-/// records, with both digests. It returns a fault where no entry of `entries` is named `name` and
-/// where the entry's rehearsal or the judge's reading holds no `record_sha256`.
+/// records, with both digests. It returns a fault where the judge's read met a reservation the
+/// allocator refused, as [`unread`] states, where no entry of `entries` is named `name` and where
+/// the entry's rehearsal or the judge's reading holds no `record_sha256`.
 fn supplied(
     name: &Text,
     path: &Text,

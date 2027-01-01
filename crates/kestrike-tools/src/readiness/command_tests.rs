@@ -2177,6 +2177,66 @@ fn a_fault_skips_placement_and_no_lookup_places_one() {
     }
 }
 
+/// A rehearsal record whose bytes find no room comes to the refusal line with no lookup of a
+/// place. The read runs under a limit that refuses the room for the file's bytes and grants the
+/// sentence, and the runbook's name is put ahead of it with room: the refusal is a fault under the
+/// runbook's name that answers for the refused reservation. Then every request is refused: `placed`
+/// returns the fault as it came and asks for no byte, and the handler writes its line and returns
+/// 2. A refusal of the refused kind in its place would go to the index lookup, whose first request
+/// would end the test executable.
+///
+/// The same read under a limit that refuses the sentence as well is the marked fault. With room
+/// the runbook's name is not put ahead of it, so behind `placed` the handler writes the mark's
+/// fixed line and no half sentence.
+#[test]
+fn a_rehearsal_read_that_finds_no_room_comes_to_its_line_with_no_lookup() {
+    const WORDS: usize = 1 << 14;
+    let rows = check::tests::rows();
+    let row = rows
+        .iter()
+        .find(|row| row.case == Some(BASE_CASE))
+        .expect("the check's rows hold the base record's row");
+    let (record, committed) = check::tests::world(row, Path::new("/"));
+    let scratch = Scratch::new("readiness-rehearsal-no-room");
+    let path = scratch.0.join("rehearsal.json");
+    fs::write(&path, vec![b' '; 2 * WORDS]).expect("the record is written");
+    let (what, name) = (Text::from("rehearsal record"), Text::from("RB-hold-device"));
+    let read = |limit: usize| {
+        let opened = fs::File::open(&path).expect("the record opens");
+        let read = || hit_gate::read_open(opened, &path, Form::Text, &what, None);
+        crate::heap::limited(limit, read).expect_err("the bytes find no room")
+    };
+    let named = |refusal: hit_gate::Refusal| crate::readiness::receipt::unread(&name, refusal);
+    let line = |refusal: hit_gate::Refusal| {
+        let mut err = Vec::with_capacity(512);
+        let (taken, lookups) = crate::heap::limited(0, || {
+            let placed = || super::placed(refusal, &record, None, &committed);
+            let (placed, lookups) = crate::heap::asked(placed);
+            (super::refused(&mut err, &placed), lookups)
+        });
+        (taken, String::from_utf8(err).expect("UTF-8"), lookups)
+    };
+
+    let worded = named(read(WORDS));
+    let sentence = format!(
+        "the rehearsal record supplied for runbook RB-hold-device does not read: rehearsal record \
+         '{}' cannot be read: the bytes do not fit in memory",
+        path.display()
+    );
+    assert_eq!(
+        (worded.kind(), worded.found_no_room(), worded.to_string()),
+        (hit_gate::Kind::Fault, true, sentence.clone())
+    );
+    assert_eq!(
+        line(worded),
+        (2, format!("readiness: refused: {sentence}\n"), 0)
+    );
+
+    let marked = named(read(0));
+    assert_eq!(marked, hit_gate::Refusal::unfit());
+    assert_eq!(line(marked), (2, "readiness: refused: \n".to_owned(), 0));
+}
+
 /// The entry resolves the checkout before it parses `-h`, so a top that does not resolve makes even
 /// help exit 2.
 #[test]

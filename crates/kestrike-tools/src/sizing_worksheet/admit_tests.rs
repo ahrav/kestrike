@@ -754,6 +754,49 @@ fn a_read_that_faults_names_the_input_and_faults_again_in_the_same_context() {
     }
 }
 
+/// A measured value whose evidence file finds no room for its bytes is a fault of its input that
+/// answers for the refused reservation: the input's name stands ahead of the reader's sentence,
+/// and the fault under that name is still one of a refused reservation, which a fault worded anew
+/// at the input would not be. The file is blanks past the limit, which grants every other request
+/// of the admission.
+#[test]
+fn an_evidence_file_that_finds_no_room_is_a_fault_of_its_input_for_the_refused_reservation() {
+    const WORDS: usize = 1 << 20;
+    let scratch = Scratch::new("sizing-admit-no-room");
+    let file = scratch.0.join("evidence");
+    std::fs::write(&file, vec![b' '; 2 * WORDS]).expect("the evidence is written");
+    let shown = file.to_str().expect("a scratch path is UTF-8");
+    let mut documents = Documents::of(row("measured"));
+    let path = json::parse(r#"["values", "detection", 0, "evidence", "path"]"#).expect("a path");
+    documents.put(array(&path), Value::String(Text::from(shown)));
+    let mut context = Context::new(
+        &documents.frame,
+        object(&documents.inputs),
+        &documents.values,
+        Ok(object(&documents.receipt)),
+        None,
+    );
+    let name = Text::from("detection");
+    let entry = object(&documents.inputs)
+        .get("detection")
+        .expect("the worksheet holds detection");
+    let refusal = limited(WORDS, || {
+        admit(&name, entry, &documents.scenario, &mut context)
+    })
+    .expect_err("the evidence finds no room");
+    assert_eq!(
+        (refusal.kind(), refusal.found_no_room(), refusal.to_string()),
+        (
+            Kind::Fault,
+            true,
+            format!(
+                "sizing input 'detection': evidence '{shown}' cannot be read: the bytes do not fit \
+                 in memory"
+            )
+        )
+    );
+}
+
 /// The decode of a measured value's cell key that finds no room is the marked refusal of `admit`,
 /// with no sentence and so no name of the input, where an empty map in its place would give a
 /// missing value. The recorded value is admitted under the limit, so the limit alone refuses
@@ -1123,8 +1166,10 @@ fn a_call_follows_max_at_inputs_at_inputs_and_faults_past_them() {
 }
 
 /// A fault of an input's evidence or of its exceedance count names the input. Where the allocator
-/// refuses the room for that sentence, the refusal returns as it came, the marked fault as the
-/// marked fault, each behind one request, which the limit refuses.
+/// refuses the room for that sentence, the refusal returns as it came, behind one request, which
+/// the limit refuses. The marked fault returns as the marked fault with no request, under the
+/// limit and with room: an input's name ahead of a sentence that found no room would read as half
+/// a sentence where the handler writes the mark's fixed line.
 #[test]
 fn a_fault_of_an_input_stands_as_it_came_where_its_name_finds_no_room() {
     let name = Text::from("fill_rate");
@@ -1135,10 +1180,20 @@ fn a_fault_of_an_input_stands_as_it_came_where_its_name_finds_no_room() {
             "sizing input 'fill_rate': the integer's quotient is by zero"
         ))
     );
-    let (fault, mark) = (worded(), Refusal::unfit());
+    let fault = worded();
     let (kept, asks) = limited(0, || {
-        crate::heap::refusals(|| [super::of_input(&name, fault), super::of_input(&name, mark)])
+        crate::heap::refusals(|| super::of_input(&name, fault))
     });
-    assert_eq!(kept, [worded(), Refusal::unfit()]);
-    assert_eq!(asks, 2, "requests the limit refused");
+    assert_eq!((kept, asks), (worded(), 1), "requests the limit refused");
+    for limit in [0, usize::MAX] {
+        let mark = Refusal::unfit();
+        let (kept, bytes) = limited(limit, || {
+            crate::heap::asked(|| super::of_input(&name, mark))
+        });
+        assert_eq!(
+            (kept, bytes),
+            (Refusal::unfit(), 0),
+            "bytes asked for the mark"
+        );
+    }
 }

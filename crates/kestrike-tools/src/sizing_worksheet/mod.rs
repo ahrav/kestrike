@@ -181,7 +181,8 @@
 //! refusal and exits 2. The refusal of a file buffer or of those limbs names what found no room.
 //! Its sentence and its line are reserved fallibly: where the allocator refuses the sentence as
 //! well, the line is `sizing-worksheet: refused: `, and where it refuses the line's room, the
-//! command writes the line in pieces. The exit is 2 in each case.
+//! command writes the line in pieces. The exit is 2 in each case where the line is written and
+//! flushed, and 120 where a write or the flush fails.
 
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};

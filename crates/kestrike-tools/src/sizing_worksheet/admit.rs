@@ -611,13 +611,20 @@ fn fault(name: &Text, what: impl Piece) -> Refusal {
 }
 
 /// `of_input` is `refusal` as a fault of the input `name`, `sizing input <name>: <sentence>`, as
-/// [`fault`] writes it. The refusal can stand behind a reservation the allocator has just refused,
-/// so `of_input` reserves that sentence fallibly and returns `refusal` as it came where the
-/// allocator refuses the room.
+/// [`fault`] writes it. The refusal can stand behind a reservation the allocator has just refused.
+/// So `of_input` returns [`Refusal::unfit`] as it came, ahead of any request; it reserves that
+/// sentence fallibly and returns `refusal` as it came where the allocator refuses the room; and
+/// the fault it makes answers [`Refusal::found_no_room`] as `refusal` does.
 fn of_input(name: &Text, refusal: Refusal) -> Refusal {
+    if refusal.is_unfit() {
+        return refusal;
+    }
     let named = try_written(|out| name.write_repr(out, |_| false))
         .and_then(|name| try_text!("sizing input ", name, ": ", refusal.sentence()));
-    named.map_or(refusal, Refusal::fault)
+    match named {
+        Ok(named) => refusal.fault_saying(named),
+        Err(_) => refusal,
+    }
 }
 
 fn object_of<'v>(name: &Text, value: &'v Value, holder: &str) -> Result<&'v Object, Refusal> {

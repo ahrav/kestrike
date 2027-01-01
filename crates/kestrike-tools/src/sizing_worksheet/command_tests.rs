@@ -1340,6 +1340,79 @@ fn an_inputs_file_or_a_worksheet_that_repeats_a_key_is_refused_by_the_key_s_name
     );
 }
 
+/// One run of `evaluate` whose inputs file finds no room for its bytes. The file is the recorded
+/// one with blanks behind it past the limit, under which the recorded file is evaluated, so the
+/// limit refuses the room for the file's bytes and grants every other request; with room the same
+/// file is evaluated. The command's own step returns a fault that names the file, says its bytes
+/// do not fit and answers for the refused reservation, which a fault worded from the read's error
+/// at that place would not. The whole command writes that sentence on its refusal line, returns 2
+/// and leaves the earlier output and the directory as they were.
+#[test]
+fn an_inputs_file_whose_bytes_find_no_room_is_a_fault_with_its_line_and_exit_2() {
+    let tree = one_tree();
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    let fitting = evaluated(&inputs, &mut sources, UNFIT_LIMIT);
+    assert_eq!(
+        (
+            fitting.exit,
+            fitting.err.as_str(),
+            fitting.written.is_some()
+        ),
+        (0, "", true),
+        "the recorded inputs file is evaluated under the limit"
+    );
+    let mut wide = inputs.inputs.clone().into_bytes();
+    wide.resize(UNFIT_LIMIT + 1, b' ');
+    replaced(&inputs.scratch.0.join("f14"), &wide);
+    replaced(&inputs.scratch.0.join("out.json"), b"earlier\n");
+    let before = names(&inputs.scratch.0);
+    let sentence = format!(
+        "inputs file '{}/f14' cannot be read: the bytes do not fit in memory",
+        inputs.path()
+    );
+
+    let args = recorded_args(row("evaluate to a file"), &inputs);
+    assert_eq!(args.first().map(String::as_str), Some("evaluate"));
+    let args: Vec<OsString> = args.iter().skip(1).map(OsString::from).collect();
+    let reader = crate::args::Reader::new(
+        "sizing-worksheet evaluate",
+        super::EVALUATE_USAGE,
+        super::EVALUATE_HELP,
+        crate::args::Prefixes::Select,
+        &super::EVALUATE,
+    );
+    let crate::args::Parsed::Run(values) = reader.parse(&args) else {
+        panic!("the row's arguments are those of `evaluate`");
+    };
+    let top = sources.root().to_path_buf();
+    let stepped = limited(UNFIT_LIMIT, || {
+        super::commanded(&top, "evaluate", &values, &mut sources)
+    });
+    let refusal = stepped.expect_err("the inputs file finds no room");
+    assert_eq!(
+        (refusal.kind(), refusal.found_no_room(), refusal.to_string()),
+        (crate::hit_gate::Kind::Fault, true, sentence.clone())
+    );
+
+    assert_eq!(
+        evaluated(&inputs, &mut sources, UNFIT_LIMIT),
+        Ran {
+            err: format!("sizing-worksheet: refused: {sentence}\n"),
+            ..unfit()
+        }
+    );
+    assert_eq!(names(&inputs.scratch.0), before);
+
+    std::fs::remove_file(inputs.scratch.0.join("out.json")).expect("the case's own output");
+    let roomy = evaluated(&inputs, &mut sources, usize::MAX);
+    assert_eq!(
+        (roomy.exit, roomy.err.as_str(), roomy.written.is_some()),
+        (0, "", true),
+        "with room the padded inputs file is evaluated to the output"
+    );
+}
+
 #[test]
 fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_output_stays() {
     let tree = one_tree();

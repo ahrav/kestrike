@@ -3236,8 +3236,9 @@ fn judge_grades_runbook_coverage_over_the_pinned_catalog_and_holds_a_lifted_gate
 
 /// A record the rehearsal judge cannot read is refused by the runbook's name with the judge's
 /// sentence. Where the allocator refuses the room for that sentence, the judge's refusal returns
-/// as it came, the marked fault as the marked fault, each behind one request, which the limit
-/// refuses.
+/// as it came, behind one request, which the limit refuses. The marked fault returns as the
+/// marked fault with no request, under the limit and with room: a name ahead of a sentence that
+/// found no room would read as half a sentence where the handler writes the mark's fixed line.
 #[test]
 fn a_refusal_of_the_rehearsal_judge_stands_as_it_came_where_its_name_finds_no_room() {
     let name = Text::from("RB-hold-device");
@@ -3249,10 +3250,17 @@ fn a_refusal_of_the_rehearsal_judge_stands_as_it_came_where_its_name_finds_no_ro
              record 'r.json' cannot be read"
         ))
     );
-    let (fault, mark) = (worded(), Refusal::unfit());
-    let (kept, asks) = crate::heap::limited(0, || {
-        crate::heap::refusals(|| [unread(&name, fault), unread(&name, mark)])
-    });
-    assert_eq!(kept, [worded(), Refusal::unfit()]);
-    assert_eq!(asks, 2, "requests the limit refused");
+    let fault = worded();
+    let (kept, asks) = crate::heap::limited(0, || crate::heap::refusals(|| unread(&name, fault)));
+    assert_eq!((kept, asks), (worded(), 1), "requests the limit refused");
+    for limit in [0, usize::MAX] {
+        let mark = Refusal::unfit();
+        let (kept, bytes) =
+            crate::heap::limited(limit, || crate::heap::asked(|| unread(&name, mark)));
+        assert_eq!(
+            (kept, bytes),
+            (Refusal::unfit(), 0),
+            "bytes asked for the mark"
+        );
+    }
 }

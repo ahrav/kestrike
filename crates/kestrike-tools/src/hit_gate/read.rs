@@ -30,6 +30,7 @@
 //! below the directory with Git's blob ID of the returned bytes, or with no ID for a read that
 //! found no file. [`placed`] gives a read's place while the reader holds the file open.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, TryReserveError};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -46,7 +47,7 @@ use sha1::Sha1;
 use super::constants::READ_LIMIT;
 use super::refusal::Refusal;
 use crate::fixtures::close;
-use crate::paths::pure_bytes;
+use crate::paths::{pure_bytes, root};
 use crate::plants::files::strerror;
 use crate::red_green::tree::blob_id;
 use crate::text::{Text, no_memory, text, try_text, try_written};
@@ -86,6 +87,31 @@ pub(super) fn spelled(path: &Path, form: Form) -> PathBuf {
         Form::Text => path.to_path_buf(),
         Form::Path => PathBuf::from(OsString::from_vec(pure_bytes(path.as_os_str().as_bytes()))),
     }
+}
+
+/// `path` as [`spelled`] gives it for `form`, with no request that can end the process: the text
+/// form borrows `path`, and the pure POSIX form is written into one fallible reservation of the
+/// path's own length, which that form never passes.
+fn try_spelled(path: &Path, form: Form) -> Result<Cow<'_, Path>, TryReserveError> {
+    let Form::Path = form else {
+        return Ok(Cow::Borrowed(path));
+    };
+    let given = path.as_os_str().as_bytes();
+    let mut pure = Vec::new();
+    pure.try_reserve_exact(given.len().max(1))?;
+    pure.extend_from_slice(root(given).as_bytes());
+    let rooted = pure.len();
+    let names = given.split(|&byte| byte == b'/');
+    for name in names.filter(|name| !name.is_empty() && *name != b".") {
+        if pure.len() > rooted {
+            pure.push(b'/');
+        }
+        pure.extend_from_slice(name);
+    }
+    if pure.is_empty() {
+        pure.push(b'.');
+    }
+    Ok(Cow::Owned(PathBuf::from(OsString::from_vec(pure))))
 }
 
 /// `<what> <path>`, the path written in `form`.
@@ -346,10 +372,12 @@ fn no_length(size: i64) -> io::Error {
 }
 
 /// `read_open_with` reports a close failure even when `read_sized` also fails, and passes the
-/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close. It spells
-/// the path once, ahead of the read, and asks for the place behind a read that returned its bytes
-/// alone: a refused read notes nothing, and a place would ask the allocator behind a reservation
-/// that it may have just refused.
+/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close. It holds
+/// no spelling of the path across the read, so the read keeps live what the bytes and the last
+/// block's scratch take and no more: a sentence spells the path when it is written, by
+/// [`try_spelled`], and the place is asked for behind a read that returned its bytes alone. A
+/// refused read notes nothing, and a place would ask the allocator behind a reservation that it
+/// may have just refused.
 fn read_open_with(
     file: File,
     path: &Path,
@@ -358,11 +386,10 @@ fn read_open_with(
     limit: Option<u64>,
     steps: &Steps<'_>,
 ) -> Result<Vec<u8>, Refusal> {
-    let at = spelled(path, form);
-    let name = || try_named(&at, form, what);
+    let name = || try_spelled(path, form).and_then(|at| try_named(&at, form, what));
     let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), steps);
     let place = match outcome {
-        Ok(_) => placed(&at, Some(&file)),
+        Ok(_) => placed(&spelled(path, form), Some(&file)),
         Err(_) => None,
     };
     (steps.close)(file).map_err(|error| {

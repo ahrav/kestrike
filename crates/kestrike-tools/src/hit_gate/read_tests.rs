@@ -689,6 +689,98 @@ fn a_read_whose_bytes_and_sentence_find_no_room_is_the_marked_fault() {
     );
 }
 
+/// The read asks nothing for its path ahead of the file's bytes. Under a limit that refuses every
+/// request, a file under its whole path is the marked fault in either form, behind two refused
+/// requests: for the bytes' room and for the first bytes of the sentence, which the text form
+/// borrows from the path and the pure form reserves fallibly. A read that spelled its path ahead
+/// of the bytes, to hold it across the read, would end the test executable at that request.
+#[test]
+fn a_read_under_its_whole_path_asks_nothing_for_the_path_ahead_of_its_bytes() {
+    let (_scratch, path) = sixty_four();
+    let what = file();
+    let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
+    let steps = steps(&own, &close);
+    for (form, label) in [(Form::Text, "the text form"), (Form::Path, "the pure form")] {
+        let opened = File::open(&path).expect("the file opens");
+        let (outcome, asks) = limited(0, || {
+            refusals(|| read_open_with(opened, &path, form, &what, None, &steps))
+        });
+        assert_eq!(outcome, Err(Refusal::unfit()), "{label}");
+        assert_eq!(asks, 2, "requests the limit refused: {label}");
+    }
+}
+
+/// The sentence of a read whose bytes find no room spells the path as the form holds it, also
+/// where the pure form is written with a fallible reservation: a `.` component stays in the text
+/// form and is dropped from the pure one. The limit refuses the room for the file's bytes and
+/// grants each request of the sentence, and the fault answers for the refused reservation.
+#[test]
+fn the_sentence_of_a_read_that_finds_no_room_spells_the_path_in_its_form() {
+    let scratch = plain_scratch("hit-gate-read-no-room");
+    let given = scratch.0.join("./f");
+    fs::write(&given, vec![b' '; 2 * WORDS]).expect("the file is written");
+    let what = file();
+    let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
+    let steps = steps(&own, &close);
+    let top = scratch.0.display();
+    for (form, spelled) in [
+        (Form::Text, format!("'{top}/./f'")),
+        (Form::Path, format!("PosixPath('{top}/f')")),
+    ] {
+        let opened = File::open(&given).expect("the file opens");
+        let refusal = limited(WORDS, || {
+            read_open_with(opened, &given, form, &what, None, &steps)
+        })
+        .expect_err("the bytes find no room");
+        assert_eq!(
+            (refusal.kind(), refusal.found_no_room(), refusal.to_string()),
+            (
+                Kind::Fault,
+                true,
+                format!("file {spelled} cannot be read: the bytes do not fit in memory")
+            )
+        );
+    }
+}
+
+/// A limit that refuses the room for a file of twice as many bytes and grants each request of a
+/// sentence that names a scratch path.
+const WORDS: usize = 1 << 14;
+
+/// The pure form that a sentence spells with a fallible reservation is the one `spelled` gives:
+/// empty and `.` components dropped, `..` kept, exactly two leading slashes kept, and `.` for a
+/// relative path that leaves no component.
+#[test]
+fn the_fallible_spelling_of_a_path_is_its_spelling() {
+    for given in [
+        "",
+        ".",
+        "./",
+        "a",
+        "a/",
+        "./a",
+        "a/./b",
+        "a//b",
+        "a/../b",
+        "../a",
+        "/",
+        "/a",
+        "/a/",
+        "//",
+        "//a",
+        "///",
+        "///a//b/./c/",
+        "/./.",
+        "/..",
+    ] {
+        let given = Path::new(given);
+        for form in [Form::Text, Form::Path] {
+            let fallible = super::try_spelled(given, form).expect("the spelling finds room");
+            assert_eq!(*fallible, *super::spelled(given, form), "{given:?}");
+        }
+    }
+}
+
 /// A source of bytes that records each request's length. It refuses a length that is no multiple of
 /// `multiple`, gives at most `per_read` bytes a request, fails with `fails` once `at` reaches its
 /// position, would block once `at` reaches `blocks_after`, interrupts the request whose index is

@@ -1,5 +1,6 @@
 //! A [`Refusal`] is immutable: it keeps the sentence and the [`Kind`] its constructor set. Only
-//! [`Refusal::unfit`] sets the unfit mark, on a fault with an empty sentence.
+//! [`Refusal::unfit`] sets the unfit mark, on a fault with an empty sentence. A fault also keeps
+//! whether a reservation the allocator refused stands behind it ([`Refusal::found_no_room`]).
 
 use std::collections::TryReserveError;
 use std::fmt;
@@ -29,6 +30,7 @@ pub struct Refusal {
     sentence: Text,
     kind: Kind,
     unfit: bool,
+    unreserved: bool,
 }
 
 impl Refusal {
@@ -38,6 +40,7 @@ impl Refusal {
             sentence,
             kind: Kind::Refused,
             unfit: false,
+            unreserved: false,
         }
     }
 
@@ -47,6 +50,7 @@ impl Refusal {
             sentence,
             kind: Kind::Fault,
             unfit: false,
+            unreserved: false,
         }
     }
 
@@ -60,15 +64,40 @@ impl Refusal {
             sentence: Text::new(),
             kind: Kind::Fault,
             unfit: true,
+            unreserved: true,
         }
     }
 
     /// The fault of a reservation the allocator refused, whose sentence says what found no room.
     /// `sentence` comes from a fallible builder, as `try_text!` is: where its bytes found room the
     /// fault holds them, and where the allocator refused them as well the fault is
-    /// [`Refusal::unfit`]. So the words for a refused reservation never end the process.
+    /// [`Refusal::unfit`]. So the words for a refused reservation never end the process. Either
+    /// fault answers [`Refusal::found_no_room`].
     pub(crate) fn unreserved(sentence: Result<Text, TryReserveError>) -> Self {
-        sentence.map_or_else(|_| Self::unfit(), Self::fault)
+        sentence.map_or_else(
+            |_| Self::unfit(),
+            |sentence| Self {
+                unreserved: true,
+                ..Self::fault(sentence)
+            },
+        )
+    }
+
+    /// Whether a reservation the allocator refused stands behind the refusal: it is a fault of
+    /// [`Refusal::unreserved`], [`Refusal::unfit`] among them, or such a fault under another
+    /// sentence ([`Refusal::fault_saying`]). A caller that words such a fault again keeps it a
+    /// fault and asks the allocator for nothing it cannot do without.
+    pub fn found_no_room(&self) -> bool {
+        self.unreserved
+    }
+
+    /// A fault that holds `sentence` in the place of this refusal's own and answers
+    /// [`Refusal::found_no_room`] as this refusal does.
+    pub(crate) fn fault_saying(&self, sentence: Text) -> Self {
+        Self {
+            unreserved: self.unreserved,
+            ..Self::fault(sentence)
+        }
     }
 
     /// Whether [`Refusal::unfit`] made the refusal.
@@ -85,10 +114,10 @@ impl Refusal {
     }
 
     /// `line_to` writes the refusal line of `tool`, `<tool>: refused: <sentence>` and a line feed, to
-    /// `err` and flushes it. It reserves the line fallibly and hands it to `err` by one `write_all`,
-    /// so an unbuffered stream takes the line in one write. Where the allocator refuses that
-    /// reservation, it writes the same bytes in pieces, each by a write of its own, and asks nothing
-    /// further of the allocator.
+    /// `err` and flushes it. It reserves the line fallibly and hands it to `err` by one `write_all`.
+    /// Where the allocator refuses that reservation, it writes the same bytes in pieces, each by a
+    /// `write_all` of its own, and asks nothing further of the allocator. A stream that takes every
+    /// byte has taken the same bytes either way.
     ///
     /// # Errors
     ///

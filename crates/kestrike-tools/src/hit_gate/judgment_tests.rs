@@ -3297,20 +3297,25 @@ fn a_receipt_whose_value_finds_no_room_is_the_cells_one_reason_and_its_bound_sta
 }
 
 /// The fault of a refused reservation holds its sentence where the sentence found room and is the
-/// marked fault where the allocator refused the sentence as well. Where the allocator refuses the
+/// marked fault where the allocator refused the sentence as well. Both answer for the refused
+/// reservation, which a fault of another cause does not. Where the allocator refuses the
 /// room for a campaign's run ids and then every request, the grouping makes two requests, for the
 /// ids and for the sentence's first bytes, and returns the marked fault.
 #[test]
 fn a_refused_reservation_keeps_its_sentence_or_is_the_marked_fault() {
     let sentence = Text::from("the campaign's run ids do not fit in memory");
+    let worded = Refusal::unreserved(Ok(sentence.clone()));
     assert_eq!(
-        Refusal::unreserved(Ok(sentence.clone())),
-        Refusal::fault(sentence)
+        (worded.sentence(), worded.kind(), worded.is_unfit()),
+        (&sentence, Kind::Fault, false)
     );
+    assert!(worded.found_no_room());
+    assert!(!Refusal::fault(sentence).found_no_room());
     let refused = Vec::<u8>::new()
         .try_reserve(usize::MAX)
         .expect_err("no such room");
     assert_eq!(Refusal::unreserved(Err(refused)), Refusal::unfit());
+    assert!(Refusal::unfit().found_no_room());
     let (q, object, id, runs) = (Object::new(), Object::new(), Text::new(), [Value::Null]);
     let campaign = super::Campaign {
         object: &object,
