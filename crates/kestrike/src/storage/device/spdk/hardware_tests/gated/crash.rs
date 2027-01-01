@@ -3305,9 +3305,14 @@ fn unpublished(exercise: &Exercise, start: u64, tapped: &Reads) -> bool {
 /// whose session wrote the pattern's last ledger row. A record is idle with no `ask`, no `in_flight` and an
 /// `acked` equal to the count of its session's ledger rows: a hold's record, written on the turn the owner
 /// parked, that names no act in flight and counts no acknowledgment beyond the rows. A hold's record of that
+/// start that names that very invalidation in flight, counts as many acknowledged acts as its session has
+/// rows and states `offered` false rules it out as well: the owner's turn polls its wire ahead of the channel
+/// that hands the wire a new act, so the wire took the invalidation on the turn of the hold and sent no frame
+/// of it, and the cache never saw it. A hold's record of that
 /// start that names no act in flight and counts one acknowledged act more than its session has rows leaves the
 /// invalidation in flight: the owner acknowledged an act whose row the kill cost the ledger. So does a hold's
-/// record of that start whose act in flight is that invalidation, by its word, its key and its version, an
+/// record of that start whose act in flight is that invalidation, by its word, its key and its version, with
+/// `offered` true, an
 /// answer to an
 /// ask, which is older than the cut, a record of another session, and an absent one: the owner may have
 /// applied the invalidation behind its last acknowledgment.
@@ -3360,7 +3365,11 @@ pub(super) fn in_flight(
         let acted = |line: &&Line| Some(line.session) == start.session;
         let written = ledger.lines.iter().filter(acted).count() as u64;
         match &hold.in_flight {
-            Some(flight) if matching(flight) && hold.acked == written => {}
+            // The wire took the invalidation behind its poll of the turn, and the owner parked ahead of the
+            // next one: no frame of it went to the client's engine, so the cache saw nothing of it.
+            Some(flight) if matching(flight) && hold.acked == written => {
+                parked |= !flight.offered;
+            }
             // The owner counts an act as acknowledged behind its flight's end, so a hold that names the
             // invalidation in flight counts no acknowledgment beyond its session's rows.
             Some(flight) if matching(flight) => {

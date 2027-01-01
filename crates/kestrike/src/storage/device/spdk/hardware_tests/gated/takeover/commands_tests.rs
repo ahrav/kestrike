@@ -140,6 +140,7 @@ fn pending_asks_for_the_stream_only_behind_an_answer_that_shows_the_journal_idle
         op: "fill".to_owned(),
         key: 0,
         version: 9,
+        offered: true,
     });
     let answers = [&busy[..], std::slice::from_ref(&idle)].concat();
     let (exit, out, stream) = answering(&cycle, &answers, Some);

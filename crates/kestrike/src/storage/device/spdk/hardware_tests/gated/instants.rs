@@ -573,14 +573,20 @@ pub(crate) fn line(record: &impl Serialize) -> String {
 /// it stated no start and the cell's own form number.
 const ARMED_FORM: u64 = 2;
 
+/// The form of the owner's record `cell-instant.<ordinal>`, whose act in flight states whether it was offered
+/// ([`Flight`]). The record of the form before it stated no such member and the cell's own form number.
+const INSTANT_FORM: u64 = 2;
+
 /// The kind of the record that a gated start leaves where it was given no instant: `cell-given.<ordinal>`.
 pub(crate) const GIVEN: &str = "given";
 
-/// The form number that a record of `kind` states: the armed record's own, and the cell's for every other
-/// kind. So [`recorded`] refuses an armed record of the former form as one of another form.
+/// The form number that a record of `kind` states: the armed record's own, the owner's record's own, and the
+/// cell's for every other kind. So [`recorded`] refuses an armed record and an owner's record of the former
+/// form as one of another form.
 fn formed(kind: &str) -> u64 {
     match kind {
         "armed" => ARMED_FORM,
+        "instant" => INSTANT_FORM,
         _ => FORM,
     }
 }
@@ -1311,13 +1317,17 @@ impl Tries {
     }
 }
 
-/// The fill or invalidation in flight at the record's turn.
+/// The fill or invalidation in flight at the record's turn. `offered` states whether the act went to the
+/// client's engine by that turn, as the wire counts it ([`Counts`]): a frame of an invalidation, or a fill's
+/// PUT. The owner's turn polls its wire ahead of the channel that hands the wire a new act, so the record of
+/// the turn that took an act states false, and the cache saw nothing of that act.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Flight {
     pub(crate) op: String,
     pub(crate) key: u64,
     pub(crate) version: u64,
+    pub(crate) offered: bool,
 }
 
 /// What a tenure behind an earlier start states of that start's recorded ranges: their count, and the count of
@@ -1877,7 +1887,7 @@ impl Watch {
         let (ranges, unlisted_rise) = self.unpublished(turn);
         let reuse = self.reuse(turn);
         let record = Record {
-            form: FORM,
+            form: INSTANT_FORM,
             run: self.base.run.clone(),
             cycle: self.base.cycle,
             ordinal: self.ordinal,
@@ -1893,6 +1903,7 @@ impl Watch {
                 op: request.op.word().to_owned(),
                 key: request.key,
                 version: request.version,
+                offered: turn.acts.offered,
             }),
             ranges,
             unlisted_rise,

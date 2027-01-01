@@ -1706,7 +1706,7 @@ const SESSION: u64 = (1 << 32) | 2;
 /// The record of start 1's owner that answers ask `ask`: `outstanding` payload writes in the table, and `late`.
 fn asked_record(ask: Option<u64>, outstanding: u64, late: Option<Late>) -> Record {
     let record = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1,
         "instant": ASKED, "ask": ask, "session": SESSION,
         "outstanding": {
             "payload_writes": outstanding, "metadata_commands": 0, "table_commands": outstanding,

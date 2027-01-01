@@ -617,6 +617,7 @@ fn as_hold(mut record: Record, range: [u64; 2]) -> Record {
         op: Op::Fill.word().to_owned(),
         key: 0,
         version: 1,
+        offered: true,
     });
     record
 }
@@ -1392,6 +1393,7 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         op: Op::Invalidate.word().to_owned(),
         key: 0,
         version: 1,
+        offered: true,
     };
     let unheld: [(&str, Change<'_>); 6] = [
         (
@@ -2296,6 +2298,7 @@ fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and
         taken: 4,
         acked: 3,
         flight: Some(refill),
+        offered: true,
     };
     let idle = VolumeReport::default();
     tenure.turn(ASK_PERIOD_US, taken, idle);
@@ -2376,6 +2379,153 @@ fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and
     drop(filling);
 }
 
+/// The hold's record of a turn whose wire counts `acts`, in a tenure that is armed at a payload write and
+/// whose report reads one outstanding: what the record states of the act in flight, the record's text, and
+/// the setup whose state directory holds it.
+fn held_over(acts: Counts) -> (Option<Flight>, String, Setup) {
+    use crate::storage::owner_fixture::storage_filling;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = storage_filling(4, 3);
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PayloadWrite);
+    let watch = Watch::of(&dir, &base, (1, 0), held, park).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (1, (7 << 32) + 1),
+        published: Cell::new(0),
+    };
+    let writing = VolumeReport {
+        writes_submitted: 1,
+        ..VolumeReport::default()
+    };
+    tenure.turn(ASK_PERIOD_US, acts, writing);
+    assert_eq!(
+        parks.get(),
+        1,
+        "a payload write is outstanding: the owner parks"
+    );
+    let hold = tenure.record().expect("the record of the hold");
+    assert_eq!(
+        (hold.instant.as_str(), hold.ask),
+        (Instant::PayloadWrite.word(), None)
+    );
+    let text = std::fs::read_to_string(dir.join("cell-instant.1")).unwrap();
+    (hold.in_flight.clone(), text, setup)
+}
+
+/// An invalidation of key 1 at version 2, and the wire's counts of a turn that took it as its first act.
+fn taking(offered: bool) -> (Request, Counts) {
+    let gone = Request {
+        op: Op::Invalidate,
+        key: 1,
+        version: 2,
+        class: 0,
+    };
+    let counts = Counts {
+        taken: 1,
+        acked: 0,
+        flight: Some(gone),
+        offered,
+    };
+    (gone, counts)
+}
+
+/// The record of a turn that took an invalidation and parked ahead of the wire's next poll states that no
+/// frame of the act was offered. The owner's turn polls its wire and lets the channel hand the wire a new act
+/// behind that poll (`Serving::settled`), so the wire's counts of that turn name the act in flight with no
+/// frame sent. The case runs the wire's own calls in that order, over a wire of the owner's kind, and hands the
+/// counts to a watch that is armed at a payload write: the hold's record names the invalidation with `offered`
+/// false. The record of a turn whose counts state the frame offered, as the wire states it one poll later
+/// over a session, states true; the pass's case of an invalidation that the owner took holds that statement
+/// to an owner's own record. A wire that counts each act in flight as offered, and a record that drops the
+/// count's word, fail the first row.
+#[test]
+fn the_record_of_a_turn_that_took_an_invalidation_and_parked_ahead_of_the_wire_s_next_poll_states_no_frame_offered()
+ {
+    use super::super::cell::ops::Ops;
+    let memory = super::ops::Memory::new().unwrap();
+    let pool = memory.pool().unwrap();
+    let faults = [crate::net::link::Faults::default(); 2];
+    let (near, _far, net) = crate::net::link::network(64, 8400, 21, faults);
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let classes = shape().classes;
+    let seeded = (super::owner_tests::SEED, &classes[..]);
+    let mut wire = super::ops::Wire::new((&memory, &pool), (near, net), shard, seeded).unwrap();
+    let (gone, unsent) = taking(false);
+    // The turn's order: the wire's poll, and behind it the channel's start of the act that it read.
+    wire.at(ASK_PERIOD_US);
+    wire.poll();
+    assert_eq!(wire.start(1, gone), None, "the wire takes the act");
+    let taken = wire.counts();
+    let flight = |offered: bool| {
+        Some(Flight {
+            op: Op::Invalidate.word().to_owned(),
+            key: gone.key,
+            version: gone.version,
+            offered,
+        })
+    };
+    assert_eq!(
+        taken, unsent,
+        "the wire counts the act as taken and in flight, with no frame offered ahead of its next poll"
+    );
+    assert_eq!(
+        held_over(taken).0,
+        flight(false),
+        "the record of the turn that took the invalidation states no frame offered"
+    );
+    assert_eq!(
+        held_over(taking(true).1).0,
+        flight(true),
+        "the record of a turn whose wire had handed the act's first frame on states it offered"
+    );
+}
+
+/// The owner's record of the former form, which stated the cell's form number and no `offered` of its act in
+/// flight, is refused as one of another form, with an act in flight and with none. A reader with no form
+/// number of the record's own takes the former record with no act in flight for a record of today.
+#[test]
+fn an_owner_s_record_of_the_former_form_is_refused_as_one_of_another_form() {
+    let (_, text, setup) = held_over(taking(true).1);
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    assert_eq!(
+        Record::read(&dir, &base, 1).map(|record| record.is_some()),
+        Ok(true),
+        "premise: the record as its owner wrote it reads"
+    );
+    // The former record: the same text with the cell's form number and no such member.
+    let former = text.replacen("{\"form\":2,", "{\"form\":1,", 1);
+    let former = former.replacen(",\"offered\":true}", "}", 1);
+    assert!(
+        former != text && !former.contains("offered") && former.contains("\"in_flight\":{"),
+        "premise: the text of the former form with its act in flight: {former}"
+    );
+    let idle = {
+        let (start, end) = (
+            former.find("\"in_flight\":{").unwrap(),
+            former.find("},\"ranges\"").unwrap(),
+        );
+        format!(
+            "{}\"in_flight\":null{}",
+            &former[..start],
+            &former[end + 1..]
+        )
+    };
+    for (row, text) in [("an act in flight", &former), ("no act in flight", &idle)] {
+        super::super::cell::state::publish(&dir, "cell-instant.1", text.as_bytes()).unwrap();
+        assert_eq!(
+            Record::read(&dir, &base, 1),
+            Err("cell-instant.1 is of another form, run, cycle or ordinal".to_owned()),
+            "a record of the former form with {row}: {text}"
+        );
+    }
+}
+
 #[test]
 fn an_answer_of_a_tenure_with_no_held_instant_armed_names_no_range_of_the_fill_in_flight() {
     use crate::storage::owner_fixture::{Device, arena, publish, storage_filling};
@@ -2389,6 +2539,7 @@ fn an_answer_of_a_tenure_with_no_held_instant_armed_names_no_range_of_the_fill_i
         taken: 4,
         acked: 3,
         flight: Some(refill),
+        offered: true,
     };
     // The instant the tenure was given, its pattern's count of keys, and whether three acknowledged acts arm
     // its watch: they arm a held instant over two keys and none over eight.
@@ -2490,6 +2641,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             taken: acked,
             acked,
             flight: None,
+            offered: false,
         };
         turned(|| Turn {
             now_us,
@@ -2698,6 +2850,7 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
                 taken: 1,
                 acked,
                 flight,
+                offered: flight.is_some(),
             };
             let mut note = || pass.note_removal(&still(&storage, acts, held));
             match what.starts_with("unread") {
@@ -2745,6 +2898,7 @@ fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_
         taken: 1,
         acked: 1,
         flight: None,
+        offered: false,
     };
     let other = VolumeReport {
         metadata_submitted: 1,
@@ -2801,6 +2955,7 @@ fn a_failed_payload_write_is_none_outstanding_and_a_suffix_hold_waits_for_a_bloc
         taken: 1,
         acked: 1,
         flight: None,
+        offered: false,
     };
     let run = |instant: Instant, reports: [VolumeReport; 2], written: bool| {
         let setup = owner_setup();
@@ -2963,6 +3118,7 @@ fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_res
         taken: KEYS + 1,
         acked: KEYS,
         flight: None,
+        offered: false,
     };
     let covered = |number: u64| {
         assert_eq!(ask(&dir, &base, 2), Ok(number));
@@ -3115,6 +3271,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
                 taken: 2,
                 acked: 2,
                 flight: None,
+                offered: false,
             },
             report: VolumeReport {
                 writes_submitted: 1,
@@ -3234,6 +3391,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
             taken: 0,
             acked: 0,
             flight: None,
+            offered: false,
         },
         report: VolumeReport::default(),
         table_commands: 0,

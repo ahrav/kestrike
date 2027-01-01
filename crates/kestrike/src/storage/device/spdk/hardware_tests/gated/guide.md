@@ -2111,6 +2111,11 @@ What a verdict of `check` rests on, beside the rules above:
   answer below what its fill waited for, and beside a miss that an earlier recovery's reuse recorded a later
   record that was not read. Such a carried miss was judged by its own recovery's records, and it stands
   ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before.
+- **An act in flight that the cache never saw.** The owner's record names its act in flight with `offered`,
+  which states whether a frame of the act went to the client's engine by the record's turn: a hold's record
+  that names the pattern's first invalidation with no row in flight, counts as many acknowledged acts as its
+  session has rows and states `offered` false excuses no miss of that key, as a hold's record with no act in
+  flight excuses none, and the same record with `offered` true excuses the miss as before.
 - **Where the count shows no miss.** The count rests on the rules that place the ledger's rows: two starts
   under one session, a row under a session that no accepted open names, an interrupted start at an instant
   of the capture pass, rows that cannot be placed against a record's acknowledged acts, a clean start that

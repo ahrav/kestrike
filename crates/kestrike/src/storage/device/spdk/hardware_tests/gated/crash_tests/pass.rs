@@ -552,8 +552,14 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
         assert_eq!(rows, expected, "the acts ahead of the last key's fill");
         let [inside, behind] = flying;
         let flight = inside.in_flight.clone().expect("the wire's flight");
+        // The cache persisted the act's removal, so the wire had handed a frame of it to the client's engine.
+        let offered = flight.offered;
         let flight = (flight.op.as_str(), flight.key, flight.version);
         assert_eq!(flight, (Op::Invalidate.word(), gone.key, gone.version));
+        assert!(
+            offered,
+            "the record of an invalidation whose removal the cache persisted states its frame offered"
+        );
         assert_eq!(behind.in_flight, None, "the wire's wait has passed");
         let removal = Removal {
             key: gone.key,

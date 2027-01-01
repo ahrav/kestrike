@@ -709,12 +709,15 @@ pub(super) struct Wire<'m, 'c> {
 }
 
 /// The fills and invalidations of one tenure as its wire counts them: those it took, those the owner acknowledged,
-/// and the one in flight. A get counts in none of them.
+/// and the one in flight. A get counts in none of them. `offered` states whether the act in flight went to the
+/// client's engine ([`Stage::offered`]): a frame of an invalidation, or a fill's PUT. It is false with no act
+/// in flight, and for an act that the wire took behind its poll of the turn until the next turn's poll.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Counts {
     pub(super) taken: u64,
     pub(super) acked: u64,
     pub(super) flight: Option<Request>,
+    pub(super) offered: bool,
 }
 
 impl<'m, 'c> Wire<'m, 'c> {
@@ -770,13 +773,16 @@ impl<'m, 'c> Wire<'m, 'c> {
     }
 
     /// `counts` reads the counts with the act in flight. `start` counts an act as taken ahead of the first frame
-    /// it sends, and `end` counts an acknowledgment on the turn whose `settle` hands it out.
+    /// it sends, and `end` counts an acknowledgment on the turn whose `settle` hands it out. The owner's turn
+    /// polls the wire ahead of the channel's `start`, so an act that the turn took is in flight with no frame
+    /// offered until the next turn's poll, and `offered` says so.
     pub(super) fn counts(&self) -> Counts {
-        let flight = self.flight.as_ref().map(|flight| flight.request);
+        let flight = (self.flight.as_ref()).filter(|flight| flight.request.op != Op::Get);
         Counts {
             taken: self.taken,
             acked: self.acked,
-            flight: flight.filter(|request| request.op != Op::Get),
+            flight: flight.map(|flight| flight.request),
+            offered: flight.is_some_and(|flight| flight.doing.offered()),
         }
     }
 
