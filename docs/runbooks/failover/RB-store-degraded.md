@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 103 |
+| Revision | 104 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -654,12 +654,20 @@ A table that went back under an unchanged `TableId` withdraws a client the same 
 first such record it reads. A process that holds no mark above a regressed record keeps reading and writing it,
 and one started later opens the same `TableId`.
 
-So the fleet is closed on a restored table only while no process that opened the name before the restore runs, and
-this section keeps one rule: a restore goes to a new table name alone, with no exception, and `{store_table}` is
-never bound to another table, also where its own table is gone. Each write that was acknowledged between the backup
-and the restore is lost: the restored table does not hold it. A planned restore leaves `{store_table}` as it is;
-pointing the fleet at the new table is the reopen step, which this runbook does not have. On a detected entry step
-R2 comes at once when the store is shown to have changed under the running
+So the fleet is closed on a restored table only while no process that opened the name before the restore runs on
+it, and this section keeps one rule: a restore goes to a new table name alone, with no exception, and
+`{store_table}` is never bound to another table, also where every process that opened it is stopped or its own
+table is gone. The restored table holds the chosen recovery point and replays no later commit, those on a surviving
+source included. The time of a write's acknowledgement does not say on which side of that point the write lies:
+call no write lost or kept by that time. A planned restore leaves `{store_table}` as it is;
+pointing the fleet at the new table is the reopen step, which this runbook does not have.
+
+`{escalation_store}` has a planned restore made, behind step R1, and states two things for it. Ahead of the
+request: the recovery point, and a destination name that was never used in the source's account and Region. Behind
+it: the destination's ARN, its new `TableId` and the status that shows the restore finished. Report a part that was
+not given or not read as not read, and keep the holds of step R1.
+
+On a detected entry step R2 comes at once when the store is shown to have changed under the running
 processes, by the observations its precondition lists. One client's `Regression` or `Checkpoint` shows only that
 this client's watermark and one record disagree, which a watermark file from another source also produces (see
 [a lost watermark file](#a-lost-watermark-file)), and so does the reconciler's own watermark behind a run whose
@@ -677,8 +685,9 @@ backup, so a tenure on the restored table can activate a session number under wh
 journal blocks, and a load then applies such a block where it stands behind the later tenure's own and its
 first part continues their record sequence, the
 history that the premise RESTORE of `docs/storage-assumptions.md` rules out; a person asked to reopen first
-keeps the fleet closed and starts no process that opens `{store_table}`, so that no host takes a tenure on
-the restored table, and escalates to `{escalation_store}` for the conditions of that premise: a raise
+keeps the fleet closed and starts no process that opens `{store_table}` and none that opens the destination of a
+planned restore, so that no host takes a tenure on the restored table, and escalates to `{escalation_store}` for
+the conditions of that premise: a raise
 of each shard's generation above every generation ever issued for the shard, before the restore and behind it,
 the latest record and complete coverage. Where the restore wrote to a new name, owners on `{store_table}`
 still run, attach volumes and issue generations, and the raise counts those up to the stop of the last of
@@ -892,8 +901,16 @@ them.
   `Table.RestoreSummary` from the provider's reply:
   `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`.
   The command asks for JSON output: a reply is read only where it is one JSON object with a `Table` object, and an absent output or one of another form is unread and names no table.
-  Before a planned restore this read names the table the processes opened. On a detected entry it comes after the
-  event and names the table the name points at now. Behind the `held` line of each unit, also
+  Hold the reply to the last line `store table "<table>" at <endpoint>: opened, TableId <id>, state <path>` of each
+  unit's journal, which [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) reads.
+  Before a planned restore and for a zone taken out of service, the reply names the table that the reconcilers
+  opened only where each of these lines names `{store_table}`, the endpoint of `{region}` and the reply's `TableId`.
+  Another `TableId` is another table under that name, as one of another account or Region: set the profile and the
+  Region right and read again. Where no reply agrees, or no journal holds such a line, record the source as not read,
+  with each value that was read, keep the holds and escalate to `{escalation_store}`: no restore follows. On a
+  detected entry the read comes after the event, and another `TableId` is the table that the name points at now or a
+  table of another account or Region. The difference alone does not say which, so `{escalation_store}` confirms the
+  account and the Region before step R2 uses a field of that reply. Behind the `held` line of each unit, also
   where a unit cannot be shown stopped (the Deviation), and immediately ahead of what follows this step (a
   planned restore to a new table name, step R2, step R3 or, where the planned restore does not take place, this
   step's Rollback), take each unit's lock again and read both values once more, with their read time. A unit
@@ -988,7 +1005,10 @@ them.
   automatic restart.
 - **Rollback or roll-forward:** before a planned restore, and for a zone taken out of service, while
   `describe-table` still shows the `TableId` this step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the
-  Action's rule states. Cut a torn tail and read the holds. One of four cases holds for the unit, and the
+  Action's rule states. Before a planned restore an unchanged `TableId` alone admits no rollback, since a copy to a
+  new table name leaves the source's `TableId` as it was: `{escalation_store}` also states that the service accepted
+  no request for the restore. Where the reply to a request was lost, or its outcome is not read, the holds stay.
+  Cut a torn tail and read the holds. One of four cases holds for the unit, and the
   rollback changes the unit in the last alone. This run's `end` line stands: the rollback is complete. No
   `hold` line of this run stands: the run made no act on the unit, and there is nothing to return. In both,
   enable nothing, start nothing and write no line. This run's own hold stands and a hold of another run stands beside it: the rollback enables nothing and
@@ -1096,7 +1116,8 @@ them.
   sealed status it published, so the journal shows at that line that the run opened the table and published a
   sealed status.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
-  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Take the
+  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Beside them goes each
+  `opened` line that the reply was held to. Take the
   status ahead of the disable, which drops the exit status and the `InvocationID` of a stopped unit. A
   `configuration file: ...` line among the journal lines that the status prints goes into the record only
   as [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) lets a record carry
@@ -1128,7 +1149,9 @@ them.
     reads below two independent floors. Reading a host's alarm: `TBD - BLOCKS EXECUTION` on this tree.
 
   A `RestoreSummary` goes into the escalation as evidence and meets no precondition: it stays on a table that a
-  restore made, whenever that was. A planned restore skips this step, since it goes to a new table name.
+  restore made, whenever that was. A planned restore to a new table name needs no stop for the copy itself. Where one
+  of these observations holds on `{store_table}`, this step runs in full, also where such a copy is planned or was
+  made in answer to it: the copy ends nothing on the source.
 - **Target proof:** the list of owner and standby processes to stop, each with its host, incarnation and start
   time. Where the table went back in place: every one that has the name open. Where a rebind is shown: those that
   started before `CreationDateTime`. DynamoDB binds a table name when it creates the
@@ -1153,7 +1176,7 @@ them.
 - **Timeout:** fixed with the stop command: `TBD - BLOCKS EXECUTION`.
 - **Deviation:** a listed process still runs, or the list cannot be shown complete: escalate at once to
   `{escalation_store}` and `{escalation_owner}` with the processes
-  that still run.
+  that still run and with what the list lacks. Step R3 then says that the fleet is not shown closed.
 - **Retry or reconcile:** read the list again, then repeat the stop for a process that still runs.
 - **Rollback or roll-forward:** none. The stopped owners serve nothing until the reopen step. A write that a
   listed process committed between the store's change and its stop stays on the table. An owner that stops,
@@ -1169,10 +1192,13 @@ them.
   is not met. The page licenses neither a stop nor a write.
 - **Target proof:** one of three, named in the escalation; each closed statement also needs step R1's evidence
   that every reconciler whose configuration names the table is stopped under a standing hold of that step,
-  read back at its later read, with no case of that step's Deviation open for it:
-  - closed, never rebound: step R1 ran before a planned restore to a new table name, and `describe-table` still
-    shows the `TableId` it recorded;
-  - closed, stopped: step R2's evidence that every listed process is stopped;
+  read back at its later read, with no case of that step's Deviation open for it, and no process seen in this run
+  that opens the destination of a restore or names it in its configuration:
+  - closed, never rebound: step R1 ran before a planned restore to a new table name, `{escalation_store}` gave each
+    part that [Store restore](#store-restore) asks for, none of step R2's observations holds on `{store_table}`, and
+    step R1's `describe-table` command still shows the `TableId` that agreed with the `opened` lines;
+  - closed, stopped: step R2's evidence that its list is complete and that every process on it is stopped. A list
+    that is not shown complete never earns this statement;
   - not shown closed: every other case, a step R2 that stopped at `TBD - BLOCKS EXECUTION` and one client's
     `Regression` or `Checkpoint` with none of step R2's observations included. A `withdrawn-regression` page
     alone is such a case: it shows a withdrawn tenure, but establishes neither a withdrawn client nor any of
@@ -1180,8 +1206,10 @@ them.
     withdrew or stayed admitted. A `TableId` that step R1 read after the event shows nothing about a rebind.
 - **Action:** escalate to `{escalation_store}` and `{escalation_owner}` with that statement and the alarms. Send
   step R1's fields and the run start times if step R1 ran, and the store guide's step G1 evidence for a
-  `withdrawn-regression` page. For "not shown closed", say that a process that opened the name reads and writes
-  every record it holds no mark above, a takeover compare-and-swap included. Where the store changed before step
+  `withdrawn-regression` page. For a planned restore send what `{escalation_store}` gave, with each
+  missing part as not read. For "not shown closed", say that a process that opened the name may read and write every
+  record it holds no mark above, a takeover compare-and-swap included, where the name points at the changed table.
+  Where the store changed before step
   R2's last stop, read each shard record's `ver` after that stop
   ([reading a store record](README.md#reading-a-store-record)) and send it with the escalation. Reopen the fleet on
   the restored table: `TBD - BLOCKS EXECUTION` (no reopen step is defined).
@@ -1189,9 +1217,11 @@ them.
   a volume and holds two things more in it. The restored table cannot show the highest generation that was ever
   issued to a shard, so the step takes that number from another source or takes a jump that surely passes it. And
   it shows that no volume was attached since the restore.
-- **Expected invariant:** by the statement. Under either closed statement, no reconciler runs on the table and no
-  process that opened `{store_table}` before the restore runs on the restored table, so no host takes a tenure on
-  it. Under "not shown closed", nothing is claimed of the fleet: the escalation holds that statement and the
+- **Expected invariant:** by the statement, which says what was read and no more. Under either closed statement, no
+  reconciler of step R1 ran at its later read, and no process that opened `{store_table}` before the restore reaches
+  the restored table by that name. Neither shows that no process will open the destination by its own name, and
+  "closed, never rebound" does not show the source idle: an owner can run there, take a tenure and write. Under
+  "not shown closed", nothing is claimed of the fleet: the escalation holds that statement and the
   alarms and, for a `withdrawn-regression` page, the store guide's step G1 evidence; if step R1 ran, it names
   each reconciler and each process that is not shown stopped.
 - **Timeout:** none.

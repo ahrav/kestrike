@@ -6901,9 +6901,10 @@ store service or EC2 stands behind them.
 
 The run opens the store table once, by `DescribeTable`, and reads the
 table its name names for the life of the run. A restore of the table goes
-to a new table name alone. Keep the configured `table`
-bound to one table for that life: stop the service before you delete,
-restore or repoint the table, as steps R1 to R3 of
+to a new table name alone, and the old name is never given to another
+table, also where the service is stopped or the old table is gone. Keep
+the configured `table` bound to one table for that life: stop the service
+before you delete or restore the table, as steps R1 to R3 of
 [RB-store-degraded](../runbooks/failover/RB-store-degraded.md#store-restore)
 state. Those steps start a unit again in one case alone, step R1's
 rollback before a planned restore. Behind an actual restore of the table
