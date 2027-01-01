@@ -5356,8 +5356,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(start[1])
     ));
     page.states(
-        "A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000 bytes was offered 108,000 \
-         fills a second for a minute, what one owner's thread takes of 4,096 bytes each.",
+        "The rows below are of a simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000 bytes. Its \
+         load, 108,000 fills a second for a minute, is an input: the count of fills of 4,096 bytes for which the plan \
+         keeps free slots.",
     );
     page.states(
         "| 1,000,000 | 16,387 | none | | 1,000,000 | 262,147 | none | | 4,000,000 | 65,539 | none | | 4,000,000 | \

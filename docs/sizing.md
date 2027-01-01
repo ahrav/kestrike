@@ -2515,9 +2515,10 @@ behind 65,539 blocks: 11.7 s at 125,000,000 bytes
 a second and 2.9 s at 500,000,000. Those are times of the reads alone, and no
 such start ran on a rotating disk.
 
-A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000
-bytes was offered 108,000 fills a second for a minute, what one owner's thread
-takes of 4,096 bytes each. One run each, with 0.5 ms a unit command and 20 ms a store call, over
+The rows below are of a simulated owner over 64 GiB that states 256,000 operations
+and 4,000,000,000 bytes. Its load, 108,000 fills a second for a minute, is an input:
+the count of fills of 4,096 bytes for which the plan keeps free slots. One run
+each, with 0.5 ms a unit command and 20 ms a store call, over
 the region that a new volume took by one block a command and over the rule's:
 
 | Objects | Region | Refused |

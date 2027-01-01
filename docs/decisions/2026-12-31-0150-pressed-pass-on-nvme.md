@@ -28,7 +28,7 @@ object:
 
 In the last part of a pass that percentile was higher than with the older form,
 over too short a time to judge by. Over 1.1 million slots nothing moved. The
-charge alone left a wait of 0.6 s in each
+charge alone left uploads waiting in each
 pass of a simulated owner.
 
 What stays: a pass that nothing presses, `ebs` and `hdd` in each state, the order
@@ -38,6 +38,6 @@ one command. The rule of a volume's region keeps 400 MB a second, so no volume
 gets a shorter region, and the start's line names fewer blocks a second than such
 an owner carries.
 
-Limits: in simulation the wait comes back near 19 million slots, or where the
-walk of the slots takes some 4.6 s. A longer region ends it as well. It needs a
+Limits: in simulation the wait comes back with more slots, and where the walk of
+the slots takes longer. A longer region ends it as well. It needs a
 new layout and a start that reads more, and it is not part of this.
