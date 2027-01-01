@@ -14,7 +14,7 @@ const PAGES: &[u8] = b"docs/";
 
 pub const PLACEHOLDERS: [&str; 2] = ["[held]", "[measured, record held by the campaign]"];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Verdict {
     Marked(Mark),
     Reading,
@@ -103,8 +103,9 @@ fn freed(
         words.extend(faults(&mut page).into_iter().map(|(.., text)| text));
         words.extend(page.parts.into_iter().map(|part| part.text));
     })?;
-    // Each text by its place, with the verdicts under which it is free: of a parent its own, of the tip each.
-    let mut held: HashMap<Rc<str>, HashMap<String, Vec<Option<Verdict>>>> = HashMap::new();
+    // Each text by its place, with each verdict under which it is free: of a parent its own, and none for the
+    // tip, which frees it under any. A set holds each once, however often the text stands there.
+    let mut held: HashMap<Rc<str>, HashMap<String, HashSet<Option<Verdict>>>> = HashMap::new();
     for (listed, parent) in [(parents, true), (tip, false)] {
         pages_of(start, listed.iter().filter(paged), &mut |mut page| {
             let faults = (faults(&mut page).into_iter())
@@ -116,15 +117,16 @@ fn freed(
                 texts
                     .entry(text)
                     .or_default()
-                    .push(parent.then_some(verdict));
+                    .insert(parent.then_some(verdict));
             }
         })?;
     }
     lines.retain(|line| {
         let stood = (held.get(&line.under)).and_then(|texts| texts.get(&line.text));
-        let free =
-            |stood: &Option<Verdict>| stood.as_ref().is_none_or(|stood| *stood == line.verdict);
-        !words.contains(&line.text) && !stood.is_some_and(|stood| stood.iter().any(free))
+        let free = |stood: &HashSet<_>| {
+            stood.contains(&None) || stood.contains(&Some(line.verdict.clone()))
+        };
+        !words.contains(&line.text) && !stood.is_some_and(free)
     });
     Ok(())
 }

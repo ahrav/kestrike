@@ -7,7 +7,7 @@ use regex::Regex;
 
 use super::wording::{bare, comments, compiled, opens, plain, quantity, sized, tells};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Bound,
     Input,
