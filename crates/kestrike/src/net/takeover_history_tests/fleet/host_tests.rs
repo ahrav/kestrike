@@ -246,7 +246,8 @@ pub(super) fn a_host_lost_in_several_roles_hands_its_shards_to_their_named_stand
 /// own capture pass, and the check holds it to that: such reads are none, or one read of each unit, whole and in
 /// order, of the checkpoint that the taker's tenure captured and a later version of the record names. Any further
 /// read behind a write fails, also one of a unit of that capture. On roots 1 and 2 the capture pass of the first shard's
-/// taker has read nothing back where the sweep starts, so that shard's takeover has no such read.
+/// taker has read nothing back where the sweep starts, so that shard's takeover has no such read. The units are ranges,
+/// and not evidence of which pass issued them: an earlier read of the same units in the read-back's place passes.
 fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
     use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint};
     let units = |checkpoint: NamedCheckpoint| {

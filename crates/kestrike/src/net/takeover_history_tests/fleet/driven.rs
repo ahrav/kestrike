@@ -1094,7 +1094,8 @@ fn a_turn_whose_duties_withdrew_the_tenure_notes_the_withdrawal_before_the_teard
 
 /// The teardown of a tenure that still holds the INVALIDATE of object 2 at its close, with its authority withdrawn ahead of
 /// the close where `withdrawn` says so. Returns whether the removal's record stands on the media behind the drain, and the
-/// shard's checkpoint objects in the retained set then, which the boot workload's INVALIDATE of object 1 left.
+/// seed checkpoint members in the retained set then, which the boot workload's INVALIDATE of object 1 left: no other object
+/// of the shard, such as the boot workload's FILL, is asked for.
 fn torn_down_holding(withdrawn: bool) -> (bool, Vec<u8>) {
     use crate::failover::serving::{Cause, Event};
     const AT: usize = 2;
