@@ -241,7 +241,8 @@ pub fn stated_status(content: &str) -> Vec<&str> {
 }
 
 /// `header_cells` returns the second cell of each row whose first cell is `name`, in row order, of
-/// the header table that `lines`, lines as [`blocked`] gives them, open with. The table opens where
+/// the header table that `lines`, lines as [`blocked`] gives them, open with. The page fills a row of
+/// one cell with an empty second one, so such a row gives the empty text. The table opens where
 /// `lines` holds at least three lines, the first line's cells are `Row` and `Content`, and the second
 /// line holds two delimiter cells: hyphens with an optional colon on either side. Neither of the two
 /// has an assigned block or matches `BLOCK`, as a line behind four blanks does. The table body ends
@@ -276,7 +277,9 @@ pub fn header_cells<'c>(lines: &[(usize, &'c str, Option<Block>)], name: &str) -
             row
         })
         .filter_map(|(_, line, _)| match row_cells(line)[..] {
-            [first, cell, ..] if first == name => Some(cell),
+            [first, ref rest @ ..] if first == name => {
+                Some(rest.first().copied().unwrap_or_default())
+            }
             _ => None,
         })
         .collect()

@@ -1070,7 +1070,8 @@ fn a_join_is_refused_until_a_changed_runbook_reads_a_revision_above_the_commit_i
 
 /// Two rows are compared as numbers, so a head at 9 is refused over a base at 10, as is a head
 /// whose row is no number. A head is admitted over a base whose row is no number, and a runbook
-/// that the base lacks is not compared.
+/// that the base lacks is not compared. The last head holds a second row `Revision` of one cell,
+/// which the page shows with an empty content, so its 43 is no single number.
 #[test]
 fn a_lower_revision_or_none_is_refused_over_a_number_and_no_other_base_asks_one() {
     let repo = Repo::new("activation-records-revision-rows");
@@ -1080,6 +1081,7 @@ fn a_lower_revision_or_none_is_refused_over_a_number_and_no_other_base_asks_one(
         (Some("10"), "9", 1, "at the head `Revision` reads 9, and at the base "),
         (Some("4a"), "1", 0, "changed runbooks: 1; "),
         (Some("10"), "4a", 1, "at the head the header row `Revision` reads `4a`, no number, and at the base "),
+        (Some("42"), "43 |\n| Revision", 1, "at the head the header table holds two rows `Revision`, and at the base "),
     ];
     for (before, after, code, words) in rows {
         let base = match before {
