@@ -27,7 +27,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -37,9 +37,10 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child;
 use kestrike::bind::supervise::{
-    Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, REPORT_NAME, Run, Stopped,
+    Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, REPORT_NAME, Run, Stopped, frames,
 };
-use kestrike::bind::{DeviceKind, LOCK_NAME, NvmeBinding};
+use kestrike::bind::{DeviceKind, LOCK_NAME, NvmeBinding, OwnerLock};
+use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::{Ended as Label, Phase, Reader, ReportKey};
 use kestrike::host::config::Config;
@@ -47,12 +48,12 @@ use kestrike::host::link::{Incarnation, STATUS_LEN, Status, encode_status};
 use kestrike::net::ownership::Shard;
 
 use crate::exercise::{self, Exercise};
-use crate::lab_tests::{lab_host, locking, mapping, record, snapshot};
+use crate::lab_tests::{INSTANCE, lab_host, locking, mapping, record, snapshot};
 use crate::run::tests::{
-    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child,
-    removed, swapped, words,
+    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, keyed_host,
+    one_case_child, private, ran, removed, swapped, words,
 };
-use crate::run::{ENDS, Words, exited};
+use crate::run::{ENDS, Handed, Words, exited};
 use crate::supervise::{
     CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, page_by, status,
 };
@@ -114,10 +115,26 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
     }
 }
 
+/// What the cases' supervisor was started over: a state directory and the volume the lab host's mappings
+/// name.
+fn handed() -> Handed {
+    Handed {
+        state: PathBuf::from("/var/lib/owner"),
+        volume: VolumeId::new(VOLUME).expect("a volume's name"),
+        host: kestrike::failover::records::Host::new(7).expect("a host's number"),
+        attachment: InstanceId::new("i-0123456789abcdef0").expect("an instance's name"),
+        owners: 1,
+    }
+}
+
 /// The command line the supervisor starts an incarnation with is the one `run` reads back, for the first
-/// start and behind each label of the one table of the labels' words, with the label by its word. A
+/// start and behind each label of the one table of the labels' words, with the label by its word, and
+/// with the state directory and the volume the supervisor was started over behind them, which `run` reads
+/// back as the pair it is held to. A
 /// supervisor that spelled a label otherwise than `run` reads it would start a child that refuses its
-/// command line.
+/// command line, and one that wrote the pair in another place or spelling would start one that is held
+/// to nothing or that refuses its command line. The words of a run that was handed nothing are the one
+/// form alone.
 #[test]
 fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
     let held = Words {
@@ -125,6 +142,7 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
         incarnation: Incarnation::new(7).expect("an incarnation"),
         ended: Some(Label::Held),
         unsettled: true,
+        handed: Some(handed()),
     };
     let line = [
         "run",
@@ -136,6 +154,16 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
         "held",
         "--takeover",
         "unsettled",
+        "--state",
+        "/var/lib/owner",
+        "--volume",
+        VOLUME,
+        "--host",
+        "7",
+        "--attachment",
+        "i-0123456789abcdef0",
+        "--owners",
+        "1",
     ];
     assert_eq!(held.written(), words(&line));
     for (_, ended) in LABELS {
@@ -147,6 +175,12 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
         assert_eq!(written[0], "run");
         assert_eq!(Words::read(&written[1..]), Some(started));
     }
+    let alone = Words {
+        handed: None,
+        ..held
+    };
+    assert_eq!(alone.written(), words(&line[..9]));
+    assert_eq!(Words::read(&words(&line[1..9])), Some(alone));
 }
 
 /// The command line the supervisor starts an incarnation with names the status descriptor behind the one
@@ -160,6 +194,7 @@ fn the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it() {
         incarnation: Incarnation::new(7).expect("an incarnation"),
         ended: Some(Label::Held),
         unsettled: true,
+        handed: Some(handed()),
     };
     let line = [
         "run",
@@ -171,6 +206,16 @@ fn the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it() {
         "held",
         "--takeover",
         "unsettled",
+        "--state",
+        "/var/lib/owner",
+        "--volume",
+        VOLUME,
+        "--host",
+        "7",
+        "--attachment",
+        "i-0123456789abcdef0",
+        "--owners",
+        "1",
         "--status-fd",
         "12",
     ];
@@ -498,9 +543,10 @@ fn stub(files: &Path, name: &str, statuses: &str) -> PathBuf {
 /// starts no child, so its stub writes no words, says the one line that names the reset and the record
 /// and no line of the shell's one read, ends with status 9 and leaves the record's bytes as they stood.
 /// Each child's words are `run`, the configuration's path, the incarnation of its
-/// `start` line in the record, the label of the end ahead of it, `none` for a supervision's first, and the
+/// `start` line in the record, the label of the end ahead of it, `none` for a supervision's first, the
+/// state directory of the configuration the supervisor loaded and the volume of its mappings, and the
 /// number of its status descriptor, which the shell chose. Each `start` line names the volume of the
-/// mappings.
+/// mappings, and the record holds the end of the child that ended with status 2 as `exit=2`.
 fn tabled() {
     let (files, state, config) = lab_host("supervise-table", None);
     let loaded = Config::load(&config).expect("the configuration");
@@ -558,7 +604,18 @@ fn tabled() {
     let [first, second, third] = started[..] else {
         panic!("three starts: {record}");
     };
+    let refusal = format!("end volume={VOLUME} incarnation={second} ");
+    let ended = record.lines().find_map(|line| line.strip_prefix(&refusal));
+    let ended = ended
+        .and_then(|own| own.split_once(' '))
+        .map(|(_, own)| own);
+    assert_eq!(ended, Some("exit=2 label=held"), "{record}");
     let run = format!("run --config {} --incarnation", config.display());
+    // What the supervisor was started over, which it hands each child behind the one form.
+    let handed = format!(
+        "--state {} --volume {VOLUME} --host 7 --attachment {INSTANCE} --owners 1",
+        state.display()
+    );
     // The words of each child without their last two, which name its status descriptor by a number above
     // the standard streams.
     let unnumbered = |written: &str| -> String {
@@ -579,7 +636,7 @@ fn tabled() {
     assert!(ended == 2 && said.starts_with(refused), "{ended}: {said}");
     let unsettled = "--takeover unsettled";
     let words = format!(
-        "{run} {first} --ended none {unsettled}\n{run} {second} --ended held {unsettled}\n"
+        "{run} {first} --ended none {unsettled} {handed}\n{run} {second} --ended held {unsettled} {handed}\n"
     );
     assert_eq!(unnumbered(&written), words);
     let ending =
@@ -588,7 +645,7 @@ fn tabled() {
     assert!(ended == 9 && said.starts_with(ending), "{ended}: {said}");
     assert_eq!(
         unnumbered(&written),
-        format!("{run} {third} --ended none {unsettled}\n")
+        format!("{run} {third} --ended none {unsettled} {handed}\n")
     );
     removed([files, state]);
 }
@@ -605,6 +662,190 @@ fn the_word_starts_each_child_with_the_last_end_s_label_and_ends_behind_a_refusa
 {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, TABLE_CASE, deadline, tabled);
+}
+
+/// The case whose configuration is changed between the supervisor's load and its child's start.
+const MOVED_CASE: &str = "supervise_tests::a_child_of_a_configuration_changed_under_its_supervisor_ends_with_status_2_and_takes_no_lock";
+/// The case whose volume is bound anew between the supervisor's start and its child's.
+const REBOUND_CASE: &str = "supervise_tests::a_child_of_a_volume_bound_anew_under_its_supervisor_ends_with_status_2_and_takes_no_lock";
+
+/// The words of the one child that a supervision over the configuration at `config`, loaded as `loaded`,
+/// starts, as the word wrote them: the words of `run` behind that word, with `status` in the place of
+/// the number the shell chose for the child's status descriptor, which names no descriptor of this
+/// process. The child is a stub that ends with status 2, the status of a refusal, so the supervision
+/// ends behind it, with the word's status 2 and the child's end in the record as `exit=2`.
+fn handed_words(files: &Path, config: &Path, loaded: &Config, status: &str) -> Vec<String> {
+    let program = stub(files, "refusing", "2");
+    let (stop, mut err) = (AtomicBool::new(false), Vec::new());
+    let word = Supervise {
+        program: &program,
+        stop: &stop,
+        err: &mut err,
+    };
+    assert_eq!(word.run(config, loaded), 2, "the word's status");
+    let record = loaded.state.join(RECORD_NAME);
+    let record = std::fs::read_to_string(record).expect("the record");
+    let ended = record.lines().last().expect("the child's end");
+    assert!(ended.ends_with(" exit=2 label=none"), "{record}");
+    let written = format!("{}.words", program.display());
+    let written = std::fs::read_to_string(written).expect("the stub's words");
+    let mut words: Vec<String> = written.trim_end().split(' ').map(str::to_owned).collect();
+    assert_eq!(words.remove(0), "run", "{written}");
+    let number = words.last_mut().expect("the descriptor's number");
+    status.clone_into(number);
+    words
+}
+
+/// One run of `words` by the owner's word `run`: its status, its lines, and whether it left every entry
+/// of the two directories as it stood, no lock file among them.
+fn ran_over(dirs: [&Path; 2], words: &[String]) -> (u8, String, bool) {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let before = snapshot(dirs);
+    let (status, lines) = ran(&words);
+    (status, lines, snapshot(dirs) == before)
+}
+
+/// HELD-TO-ITS-SUPERVISOR for the configuration, in a process that runs this case alone. A supervisor
+/// loads its configuration, and the file at its path is then replaced by a valid configuration of
+/// another lab host, which names that host's state directory and key file. The supervisor starts its
+/// child with the words of its own load: the five values it holds. A `run` under those words loads the
+/// replaced file and ends with status 2 and the one line that names both directories, and it leaves
+/// every entry of the other host's two directories as it stood: it took no owner lock there, whose
+/// acquisition makes the lock's file, and wrote nothing. The next three rows change one value of the
+/// first file each, under the owner lock of the supervisor's directory, which the case holds from
+/// behind the first row: the host's number, the instance of the host's own attachment and the count of
+/// the drive's owners. Each ends with status 2 and the line that names that value by both sides, so
+/// each stands ahead of the owner lock, behind which a run ends with status 1 and the lock's line. The
+/// four rows are read whole and held in one comparison, so a run that lacks one refusal shows in its
+/// own row. A file changed in a value outside the five, its port, and the first file put back go on to
+/// that lock.
+fn moved() {
+    let (files, state, config) = keyed_host("supervise-moved");
+    let (others, other, replacement) = keyed_host("supervise-moved-other");
+    let loaded = Config::load(&config).expect("the configuration");
+    let first = std::fs::read_to_string(&config).expect("the configuration's text");
+    let second = std::fs::read_to_string(&replacement).expect("the other host's text");
+    private(&config, &second);
+    let (_read, theirs) = frames::pipe().expect("a status pipe");
+    let words = handed_words(&files, &config, &loaded, &theirs.as_raw_fd().to_string());
+    let _locks = locking();
+    let handed = format!(
+        "--state {} --volume {VOLUME} --host 7 --attachment {INSTANCE} --owners 1",
+        state.display()
+    );
+    assert!(words.join(" ").contains(&handed), "{words:?}");
+    let refused = |named: &str, held: &str| {
+        let line = format!(
+            "kestrike-owner: run: the configuration is refused: it names {named}, and the supervisor \
+             that started this run was started over {held}: the file changed under a running unit, \
+             and a unit is stopped before its configuration is changed\n"
+        );
+        (2, line, true)
+    };
+    let later = "i-0123456789abcdef3";
+    let rows = [
+        (
+            second,
+            refused(
+                &format!("the state directory \"{}\"", other.display()),
+                &format!("\"{}\"", state.display()),
+            ),
+        ),
+        (
+            first.replace("\nhost=7\n", "\nhost=3\n").replace(
+                &format!("attachment={INSTANCE}\n"),
+                &format!("attachment={later}\n"),
+            ),
+            refused("the host 3", "the host 7"),
+        ),
+        (
+            first.replace(INSTANCE, "i-0123456789abcdef7"),
+            refused(
+                "the instance i-0123456789abcdef7 for its own host",
+                &format!("the instance {INSTANCE}"),
+            ),
+        ),
+        (
+            first.replace("port=4000\n", "port=4000\nowners=2\n"),
+            refused("a drive of 2 owners", "a drive of 1"),
+        ),
+    ];
+    let mut held = None;
+    let (mut ended, mut expected) = (Vec::new(), Vec::new());
+    for (text, refusal) in rows {
+        assert_ne!(text, first, "{refusal:?}");
+        private(&config, &text);
+        // The first row's file names the other host's directories; the rows behind it name this host's.
+        let dirs = match held {
+            None => [others.as_path(), other.as_path()],
+            Some(_) => [files.as_path(), state.as_path()],
+        };
+        ended.push(ran_over(dirs, &words));
+        expected.push(refusal);
+        held.get_or_insert_with(|| OwnerLock::acquire(&state).expect("the case holds the lock"));
+    }
+    assert_eq!(ended, expected);
+    let locked = "kestrike-owner: run: refused: the state directory's lock is held\n";
+    for text in [first.replace("port=4000\n", "port=4001\n"), first.clone()] {
+        private(&config, &text);
+        let (status, lines, kept) = ran_over([&files, &state], &words);
+        assert!(
+            status == 1 && lines.ends_with(locked) && kept,
+            "{status}: {lines}"
+        );
+    }
+    drop(held);
+    removed([files, state]);
+    removed([others, other]);
+}
+
+/// A child serves under the values its supervisor holds, or does not serve ([`moved`]). A supervisor
+/// that gave its child the configuration's path alone would fail the case at the words it wrote. A
+/// `run` that served whatever its own load names would take the owner lock of the other directory, and
+/// would end each of the three rows behind it at the lock the case holds, with status 1; one that held
+/// its load to the state directory alone would end those three so.
+#[test]
+fn a_child_of_a_configuration_changed_under_its_supervisor_ends_with_status_2_and_takes_no_lock() {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, MOVED_CASE, deadline, moved);
+}
+
+/// HELD-TO-ITS-SUPERVISOR for the volume, in a process that runs this case alone. A supervisor is
+/// started over a state directory whose mappings record one volume, and the mappings are then written
+/// anew with another, as a bind under the running unit leaves them. A `run` under the words the
+/// supervisor gave its child ends with status 2 and the one line that names both volumes, ahead of the
+/// store's open and of the owner lock, which the case holds: it leaves every entry of the two
+/// directories as it stood.
+fn rebound() {
+    let (files, state, config) = keyed_host("supervise-rebound");
+    let loaded = Config::load(&config).expect("the configuration");
+    let (_read, theirs) = frames::pipe().expect("a status pipe");
+    let words = handed_words(&files, &config, &loaded, &theirs.as_raw_fd().to_string());
+    let _locks = locking();
+    let other = NvmeBinding {
+        volume: "vol-0fedcba9876543210".into(),
+        serial: "vol0fedcba9876543210".into(),
+        ..mapping(DeviceKind::Ebs, 0x8061)
+    };
+    record(&state, Some(&other));
+    let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
+    let refused = format!(
+        "kestrike-owner: run: the mappings are refused: they record the volume vol-0fedcba9876543210, \
+         and the supervisor that started this run was started over the volume {VOLUME}: the volume was \
+         bound anew under a running unit, and a unit is stopped before its volume is bound\n"
+    );
+    assert_eq!(ran_over([&files, &state], &words), (2, refused, true));
+    drop(held);
+    removed([files, state]);
+}
+
+/// A child is held to the volume its supervisor was started over ([`rebound`]). A `run` that served
+/// whatever volume its own read of the mappings names would go on to its plan and end at the lock the
+/// case holds, with status 1.
+#[test]
+fn a_child_of_a_volume_bound_anew_under_its_supervisor_ends_with_status_2_and_takes_no_lock() {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, REBOUND_CASE, deadline, rebound);
 }
 
 /// Sends this process its stop request once the record at `record` holds `bytes` bytes: the part of its

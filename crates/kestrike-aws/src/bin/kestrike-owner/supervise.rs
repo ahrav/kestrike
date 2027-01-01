@@ -15,8 +15,14 @@
 //!   state directory private to its user, reads the volume the state directory's mappings record, makes
 //!   the handoff in front of standard error, installs the stop guard and runs the shell over this
 //!   executable's word `run`, under the shell's policy. The shell starts each incarnation as
-//!   `run --config FILE --incarnation N --ended LABEL --takeover STATE --status-fd D`, with the label of
+//!   `run --config FILE --incarnation N --ended LABEL --takeover STATE --state DIR --volume ID --host N
+//!   --attachment I --owners K --status-fd D`, with the label of
 //!   the last end this supervision read, `none` for its first child, by the one table of the labels' words,
+//!   the five values this supervisor holds from its own load (the state directory, the volume of its
+//!   mappings, the host's number, the instance of the host's own attachment and the count of the drive's
+//!   owners), to which the child holds its own load of the file and of the mappings and behind a
+//!   difference of which it ends with the status of a refusal, ahead of the owner lock
+//!   (HELD-TO-ITS-SUPERVISOR of `run`),
 //!   and the number under which the shell leaves the write end of that child's status pipe open, and reads
 //!   each end against the table of the statuses of `run` (`run::exited`). The volume's status cell is this
 //!   process's own: the shell publishes each status of the running child to it and hands a final status
@@ -239,7 +245,7 @@ use kestrike::host::time_namespace::{Source, check};
 use kestrike::native::Handoff;
 use kestrike::storage::{BootClock, ServingClock};
 
-use crate::run::{Words, exited};
+use crate::run::{Handed, Words, exited};
 
 /// A stop request was carried out and no child is left; for `status`, the record was read and its lines
 /// were handed to standard output; for `launch`, the three digests were read and printed; for `page`, an
@@ -421,12 +427,15 @@ impl Supervise<'_> {
                 return REFUSED;
             }
         };
+        // Each child is handed what this supervisor was started over, and holds its own load to it.
+        let handed = Handed::of(config, volume);
         let words = |incarnation, ended, unsettled, status| {
             let words = Words {
                 config: path.to_owned(),
                 incarnation,
                 ended,
                 unsettled,
+                handed: Some(handed.clone()),
             };
             words.written_for(status)
         };

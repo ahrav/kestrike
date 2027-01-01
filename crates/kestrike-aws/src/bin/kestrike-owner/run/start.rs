@@ -29,6 +29,31 @@
 //!   configuration's own clients and PUT grant (`PrincipalKeys::of`). The dataplane's values come from the
 //!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
 //!   `Plan::owner`.
+//! - HELD-TO-ITS-SUPERVISOR: a run that a supervisor started serves under the values its supervisor
+//!   holds, or it does not serve: it starts nothing, takes no lock and writes nothing. The supervisor
+//!   loads the configuration once and holds five values of that load for its whole life: the state
+//!   directory, which its record, its lock and its one read stand in; the volume that directory's
+//!   mappings recorded, which every line of its record names; the host's number, under which its agent
+//!   seals; the instance of the host's own attachment, to which its one read held the assignment; and
+//!   the count of the drive's owners, whose ranges' statuses it takes. It hands the five to each child
+//!   in the child's words, `--state DIR --volume ID --host N --attachment I --owners K` ([`Handed`]).
+//!   The child loads the file at its path for itself, as every run does. Where its own load names
+//!   another state directory, host, instance or count of owners than the handed one, it ends right
+//!   behind the admission of the configuration's places, ahead of its key file, of the supervisor's
+//!   record and of the owner lock, with the status of a refusal and one line that names the first of
+//!   the four that differs, by both values. The state directory is compared first: nothing of another
+//!   directory is read past that admission, which walks it and opens it as a directory, and nothing of
+//!   it is written. Where the mappings of the state directory record another volume than the handed
+//!   one, the run ends right behind their read (`mapped_as_handed`), ahead of the store's open and of
+//!   the owner lock, with the same status and one line that names both volumes. So a configuration
+//!   changed in one of those values under a running unit, and a volume bound anew under one, stop the
+//!   unit at the next child's start, where an operator reads the line and the status: the supervisor's
+//!   table reads the status of a refusal as its last end, and the unit does not restart on it. A file
+//!   changed in any other value starts the child, which plans from the file as it stands; a serving
+//!   owner's reread judges the table, the Region and the clock source ahead of a roll
+//!   (`tenure::reread`), and the supervisor holds none of them. A run that was handed nothing, as one
+//!   that no supervisor started, loads as every run did. The rule compares the directory by its path as
+//!   the two loads hold it: a directory exchanged under one path is not seen, as for the owner lock.
 //! - BUDGETS-HELD: the start checks the host's available memory after planning and before initializing the
 //!   storage, its first budgeted allocation. A failed reading, or a reading below `Plan::budgets`, ends the
 //!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
@@ -102,14 +127,14 @@ use kestrike::bind::supervise::{Waited, frames, newest};
 use kestrike::bind::{
     self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, HeldStart, Host, KEPT_ACT,
     Mappings, Metadata, NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded,
-    node_of,
+    escaped_path, node_of,
 };
 use kestrike::failover::assignment::{AuthenticatedAssignment, Content};
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::Key;
 use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
-use kestrike::failover::records::VolumeId;
+use kestrike::failover::records::{self, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::keys::PrincipalKeys;
@@ -137,6 +162,128 @@ use super::tenure::{Cycle, Outcome, Parts, incarnation};
 
 const HOLDER_BYTES: u64 = 2 << 20;
 
+/// What a supervisor was started over, the values it holds from its own load of the configuration and
+/// of the state directory's mappings: the state directory, the volume the mappings recorded at its
+/// start, the host's number, the instance of the host's own attachment and the count of the owners of
+/// the drive. The supervisor hands the five to each child it starts, in the child's words, and the
+/// child holds its own load to them (HELD-TO-ITS-SUPERVISOR).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Handed {
+    pub(crate) state: PathBuf,
+    pub(crate) volume: VolumeId,
+    pub(crate) host: records::Host,
+    pub(crate) attachment: InstanceId,
+    pub(crate) owners: u8,
+}
+
+impl Handed {
+    /// What a supervisor holds that loaded `config` and read `volume` from the mappings of its state
+    /// directory.
+    pub(crate) fn of(config: &Config, volume: VolumeId) -> Self {
+        Self {
+            state: config.state.clone(),
+            volume,
+            host: config.host,
+            attachment: config.attachment,
+            owners: config.owners,
+        }
+    }
+
+    /// The refusal of `config`, a run's own load, where it names another value than a handed one: the
+    /// first that differs of the state directory, the host's number, the instance and the count of
+    /// owners, in that order, with both values named. The state directory stands first, so that nothing
+    /// of another directory is read for a later comparison. The directories are named by the binder's
+    /// spelling of a path and compared as the loader holds them, by their components, as a serving
+    /// owner compares a reread file's (`tenure::reread`): two texts that differ by a separator at the
+    /// end are one directory, and a link to the handed directory is another.
+    fn refuses(&self, config: &Config) -> Option<String> {
+        let (named, held) = if self.state != config.state {
+            let (named, held) = (escaped_path(&config.state), escaped_path(&self.state));
+            (
+                format!("the state directory \"{named}\""),
+                format!("\"{held}\""),
+            )
+        } else if self.host != config.host {
+            let (named, held) = (config.host.get(), self.host.get());
+            (format!("the host {named}"), format!("the host {held}"))
+        } else if self.attachment != config.attachment {
+            let (named, held) = (config.attachment.as_str(), self.attachment.as_str());
+            (
+                format!("the instance {named} for its own host"),
+                format!("the instance {held}"),
+            )
+        } else if self.owners != config.owners {
+            let (named, held) = (config.owners, self.owners);
+            (
+                format!("a drive of {named} owners"),
+                format!("a drive of {held}"),
+            )
+        } else {
+            return None;
+        };
+        Some(format!(
+            "the configuration is refused: it names {named}, and the supervisor that started this run \
+             was started over {held}: the file changed under a running unit, and a unit is stopped \
+             before its configuration is changed"
+        ))
+    }
+
+    /// The refusal of mappings that record `volume` where that is another volume than the handed one,
+    /// with both named.
+    fn refuses_volume(&self, volume: &str) -> Option<String> {
+        (self.volume.as_str() != volume).then(|| {
+            format!(
+                "the mappings are refused: they record the volume {volume}, and the supervisor that \
+                 started this run was started over the volume {}: the volume was bound anew under a \
+                 running unit, and a unit is stopped before its volume is bound",
+                self.volume.as_str()
+            )
+        })
+    }
+
+    /// The five values from the ten words a supervisor writes for them, in their one order: `--state`,
+    /// `--volume`, `--host`, `--attachment` and `--owners`, each ahead of its value. `None` for words of
+    /// another form, a value that its type does not take among them.
+    fn read(words: &[OsString]) -> Option<Self> {
+        let [s, state, v, volume, h, host, a, attachment, o, owners] = words else {
+            return None;
+        };
+        let flags = [
+            (s, "--state"),
+            (v, "--volume"),
+            (h, "--host"),
+            (a, "--attachment"),
+            (o, "--owners"),
+        ];
+        if flags.into_iter().any(|(word, flag)| word != flag) {
+            return None;
+        }
+        Some(Self {
+            state: PathBuf::from(state),
+            volume: VolumeId::new(volume.to_str()?)?,
+            host: records::Host::new(host.to_str()?.parse().ok()?)?,
+            attachment: InstanceId::new(attachment.to_str()?)?,
+            owners: owners.to_str()?.parse().ok()?,
+        })
+    }
+
+    /// The ten words [`read`](Self::read) reads back.
+    fn written(&self) -> [OsString; 10] {
+        [
+            "--state".into(),
+            self.state.as_os_str().to_owned(),
+            "--volume".into(),
+            self.volume.as_str().into(),
+            "--host".into(),
+            self.host.get().to_string().into(),
+            "--attachment".into(),
+            self.attachment.as_str().into(),
+            "--owners".into(),
+            self.owners.to_string().into(),
+        ]
+    }
+}
+
 /// The words behind `run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Words {
@@ -144,10 +291,21 @@ pub(crate) struct Words {
     pub(crate) incarnation: Incarnation,
     pub(crate) ended: Option<Label>,
     pub(crate) unsettled: bool,
+    /// What the supervisor that started the run was started over, which it hands each child it starts
+    /// (HELD-TO-ITS-SUPERVISOR); `None` for a run that no supervisor started.
+    pub(crate) handed: Option<Handed>,
 }
 
 impl Words {
     pub(crate) fn read(words: &[OsString]) -> Option<Self> {
+        // The five values a supervisor hands its child stand behind the one form, whole or not at all.
+        let (words, handed) = match words.len().checked_sub(10) {
+            Some(one) if words[one] == "--state" => {
+                let (words, handed) = words.split_at(one);
+                (words, Some(Handed::read(handed)?))
+            }
+            _ => (words, None),
+        };
         let [
             config,
             file,
@@ -177,14 +335,16 @@ impl Words {
             incarnation: Incarnation::new(number)?,
             ended: *ended,
             unsettled: *unsettled,
+            handed,
         })
     }
 
     /// The command line of these words behind the binary's name, `run` first: the words [`read`](Self::read)
-    /// reads back, with the label by its word of [`LABELS`].
+    /// reads back, with the label by its word of [`LABELS`], and behind them, where a supervisor hands the
+    /// run what it was started over, the ten words of those five values (`Handed::written`).
     pub(crate) fn written(&self) -> Vec<OsString> {
         let (config, incarnation) = (self.config.as_os_str(), self.incarnation.get());
-        vec![
+        let mut words: Vec<OsString> = vec![
             "run".into(),
             "--config".into(),
             config.to_owned(),
@@ -194,7 +354,11 @@ impl Words {
             word(self.ended).into(),
             "--takeover".into(),
             takeover_word(self.unsettled).into(),
-        ]
+        ];
+        if let Some(handed) = &self.handed {
+            words.extend(handed.written());
+        }
+        words
     }
 
     /// The words of a start with the status descriptor a supervisor named behind them: the one form that
@@ -670,7 +834,28 @@ impl<S: Store + Send> Start<'_, S> {
         end.status()
     }
 
-    /// Returns the mapped NVMe binding, the plan built for that binding and the store the plan's layout
+    /// The NVMe binding that the mappings of the state directory of `config` record, held to the volume
+    /// that the run's supervisor was started over where it handed one (HELD-TO-ITS-SUPERVISOR): mappings
+    /// that record another volume end the run with one line that names both and the status of a refusal,
+    /// ahead of the store's open and of the owner lock. Mappings that do not read, or that record no
+    /// volume, end it with the status of a start that ended short, as for every run.
+    fn mapped_as_handed(
+        &mut self,
+        config: &Config,
+        handed: Option<&Handed>,
+    ) -> Result<NvmeBinding, u8> {
+        let mapped = match (self.mapped)(config) {
+            Ok(entry) => entry,
+            Err(failed) => return Err(self.ended(End::Failed, failed)),
+        };
+        match handed.and_then(|handed| handed.refuses_volume(&mapped.volume)) {
+            Some(refused) => Err(self.ended(End::Refused, refused)),
+            None => Ok(mapped),
+        }
+    }
+
+    /// Returns the mapped NVMe binding, held to the volume the run was handed where a supervisor handed
+    /// one (`mapped_as_handed`), the plan built for that binding and the store the plan's layout
     /// was read from: the store is opened here, once a run, and sent one read of the volume's record
     /// (`lab_layout`). A store that does not open or answer ends the run with one line and the status of a
     /// start that ended short, behind which a supervisor starts the next, and so does a value under the
@@ -681,11 +866,9 @@ impl<S: Store + Send> Start<'_, S> {
         &mut self,
         config: &Config,
         recovery: CpuSet,
+        handed: Option<&Handed>,
     ) -> Result<(NvmeBinding, Plan, S), u8> {
-        let mapped = match (self.mapped)(config) {
-            Ok(entry) => entry,
-            Err(failed) => return Err(self.ended(End::Failed, failed)),
-        };
+        let mapped = self.mapped_as_handed(config, handed)?;
         let mut store = match (self.store)(config) {
             Ok(store) => store,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
@@ -721,9 +904,9 @@ impl<S: Store + Send> Start<'_, S> {
         config: &Config,
         (here, (others, standing)): (BuiltHere, (CpuSet, u32)),
     ) -> u8 {
-        let mapped = match (self.mapped)(config) {
+        let mapped = match self.mapped_as_handed(config, words.handed.as_ref()) {
             Ok(entry) => entry,
-            Err(failed) => return self.ended(End::Failed, failed),
+            Err(status) => return status,
         };
         let several = match several::road(config, others, &mapped) {
             Ok(Road::Ranges(several)) => several,
@@ -916,6 +1099,12 @@ impl<S: Store + Send> Start<'_, S> {
                 return self.ended(End::Refused, line);
             }
         };
+        // HELD-TO-ITS-SUPERVISOR: this load names the values the supervisor holds, the state directory
+        // first, or nothing of its directory is read past the admission of the configuration's places.
+        let moved = words.handed.as_ref();
+        if let Some(refused) = moved.and_then(|handed| handed.refuses(&config)) {
+            return self.ended(End::Refused, refused);
+        }
         // A run that names no status descriptor was started by no supervisor, so nothing read the record
         // for it: it holds its own start to a reset.
         if status.is_none()
@@ -942,7 +1131,7 @@ impl<S: Store + Send> Start<'_, S> {
         if config.owners != kestrike::host::config::OWNERS {
             return self.of_ranges((&words, &keys, status.as_ref()), &config, (here, cpus));
         }
-        let (mapped, plan, store) = match self.plan(&config, cpus.0) {
+        let (mapped, plan, store) = match self.plan(&config, cpus.0, words.handed.as_ref()) {
             Ok(planned) => planned,
             Err(status) => return status,
         };

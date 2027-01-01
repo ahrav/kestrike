@@ -40,6 +40,33 @@
    ]
   },
   {
+   "case": "a_child_of_the_owner_unit_serves_under_the_values_its_supervisor_holds_or_does_not_serve",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"before": "### Step 1: "}, {"flat": true}],
+   "in": [
+    "Stop the unit before its configuration is changed or its volume is bound anew, and start it behind the change.",
+    "A supervisor holds five values from its start to its end: the state directory of the configuration it loaded, the volume that directory's mappings recorded, the host's number, the instance of the host's own attachment and the count of the drive's owners.",
+    "An owner whose own load of the file names another state directory, host, instance or count of owners ends with status 2 and the line `kestrike-owner: run: the configuration is refused: it names <the file's value>, and the supervisor that started this run was started over <the supervisor's value>: the file changed under a running unit, and a unit is stopped before its configuration is changed`, which names the first of the four that differs.",
+    "An owner whose mappings record another volume ends with status 2 and the line `kestrike-owner: run: the mappings are refused: they record the volume <the record's volume>, and the supervisor that started this run was started over the volume <the supervisor's volume>: the volume was bound anew under a running unit, and a unit is stopped before its volume is bound`."
+   ]
+  },
+  {
+   "case": "a_child_of_the_owner_unit_serves_under_the_values_its_supervisor_holds_or_does_not_serve",
+   "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/start.rs",
+   "region": [],
+   "in": [
+    "\"the configuration is refused: it names {named}, and the supervisor that started this run \\",
+    "\"the mappings are refused: they record the volume {volume}, and the supervisor that \\",
+    "Some(refused) => Err(self.ended(End::Refused, refused)),"
+   ]
+  },
+  {
+   "case": "a_child_of_the_owner_unit_serves_under_the_values_its_supervisor_holds_or_does_not_serve",
+   "document": "crates/kestrike-aws/kestrike-owner@.service",
+   "region": [],
+   "in": ["stop the unit before\n# its configuration is changed or its volume is bound anew."]
+  },
+  {
    "case": "a_stop_of_the_owner_unit_sends_sigterm_to_its_control_group_and_its_time_stands_above_the_sum_of_its_stages",
    "document": "crates/kestrike-aws/kestrike-owner@.service",
    "region": [],

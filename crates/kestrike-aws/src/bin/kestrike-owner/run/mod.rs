@@ -2,14 +2,22 @@
 //! to a serving tenure or to the incarnation's one exit, with each open's line on standard output and a
 //! status that names the end.
 //!
-//! `run --config FILE --incarnation N --ended LABEL --takeover STATE`, with `--status-fd D` behind them where a
-//! supervisor starts the run, in this order:
+//! `run --config FILE --incarnation N --ended LABEL --takeover STATE`, with `--state DIR --volume ID --host N
+//! --attachment I --owners K --status-fd D` behind them where a supervisor starts the run, in this order:
 //!
 //! 1. The command line is read: `N` is the incarnation its starter assigns the run, and `LABEL` the label of
 //!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text. `D` is
 //!    the number under which a supervisor left the write end of its status pipe open for the run: the run
 //!    takes a descriptor of its own on that end, and a `D` that names no such end ends the run with status 2
 //!    and one line that says so, ahead of the configuration.
+//!    The five values between the one form and the descriptor's words are what the run's supervisor holds
+//!    from its own load: the state directory, the volume of its mappings, the host's number, the
+//!    instance of the host's own attachment and the count of the drive's owners. A run that is handed
+//!    them serves under them or does not serve (HELD-TO-ITS-SUPERVISOR of `start`): where its own load
+//!    of the file names another state directory, host, instance or count of owners, it ends right
+//!    behind step 2's admission of the configuration's places with status 2 and one line that names
+//!    both values, and where the mappings record another volume, right behind their read, ahead of
+//!    the table's open.
 //! 2. The configuration at `FILE` is loaded and its places are admitted, as for `init` and `reset`
 //!    (`lab_provision`): its state directory is private to its user, and neither the configuration nor the key
 //!    file stands under a name that a record write, the owner lock's sweep or the mark of the boot takes. Then
@@ -137,7 +145,7 @@ mod tenure;
 #[cfg(test)]
 pub(crate) use exits::ENDS;
 pub(crate) use exits::exited;
-pub(crate) use start::{Words, invoked, mapped_on};
+pub(crate) use start::{Handed, Words, invoked, mapped_on};
 
 #[cfg(test)]
 pub(crate) mod tests;

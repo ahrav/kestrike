@@ -13,7 +13,10 @@ ExecStart=/usr/local/bin/kestrike-owner supervise --config /etc/kestrike-owner/%
 Restart=always
 RestartSec=1
 # 2: a refused command line or configuration, of the supervisor's own or of the owner it started, or a build that
-# holds no supervisor. 9: the owner's store cycle ended, and the next start follows a reset. Both wait for an
+# holds no supervisor. An owner whose configuration file names another state directory, host, instance or count of
+# owners than its supervisor loaded, or whose mappings record another volume, ends so as well: stop the unit before
+# its configuration is changed or its volume is bound anew.
+# 9: the owner's store cycle ended, and the next start follows a reset. Both wait for an
 # operator. Behind a 9 a new activation of the unit, by a boot or by a start request, starts no owner either: the
 # supervisor finds the cycle's end as the last end of its record in the state directory, says so on standard error,
 # writes nothing and ends with status 9 again, until a reset of the state directory has emptied the record.

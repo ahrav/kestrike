@@ -79,8 +79,8 @@ use super::lines::{
 };
 use super::relayed::relayed;
 use super::start::{
-    Built, Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
-    over, permits_format, settled,
+    Built, Handed, Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left,
+    mapped, on, over, permits_format, settled,
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading, reread};
 use crate::lab_tests::{
@@ -102,7 +102,8 @@ const USAGE: &str = concat!(
     "  1  the start ended short behind an accepted configuration and key file: the run's line says where, ",
     "and says what the next start does where a device was left in reach of memory\n",
     "  2  the command line, the configuration, the key file or a value the start is planned from is ",
-    "refused, or another host built this program\n",
+    "refused, the configuration or the mappings name another value than the supervisor that started ",
+    "the run holds, or another host built this program\n",
     "  3  the incarnation ended, or left its park, for a cause the next one resolves from the records\n",
     "  4  the sequence holds at the shard record's last known tenure, or the bring-up ended short of ",
     "serving, as on a stop request\n",
@@ -193,7 +194,12 @@ pub(crate) fn words(words: &[&str]) -> Vec<OsString> {
 /// reads as itself. Every other command line reads as none: a word missing or added, the six words ahead of
 /// `--takeover` alone, the words in another order, an incarnation of zero, beyond its type or no number, a
 /// label or a takeover word outside its closed set, and the one form with one of its four flag words in
-/// another spelling and every other word as it reads.
+/// another spelling and every other word as it reads. The words a supervisor hands its child read behind
+/// the one form alone, as the five values they name, each behind its flag and in the one order: the
+/// state directory, the volume, the host's number, the instance and the count of owners; the one form
+/// alone reads with none. A part of the five, the five in another order, a value that its type does not
+/// take, a word behind them and a flag in another spelling each read as none: a reader that took a part
+/// of the five would start a child that is held to a part of what its supervisor holds.
 #[test]
 fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
     const HEAD: [&str; 4] = ["--config", "/etc/owner.conf", "--incarnation", "7"];
@@ -259,6 +265,60 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
         line[at] = other;
         assert_eq!(Words::read(&words(&line)), None, "{line:?}");
     }
+    let one = Words::read(&words(&form)).expect("the one form");
+    assert_eq!(one.handed, None);
+    let (state, volume, instance) = (
+        "/var/lib/owner",
+        "vol-0123456789abcdef0",
+        "i-0123456789abcdef0",
+    );
+    let five = [
+        ["--state", state],
+        ["--volume", volume],
+        ["--host", "7"],
+        ["--attachment", instance],
+        ["--owners", "2"],
+    ];
+    let behind = |tail: &[&str]| words(&[&form[..], tail].concat());
+    let held = Words::read(&behind(&five.concat()));
+    let handed = Handed {
+        state: PathBuf::from(state),
+        volume: VolumeId::new(volume).expect("a volume's name"),
+        host: kestrike::failover::records::Host::new(7).expect("a host's number"),
+        attachment: kestrike::failover::attachments::InstanceId::new(instance)
+            .expect("an instance's name"),
+        owners: 2,
+    };
+    let expected = Words {
+        handed: Some(handed),
+        ..one
+    };
+    assert_eq!(held, Some(expected));
+    // Each part of the five that is not the five: the first one, two, three and four, the last four, and
+    // the five with the first two in the other order.
+    for part in [&five[..1], &five[..2], &five[..3], &five[..4], &five[1..]] {
+        let tail = part.concat();
+        assert_eq!(Words::read(&behind(&tail)), None, "{tail:?}");
+    }
+    let swapped = [five[1], five[0], five[2], five[3], five[4]].concat();
+    assert_eq!(Words::read(&behind(&swapped)), None, "{swapped:?}");
+    // One word of the five in another form, and a word behind them.
+    let others = [
+        (0, "--states"),
+        (3, "disk-1"),
+        (5, "0"),
+        (5, "seven"),
+        (7, "i-1"),
+        (9, "256"),
+        (9, "two"),
+    ];
+    for (at, other) in others {
+        let mut tail = five.concat();
+        tail[at] = other;
+        assert_eq!(Words::read(&behind(&tail)), None, "{tail:?}");
+    }
+    let more = [&five.concat()[..], &["more"][..]].concat();
+    assert_eq!(Words::read(&behind(&more)), None, "{more:?}");
 }
 
 /// The boot the cases' host reads as its own: the boot the lab host's mappings name, so a run that reads it
@@ -413,7 +473,7 @@ fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
 }
 
 /// The status and the lines of standard error of one run of `line` in the boot [`BOOT`].
-fn ran(line: &[&str]) -> (u8, String) {
+pub(crate) fn ran(line: &[&str]) -> (u8, String) {
     let ran = ran_in(line, Some(BOOT));
     assert_eq!(
         ran.out, "",
@@ -473,7 +533,8 @@ fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
 /// words reads as none: the flag with no number, a number that is no number or is beyond a descriptor's
 /// type, the two words ahead of the one form, and the two words twice. A reader that took the flag at any
 /// place would read the line that opens with it, and one that dropped a number it could not read would
-/// start a supervised run with no relay.
+/// start a supervised run with no relay. The five values a supervisor hands its child stand between the
+/// one form and the descriptor's words, and the five behind the descriptor's words read as none.
 #[test]
 fn the_status_descriptor_s_words_read_behind_the_one_form_alone() {
     let one = line(Path::new("/etc/owner.conf"), "7", "held");
@@ -493,6 +554,21 @@ fn the_status_descriptor_s_words_read_behind_the_one_form_alone() {
     }
     let ahead = [&["--status-fd", "3"][..], &one[..]].concat();
     assert_eq!(Words::relayed(&words(&ahead)), None, "{ahead:?}");
+    // The values a supervisor hands its child stand between the one form and the descriptor's words.
+    let five = [
+        ["--state", "/var/lib/owner"],
+        ["--volume", "vol-0a"],
+        ["--host", "7"],
+        ["--attachment", "i-0123456789abcdef0"],
+        ["--owners", "1"],
+    ];
+    let pair = five.concat();
+    let handed = [&one[..], &pair[..]].concat();
+    let held = Words::read(&words(&handed)).expect("the handed values");
+    let numbered = [&handed[..], &["--status-fd", "12"][..]].concat();
+    assert_eq!(Words::relayed(&words(&numbered)), Some((held, Some(12))));
+    let behind = [&supervised[..], &pair[..]].concat();
+    assert_eq!(Words::relayed(&words(&behind)), None, "{behind:?}");
 }
 
 /// A status descriptor that is no write end of a status pipe ends the run with status 2 and the one line
@@ -543,7 +619,7 @@ fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_stat
 /// The lab host of one case with a key file for both of its configuration's clients, and with its cell's
 /// table seeded for a plan ([`seed_table`]): its files' directory, its state directory and its
 /// configuration.
-pub(super) fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
+pub(crate) fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
     let (files, state, config) = lab_host(row, None);
     let keys = format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32));
     private(&files.join("principals.1"), &keys);
@@ -1479,7 +1555,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 rings: &|| Ok(()),
                 gate: &|_| Ok(()),
             };
-            start.plan(&loaded, recovery)
+            start.plan(&loaded, recovery, None)
         };
         let (binding, planned, _) = planned.unwrap_or_else(|status| {
             let lines = String::from_utf8_lossy(&direct);
