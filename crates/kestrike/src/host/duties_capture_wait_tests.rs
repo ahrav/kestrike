@@ -1201,13 +1201,14 @@ fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_
 /// A tenure whose changes passed the policy's blocks while its views fail has a pass to make that cannot start:
 /// no turn of the outage finds its checkpoint current, its age counts on, and the row fires once, on the first
 /// entry above the number. An arm that restarts the age wherever a view fails keeps that age under the number and
-/// fires nothing.
+/// fires nothing. The case raises no publication for this tenure, and `publication-stuck` fires nothing over the
+/// same entries.
 #[test]
 fn a_changed_tenure_whose_views_fail_past_the_rows_number_fires_checkpoint_stale_once() {
     let changed = undecided(Keeping::Outage, true);
     assert_eq!(
-        (changed.fired, changed.under, changed.kept),
-        (1, false, true),
+        (changed.fired, changed.stuck, changed.under, changed.kept),
+        (1, 0, false, true),
         "{changed:?}"
     );
 }

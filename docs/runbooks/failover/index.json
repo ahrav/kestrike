@@ -2956,6 +2956,16 @@
      "path": "crates/kestrike/src/failover/loss.rs",
      "symbol": "pub(crate) fn opened",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "fn record_line",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/readiness.rs",
+     "symbol": "pub fn fills_held",
+     "sha256": null
     }
    ],
    "alarms": [
