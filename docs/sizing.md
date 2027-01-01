@@ -219,6 +219,7 @@ the run, it reads the slots that start in one stretch of the volume, at most
 1,835,008. A put that has no run inside its 60 ms ends `StoragePressure`. The
 writes of the evicted objects come on top.
 
+<!-- figures: input -->
 Maintenance runs once in each turn of the owner, and a turn's call takes at
 most 4 times the storage's least work on `nvme` and on `ebs` and 6 times on
 `hdd`. On `nvme` a call takes that most only under need: while the volume's
@@ -745,6 +746,7 @@ resumes too
 [RB-handoff step 2](runbooks/failover/RB-handoff.md#step-2-request-the-handoff)
 gives the time a request needs).
 
+<!-- figures: input -->
 The first pass behind a start is the one that a restart soon behind it meets.
 On a simulated rotating disk of 2,000,000 objects, under 7,150 fills a second, a
 restart ended planned inside its 10 seconds where it was asked at the pass's first
@@ -795,6 +797,7 @@ the pass can outlast the cap on a loaded volume. Beside any other pass a transfe
 half, and so does a restart request 60 seconds or more behind the resume for the
 first four fifths of its deadline.
 
+<!-- figures: input -->
 The projection reads the fastest of the tenure's last windows
 and its last pass's measured time, so it can count more than the pace of the moment
 and leave a narrower reach. For a table whose pass lets in nearly half the region
@@ -1008,6 +1011,7 @@ share of an instance's rate among its owners is an assumption,
 as is a device that answers its rate's commands a second with the oldest
 first, and no device ran.
 
+<!-- figures: input -->
 A warm start on an EBS volume asks for more than an owner that serves. It
 keeps sixteen reads of 262,144 bytes out, 4 MiB, as fast as they are
 answered, and nothing in this tree holds it back: the recovery share charges
@@ -1291,12 +1295,14 @@ state, and the first Report that returns inside the deadline opens the
 window again
 ([A serving owner whose Report has aged past the bound](runbooks/failover/RB-route-device.md#a-serving-owner-whose-report-has-aged-past-the-bound)).
 
+<!-- figures: input -->
 In simulation the session store's owner of 28
 ([How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes))
 on a shared `ebs` volume ran under a window of 10,000,000 and a Report period
 of 1,000,000, with a device that answers each command, a Report among
 them, in the stated time for 30 s:
 
+<!-- figures: input -->
 | `report_deadline_us` | The device answers each command in | The owner |
 | --- | --- | --- |
 | 1,000 | 1.0 ms | served through |
@@ -1470,6 +1476,7 @@ none, the volume can be of any speed, and its owner keeps what 4,000,000,000
 bytes a second retire in 172 ms: 167,968 units and 10,058 objects, at most one
 part in 16.
 
+<!-- figures: bound -->
 That room has a cost and a limit. An owner of 956,874 keys that states
 4,194,304,000 bytes a second rests 11,560 fewer objects than with a room of
 80 ms where its slots bind, 12.1 in 1,000. Where its units bind it has 94,208
@@ -1486,6 +1493,7 @@ a volume of 10 GiB that kept 78,125 units, 3 in 100 of its units, found fewer ke
 than one that kept none, and one that kept the 0.47 in 100 of a volume of 64 GiB
 found as many.
 
+<!-- figures: input -->
 The puts follow the volume's free slots as well. Here a volume's slots are
 those of its keys and its spare ones: the slots above them wait for removals
 and back no put. The plan holds one put for
@@ -1557,6 +1565,7 @@ window, so an owner whose Reports stay late serves to its window's end and
 nothing behind it until a Report certifies, and keeps its state
 ([The serving bounds of an owner](#the-serving-bounds-of-an-owner)).
 
+<!-- figures: input -->
 The table is also at most what the volume needs to reach its rate: the
 commands of 6 ms of its stated operations, rounded down, and no fewer than
 the 16 commands of an owner with no stated rate. A volume of 16,000
@@ -1611,6 +1620,7 @@ full, so that each PUT of a new key evicts. Five things can bind, each in a
 unit of its own. Work out your load in each row: the figure that it reaches
 first is the one that the volume ends on.
 
+<!-- figures: bound -->
 | What binds | Its figure | What a full cache asks of it | More |
 | --- | --- | --- | --- |
 | The volume's bytes | The stated bytes a second. 4,194,304,000 are 16,253 PUTs of 253,888 bytes | The units of each PUT and the bytes of each hit, one unit for each journal block, and a pass's units | [Under a stated rate](#under-a-stated-rate) |
@@ -1649,6 +1659,7 @@ free. So
 neither a shorter pass nor a larger volume mends it. A store that answers
 sooner does, or fewer blocks a second.
 
+<!-- figures: input -->
 **A step of load can be refused in part while the pass is late.** In the simulated
 cases of `host::plan::tests::pace` the journal took the records of each fill through
 a step of 4 s from 900 blocks a second to 3,960 over 1,532,000 objects, and to 6,000
@@ -2366,6 +2377,7 @@ An owner on `hdd` that starts on an empty disk can miss gets of the newest keys
 for as long as they are read
 ([What one owner holds](#what-one-owner-holds) gives the case and what ends it).
 
+<!-- figures: input -->
 A large get of an owner on `hdd` is as fast as the queue that the host type's
 EBS controller gives. A queue pair of 256 entries or more takes a read of
 61,440 bytes or more in up to 8 parts, the first of 32,768 bytes or more and
@@ -2527,6 +2539,7 @@ the count of fills of 4,096 bytes for which the plan keeps free slots. One run
 each, with 0.5 ms a unit command and 20 ms a store call, over
 the region that a new volume took by one block a command and over the rule's:
 
+<!-- figures: input -->
 | Objects | Region | Refused |
 | --- | --- | --- |
 | 1,000,000 | 16,387 | none |
@@ -2539,6 +2552,7 @@ the region that a new volume took by one block a command and over the rule's:
 A pass that the journal's room asks begins with half of the region left and is
 pressed later in a longer one, so it takes longer there.
 
+<!-- figures: input -->
 On a rotating disk the longer region carries more fills over the same objects, and
 the gain grows with their count. The simulated case
 `host::plan::tests::spread::an_owner_on_a_new_rotating_volume_of_12_800_gib_takes_125_000_small_fills_a_second_over_3_000_000_objects_and_refuses_none`
@@ -2688,6 +2702,7 @@ On an `io2` volume of 256,000 operations a second one owner carried its thread's
 12,000,000 objects and 65,539 blocks it did not: its passes followed one another
 almost without a pause, and PUTs waited for room.
 
+<!-- figures: input -->
 In simulation owners of 12,000,000 objects were offered nine tenths of 7,300 blocks
 a second for ten minutes. Over 262,147 blocks no fill was refused. Over 65,539 the
 journal stood full for a part of each pass.
@@ -2815,13 +2830,16 @@ every reach:
   queue short of a record of the widest body waits ahead of its grant, as
   it does at the reserved end, and ends `ObjectPressure` with no byte sent but those ahead of READY
   where the queue has not drained at the end of its wait.
-  Simulated cases of `host::plan::tests::flush` hold the row of an NVMe device at a
-  drive's rate of 97,000 fills a second, a REMOVE and an INSERT each with blocks
+
+  <!-- figures: input -->
+  Simulated cases of `host::plan::tests::flush` hold the row of an NVMe device at
+  97,000 fills a second, a REMOVE and an INSERT each with blocks
   sealed at 250 microseconds. One block write of 5 ms or of 20 ms refuses no fill,
   and neither does a store that answers in 20 or in 50 ms. A queue of 8 blocks
   refuses fills behind the write of 5 ms, and a row of 256 blocks beside the store of
   20 ms. Changes 20 microseconds apart share a block by 14 on `nvme` and by 2 on
   `hdd`, and on `ebs` they fill each block.
+
   Where the store takes time, the certified end and the reserved end move
   one store step at a time, and the log refuses the records past them. The
   smaller bounds refuse sooner: beside a store of 10 ms a call the bounds of a region
@@ -3221,11 +3239,15 @@ behind such a write:
   reads back one unit for each 41 objects, so its length follows the objects
   that the volume holds. The start's line and the table of
   [The delta region of a volume](#the-delta-region-of-a-volume) give the count for
-  your keys. In simulated cases of `host::plan::tests::pace` the journal took the
+  your keys.
+
+  <!-- figures: input -->
+  In simulated cases of `host::plan::tests::pace` the journal took the
   records of each fill for 20 seconds at these rates over this region, beside a store
   of 20 ms a call. The objects are a count that the case gives the pass, which walks
   the slots faster than the plan does. No client's PUT ran there:
 
+  <!-- figures: input -->
   | Objects given to the pass | Blocks a second |
   | --- | --- |
   | 1,500,000 | 3,500 |
@@ -3328,6 +3350,7 @@ behind such a write:
   262,147 blocks, where the count with 4,250 nanoseconds an object leaves room for
   1,903.
 
+  <!-- figures: input -->
   **A volume that clients drive to its full rate for minutes holds single
   commands back, and longer under a deeper table.** An `ebs` owner that states
   16,000 operations a second keeps up to 96 commands in flight. On such a
@@ -3508,6 +3531,7 @@ Where starts share what the table admits, a fence goes on for as long as
 it fences a page inside each 30 s, to 600 s, and its host reads healthy
 for that time.
 
+<!-- figures: input -->
 A start beside owners whose purges ask the table's whole figure shares the
 table with them, write by write. A start asks a page whose write the table
 throttled again 1 ms behind the pass, and 100 ms behind a pass with a read

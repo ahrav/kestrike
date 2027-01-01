@@ -3864,7 +3864,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         22 * sent
     ));
     page.states(&format!(
-        "Simulated cases of `host::plan::tests::flush` hold the row of an NVMe device at a drive's rate of 97,000 fills \
+        "Simulated cases of `host::plan::tests::flush` hold the row of an NVMe device at 97,000 fills \
          a second, a REMOVE and an INSERT each with blocks sealed at {wait} microseconds. One block write of 5 ms or of \
          20 ms refuses no fill, and neither does a store that answers in 20 or in 50 ms. A queue of 8 blocks refuses \
          fills behind the write of 5 ms, and a row of {above} blocks beside the store of 20 ms. Changes 20 \
@@ -4242,8 +4242,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "In simulated cases of `host::plan::tests::pace` the journal took the records of each fill for 20 seconds at these \
          rates over this region, beside a store of 20 ms a call. The objects are a count that the case gives the pass, \
-         which walks the slots faster than the plan does. No client's PUT ran there: | Objects given to the pass \
-         | Blocks a second | | --- | --- | | 1,500,000 | 3,500 | | 1,532,000, with unit commands of 2.2 ms | 3,400 | | \
+         which walks the slots faster than the plan does. No client's PUT ran there:",
+    );
+    page.states(
+        "| Objects given to the pass | Blocks a second | | --- | --- | | 1,500,000 | 3,500 | | 1,532,000, with unit \
+         commands of 2.2 ms | 3,400 | | \
          3,000,000, with unit commands of 0.5 ms, on a volume that states 256,000 operations and 4,194,304,000 bytes a \
          second | 3,200 |",
     );
