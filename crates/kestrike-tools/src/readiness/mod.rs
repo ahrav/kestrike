@@ -22,9 +22,10 @@
 //! - `gates`: the [`GATES`] in order, each `{owner, lifts_when, lifted}`. A lift is a reviewed diff
 //!   of the record. A lift of a [`DEFERRED`] gate also needs a change to [`check()`] that replaces
 //!   its standing reason with a rule judging the evidence. `budgets`, `authority`, `evidence-age`
-//!   and the gates of the optional pins (`gamedays`, `runbooks` and `monitors`) lift once the rules
-//!   of `check` list no reason for them. `judge` grades a lift of an optional pin's gate, and of
-//!   `real-path`, against the gate's items (`LIFT_EVIDENCE`).
+//!   and the gates of the optional pins (`gamedays`, `runbooks` and `monitors`) may be lifted, by a
+//!   reviewed change, when `lifts_when` holds and `check` does not contradict the lift. `judge`
+//!   grades a lift of an optional pin's gate, and of `real-path`, against the gate's items
+//!   (`LIFT_EVIDENCE`).
 //! - `sources`: the record's own evidence sources, each `{kind, owner, evidence}`. A citation
 //!   `source:item` names a source of this table and one receipt that source holds, or, as
 //!   `gameday:<GD-n>`, a package of the game-day catalog; `check` reads the item as an identifier
@@ -43,14 +44,17 @@
 //!   with a reason under `not_applicable` and an `approver`, null until a reviewer of another model
 //!   family than the author's approves. `invalidators` are labels of [`INVALIDATORS`], each
 //!   naming the change that voids the item's evidence: `check` reads the labels as declarations.
-//!   `max_age_days` is the greatest age in days, an integer of at least 1, at which the item's
-//!   evidence counts. The readiness lead sets it in a reviewed change, as a policy and from no
-//!   measurement. `judge` ages a reviewer entry, a game-day run record and a runbook rehearsal by
-//!   it; for an item of any other source, or of none, it says when a person reads the evidence
-//!   again. A new item may hold null until its value is set: `judge` then ages none of its
-//!   evidence, and `check` lists the item as an open item of the gate `evidence-age`, whose
-//!   `lifts_when` says what lifts it. An applicable item of a class row has a `kind` outside that
-//!   row's `excluded` map.
+//!   `max_age_days` is the greatest age in days, an integer of at least 1, that the item's dated
+//!   evidence may have before `judge` lowers its `VERIFIED` grade to `STALE`, ahead of the rule on
+//!   a package with no judge of its own. It raises no grade and keeps none: within the age every
+//!   other rule still applies. The readiness lead sets it in a reviewed change, as a policy and
+//!   from no measurement. `judge` ages a reviewer entry, a game-day run record and a runbook
+//!   rehearsal by it; for an item of any other source, or of none, it says when a person reads the
+//!   evidence again. While the gate `evidence-age` is not lifted, a new item may hold null until
+//!   its value is set: `judge` then ages none of its evidence, and `check` lists the item as an
+//!   open item of the gate, whose `lifts_when` says what lifts it. Once the gate is lifted, `check`
+//!   refuses a record with a null age, so a new item comes with its value or its change opens the
+//!   gate again. An applicable item of a class row has a `kind` outside that row's `excluded` map.
 //! - An item's `source` is one of:
 //!   - null, an open gap;
 //!   - `review`, which a named reviewer grades;

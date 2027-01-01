@@ -12,66 +12,85 @@ of this week.
 
 | Group | Items | Days | What asks for new evidence at once, whatever the age | Why this many days at most |
 |---|---|---|---|---|
-| What moves with every wave | 2: `provider-quotas`, `clock-prerequisite` | 7 | For the quotas, a change of a class's peak demand, of its recovery concurrency or of a limit, also where the quota listing reads as before. For the clock, each host that joins or is updated: step 12 of [RB-activation](../runbooks/failover/RB-activation.md) is read on that host | Headroom moves with every wave and with every other user of the account, and a host can be replaced on any day. A new reading is a comparison of numbers, or the checks of one step on each host |
-| People and authority | 6: `support-model`, `oncall-coverage`, `vendor-escalation`, `operator-training`, `safety-alarm-routing-production`, `wave-authorization` | 30 | A change of the support hours, of an escalation path, of a provider's contact, of a pager's route or of its recipient; an engineer who joins the rota; an authority that is no longer independent; a changed decision procedure | Names and rotas change from month to month, and a new reading is short. `wave-authorization` reviews the authority and the procedure. Each writable wave still needs its own decision, also on the day after the review |
-| Game days | 28: each item of the kind `staging`, over thirteen packages | 30 | A change of the staging zone's settings, routes or hosts; a guardrail that fires or changes after the run; a later run that contradicts it | It asks for one set of runs for a release candidate, which then waits no longer than a month |
+| What moves with every wave | 2: `provider-quotas`, `clock-prerequisite` | 7 | For the quotas, a change of a class's peak demand, of its recovery concurrency, of a limit, or of what is used or reserved at any scope that the limit counts, also where the quota listing reads as before. For the clock, a host that comes into the step's scope, a changed time source, a changed bound of its error, and each other change that the retake rule of step 12 of [RB-activation](../runbooks/failover/RB-activation.md) names under **Retry or reconcile**. The step is then taken again for every host that the rule names | Headroom moves with every wave and with every other user of the account, and a host can be replaced on any day. A new reading is a comparison of numbers, or the checks of one step on each host |
+| People and authority | 6: `support-model`, `oncall-coverage`, `vendor-escalation`, `operator-training`, `safety-alarm-routing-production`, `wave-authorization` | 30 | A change of the support hours, of an escalation path, of a provider's contact, of a pager's route or of its recipient; an engineer who joins or leaves the rota; a shift with nobody on it; a named authority or an owning team that changes or stands vacant; an authority that is no longer independent; a changed decision procedure | Names and rotas change from month to month, and a new reading is short. `wave-authorization` reviews the authority and the procedure. Each writable wave still needs its own decision, also on the day after the review |
+| Game days | 28: each item of the kind `staging`, over thirteen packages | 30 | A change of the staging zone's settings, routes or hosts; a guardrail that fires or changes after the run; a later run that contradicts it | It asks for one set of runs for a release candidate; a run older than 30 days cannot count as fresh evidence |
 | Reviewed texts | 4: `recovery-budgets`, `outcome-catalog`, `alarm-basis`, `security-review` | 90 | For the security review, an advisory on a part that it accepted; a changed report authentication, credential source or command path of the deploy gate; a reviewer who takes the acceptance back | The three others read texts of the repository. A reviewer's entry holds for one revision, so the days bound a revision that stays in service |
-| Rehearsals | 3: `runbook-coverage`, `operator-procedures`, `unknown-write-tabletop` | 90 | A changed console or command that a step names; for `unknown-write-tabletop`, which reads the run record of its package, a guardrail as for a game day | A digest holds the runbook's bytes, so the days bound the practice of the people. A rehearsal takes several people from other work. `operator-procedures` names no source yet, and its number waits for one |
-| Evidence from outside the repository with no date that the judge reads | 5: `end-contract`, `store-qualification`, `real-path`, `hit-latency`, `fis-pause` | 90 | Withdrawn or changed terms of the provider; a store, a volume or an instance that behaves otherwise than on the day of the run | No age bounds these grades today. The number says at which distance the readiness lead reads the evidence again by hand |
-| Evidence inside the repository | 73: each item of the kinds `simulation` and `model`, and `suffix-damage` | 365 | No event that a date would show | No age bounds these grades today. What a run shows of its revision does not change with the days, so the distance to the next reading by hand is the longest |
+| Rehearsals | 3: `runbook-coverage`, `operator-procedures`, `unknown-write-tabletop` | 90 | A change of the runbook or of what its index entry binds, a cited section and the source of an action among it; a changed console or command that a step names; for `unknown-write-tabletop`, which reads the run record of its package, a changed script or ground truth, a guardrail as for a game day, or a later drill that contradicts it | Digests hold the runbook and what its entry binds, so the days bound the practice of the people. A rehearsal takes several people from other work. `operator-procedures` names no source yet, and its number waits for one |
+| Evidence from outside the repository with no date that the judge reads | 5: `end-contract`, `store-qualification`, `real-path`, `hit-latency`, `fis-pause` | 90 | Withdrawn or changed terms of the provider; a changed configuration of the qualified service, platform or volume; a qualification with another result; a store, a volume or an instance that is seen to behave otherwise than on the day of the run | No age bounds these grades today. The number says at which distance the readiness lead reads the evidence again by hand |
+| Evidence bound to a revision, with no date that the judge reads | 73: each item of the kinds `simulation` and `model`, and `suffix-damage` | 365 | Another revision. For `suffix-damage`, also at the same revision, a new handoff of the hit gate or a qualification with another result | No age bounds these grades today. The evidence is bound to a revision, and the days alone do not change what it shows of that revision, so the distance to the next reading by hand is the longest |
 
 ## What an age does, and what it does not
 
-`readiness judge` ages a `VERIFIED` grade where its evidence carries a
-date: a reviewer's entry (the source `review`, 12 items), the run record
-of a game day (`gameday:`, 29 items) and a rehearsal of a runbook
-(`runbooks`, the item `runbook-coverage`). The grade stands through the
-last day of the age and reads `STALE` from the next. Evidence with no
-date, or with one after the judging day, reads `UNVERIFIED`. The earliest
-of these limits also bounds the receipt's `valid_until`.
+An age does one thing. Where dated evidence grades `VERIFIED`, ahead of
+the rule on a package with no judge of its own, `readiness judge` lowers
+the grade to `STALE` once the judging day stands more than N days after
+the evidence's date. It raises no grade and keeps none. The dated evidence
+is a reviewer's entry (the source `review`, 12 items), the run record of a
+game day (`gameday:`, 29 items) and a rehearsal of a runbook (`runbooks`,
+the item `runbook-coverage`).
+
+Through day N the age lowers nothing, and every other check still applies.
+A `FAILED` grade stays `FAILED` on both sides of the limit. An otherwise
+`VERIFIED` run of a package with no judge of its own reads `UNVERIFIED`
+through that day and `STALE` from the next. Where the days cannot be
+counted, because the inputs name no judging day or the evidence names no
+date or a later one, a grade that would read `VERIFIED` reads
+`UNVERIFIED`. The earliest limit among the items that read `VERIFIED` also
+bounds the receipt's `valid_until`.
 
 - Each value is a policy and rests on no measurement.
-- An age confers no credit and lifts no gate. An item with no evidence
-  stays `MISSING` at any number, the gate `evidence-age` keeps `lifted`
-  false, and the verdict stays NOT READY.
+- An age confers no credit and lifts no gate. The gate `evidence-age` keeps
+  `lifted` false, and the verdict stays NOT READY.
+- No number stands in for what is missing. `judge` refuses a reviewer's
+  entry with no date, ahead of any receipt. An item that applies and names
+  no source, or an applicable item of the source `review` with no entry,
+  reads `MISSING`. A runbook that an alarm names and that is a `DRAFT` with
+  no rehearsal reads `UNVERIFIED`.
 - For 79 of the 121 items the judge reads no age today: 22 name a source
   of another kind, and 57 name none.
 
 An age replaces no other bound. A reviewer's entry for another revision
-reads `STALE` on its first day, and a rehearsal holds for the runbook's
-bytes alone.
+reads `STALE` on its first day, and a rehearsal holds only while the
+runbook and what its index entry binds stay as they were, a cited section
+and the source of an action among it.
 
 Inside its age, the judge sees no change that the supplied evidence does
 not show. The fourth column names the changes for which the holder of an
-item brings new evidence on the day of the change; no program watches for
-them. Where an event shows that a value is too long, a reviewed change
+item brings new evidence on the day of the change. No program watches for
+them between two runs; `check` and `judge` find some of them when they
+run. Where an event shows that a value is too long, a reviewed change
 shortens it.
 
-A new item may hold null until the readiness lead sets its value. The
-lift of `evidence-age` is a change of its own.
+While the gate `evidence-age` is not lifted, a new item may hold null until
+the readiness lead sets its value, and `check` lists the item. Once the
+gate is lifted, a new item comes with its number, or its change opens the
+gate again; else `check` refuses the record. The lift is a reviewed change
+of its own.
 
 ## The first day on which a limit falls due
 
-For the evidence that stands on 1 January 2027 there is none, because no
-dated evidence stands. Each of the 36 entries of
-`docs/runbooks/failover/index.json` reads `DRAFT` with a null `rehearsal`,
-and the tree holds no run record of a game day and no reviewer's entry.
+No evidence that the tree holds starts a limit. On 1 January 2027 each of
+the 36 entries of `docs/runbooks/failover/index.json` reads `DRAFT` with a
+null `rehearsal`, and the tree holds no run record of a game day and no
+reviewer's entry.
 
-A limit starts with the first dated evidence. Evidence of day D under a
-limit of N days counts through day D + N. For evidence dated 1 January
-2027 that gives:
+Evidence that a caller supplies to `judge` can start one, and its date sets
+the days. For evidence of day D under a limit of N days the last day of
+the age is D + N, and the first stale day is the next. For evidence dated
+1 January 2027 that gives:
 
-| Days | The last day that it counts | `STALE` from |
+| Days | The last day of the age | The first stale day |
 |---|---|---|
 | 7 | 8 January 2027 | 9 January 2027 |
 | 30 | 31 January 2027 | 1 February 2027 |
 | 90 | 1 April 2027 | 2 April 2027 |
 
-So for evidence dated on this day or later, 8 January 2027 is the first
-day on which a limit can fall due: for `provider-quotas` and
-`clock-prerequisite`.
+So for evidence of that date the earliest last day is 8 January 2027 and
+the first stale day is 9 January, for `provider-quotas` and
+`clock-prerequisite`. For evidence of a later date both days move with it.
 
-A limit changes nothing on a day by itself. A run of `judge` past it
-reads the item `STALE`, and the item then keeps the verdict at NOT READY
-unless an accepted exception covers it; no exception covers an item of a
-floor. New evidence of a later day starts its own count.
+A limit changes nothing on a day by itself. Where a run of `judge` past it
+reads an item `STALE`, the item keeps the verdict at NOT READY unless an
+accepted exception covers it; no exception covers an item of a floor. New
+evidence of a later day starts its own count.
