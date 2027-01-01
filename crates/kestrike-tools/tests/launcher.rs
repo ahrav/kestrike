@@ -419,11 +419,12 @@ fn status((code, status): (i32, i32)) -> ExitStatus {
 /// the limit [`held`] looks first, and panics with the limit and the leader's number where the
 /// leader was reaped; where that look fails with another error, it releases the handle and the
 /// helper leaves the call running. Behind a look that finds the leader unreaped, whether it still
-/// runs or has ended, `signal` runs and the helper sends the leader `SIGKILL` through the handle,
-/// so the wait behind that returns once the leader has ended, which that kill brings about also
-/// where `signal` reached nobody: a leader that has left its group, or a signal that could not be
-/// sent. The wait has no limit of its own, and the helper drops what the send and the wait
-/// return. The wait reaps the leader unless the kernel or a wait outside the helper has taken it
+/// runs or has ended, `signal` runs and the helper sends the leader `SIGKILL` through the handle
+/// and waits for its end by [`Pinned::killed`]. That kill ends the leader also where `signal`
+/// reached nobody: a leader that has left its group, or a signal that could not be sent. The wait
+/// has [`PROMPT`] as its bound. Where the kill is not sent, or the leader runs on at that bound, the
+/// panic names the leader and the failure behind the limit's words, and the leader is left running.
+/// The wait reaps the leader unless the kernel or a wait outside the helper has taken it
 /// behind the look, and the panic follows with no further signal and with the same words in both
 /// cases. Behind that wait, and behind the poll that ends the loop, the helper releases the
 /// handle, whose drop then sends nothing. The child is one that the test process does not trace:
@@ -479,9 +480,9 @@ fn finish_within(
             let past = format!("the call ran past {limit:?}");
             let handle = held(handle, &format!("{past}; "));
             signal(group);
-            let _ = handle.signal(libc::SIGKILL);
-            let _ = through(&handle, 0);
-            handle.released();
+            if let Err(error) = handle.killed(PROMPT) {
+                panic!("{past}; the leader {group} is not seen to end: {error}");
+            }
             panic!("{past}");
         }
         thread::sleep(Duration::from_millis(5));
@@ -877,7 +878,7 @@ fn counting(
 }
 
 /// The rows of the case below, each with the name that a run of its own carries under [`ROW`].
-const ROWS: [(&str, fn()); 6] = [
+const ROWS: [(&str, fn()); 7] = [
     ("opens", opens_no_process_by_its_number),
     ("kills", kills_through_the_handle),
     ("waits", waits_through_the_handle),
@@ -886,6 +887,7 @@ const ROWS: [(&str, fn()); 6] = [
     ("first look, another error", || {
         a_first_look_that_fails(libc::EPERM)
     }),
+    ("kills that fail", a_kill_that_ends_no_leader_is_named),
 ];
 
 /// [`finish_within`] opens no process by its number, kills and waits through its handle, and sends
@@ -1234,6 +1236,66 @@ fn waits_name_the_handle() {
     );
 }
 
+/// The row of a kill that does not end the leader. The filter answers each `pidfd_send_signal` call
+/// of the helper's thread and sends no signal. An answer of `EPERM` is a send that fails, and the
+/// helper's panic names it at once. An answer of 0 is a send after which the leader runs on, and the
+/// panic names that at [`PROMPT`], the bound of the helper's wait. The leader sleeps for 30 seconds: a
+/// helper that drops the send's error and waits with no bound comes back behind that sleep, with the
+/// limit's words alone.
+fn a_kill_that_ends_no_leader_is_named() {
+    let errno = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let answer = Arc::clone(&errno);
+    drop(answering(libc::SYS_pidfd_send_signal, move |_| {
+        failure(answer.load(Ordering::SeqCst))
+    }));
+    let refused = io::Error::from_raw_os_error(libc::EPERM);
+    let rows = [
+        (
+            libc::EPERM,
+            Duration::ZERO,
+            format!("its SIGKILL is not sent: {refused}"),
+        ),
+        (
+            0,
+            PROMPT,
+            format!("it runs on {PROMPT:?} behind its SIGKILL"),
+        ),
+    ];
+    for (number, least, tail) in rows {
+        errno.store(number, Ordering::SeqCst);
+        let mut hang = Command::new(bash());
+        hang.args(["-c", "exec sleep 30"])
+            .env_clear()
+            .env("PATH", PATH_TAIL);
+        let mut reached = None;
+        let begun = Instant::now();
+        let hung = catch_unwind(AssertUnwindSafe(|| {
+            finish_within(hang, b"", Duration::ZERO, |group| reached = Some(group))
+        }));
+        let took = begun.elapsed();
+        let group = reached.expect("the limit calls the signal function");
+        let hung = hung
+            .err()
+            .and_then(|payload| payload.downcast_ref::<String>().cloned());
+        let past = format!("the call ran past {:?}", Duration::ZERO);
+        assert_eq!(
+            hung,
+            Some(format!(
+                "{past}; the leader {group} is not seen to end: {tail}"
+            ))
+        );
+        assert!(
+            least <= took && took < least + Duration::from_secs(10),
+            "the panic comes {took:?} behind the call's start, at {least:?} and ahead of the leader's own end"
+        );
+        assert_eq!(
+            self::leader(group),
+            Leader::Running,
+            "premise: no signal reached the leader {group}"
+        );
+    }
+}
+
 /// Ends the process of `pin` by `SIGKILL` through the pin and takes its status. Nothing goes
 /// through the pin until a look through it has answered for a process whose parent is the calling
 /// thread or that the thread traces, as [`held`] looks for the helper: a helper under test can
@@ -1243,16 +1305,15 @@ fn waits_name_the_handle() {
 /// # Errors
 ///
 /// The look's error, which is `ECHILD` for a process that the look does not answer for: the pin
-/// is then released, so its drop sends nothing. Behind the look, the error of the read, of the
-/// send or of the wait; no wait follows a send that fails.
+/// is then released, so its drop sends nothing. Behind the look, the error of the read or of
+/// [`Pinned::killed`].
 fn ended_behind_a_look(pin: Pinned) -> io::Result<(u64, Option<(i32, i32)>)> {
     if let Err(error) = through(&pin, libc::WNOWAIT | libc::WNOHANG) {
         pin.released();
         return Err(error);
     }
     let sent = pending(pin.pid);
-    let report = pin.signal(libc::SIGKILL).and_then(|_| through(&pin, 0));
-    pin.released();
+    let report = pin.killed(PROMPT);
     Ok((sent?, report?))
 }
 
