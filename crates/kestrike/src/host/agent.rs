@@ -32,6 +32,18 @@
 //!   the restart grace through 60 s after its receipt and exceeds it one microsecond later. If `Starting`
 //!   remains the latest published status after a park, the same restart grace applies to the `Starting` row.
 //!   The bit is host-wide.
+//!   The bit passes over a role that carries the takeover mark: its hold, its silence and its missing status turn
+//!   no bit. The agent marks a role at the accepted sync that newly names this host owner of it, where it still
+//!   holds a nomination it sent for the shard whose target reads the record's generation and an attempt below the
+//!   record's, and where it took no status of a served tenure ([`Status::served`]) that names that shard and
+//!   volume and a tenure of that generation above the target's. The mark ends at a status of a served tenure of
+//!   the role, at an accepted sync that names another owner or another active volume for the shard, and with the
+//!   agent, which keeps it in memory.
+//!   The agent reads the synced record and the statuses it took and no result of a write, so it also marks a
+//!   planned transfer's target and a role that another host held between two syncs where that nomination stands,
+//!   marks a role whose serving status never reached it, and marks no role gained after a sync ended the
+//!   nomination or after the agent restarted; the mark covers neither another role of the host nor a fence that
+//!   comes by another road, and the gap between two accepted syncs has no bound in seconds.
 //!   Peers read a false bit in the detector's onset count of windows as a declared failure (DECLARED-FRESH in
 //!   `failover::detect::host`), which the arbiter nominates on the ordinary quorum while every counted vote reads
 //!   silent or declared and the declarations of fewer than [`SELF_SUSPECT`] hosts stand at the standby's detector
@@ -504,6 +516,9 @@ struct Baseline {
     volume: VolumeId,
     incarnation: Incarnation,
     tenure: (ShardGeneration, ActivatedEpoch),
+    /// `served` is the shard and tenure of the last status of a served tenure ([`Status::served`]) that the agent
+    /// took of the volume, which each later baseline of the volume carries over.
+    served: Option<(Shard, (ShardGeneration, ActivatedEpoch))>,
     io: u64,
     completions: u64,
     other_version_frames: u64,
@@ -597,6 +612,7 @@ pub struct Agent {
     /// The shards, each with its record's active volume, that the last sync lists with this host owner and a
     /// standby on another host.
     standby_named: Vec<(Shard, VolumeId)>,
+    /// The owned roles that carry the takeover mark (HOST-HEALTH), which [`Agent::healthy`] passes over.
     took_over: Vec<(Shard, VolumeId)>,
     /// Each entry pairs a `standby_named` role awaiting status with the timestamp of the first sync in its current
     /// run of consecutive mentions.
@@ -1690,10 +1706,15 @@ impl Agent {
                         let gained = status.other_version_frames.saturating_sub(frames);
                         self.other_version_frames =
                             self.other_version_frames.saturating_add(gained);
+                        let served = match status.served() {
+                            true => Some((status.shard, tenure)),
+                            false => baseline.and_then(|at| self.baselines[at].served),
+                        };
                         let next = Baseline {
                             volume: status.volume,
                             incarnation: status.incarnation,
                             tenure,
+                            served,
                             io: status.io,
                             completions: status.completions,
                             other_version_frames: status.other_version_frames.max(frames),
@@ -2108,12 +2129,19 @@ impl Agent {
         (self.unserved).retain(|kept| owned.contains(&kept.role));
         (self.took_over).retain(|kept| owned.contains(kept));
         let nominated = |r: &&ShardRecord| {
+            let served = (self.baselines.iter())
+                .find(|kept| kept.volume == r.active)
+                .and_then(|kept| kept.served)
+                .filter(|&(shard, (generation, _))| shard == r.shard && generation == r.generation)
+                .map(|(_, tenure)| tenure);
             self.kept.iter().any(|kept| {
                 let target = kept.nominated.nomination.target;
+                let above = |tenure| held_tenure(target).is_none_or(|aimed| tenure > aimed);
                 kept.sent_at.is_some()
                     && kept.nominated.shard == r.shard
                     && target.generation == r.generation
-                    && target.attempts.checked_add(1) == Some(r.attempts)
+                    && target.attempts < r.attempts
+                    && !served.is_some_and(above)
             })
         };
         let taken = (sync.records.iter())
