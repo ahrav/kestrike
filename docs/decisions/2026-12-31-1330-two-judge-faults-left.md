@@ -23,6 +23,13 @@ on that table in [Decisions](../DECISIONS.md) say. So the change would take the
 count from no run. It would leave the repaired executor with no run of its
 own, and a figure stands for an executor behind such runs alone. The cure is
 owed at the kind's next seal, whatever the reason of that seal.
+The cure is in since 2027-01-01, ahead of that seal: the tenure compares
+the directory at the state path with the admitted one ahead of its bind
+and takes its lock through a descriptor of that directory, so the
+sentence on this tenure in the entry of 2026-12-15 in
+[Decisions](../DECISIONS.md) that opens "A measure runs its tenures" no
+longer holds, and the runs of the repaired function are those that come
+behind this change.
 
 **The Kani adapter of the pinned `formal` build takes each line of a
 check's output that opens with `CBMC` and a digit as a report of the

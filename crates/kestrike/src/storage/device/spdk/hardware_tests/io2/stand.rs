@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::super::AbortOnUnwind;
 use super::super::cell::binding::OwnerLock;
+use super::super::cell::commands::pinned;
 use super::super::cell::device::{
     Bound, Queued, Sessions, Spdk, arena, drawn, finish, no_iommu_allowed, reported, unbound,
 };
@@ -194,7 +195,7 @@ impl<'a> Stand<'a> for Volume<'a, '_> {
     }
 }
 
-/// The refusal of a tenure whose owner lock holds another directory than the one the run was admitted in.
+/// The refusal of a tenure in another directory than the one the run was admitted in, whether the tenure reads that directory at the state path ahead of its bind or from its owner lock behind it.
 pub(super) const ELSEWHERE: &str =
     "the tenure's owner lock holds another directory than the one the run was admitted in";
 
@@ -210,7 +211,20 @@ pub(super) const ELSEWHERE_NAMED: &str =
 pub(super) const TWO_ADMITTED: &str =
     "the tenure's values state another admitted directory than the one it is asked for";
 
-/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the cell's custody check ahead of the run, which lodges the stop mark early only where a run with no IOMMU is allowed, and the mark settled behind the run, where one is lodged late for an unproven stop in either mode. The tenure runs only in the directory the run was admitted in, which `admitted` lends an open descriptor of: the call reads that directory's device and inode numbers from the descriptor ([`numbers_of`]) and holds the tenure to them. A run that lends no descriptor, or one whose descriptor gives no numbers of a directory, is refused with [`UNREAD`] ahead of the bind, so the kind's steps take no lock and make no entry for it. The kind's steps take the tenure's lock by the state directory's name, and a lock that holds another directory is refused with [`ELSEWHERE`] directly behind the bind, ahead of the stop mark, the store's recovery and the zeroing. A lock that the tenure hands back or moves into `custody` therefore holds the admitted directory. The borrow holds the descriptor open from the read of the numbers through both comparisons, the one with the cell's values and the one with the tenure's lock: the directory stands for that long, so the numbers compared are its own and pass to no other directory in between, and a lock that holds a directory of those numbers holds that directory. Behind the second comparison the tenure's lock holds the directory by its own descriptor, and nothing rests on the borrow. The cell's values `of` can state the admitted directory as well, in the form of the cell that holds a member for it: values that state other numbers than the ones read from the descriptor are refused with [`TWO_ADMITTED`] ahead of the bind, so the directory the cell's steps are told of and the one the tenure is held to are one. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
+/// The directory at the state path `state`, opened with no link followed at its last name, where its device and inode numbers are `admitted`, or else the tenure's refusal: [`ELSEWHERE`] for another directory, and the error's kind where no directory opens there. The open makes, changes and locks no entry.
+fn opened_at(state: &Path, admitted: (u64, u64)) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let mut options = std::fs::OpenOptions::new();
+    let opened = options.read(true).custom_flags(flags).open(state);
+    let opened = opened.map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    match numbers_of(&opened) == Some(admitted) {
+        true => Ok(opened),
+        false => Err(ELSEWHERE.to_owned()),
+    }
+}
+
+/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the cell's custody check ahead of the run, which lodges the stop mark early only where a run with no IOMMU is allowed, and the mark settled behind the run, where one is lodged late for an unproven stop in either mode. The tenure runs only in the directory the run was admitted in, which `admitted` lends an open descriptor of: the call reads that directory's device and inode numbers from the descriptor ([`numbers_of`]) and holds the tenure to them. A run that lends no descriptor, or one whose descriptor gives no numbers of a directory, is refused with [`UNREAD`] ahead of the bind, so the kind's steps take no lock and make no entry for it. The kind's steps are handed no name. Ahead of the bind the call opens the directory at the state path ([`opened_at`]): another directory than the admitted one is refused with [`ELSEWHERE`], a path at which no directory opens is refused by the error's kind, and in both cases the kind's steps are asked for nothing. The steps then take the tenure's lock at the path of that descriptor ([`pinned`]), so the lock and every change the steps make behind it fall in the admitted directory, whatever takes the state path behind the comparison. A lock that holds another directory all the same is refused with [`ELSEWHERE`] directly behind the bind, ahead of the stop mark, the store's recovery and the zeroing. A lock that the tenure hands back or moves into `custody` therefore holds the admitted directory. The borrow holds the descriptor open from the read of the numbers through the three comparisons, with the cell's values, with the directory at the state path and with the tenure's lock: the directory stands for that long, so the numbers compared are its own and pass to no other directory in between, and a lock that holds a directory of those numbers holds that directory. Behind the last comparison the tenure's lock holds the directory by its own descriptor, and nothing rests on the borrow. The cell's values `of` can state the admitted directory as well, in the form of the cell that holds a member for it: values that state other numbers than the ones read from the descriptor are refused with [`TWO_ADMITTED`] ahead of the bind, so the directory the cell's steps are told of and the one the tenure is held to are one. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
 pub(crate) fn tenured<T>(
     of: &Tenures<'_>,
     io: &mut Option<Value>,
@@ -229,9 +243,11 @@ pub(crate) fn tenured<T>(
     if !cell_form::agreed(of, numbers) {
         return Err(Untenured::refused(TWO_ADMITTED.to_owned()));
     }
+    let named = opened_at(of.state, numbers).map_err(Untenured::refused)?;
     let (lock, env) = of
         .binder
-        .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
+        .bound(&pinned(&named), of.binding, of.boot, of.shape.cpus)?;
+    drop(named);
     if identity(&lock) != Some(numbers) {
         return Err(Untenured::refused(ELSEWHERE.to_owned()).behind(unbound(env)));
     }

@@ -86,7 +86,7 @@ const LATER: [(&str, &str); 18] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
-        "94bf9b79dd22d61c9aaee3c6a9dadc8b2c9616d2c857cc08eead25b91794b8cc",
+        "6444b3e7a6c8cdc9a7dc4b0df6471f46cc1f4d91cc9c6f6796b935e1d127db04",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/pass.rs",
@@ -94,7 +94,7 @@ const LATER: [(&str, &str); 18] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
-        "d9b2a89b2b0fb3309fda7b7fe756136f1bac51417a5cf9f2332bf1138fc1ae6e",
+        "8ab8bba25673578ca6dbe9d85ea1116f6b7d876269fcd9fc1b2e5f241367ecf5",
     ),
 ];
 
