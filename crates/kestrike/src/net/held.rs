@@ -236,6 +236,12 @@ impl HeldPairs {
         }
     }
 
+    /// The run of `page`'s writable pairs that one write carries, in the order held: every pair, or the pairs
+    /// ahead of a cut. The cut stands at the first pair behind [`REPEATED_KEYS`] pairs whose key shares its first
+    /// eight bytes with the key of a pair held ahead of it; the count passes over a pair that repeats a held
+    /// entry. The cut compares those eight bytes alone, so distinct keys that share them count as one key: the
+    /// write can then end ahead of a pair whose key is new to it, and each pair behind the cut waits for a later
+    /// write of the page.
     fn write_of(&mut self, page: u16) -> Range<usize> {
         let run = self.run(page);
         if run.len() <= REPEATED_KEYS {
