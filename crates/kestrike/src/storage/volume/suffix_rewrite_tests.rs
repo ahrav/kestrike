@@ -27,10 +27,10 @@
 //! The tenure is `warm::sim_tests::tenure` and `observe`'s own ticks are `bootstrap_tests::tick`. The block's
 //! first write is the one `first_write` of `warm::suffix_sim_tests` returns, which `warm::sim_tests` hands on; it
 //! ticks through `warm::tests::tick`, which also releases a parked helper pool's terminals, and this tenure parks
-//! none. `first_write` returns the last write in the device's capture, of any region, so `observe` holds the token
-//! to the block's unit among the delta region's writes: the check shows that the write is the block's. `observe`
-//! faults the write itself, after it read the write's bytes: `fail_first_write` of `warm::suffix_sim_tests` hands
-//! back neither the token nor the bytes.
+//! none. `first_write` takes the last write the device accepted at the journal command's own place, and `observe`
+//! holds the token to the block's unit among the delta region's writes, by the unit it computes from the LSN: the
+//! check shows that the write is the block's. `observe` faults the write itself, after it read the write's bytes:
+//! `fail_first_write` of `warm::suffix_sim_tests` hands back neither the token nor the bytes.
 
 use std::sync::atomic::Ordering;
 

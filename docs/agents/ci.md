@@ -303,7 +303,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Ten modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 55 ignored commands a cell starts
+   `command_unit_test!`: they hold the 65 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -344,7 +344,8 @@ Pull requests and pushes to `main` run, in dependency order:
    it reads as no path, and its limits. The path of a documentation step is
    left unread as such where it stands behind `--doc` on a line that is
    `step`, a name, `deadline`, a limit, then `cargo`, `cargo "+$NAME"` or
-   `"${NAME[@]}"`, then `test`, any plain words, `--doc` and words to the line's
+   `"${NAME[@]}"`, where the script assigns the array once as a Cargo command up
+   to its word `cargo`, then `test`, any plain words, `--doc` and words to the line's
    end, every word but those two quoted ones of letters, digits and
    `_:-.=/+,@`, with no word `--` or `--doc` ahead of that `--doc` and no
    `--lib` in the line's code. On a documentation step of another form the
@@ -355,8 +356,8 @@ Pull requests and pushes to `main` run, in dependency order:
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
    [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
    state that form, the one of a list's entry and their limits. The check reads
-   the script as it is written: it sees no path that Bash builds by an expansion
-   or out of quoted parts, as `{host,storage}::`.
+   the script as it is written: it sees no path that Bash builds by an expansion,
+   as `{host,storage}::`.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -1132,8 +1133,9 @@ A plain declaration stays lawful. Wrap one only where all of this holds:
   the call keeps. One without an attribute, in a test-only file, gains
   `#[cfg(test)]` on its call.
 - No list of `frozen_paths`, in the `project.yaml` of `chaos/`,
-  `verification/invariants/` and `verification/checkpoint-recovery/`, covers
-  the declaring file or a file at or below the module.
+  `verification/invariants/`, `verification/checkpoint-recovery/` and
+  `verification/recovery-and-handoff/`, covers the declaring file or a file at
+  or below the module.
 - No JSON record under `scripts/`, `verification/` or `chaos/` holds, as a whole
   string, the path by which the test listings name the module or a module or
   test below it. Neither check below judges this; search as with
@@ -1328,6 +1330,11 @@ switch in the shared queue. Use the full gate for any doubt about the
 files, the profile or a worker. Keep the review, scan, hold, source push
 and publication rules for both gates.
 
+[Publishing first](#publishing-first) is the wider form: a ten-minute
+check before publication, the full gate behind it, and a revert on a
+failure. It replaces the short gate for each class that the build lead
+enables there.
+
 #### Choosing the gate
 
 A short batch has one to eight clean two-parent merges. Check each merge
@@ -1479,7 +1486,7 @@ too and stand in the first table.
 | `--test storage_unit` | `storage::device::spdk::withheld_tests::the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_the_grant_once` |
 | `--test storage_unit` | `storage::readiness_tests::every_production_readiness_word_writer_is_named` |
 | `--test storage_unit` | `storage::volume::open::tests::every_code_has_a_row_and_every_row_names_a_test_that_exists` |
-| `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other` |
+| `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_eighteen_holders_and_no_other` |
 
 Add a case here when it starts to read sources outside its own top
 directory, or to call `oracle::guard_tests::workspace`. Follow each
@@ -1605,13 +1612,15 @@ Keep the first record. Apply [the lane evidence rules](#lane-evidence-and-flaky-
   its open issue from before the run. Check the complete first run of
   the command. The named case must be its only failure. If any other
   case or step failed, or the log is incomplete, keep the hold.
-  Repeat only the failing command once, alone on the same commit with
-  the same inputs. Keep both results. If it passes, the build lead
-  and hold owner can clear this failure. Count the full gate as passed
-  only when all its other commands pass too. With no prior issue or
-  a second failure, keep
-  the hold for a repair and its full pass. Assign an owner within an
-  hour of a case's third failure in a day.
+  The driver repeats the failing command at once and asks nobody first.
+  Repeat it once, alone on the same commit with the same inputs. Use the
+  same worker while it is healthy, since its build is there. Keep both
+  results. If it passes, the driver records the case, its issue and both
+  logs in the shared queue, and that record clears this failure. Count
+  the full gate as passed only when all its other commands pass too. With
+  no prior issue or a second failure, keep the hold for a repair and its
+  full pass. Assign an owner within an hour of a case's third failure in
+  a day.
 - For a proven host fault, the build lead and hold owner record the
   cause and the correction. Assign a healthy worker to the original
   reservation and repeat the full gate with the same inputs. Only
@@ -1627,6 +1636,170 @@ failures or holds and fewer than three pending. Advance
 [the verified branch](#the-verified-branch) in order through full passes.
 A repair can cover a failed batch only with that recorded resolution.
 A later pass alone cannot clear an earlier failure or a gap.
+
+#### Publishing first
+
+Publish a batch behind the quick check and run the full gate on the
+published tip. A batch takes the full gate first when it changes any of
+these:
+
+- a frozen path
+- a rule or program that controls a gate, the push lock, the publisher's
+  choice of branch or the advance of `verified`, and every file under
+  `.github/`
+- a file in the GenMC row of
+  [the table of readers](#sources-read-from-another-crate), whose own run
+  neither gate holds
+- a file whose check lets it move only forward and so refuses a plain
+  revert: [the landed format table](#the-landed-format-table),
+  `verification/measurement/revisions.json`, `verification/ledgers.txt`, and
+  `contract.json` and `status_contract.json` under
+  `crates/kestrike/src/failover/report/`
+- a class that the build lead has not enabled
+
+There are two classes: the sources under `crates/kestrike/src/storage/` and
+`crates/kestrike/src/failover/`, and every other path. The table of classes
+by path, the search for readers, and the limits on deletions, renames and
+binaries belong to the short gate and do not apply here. The full gate runs
+each deferred reader minutes later, and a failure is reverted.
+
+**The quick check** runs on the exact tip to be published:
+
+- the [checks of each merge](#a-landing-gate-outside-the-workflow) and the
+  batch check for Python
+- the `comment-policy` script commands, `rustfmt`, the atomic-site census
+  and the Verus trust inventory
+- Clippy on all targets of the workspace
+- the filters under [Running the checks](#running-the-checks) and
+  [Whole-tree scans](#whole-tree-scans)
+- for a batch that changes `crates/kestrike-tools/`, the tests of the
+  changed modules there
+
+The author's own run of the changed modules' tests on the reviewed head
+stays required. Hold the quick check to ten minutes from its start to its
+result. When the median of the last twenty runs is above that, speed up its
+slowest command or move it behind publication. The checks of each merge, the
+`comment-policy` commands and Clippy never move. After a move, take both
+classes back to the full gate first until the seven-day record below stands
+for the smaller check.
+
+**Before the switch,** the build lead records all of these in the shared
+queue, for each class on its own:
+
+- Ten quick checks on gate hosts, with a median of ten minutes or less.
+- Every full gate failure of the last seven days, as a failure by chance or
+  a real one. For each real one, state whether the quick check refuses the
+  same tree. Fewer than one batch in fifty had a real failure that the
+  quick check passes.
+- One rehearsal of the [revert](#reverting-a-failed-batch) on a scratch
+  branch, from the failure to the passing quick check.
+- Every reader that builds or deploys from this repository takes `verified`
+  and not `main`.
+
+Take a class back to the full gate first when more than two of its last
+hundred batches were reverted. Keep it there until the cause is repaired.
+
+The reservation of a full worker, the locked push and the limit of three
+pending results under
+[Publishing and catching up](#publishing-and-catching-up) hold here too.
+
+#### Reverting a failed batch
+
+This replaces the hold for a repair when a batch that was published first
+fails its full gate. The driver does it and waits for nobody.
+
+1. Stop ordinary pushes and keep the first record.
+2. If the only failure is a known intermittent test, repeat it as
+   [above](#publishing-and-catching-up). On a pass, resume pushes and stop
+   here. On a second failure, go to step 4.
+3. For any other failure, repeat each failed command once, alone. If they
+   all pass, open an issue for each failed case that has none and run the
+   full gate again on the same tip. The batch counts as pending again and
+   pushes resume. A pass of that gate is the recorded resolution of the
+   first failure. If it fails on any case, go to step 4.
+4. Run the failing command on the base of the batch and on each of its
+   merges, side by side on the free hosts. If the base fails through a merge
+   that is already being reverted, link that record and open no new hold. If
+   it fails for another reason, the batch is not the cause: keep the hold and
+   find the cause as [above](#publishing-and-catching-up). Otherwise the
+   first merge that fails is the one to revert. If none is named in fifteen
+   minutes, revert every merge of the batch.
+
+   One run settles nothing for a case that was known as intermittent or has
+   passed once on this tip. Run its command on the base as many times as on
+   all the merges together. If the base fails once, the batch is not the
+   cause. If no merge is named, revert nothing and start reproduction. Keep
+   the hold until a repair of the case has its full pass, which is the
+   recorded resolution.
+5. On the tip of `main` run `git revert -m 1` on the merge, and on each later
+   merge that depends on it, newest first. If a revert conflicts, start again
+   from the tip and revert every merge down to the faulty one, newest first.
+   That gives back the tree from before it. The driver then lands the good
+   merges among them again, by reverting their reverts in the next batch.
+   Where any merge to revert changes a frozen path or a file that moves only
+   forward, revert nothing. Keep the hold and repair the fault in a reviewed
+   change, and leave a frozen path to
+   [its own route](../DECISIONS.md#guidance).
+6. Run the quick check and the command that failed on the reverted tip.
+   Two of its checks ask for a record of what the revert takes back. Put
+   each into the revert's own commit:
+   - `verify-receipts admit` refuses an invariant that goes back to its
+     earlier text. Add one [intake row](#intake) for each record it names, as
+     `contract-change-<record>-back-to-its-earlier-text`, with the
+     `property_action` `none` and the failed gate as the reason. Put an
+     ordinal behind the name where the register holds it already.
+   - The scan for weakened tests names a change that only undoes the
+     reverted merge. Add its `Weakens-Test` line to the commit message.
+
+   Also run each check that [Source pushes](#source-pushes) selects for the
+   files that the revert changes. Publish the tip ahead of the queue through
+   the push lock. It needs no review, since it only takes reviewed changes
+   back.
+
+   If a check still refuses the revert, or the failed command fails on the
+   reverted tip, publish nothing. Keep the hold and repair the fault in a
+   reviewed change. Here and in step 5, the full pass of that repair is the
+   recorded resolution for the failed batch and for each tip on top of it
+   that failed on the same fault. Where a check refused the revert because a
+   file moves only forward, add that file to the list under
+   [Publishing first](#publishing-first).
+7. Resume ordinary pushes once the revert is on `main`. Stop the full gates
+   still running on tips between the faulty merge and the revert, since each
+   holds the fault. Run the full gate on the revert's tip. Its pass is the
+   recorded resolution for the failed batch and for each tip between the
+   faulty merge and the revert, whether its gate failed on that fault or you
+   stopped it. `verified` moves to the revert's tip.
+8. Tell the author. To land the change again, branch from `main`, revert the
+   revert and add the repair in a new pull request. Merging the old branch
+   again brings nothing back, since its commits are in the history of `main`.
+   That pull request takes the full gate first.
+
+#### The runs behind a failed batch
+
+Each batch is built on the proposed tip of the batch ahead. A failure
+ahead spoils the runs behind it only when a change in the failed batch
+caused it. When a full gate, a short gate or a quick check fails before
+publication, publish nothing from that batch or behind it. Let the runs
+behind it go on, and take the step that fits the cause:
+
+- **A known intermittent test** is the only failure. Repeat it as above.
+  New batches may start behind it meanwhile. If it passes, publish the
+  batches in order as their own gates pass.
+- **A proven host fault** caused the failure. Repeat the gate on a healthy
+  worker as above. New batches may start behind it meanwhile. After it
+  passes, publish the batches in order as their own gates pass.
+- **A change in the batch** caused the failure. Stop the runs behind it
+  and discard their results. Rebuild those batches without the change and
+  its dependents.
+- **The cause is not known yet.** Start reproduction under
+  [the lane evidence rules](#lane-evidence-and-flaky-tests), keep the
+  runs and start no new batch behind them. If a rebuilt batch or the
+  reproduction needs a host and none is free, stop the run furthest back.
+
+Use a kept result only when every base, head, merge commit, tree, profile
+and required input in the chain is the one reserved for that run. A pass
+further back does not clear the failure ahead. The exception for an
+[independent batch](#lane-evidence-and-flaky-tests) stays as it is.
 
 ### The verified branch
 
@@ -1646,7 +1819,7 @@ command. Check both results in the original record. Require the
 complete first log of that command to show only the named case failed.
 Every other command must have passed on its first run. In the publication log,
 link that record to the case, its issue open before the run and the
-clearance by the build lead and hold owner. Missing evidence or an
+driver's record of the repeat. Missing evidence or an
 unresolved hold keeps `verified` in place.
 
 Advance only by fast-forward to that batch tip on the first-parent history
@@ -6400,6 +6573,12 @@ Keep the reviewed head when only `main` advances. Update the source branch
 for a fix, a dependency, a conflict or an explicit base or stack requirement.
 Combine updates that can wait for the same push.
 
+Once a head has its required read and no open blocker, do not push a fix
+for a suggestion alone. The push changes the head and starts its reviews
+again. List the suggestion under "Review remainder" in the pull request's
+description, as [Landing](../DECISIONS.md#landing) directs. Include the fix
+when a blocker, a conflict or a failed check needs a push anyway.
+
 A [pre-push hook](#pre-push-checks) run satisfies a rule to run a check
 before pushing when it runs the required command on the same tip with the
 required inputs and base. Run it separately if the rule explicitly asks for
@@ -9027,8 +9206,21 @@ pull request that cites a mutation report, follow
   features, filters and lane settings. For other cases run
   `bash scripts/tool.sh reproduce-test`. Use a separate Cargo target
   directory. Finish the run before the next merge that touches the same
-  Cargo package, with one exception for an unpublished batch.
+  Cargo package, with three exceptions.
 
+  A known intermittent test that passed its recorded repeat under
+  [Publishing and catching up](#publishing-and-catching-up) holds no merge.
+  Its open issue holds the diagnosis, and the landing needs no
+  `reproduce-test` run for that failure.
+
+  For a batch that was [published first](#publishing-first), the steps under
+  [Reverting a failed batch](#reverting-a-failed-batch) say when pushes stop
+  and resume. Reproduction goes on beside them and holds no merge, except
+  where those steps keep the hold. This also
+  covers a case that crashed or timed out: its revert lands behind the quick
+  check and takes its full gate on the published tip.
+
+  The third exception is for an unpublished batch.
   The driver may publish an independent batch during a `reproduce-test`
   run only when the original harness reported the named case as failed.
   A lab case, doc test, crash or timeout cannot use this exception.
@@ -9052,10 +9244,10 @@ pull request that cites a mutation report, follow
     exception. No short gate or isolated retry qualifies.
 
   Keep every other publication hold. Uncertain causes, intermittent failures
-  and incomplete records still require the result before the next merge
-  that touches the package. If the case fails on a batch that excludes
-  the change, or if the diagnosis proves wrong, stop publication and
-  investigate. The driver collects the result even if the pull request
+  without that recorded pass and incomplete records still require the result
+  before the next merge that touches the package. If the case fails on a
+  batch that excludes the change, or if the diagnosis proves wrong, stop
+  publication and investigate. The driver collects the result even if the pull request
   closes. A lab case needs its own result line as described below. Cite
   the command, exit status and named case result for a doc test in the
   same place as the evidence below. Neither run uses `artifact.json`.
