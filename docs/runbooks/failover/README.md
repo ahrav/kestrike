@@ -42,9 +42,10 @@ the guide's decision table, which names that procedure's index id.
 - **A blocked shared read blocks the step.** A step whose target proof or
   action needs a read that a section of [the shared observations](#shared-observations)
   marks `TBD - BLOCKS EXECUTION` stops at that read, as a step that carries the
-  mark itself does, and escalates the same way. On this tree one shared read
-  carries the mark: the file that holds a host's report
-  ([reading a host report](#reading-a-host-report)).
+  mark itself does, and escalates the same way. On this tree two shared reads
+  carry the mark: the file that holds a host's report
+  ([reading a host report](#reading-a-host-report)), and the age of a report in
+  [the serving check](#the-serving-check).
 - **An unknown ownership write is read, never retried.** After a shard-record
   write whose outcome is unknown, read the shard record before any other act,
   and act on what it names ([RB-unknown-write](RB-unknown-write.md)).
@@ -930,9 +931,10 @@ state directory's lab store, under that directory's host number and key, with
 its volume's entry under the lab store's shard or, on a drive of several
 owners, each range's under a shard of its own: a reader merges no two
 directories' files and reads none as a whole host's. It holds the last report installed, which stays behind a stop, a
-`reset`, a start that built no agent and a failed install, so a reader judges
-whether it is current by the writer boot, the sequence and the stamp its bytes
-carry. One sign that another host report gives of a child on another link
+`reset`, a start that built no agent and a failed install, and the writer
+boot, the sequence and the stamp its bytes carry do not show that it is
+current ([the serving check](#the-serving-check), step 5). One
+sign that another host report gives of a child on another link
 version is not this file's: its `producer.missing` reads unavailable, since
 the supervisor gives its agent no sync, so no `producer-missing` ticket
 follows from it. In this file, as in any host report, a status that is refused
@@ -1070,14 +1072,13 @@ A step that asks whether the owner of a shard serves asks it by this check:
 4. Read the shard record again. It names the same owner, active volume, `g` and `E`. Where it names others,
    begin again at 2 with the new record, inside the step's own time: a pair read ahead of the record that
    selects a tenure says nothing of that tenure.
-5. Both reports are fresh: a bound on the time from each seal to its read, the delivery in it, lies inside
-   the age that the deployment admits. A recent read and the rise of `sequence` give no such bound. The
-   stamp `sealed_at_us` is a best-effort reading of the writer's wall clock, and gives one only with a stated
-   bound on the error between that clock and the reader's. This tree specifies neither the age nor a read that
-   bounds the time, so a reader leaves the check unproven. On a lab build's own host the two clocks are one,
-   and the stamp is still no less than the writer's stamp before it: behind a clock that stepped back, an old
-   report can carry a recent stamp. There the reader records the age that he took where evidence bounds the
-   steps of that clock, and leaves the check unproven where none does.
+5. Both reports are fresh: a bound on the time from each seal to the act that rests on the check, the
+   delivery in it, lies inside the age that the deployment admits. Where one act rests on the check of
+   several shards, that holds for each pair. No age and no read of that time are specified:
+   `TBD - BLOCKS EXECUTION`, and the check is unproven without them. A recent read, the rise of `sequence`
+   and the stamp `sealed_at_us` bound no age, on a lab build's own host either: the stamp is the later of
+   the writer's wall clock and its previous stamp, so behind a clock that stepped back an old report can carry a
+   recent stamp.
 
 The `sequence` orders the seals and dates none of them. Where a step needs a status from behind an event, as from
 behind a recovery, no order of seals shows it: the owner takes its status ahead of publishing it, and that status
@@ -1758,12 +1759,12 @@ step that needs one stops.
 | `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
 | `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
 | `{soak_executable}` | The absolute path of the `kestrike-soak` executable of the build whose declared format set step 11 of [RB-activation](RB-activation.md) reads. | run |
-| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. | site |
+| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. `{recovery_wait}`, `{replacement_wait}` and `{restart_wait}` also hold [the serving check](#the-serving-check) behind the start that they wait for, with its two reports and its last read of the shard record, since steps that they bound end on that check. | site |
 | `{evidence_store_wait}` | A time the operator file gives, which bounds in sum the operations in `{evidence_store}` that one step makes under `{directory_lock}`. | site |
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
 | `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
-| `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2, in step K2 of [RB-attach-slots](RB-attach-slots.md) and in step 5 of [RB-retirement](RB-retirement.md). | site |
+| `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2, in step K2 of [RB-attach-slots](RB-attach-slots.md) and in step 5 of [RB-retirement](RB-retirement.md). It also holds [the serving check](#the-serving-check) behind the successor's start, with its two reports and its last read of the shard record. | site |
 | `{store_poll}`, `{zone_hold_review}`, `{held_owner_review}` | Three intervals: between the reads of RB-store-degraded's step 2, between the reviews of a zone hold, and between the reads of a shard whose owner holds, in step H1 of [RB-blocker](RB-blocker.md) and in the row `load-refused` of [RB-route-recovery](RB-route-recovery.md). | site |
 | `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
 | `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. The site sets `{wave_window_us}` above the longest time that an owner of its own is out at a restart ([RB-wave](RB-wave.md#what-the-code-does)). | site |
