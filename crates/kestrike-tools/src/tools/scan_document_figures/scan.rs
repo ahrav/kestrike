@@ -1,7 +1,8 @@
 //! [`compared`] reports verdicts for new text in changed `head` pages under `docs/`. [`Free`] states which
 //! text of the other commits counts as existing text, even across paths.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::tools::no_python::Start;
 use crate::tools::tracker_references::{Entry, Mode, entries, texts};
@@ -27,7 +28,7 @@ pub struct Line {
     pub line: usize,
     pub verdict: Verdict,
     /// As [`Part::under`].
-    pub under: String,
+    pub under: Rc<str>,
     pub text: String,
 }
 
@@ -54,22 +55,26 @@ fn placeholder(text: &str) -> bool {
     PLACEHOLDERS.iter().any(|word| read.contains(word))
 }
 
-/// `texts_of` adds to `held` the text of each part that `kept` takes behind its [`Part::under`], and of each
-/// untaken mark, from the pages that `listed` names.
+/// Texts by the [`Part::under`] of the place where each stands.
+type Held = HashMap<Rc<str>, HashSet<String>>;
+
+/// `texts_of` adds to `held` the text of each part that `kept` takes, and of each untaken mark, from the pages
+/// that `listed` names.
 fn texts_of<'a>(
     start: Start<'_>,
     listed: impl Iterator<Item = &'a Entry>,
     kept: fn(&Part) -> bool,
-    held: &mut HashSet<(String, String)>,
+    held: &mut Held,
 ) -> Result<(), String> {
     let ids: BTreeSet<&str> = listed.map(|entry| entry.id.as_str()).collect();
     let ids: Vec<&str> = ids.into_iter().collect();
     texts(start, &ids, &mut |_, bytes| {
         let read = page(&String::from_utf8_lossy(bytes));
-        let parts = read.parts.into_iter().filter(kept);
-        held.extend(parts.map(|part| (part.under, part.text)));
-        let untaken = read.untaken.into_iter();
-        held.extend(untaken.map(|(_, text)| (String::new(), text)));
+        for part in read.parts.into_iter().filter(kept) {
+            held.entry(part.under).or_default().insert(part.text);
+        }
+        let untaken = read.untaken.into_iter().map(|(_, text)| text);
+        held.entry(Rc::default()).or_default().extend(untaken);
     })
 }
 
@@ -81,14 +86,14 @@ fn freed(
 ) -> Result<(), String> {
     let page = |entry: &&Entry| entry.path.starts_with(PAGES);
     let texted = |entry: &&Entry| page(entry) || entry.path.ends_with(b".md");
-    let mut held = HashSet::new();
-    texts_of(start, fork.iter().filter(texted), |_| true, &mut held)?;
-    let words: HashSet<String> = held.drain().map(|(_, text)| text).collect();
+    let (mut words, mut held) = (Held::new(), Held::new());
+    texts_of(start, fork.iter().filter(texted), |_| true, &mut words)?;
+    let words: HashSet<String> = words.into_values().flatten().collect();
     let told = |part: &Part| part.reading || placeholder(&part.text);
     texts_of(start, judged.iter().filter(page), told, &mut held)?;
     lines.retain(|line| {
-        let placed = (line.under.clone(), line.text.clone());
-        !words.contains(&line.text) && !held.contains(&placed)
+        let placed = held.get(&line.under);
+        !words.contains(&line.text) && !placed.is_some_and(|texts| texts.contains(&line.text))
     });
     Ok(())
 }
@@ -130,7 +135,7 @@ pub fn compared(start: Start<'_>, free: &Free, head: &str) -> Result<Compared, S
             });
         };
         for (line, text) in page.untaken {
-            push(line, Verdict::Untaken, String::new(), text);
+            push(line, Verdict::Untaken, Rc::default(), text);
         }
         for part in page.parts {
             let verdict = match (placeholder(&part.text), part.mark) {

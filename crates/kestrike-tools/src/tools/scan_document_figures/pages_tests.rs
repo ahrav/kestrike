@@ -137,6 +137,20 @@ fn a_row_that_opens_with_a_rank_stands_in_its_table_and_a_heading_ends_the_table
 }
 
 #[test]
+fn the_rows_of_one_table_share_the_text_they_stand_under() {
+    let table = "| Case | Median (ms) |\n| --- | --- |\n| GET | 11 |\n| PUT | 22 |\n";
+    let read = page(&format!("It was so:\n\n{table}\nAs here:\n\n{table}"));
+    let under = |line: usize| {
+        let mut parts = read.parts.iter();
+        let part = parts.find(|part| part.line == line);
+        &part.expect("a row stands there").under
+    };
+    assert!(std::rc::Rc::ptr_eq(under(5), under(6)));
+    assert_eq!(&**under(6), "It was so:\n| Case | Median (ms) |");
+    assert_eq!(&**under(12), "As here:\n| Case | Median (ms) |");
+}
+
+#[test]
 fn a_column_whose_head_states_a_size_as_its_unit_holds_no_reading() {
     let below = |head: &str| readings(&format!("| Case | {head} |\n| --- | --- |\n| GET | 11 |\n"));
     for head in [

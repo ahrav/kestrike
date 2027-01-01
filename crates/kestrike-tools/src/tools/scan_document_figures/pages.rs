@@ -1,5 +1,6 @@
 //! [`page`] splits a document into sentences and table rows and records the active mark, if any, for each.
 
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -61,8 +62,9 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub line: usize,
-    /// Of a table's row, the sentence that introduces the table and the row of its heads. Empty for other text.
-    pub under: String,
+    /// Of a table's row, the sentence that introduces the table and the row of its heads, which the rows of the
+    /// table share. Empty for other text.
+    pub under: Rc<str>,
     pub text: String,
     pub reading: bool,
     pub mark: Option<Kind>,
@@ -103,14 +105,14 @@ struct Reader {
     mark: Option<Kind>,
     prose: Vec<(usize, String)>,
     lead: String,
-    under: String,
+    under: Rc<str>,
 }
 
 impl Reader {
     fn push(&mut self, line: usize, text: String, reading: bool) {
         self.page.parts.push(Part {
             line,
-            under: self.under.clone(),
+            under: Rc::clone(&self.under),
             text,
             reading,
             mark: self.mark,
@@ -149,7 +151,7 @@ impl Reader {
         let introduced = tells(&plain(&lead));
         self.under = rows
             .first()
-            .map_or(String::new(), |(_, head)| format!("{lead}\n{head}"));
+            .map_or_else(Rc::default, |(_, head)| format!("{lead}\n{head}").into());
         let mut heads: Vec<bool> = Vec::new();
         for (at, (line, row)) in rows.iter().enumerate() {
             if at == 1 {
@@ -176,7 +178,7 @@ impl Reader {
             }
             self.push(*line, row.clone(), reading);
         }
-        self.under.clear();
+        self.under = Rc::default();
     }
 }
 
