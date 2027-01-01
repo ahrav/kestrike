@@ -1951,18 +1951,24 @@ impl World {
     }
 
     /// The pairs of objects that the key groups part and one rule reads together. An activated tenure evicted the
-    /// first object behind a restore from its cut, and the object's own group holds none ahead of the eviction. The
-    /// second object is the one that the tenure restored first. The oracle reads an eviction ahead of the tenure's
+    /// first object behind a restore from the cut that its activation names, and the object's own group holds no such
+    /// restore ahead of the eviction. The second object is the one that the tenure restored first. The oracle reads an eviction ahead of the tenure's
     /// first restore as the recovery's refusal of the entry, and one behind it as the end of an entry that the
     /// tenure held.
     fn evictions_behind_a_restore_of_another_group(&self) -> Vec<[u8; 2]> {
         let groups = self.key_groups();
         let mut pairs = Vec::new();
+        let mut activated = None;
         let mut restored: Vec<u8> = Vec::new();
         for event in &self.events {
             match *event {
-                Event::Activate { .. } => restored.clear(),
-                Event::Restore { n, .. } => restored.push(n),
+                Event::Activate { tenure, cut } => {
+                    activated = cut.map(|cut| (tenure, cut));
+                    restored.clear();
+                }
+                Event::Restore { n, tenure, cut, .. } if activated == Some((tenure, cut)) => {
+                    restored.push(n);
+                }
                 Event::Evict { n, .. } => {
                     let own = groups.iter().find(|group| group.contains(&n));
                     let apart = |of: &u8| own.is_none_or(|group| !group.contains(of));
