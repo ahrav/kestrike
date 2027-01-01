@@ -763,6 +763,50 @@ fn replayed_by_the_takeover(lost: bool) {
             let successor = volume.authority.session().get();
             let mut host = client(&records);
             let mut possible = PossiblyNamed::new((shard(), successor), layout(), Some(named));
+
+            // The public opening over a later manifest, with the ends that this load raised. The stored record's one
+            // suffix, the predecessor's, is laid 23 blocks long, one past the 22 that the prefix of 40 units leaves
+            // behind the 9 ahead of the slots and three slots of three. Under bounds that the opening's rule admits
+            // it refuses `Manifest` with the spent decision unset: it sends no request, and the record and the log
+            // stand. The record is then laid back as the load read it.
+            let shard_key = super::super::super::store::Key::Shard(shard());
+            let loaded = restart_tests::shard_now(&records);
+            let [before] = *loaded.ancestry.as_slice() else {
+                panic!("premise: the predecessor's suffix alone");
+            };
+            let long = ShardRecord {
+                ancestry: crate::failover::records::Ancestry::new(&[Suffix {
+                    end: before.start + 23,
+                    ..before
+                }])
+                .unwrap(),
+                ..loaded
+            };
+            crate::storage::store_tests::plant_chain(&records, &long);
+            let mut probe = client(&records);
+            let later = probe.read::<ShardRecord>(shard_key).unwrap();
+            let mut set = PossiblyNamed::new((shard(), successor), layout(), Some(named));
+            let least = SuffixBounds::least_region();
+            let admitted = SuffixBounds {
+                limits: SUFFIX_LIMITS,
+                step: least,
+                margin: least - 1,
+            };
+            let sent = records.0.borrow().requests(&shard_key);
+            let log = storage.with_suffix(|log| (log.head(), log.recorded()));
+            let held = (later, Own::of(&long));
+            let (refused, spent) =
+                open_loaded(&mut probe, &mut set, held, (storage, &ends), admitted);
+            assert_eq!(
+                (refused.map(drop), spent),
+                (Err(WriteRefused::Manifest), false),
+                "a predecessor's suffix of 23 blocks"
+            );
+            assert_eq!(records.0.borrow().requests(&shard_key), sent);
+            assert_eq!(restart_tests::shard_now(&records), long);
+            assert_eq!(storage.with_suffix(|log| (log.head(), log.recorded())), log);
+            crate::storage::store_tests::plant_chain(&records, &loaded);
+
             let read = host
                 .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
                 .unwrap();

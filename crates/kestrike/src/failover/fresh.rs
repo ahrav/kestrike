@@ -63,9 +63,9 @@
 //!   [`Check::Retention`] and removes the local record, so a restart that reaches that step refuses with
 //!   `Local::Absent`; when the removal
 //!   also fails, restart runs on the volume behind the refusal, a failed medium command where the activation write
-//!   refused. A restart whose record checks refuse first answers them, ahead of the local record and whatever the
-//!   marker holds: over a suffix under no checkpoint, which the Confirm's read refused, it answers `SuffixOnly`
-//!   with no flip. Later fresh and restart starts of a retained attachment refuse at or before their local-record step,
+//!   refused. A restart answers its record checks ahead of the local record, whatever the marker holds: over a
+//!   suffix under no checkpoint, which the Confirm's read refused, a restart that gets as far as that check
+//!   answers `SuffixOnly` with no flip. Later fresh and restart starts of a retained attachment refuse at or before their local-record step,
 //!   preserving the request's target. A rerun at `E = 0` stopped by a retained refusal requests the recovery target of
 //!   the unknown bump that caused the retention.
 //! - ACTIVATION-INERT: the activation unit carries no authority. The acknowledged bump and the fresh Report are the
@@ -843,8 +843,9 @@ impl Fresh {
     /// reads the record only after that condition fails or when `bumped` is not `Empty` (MANIFEST-SHAPE in
     /// `failover::records`). It confirms `Empty` alone, and on the value that the caller then fences: the bumped
     /// value unchanged, or the record of its own read, where a checkpoint and every suffix refuse, a predecessor's
-    /// as the tenure's own. No record at `E = 0` decodes with a suffix and the resume admits neither name, so
-    /// `bumped` is `Empty` on both roads that reach here.
+    /// as the tenure's own. No record at `E = 0` decodes with a suffix and the resume admits neither name, so a
+    /// `bumped` that is not `Empty` names a checkpoint, on a first run over a record that named one, and the read
+    /// refuses it.
     fn confirm<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,

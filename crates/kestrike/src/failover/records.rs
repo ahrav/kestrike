@@ -1455,17 +1455,16 @@ pub(crate) enum ManifestShape {
     Empty,
     /// A checkpoint, with or without suffixes behind it: the one shape a warm load reads.
     Based,
-    /// One suffix or more under no checkpoint. No replay reads them, and no checked write stores them: a flip, a
-    /// clear and a provisioning store an empty chain, a reservation refuses a record with no checkpoint, and the
-    /// successor rule refuses a new or changed suffix under none. A stored record can still hold them at `E > 0`,
-    /// since the decoder admits them there.
+    /// One suffix or more under no checkpoint. No replay reads them, and no writer of the product stores them: a
+    /// flip, a clear and a provisioning store an empty chain, a reservation refuses a record with no checkpoint, and
+    /// the successor rule refuses a new or changed suffix under none. A stored record can still hold them at
+    /// `E > 0`, since the decoder admits them there.
     Orphan,
 }
 
 impl ShardRecord {
     /// MANIFEST-SHAPE: the record's shape by its checkpoint and every suffix of its ancestry, whichever session
-    /// each suffix is of. A caller that refuses a suffix under no checkpoint, or that confirms a record which names
-    /// nothing, asks this function, so a predecessor's suffix counts as the asking tenure's own does.
+    /// each suffix is of, so a predecessor's suffix counts as the asking tenure's own does.
     pub(crate) fn manifest_shape(&self) -> ManifestShape {
         match (self.checkpoint, self.ancestry.as_slice().is_empty()) {
             (Some(_), _) => ManifestShape::Based,
