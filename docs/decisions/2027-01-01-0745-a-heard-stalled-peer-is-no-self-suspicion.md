@@ -27,5 +27,12 @@ healthy in turn, a silent owner beside them was nominated at no tick of the run,
 it. A nomination moves no shard by itself: the arbiter asks for a quorum of votes ahead of it, and the
 takeover behind it checks the fence ahead of its conditional write of the shard record.
 
+A time of receipt alone does not end the first limit. Where a close is due, a turn of the host agent closes
+the window first and admits the turn's heartbeats behind it, all at the turn's own time, since its input
+carries them as bytes alone. And the detector counts a heartbeat for the window that is open at the call,
+whatever time comes with it. One way to end the limit is an input that carries the time of receipt together
+with a detector that counts by it. That changes an interface and the rule of the windows, and it is no part
+of this decision.
+
 Open: hosts that stall and then declare themselves held count from their first unhealthy heartbeat until
 the close that reads them declared.
