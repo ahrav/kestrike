@@ -188,10 +188,37 @@ pub(super) enum Plant {
     RestedUndrained,
     /// The rekey asks and commits each client ahead of the next one's check.
     ClientByClient,
+    /// An engine's terminal of a get that reads `Incomplete` reads `Failed` under the same status where the get's step reads it, ahead of the driver's note of it and of the driver's own terminal: an engine that reports a failure behind a fragment it handed out.
+    FailedBehind,
 }
 
 thread_local! {
     static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+    /// The terminals [`failed_behind`] changed on this thread since [`fail_behind`] planted its defect.
+    static FAILED_BEHIND: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `decided`, the terminal an engine gave a get, as the get's step reads it: under [`Plant::FailedBehind`] an `Incomplete` reads `Failed` with its status, and the change is counted; every other terminal stands as the engine gave it.
+pub(super) fn failed_behind(mut decided: super::fetch::Terminal) -> super::fetch::Terminal {
+    if let super::fetch::Outcome::Incomplete(status) = decided.outcome
+        && planted(Plant::FailedBehind)
+    {
+        decided.outcome = super::fetch::Outcome::Failed(status);
+        FAILED_BEHIND.set(FAILED_BEHIND.get() + 1);
+    }
+    decided
+}
+
+/// Plants [`Plant::FailedBehind`] on this thread until the returned guard drops, with its count of changed terminals at zero.
+#[must_use = "the plant stands while the guard lives"]
+pub(super) fn fail_behind() -> Planted {
+    FAILED_BEHIND.set(0);
+    plant(Plant::FailedBehind)
+}
+
+/// The terminals that [`Plant::FailedBehind`] changed on this thread since [`fail_behind`] planted it.
+pub(super) fn failed_behind_count() -> u64 {
+    FAILED_BEHIND.get()
 }
 
 /// Whether `plant` stands on this thread.
@@ -200,7 +227,7 @@ pub(super) fn planted(plant: Plant) -> bool {
 }
 
 /// A planted defect, taken out again when the guard drops.
-struct Planted;
+pub(super) struct Planted;
 
 impl Drop for Planted {
     fn drop(&mut self) {

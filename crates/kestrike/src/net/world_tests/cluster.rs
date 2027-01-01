@@ -195,7 +195,7 @@ use super::{
     Geometry, LINK_TURN_US, STAGES, TTL_MS, WAIT_US, WorldKind, check_turn_limits, poll_owner,
     ticks, upload_code,
 };
-use clients::{Clients, Decided, Handle, Logical};
+use clients::{Clients, Decided, Handle, Logical, Released};
 
 pub(crate) mod causes;
 mod clients;
@@ -331,9 +331,11 @@ pub(crate) enum Plant {
     Depth2,
     /// [`Plant::Depth1`] under the depth 3 orders.
     Depth3,
-    /// The outcome an engine gave a GET that ended incomplete reads
-    /// `Failed` with its status where the world takes it: an engine that
-    /// reports a failure behind a fragment it handed out.
+    /// Once the plant is armed, the terminal an engine gives a GET that
+    /// ended incomplete reads `Failed` with its status where the driver's
+    /// step reads it, ahead of the driver's record of the engine's outcome
+    /// and of the driver's own terminal: an engine that reports a failure
+    /// behind a fragment it handed out.
     FailedBehind,
     /// At the first read a partition collects once the plant is armed, the
     /// reading client's engine of that partition's owner keeps a decided
@@ -341,6 +343,13 @@ pub(crate) enum Plant {
     /// retires: the slot of a driver that releases a get's entry and keeps
     /// the engine's request.
     KeptSlot,
+    /// At the first complete read a partition collects from its own owner
+    /// once the plant is armed, the reading client's engine of that owner
+    /// is asked for the read's key again, under the driver. The plant
+    /// takes that GET's first fragment, cancels the GET and, once the
+    /// engine sent its CANCEL, retires its request, and keeps the
+    /// fragment's lease: a receive reservation that no live request holds.
+    KeptLease,
 }
 
 /// One device's faults, each the percentage of its write commands or of
@@ -1383,13 +1392,16 @@ impl Checker {
         key % self.owners
     }
 
-    /// Whether `owner`, the endpoint whose reply decided a publication or
-    /// an acknowledgment of `key`, is the owner the routing contract names
-    /// for the key. Another owner's decision is the routing rule's
-    /// violation, recorded here, where the decision is collected: it moves
-    /// no floor and earns no count.
-    fn routed(&self, key: u8, owner: u8) -> bool {
-        let routed = owner == self.route(key);
+    /// Whether `endpoint`, which the terminal of a publication or of an
+    /// acknowledgment of `key` names as the endpoint whose reply decided
+    /// it, is the owner the routing contract names for the key: the
+    /// terminal names an endpoint, and its number, unnarrowed, is that
+    /// owner's. A terminal that names no endpoint, one that names a number
+    /// no owner has and another owner's decision are each the routing
+    /// rule's violation, recorded here, where the decision is collected:
+    /// it moves no floor and earns no count.
+    fn routed(&self, key: u8, endpoint: Option<u32>) -> bool {
+        let routed = endpoint == Some(u32::from(self.route(key)));
         if !routed {
             self.violation(rule!(ROUTING));
         }
@@ -1542,15 +1554,16 @@ impl Checker {
         }
     }
 
-    /// `owner` acknowledged an INVALIDATE of `key` over every version up
-    /// to `newest`. Where `owner` is not the owner the routing contract
-    /// names for `key`, the acknowledgment is the routing rule's violation
-    /// and changes nothing more; `false` then. The contract's owner
+    /// The endpoint `endpoint`, as the invalidate's terminal names it,
+    /// acknowledged an INVALIDATE of `key` over every version up to
+    /// `newest`. Where [`routed`](Self::routed) refuses that endpoint, the
+    /// acknowledgment is the routing rule's violation and changes nothing
+    /// more; `false` then. The contract's owner
     /// removed the key's object when it first held the
     /// request's entry, and its coverage refuses a later fill of those
     /// versions, so a GET issued from now on may return none of them and
     /// that owner's index may bind none. Each upload of the key to
-    /// `owner` up to `newest` is marked covered, which
+    /// that owner up to `newest` is marked covered, which
     /// [`binding_rule`](Self::binding_rule) reads while the checker
     /// carries the upload: right after this call, for the binding the
     /// index holds when the acknowledgment arrives, then when an upload's
@@ -1558,10 +1571,11 @@ impl Checker {
     /// admitted before the INVALIDATE that publishes after it is one of
     /// them. A binding that comes and goes between those points is not
     /// observed.
-    fn acknowledged(&mut self, key: u8, newest: u32, owner: u8) -> bool {
-        if !self.routed(key, owner) {
+    fn acknowledged(&mut self, key: u8, newest: u32, endpoint: Option<u32>) -> bool {
+        if !self.routed(key, endpoint) {
             return false;
         }
+        let owner = self.route(key);
         let state = &mut self.keys[usize::from(key)];
         for (_, upload) in state.uploads.range_mut(..=newest) {
             upload.covered |= upload.owner == owner;
@@ -2401,11 +2415,24 @@ impl<'s, 'm> Part<'s, 'm> {
         APPLIED
     }
 
+    /// Whether the wrong-owner plant acted in the decision of `key` whose
+    /// terminal names `endpoint`. The plant is the drivers' key function,
+    /// and it acted where an endpoint other than the slot [`key_number`]
+    /// names among the run's owners decided. The mark reads nothing of the
+    /// checker, so a judgment that took such a decision would leave the
+    /// run's end [`UNSEEN`], and not that of a plant with no effect.
+    fn diverted(&self, plant: Plant, key: u8, endpoint: Option<u32>) -> bool {
+        let owners = self.clients.borrow().owners();
+        plant == Plant::WrongOwner
+            && endpoint.is_some_and(|endpoint| endpoint != key_number(&key_bytes(key), owners))
+    }
+
     /// Collects the terminal of each tracked invalidate that has one, and
     /// reports each acknowledged one to `checker` under the owner whose
     /// INVALIDATED decided it, the endpoint its terminal names. An
     /// acknowledgment by another owner than the routing contract names for
-    /// the key fails the routing rule there and ends the report. For the
+    /// the key, or one whose terminal names no owner of the run, fails the
+    /// routing rule there and ends the report. For the
     /// contract's owner the call fails
     /// this partition's index when [`Checker::binding_rule`] refuses the
     /// version it binds the key to, as it does a version that invalidate
@@ -2434,16 +2461,17 @@ impl<'s, 'm> Part<'s, 'm> {
             if terminal.outcome != Outcome::Acknowledged {
                 continue;
             }
-            let owner = terminal
-                .endpoint
-                .map_or(self.cell, |endpoint| endpoint as u8);
-            // An owner the contract does not name for the key acknowledged:
-            // the routing rule fails here, and the acknowledgment raises no
-            // floor, covers nothing and is judged against no index.
-            if !checker.acknowledged(sent.key, sent.newest, owner) {
-                checker.acted |= plant == Plant::WrongOwner;
+            // The wrong-owner plant's mark is its own, made ahead of the
+            // judgment and apart from it.
+            checker.acted |= self.diverted(plant, sent.key, terminal.endpoint);
+            // An owner the contract does not name for the key acknowledged,
+            // or the terminal names no owner: the routing rule fails here,
+            // and the acknowledgment raises no floor, covers nothing and is
+            // judged against no index.
+            if !checker.acknowledged(sent.key, sent.newest, terminal.endpoint) {
                 continue;
             }
+            let owner = checker.route(sent.key);
             // The owner removed the key's object before it acknowledged,
             // so its index binds none of the versions the INVALIDATE
             // named. The binding is judged as a stopped boundary judges
@@ -2578,21 +2606,29 @@ impl<'s, 'm> Part<'s, 'm> {
         {
             checker.leaked = Some(self.cell);
         }
-        // The plant's engine reports a failure behind a fragment it handed
-        // out.
-        let engine = match (plant, engine) {
-            (Plant::FailedBehind, Some(Fetched::Incomplete(status))) => {
-                checker.acted = true;
-                Some(Fetched::Failed(status))
-            }
-            (_, engine) => engine,
-        };
+        // The armed plant acted once an engine's `Incomplete` read
+        // `Failed` where a driver's step took it, which the plant itself
+        // counts from its arming.
+        checker.acted |= plant == Plant::FailedBehind
+            && checker.planted
+            && crate::net::driver_tests::failed_behind_count() > 0;
         let ended = ended(&terminal, engine);
         let handing = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
         let owner = (terminal.endpoint.map(|endpoint| endpoint as u8))
             .or(handing)
             .unwrap_or(self.cell);
         let complete = terminal.outcome == Outcome::Complete;
+        // The kept-lease plant asks once, behind its arming, for the key of
+        // a complete read its own owner served, at the engine that read it.
+        if plant == Plant::KeptLease
+            && checker.planted
+            && checker.leaked.is_none()
+            && complete
+            && owner == self.cell
+            && (self.clients.borrow_mut()).ask(client, self.cell, key_bytes(get.key), now)
+        {
+            checker.leaked = Some(self.cell);
+        }
         let mut bytes = if complete {
             terminal.bytes().to_vec()
         } else {
@@ -2653,11 +2689,13 @@ impl<'s, 'm> Part<'s, 'm> {
     }
 
     /// Collects the terminal of the partition's upload and reports its
-    /// outcome to `checker` under the owner whose reply decided it, the
-    /// endpoint its terminal names, or this partition's owner where no
-    /// reply did. A publication that another owner than the routing
-    /// contract names for the key decided fails the routing rule here: it
-    /// raises no floor, earns no count and is judged against no index.
+    /// outcome to `checker`. The turn's record names the owner whose reply
+    /// decided it, the endpoint its terminal names, or this partition's
+    /// owner where no reply did. A publication is judged under the
+    /// endpoint its terminal names alone: one that another owner than the
+    /// routing contract names for the key decided, or whose terminal names
+    /// no owner of the run, fails the routing rule here, raises no floor,
+    /// earns no count and is judged against no index.
     /// Under the armed leak plant the collection also plants
     /// the leak at client 0's engine of this owner.
     fn collect_put(&mut self, now: u64, checker: &mut Checker, plant: Plant) -> u64 {
@@ -2679,11 +2717,13 @@ impl<'s, 'm> Part<'s, 'm> {
             self.leak = false;
             checker.leaked = Some(self.cell);
         }
-        let routed = outcome != UploadOutcome::Published || checker.routed(key, owner);
+        let published = outcome == UploadOutcome::Published;
+        // The wrong-owner plant's mark is its own, made ahead of the
+        // judgment and apart from it.
+        checker.acted |= published && self.diverted(plant, key, terminal.endpoint);
+        let routed = !published || checker.routed(key, terminal.endpoint);
         match outcome {
-            UploadOutcome::Published if !routed => {
-                checker.acted |= plant == Plant::WrongOwner;
-            }
+            UploadOutcome::Published if !routed => {}
             UploadOutcome::Published => {
                 checker.published(key, version, probe);
                 checker.order.published(key, version, self.accepted_gets);
@@ -3391,6 +3431,9 @@ struct Cluster<'c> {
     /// found its links clear of device references with a decided request
     /// unretired, while a driver named a turn; `None` outside such a wait.
     clear_at: Option<u64>,
+    /// The drivers' planted defect of [`Plant::FailedBehind`], once the
+    /// plant is armed, taken out again where the world drops.
+    failing: Option<crate::net::driver_tests::Planted>,
 }
 
 impl Cluster<'_> {
@@ -3495,12 +3538,17 @@ impl Cluster<'_> {
 
     /// Arms the profile's plant once `plant_after` windows closed: under
     /// the leak plant, owner 0's next collected upload plants an upload at
-    /// client 0's engine that nothing retires.
+    /// client 0's engine that nothing retires, and under the plant of an
+    /// engine that fails behind a fragment, the drivers' steps read each
+    /// engine's `Incomplete` as `Failed` from here on.
     fn arm(&mut self) {
         if !self.checker.planted && self.checker.windows >= self.shape.plant_after {
             self.checker.planted = true;
             if self.shape.plant == Plant::Leak {
                 self.cells[0].leak();
+            }
+            if self.shape.plant == Plant::FailedBehind {
+                self.failing = Some(crate::net::driver_tests::fail_behind());
             }
         }
     }
@@ -4184,6 +4232,13 @@ pub(crate) struct Ran {
     /// controller skips; the rest of `report.skipped_us`, the clock's whole
     /// advance from the world's start, is phase time.
     pub(crate) rested_us: u64,
+    /// Whether the run ended in a healthy phase's drain: its links sound
+    /// again and no probe issued.
+    pub(crate) draining: bool,
+    /// What the engine of the kept-lease plant held around the drop of the
+    /// plant's lease, where the plant held the lease of a retired request
+    /// when the run ended.
+    pub(crate) kept: Option<Released>,
 }
 
 /// Truncated datagrams links delivered toward owners, and those the owners
@@ -4494,6 +4549,7 @@ pub(crate) fn run(
                 rested_us: 0,
                 resume_at: 0,
                 clear_at: None,
+                failing: None,
             };
             world.arm();
             world.enter_faulted();
@@ -4576,6 +4632,8 @@ pub(crate) fn run(
                 windows: world.checker.windows,
                 retained: world.checker.keys.clone(),
                 rested_us: world.rested_us,
+                draining: matches!(world.phase, Phase::Draining),
+                kept: world.clients.release_kept(),
             });
         },
     );

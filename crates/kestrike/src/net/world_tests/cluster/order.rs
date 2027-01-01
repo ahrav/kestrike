@@ -104,7 +104,8 @@ impl Order {
             | Plant::LeakedUnit
             | Plant::Uncounted
             | Plant::FailedBehind
-            | Plant::KeptSlot => return false,
+            | Plant::KeptSlot
+            | Plant::KeptLease => return false,
         };
         let before = self.before_report.is_some_and(|latest| issued <= latest);
         if client == 1 {

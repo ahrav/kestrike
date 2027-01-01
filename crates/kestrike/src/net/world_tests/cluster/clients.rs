@@ -25,11 +25,12 @@ use crate::storage::CacheVersion;
 
 use super::super::super::client::SessionState;
 use super::super::super::driver::{
-    self, Driver, Exposed, OperationId, Refused, Request, Submit, Taken, Terminal,
+    self, Driver, Exposed, OperationId, Outcome, Refused, Request, Submit, Taken, Terminal,
 };
-use super::super::super::fetch::Outcome as Fetched;
+use super::super::super::fetch::{FragmentLease, Outcome as Fetched};
 use super::super::super::link::Net;
 use super::super::super::owner_tests::Mux;
+use super::super::super::requests::RequestId;
 use super::super::{LINK_TURN_US, WAIT_US};
 use super::{CLIENT_POLL, CLIENTS, candidate};
 
@@ -69,6 +70,53 @@ pub(super) trait Logical {
     /// and above bit 32 the datagrams the links took from its sends, which
     /// leaves out a datagram that a link refused.
     fn turn(&mut self, client: usize, now: u64) -> u64;
+    /// Drops the lease the kept-lease plant holds behind a request its
+    /// engine retired, and returns what that engine held around the drop;
+    /// `None` where the plant holds no such lease. The default, for a
+    /// world with no logical client, holds none.
+    fn release_kept(&mut self) -> Option<Released> {
+        None
+    }
+}
+
+/// What an engine held around the drop of the kept-lease plant's lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Released {
+    /// The engine's live requests, active and draining, with the lease
+    /// held.
+    pub(crate) live: u32,
+    /// Its receive reservations with the lease held.
+    pub(crate) reserved: u32,
+    /// Its receive reservations once the lease dropped.
+    pub(crate) returned: u32,
+}
+
+/// The kept-lease plant's hold, by its steps.
+enum Kept<'m> {
+    /// The plant asked for nothing.
+    Nothing,
+    /// A GET the plant began at `client`'s engine of `owner`, under the
+    /// driver, stands with no fragment taken.
+    Asked {
+        client: usize,
+        owner: u8,
+        id: RequestId,
+    },
+    /// The plant holds the GET's first fragment and cancelled the GET,
+    /// whose request the engine has not retired.
+    Closing {
+        client: usize,
+        owner: u8,
+        id: RequestId,
+        lease: FragmentLease<'m>,
+    },
+    /// The engine retired the request, and the lease holds its receive
+    /// box.
+    Held {
+        client: usize,
+        owner: u8,
+        lease: FragmentLease<'m>,
+    },
 }
 
 /// A world of stand-in partitions holds no logical client.
@@ -104,6 +152,8 @@ pub(super) struct Clients<'m> {
     /// while the clients live, with its record of the fragments' bytes
     /// unless a control planted that record's absence.
     _exposing: driver::Exposing,
+    /// What the kept-lease plant holds.
+    kept: Kept<'m>,
 }
 
 thread_local! {
@@ -115,6 +165,58 @@ thread_local! {
     /// invalidate from a driver, so a partition collects none. For the
     /// partitions that is a driver that never ends an accepted invalidate.
     static ENDLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A case's planted defect: the terminal of each publication and of
+    /// each acknowledgment that the clients hand a partition names this
+    /// endpoint, in the place of the one its driver wrote.
+    static NAMING: std::cell::Cell<Option<Option<u32>>> = const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
+    /// A case's record of each terminal the clients hand a partition, its
+    /// outcome and the endpoint it names, in the order handed, once a case
+    /// has asked for it.
+    static HANDED_OUT: RefCell<Option<Vec<(Outcome, Option<u32>)>>> = const { RefCell::new(None) };
+}
+
+/// A case's record of the terminals handed out, which ends where this
+/// drops.
+pub(super) struct Witnessing;
+
+impl Drop for Witnessing {
+    fn drop(&mut self) {
+        HANDED_OUT.set(None);
+    }
+}
+
+/// Starts, for the clients that run on this thread while the returned
+/// guard lives, the record [`witnessed`] reads: the outcome and the
+/// endpoint of each terminal the clients hand a partition, as the driver
+/// wrote them.
+pub(super) fn witnessing() -> Witnessing {
+    HANDED_OUT.set(Some(Vec::new()));
+    Witnessing
+}
+
+/// The record [`witnessing`] started, so far.
+pub(super) fn witnessed() -> Vec<(Outcome, Option<u32>)> {
+    HANDED_OUT.with_borrow(|record| record.clone().unwrap_or_default())
+}
+
+/// The planted defect of [`naming`], taken out again where this drops.
+pub(super) struct Naming;
+
+impl Drop for Naming {
+    fn drop(&mut self) {
+        NAMING.set(None);
+    }
+}
+
+/// Plants, for the clients that run on this thread while the returned
+/// guard lives, terminals of publications and of acknowledgments that name
+/// `endpoint` as the endpoint whose reply decided them.
+pub(super) fn naming(endpoint: Option<u32>) -> Naming {
+    NAMING.set(Some(endpoint));
+    Naming
 }
 
 /// The planted defect of [`endless`], taken out again where this drops.
@@ -170,7 +272,14 @@ impl<'m> Clients<'m> {
             } else {
                 driver::expose()
             },
+            kept: Kept::Nothing,
         }
+    }
+
+    /// The owners the clients hold a link to, which is the count of slots
+    /// the drivers' key function is given.
+    pub(super) fn owners(&self) -> u32 {
+        self.nets[0].len() as u32
     }
 
     /// Submits `submit` to `client`'s driver at `now` and turns the driver
@@ -232,7 +341,17 @@ impl<'m> Clients<'m> {
             return None;
         }
         let at = self.decided.iter().position(|(held, _)| *held == handle)?;
-        let (_, terminal) = self.decided.remove(at);
+        let (_, mut terminal) = self.decided.remove(at);
+        HANDED_OUT.with_borrow_mut(|record| {
+            if let Some(record) = record {
+                record.push((terminal.outcome, terminal.endpoint));
+            }
+        });
+        if let Some(named) = NAMING.get()
+            && matches!(terminal.outcome, Outcome::Published | Outcome::Acknowledged)
+        {
+            terminal.endpoint = named;
+        }
         let handed = driver::take_handed(&terminal);
         let exposed = driver::take_exposed(&terminal);
         let engine = driver::take_decided(&terminal);
@@ -304,6 +423,82 @@ impl<'m> Clients<'m> {
         true
     }
 
+    /// The kept-lease plant's first step: begins a get of `key` at
+    /// `client`'s engine of `owner`, under the driver, and turns the driver
+    /// there, as behind a submit. Whether the engine took the get; the
+    /// plant asks once, and a get the engine refuses plants nothing.
+    pub(super) fn ask(&mut self, client: usize, owner: u8, key: [u8; 32], now: u64) -> bool {
+        if !matches!(self.kept, Kept::Nothing) {
+            return false;
+        }
+        let engine = self.drivers[client].client_of_mut(usize::from(owner));
+        let Ok(id) = engine.get(key, 0, super::BODY_CAP, now, WAIT_US) else {
+            return false;
+        };
+        self.kept = Kept::Asked { client, owner, id };
+        self.called(client, now);
+        true
+    }
+
+    /// The kept-lease plant's next step behind a turn of `client`'s
+    /// driver, whose poll moved the engine: takes the first fragment of the
+    /// plant's get once the engine holds it and cancels the get, then
+    /// retires the get's request once the engine sent its CANCEL, and
+    /// keeps the fragment's lease. Whether the plant waits for a further
+    /// turn of that driver, which no datagram brings.
+    fn pin(&mut self, client: usize) -> bool {
+        let kept = std::mem::replace(&mut self.kept, Kept::Nothing);
+        let (kept, waits) = match kept {
+            Kept::Asked {
+                client: asked,
+                owner,
+                id,
+            } if asked == client => {
+                let engine = self.drivers[client].client_of_mut(usize::from(owner));
+                match engine.take(id) {
+                    Some(lease) => {
+                        engine.cancel(id);
+                        let closing = Kept::Closing {
+                            client,
+                            owner,
+                            id,
+                            lease,
+                        };
+                        (closing, true)
+                    }
+                    None => (Kept::Asked { client, owner, id }, false),
+                }
+            }
+            Kept::Closing {
+                client: closing,
+                owner,
+                id,
+                lease,
+            } if closing == client => {
+                let engine = self.drivers[client].client_of_mut(usize::from(owner));
+                if engine.retire(id) {
+                    let held = Kept::Held {
+                        client,
+                        owner,
+                        lease,
+                    };
+                    (held, false)
+                } else {
+                    let closing = Kept::Closing {
+                        client,
+                        owner,
+                        id,
+                        lease,
+                    };
+                    (closing, true)
+                }
+            }
+            kept => (kept, false),
+        };
+        self.kept = kept;
+        waits
+    }
+
     /// The datagrams the links have delivered toward `client`, and the
     /// datagrams they have taken from the sends of its driver, whose end of
     /// each link is end 0. The count is the engines' count of the sends
@@ -331,8 +526,9 @@ impl<'m> Clients<'m> {
         let again = self.turned[client].replace(now) == Some(now);
         let driver = &mut self.drivers[client];
         let named = driver.turn(now);
+        let next = (now / LINK_TURN_US + 1) * LINK_TURN_US;
         self.due[client] = match named {
-            Some(due) if due <= now && again => Some((now / LINK_TURN_US + 1) * LINK_TURN_US),
+            Some(due) if due <= now && again => Some(next),
             named => named,
         };
         let decided = &mut self.decided;
@@ -344,6 +540,12 @@ impl<'m> Clients<'m> {
             }
             Taken::Gone => unreachable!("only this module takes a terminal of its drivers"),
         });
+        // The kept-lease plant's step waits for a turn that no datagram
+        // brings: the links' next turn, unless the driver named one sooner.
+        if self.pin(client) {
+            let due = self.due[client].map_or(next, |due| due.min(next));
+            self.due[client] = Some(due);
+        }
         let (received, sent) = self.traffic(client);
         (received - delivered) | (sent - taken) << 32
     }
@@ -370,6 +572,29 @@ impl Logical for Rc<RefCell<Clients<'_>>> {
 
     fn turn(&mut self, client: usize, now: u64) -> u64 {
         self.borrow_mut().turn(client, now)
+    }
+
+    fn release_kept(&mut self) -> Option<Released> {
+        let mut clients = self.borrow_mut();
+        let kept = std::mem::replace(&mut clients.kept, Kept::Nothing);
+        let Kept::Held {
+            client,
+            owner,
+            lease,
+        } = kept
+        else {
+            clients.kept = kept;
+            return None;
+        };
+        let engine = clients.drivers[client].client_of(usize::from(owner));
+        let (census, _) = engine.admission_state();
+        let (live, reserved) = (census.active + census.draining, engine.reserved());
+        drop(lease);
+        Some(Released {
+            live,
+            reserved,
+            returned: engine.reserved(),
+        })
     }
 }
 
