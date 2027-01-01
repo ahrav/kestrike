@@ -1201,19 +1201,26 @@ fn a_replacement_behind_the_gated_owner_passes_its_code_and_another_volume_s_lab
 #[test]
 fn fill_and_check_refuse_an_unfinished_change_ahead_of_the_last_open() {
     let commands = include_str!("commands.rs");
-    for (command, guard) in [
+    // `fill` reads the last open by `last_open`, and `check` by `selected`, which hands it the start's record
+    // with the opening.
+    for (command, guard, opens) in [
         (
             "\npub(crate) fn filled_by<",
             "super::replace::unfinished(&exercise.base)?;",
+            "last_open(exercise,&workload)",
         ),
         (
             "\npub(crate) fn checked<",
             "super::replace::unfinished(base)?;",
+            "selected(exercise,&workload)",
         ),
     ] {
         let body = body_of(commands, command);
-        let (guarded, last) = (body.find(guard), body.find("last_open(exercise,&workload)"));
-        assert!(guarded.is_some() && guarded < last, "{command}");
+        let (guarded, last) = (body.find(guard), body.find(opens));
+        assert!(
+            guarded.is_some() && last.is_some() && guarded < last,
+            "{command}"
+        );
     }
 }
 

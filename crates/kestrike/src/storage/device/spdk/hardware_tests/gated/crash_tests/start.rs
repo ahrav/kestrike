@@ -1,9 +1,11 @@
-//! The cases of the start that a `check` judges. The standing check selects a start and reads that start's
-//! record once for its clock, and the crash exercise's check publishes under that start alone, by the digest
-//! of the bytes that gave the clock. Each case changes the state directory at up to three places of one
-//! command: ahead of the command, ahead of its standing check through [`AHEAD`], and between the standing
-//! check and the judgment, at the drop of the standing check's connection.
+//! The cases of the start that a `check` judges. The standing check selects a start by one read of that
+//! start's record, which gives it its clock too, and the crash exercise's check publishes under that start
+//! alone, by the digest of those bytes. Each case changes the state directory at up to four places of one
+//! command: ahead of the command, ahead of its standing check through [`AHEAD`], inside the standing check
+//! behind its selection through [`SELECTED`], and between the standing check and the judgment, at the drop
+//! of the standing check's connection.
 
+use super::super::super::cell::commands::SELECTED;
 use super::*;
 
 /// Bytes at a record's name that are a regular file's and no text: the reader of a record refuses them.
@@ -174,6 +176,59 @@ fn a_check_whose_start_record_reads_for_the_standing_check_s_clock_alone_publish
         checked,
         (1, String::new()),
         "the record does not read at the judgment: no RESULT"
+    );
+    assert!(earlier.is_some(), "premise: the earlier check's report");
+    assert_eq!(
+        after, earlier,
+        "no report and no void is published, and the earlier report keeps its bytes"
+    );
+}
+
+/// The start that a `check` judges, the clock that it prints and the digest that it is held to come from one
+/// read of the start's record, the one that selected the start. Another launch's record is written under the
+/// ordinal of start 2 inside the standing check, behind that selection, and stays there: the owner of the
+/// start's own launch answers on, under its unchanged session. The command exits 1 with no `RESULT`,
+/// publishes nothing and writes no void, and the report of the earlier check keeps its bytes: the record at
+/// the judgment is another than the one that was selected. A standing check that reads the record a second
+/// time for its clock times the other launch's record, takes its digest from it, and prints the verdict of the
+/// first launch's opening with the clock of the second under a record that the judgment then admits.
+#[test]
+fn a_check_whose_start_record_is_written_again_behind_the_standing_check_s_selection_publishes_nothing()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let name = record_name("start", 2);
+    let (standing, checked, [earlier, after], planted) = behind_a_kill(&cycle, || {
+        let standing = standing_exit(exercise);
+        let whole = check(exercise);
+        assert_eq!(
+            whole.0, 0,
+            "premise: the earlier check of start 2: {}",
+            whole.1
+        );
+        let earlier = standing_under(dir, 2);
+        let own = state::read(dir, &name).unwrap();
+        let own = own.expect("the record of start 2");
+        let other = Stands::Relaunched.bytes(exercise, &own);
+        let (held, at) = (dir.to_owned(), name.clone());
+        SELECTED.set(Some(Box::new(move || {
+            state::publish(&held, &at, &other).unwrap();
+        })));
+        let checked = check(exercise);
+        let planted = SELECTED.take().is_none();
+        let after = standing_under(dir, 2);
+        state::publish(dir, &name, own.as_bytes()).unwrap();
+        (standing, checked, [earlier, after], planted)
+    });
+    assert_eq!(standing, 0, "premise: the standing check of start 2 passes");
+    assert!(
+        planted,
+        "premise: the record was written again inside the standing check, behind its selection"
+    );
+    assert_eq!(
+        checked,
+        (1, String::new()),
+        "the record at the judgment is another than the one that the selection read: no RESULT"
     );
     assert!(earlier.is_some(), "premise: the earlier check's report");
     assert_eq!(

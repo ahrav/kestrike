@@ -3215,12 +3215,27 @@ pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
+    selected(exercise, workload).map(|(last, opening, _)| (last, opening))
+}
+
+/// `selected` is the last start of the exercise's state directory with its opening, as [`last_open`] returns
+/// them, and the start's record as the one read took it that held the start to the cycle. A caller that times
+/// the start, names its launch or hands it on takes the three from this one value: a second read of the
+/// record's name can find the record of another launch under the same ordinal.
+///
+/// # Errors
+///
+/// As [`last_open`].
+pub(crate) fn selected(
+    exercise: &Exercise,
+    workload: &[u8],
+) -> Result<(u64, Opening, super::exercise::Started), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
-    started(dir, last, base)?;
+    let start = started(dir, last, base)?;
     let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
     let given = (exercise.peer.is_some(), exercise.boundary.is_some());
     super::boundary::given(opening.composition, exercise.event, given)?;
@@ -3232,11 +3247,11 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
     }
     match super::units::ready_state(dir, last, base)? {
         Some((loaded, _)) if loaded != sha256_of(workload) => Err(loaded_another(last)),
-        Some((_, true)) => Ok((last, opening)),
+        Some((_, true)) => Ok((last, opening, start)),
         _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
-        _ => Ok((last, opening)),
+        _ => Ok((last, opening, start)),
     }
 }
 
@@ -3729,6 +3744,10 @@ fn unknown_creation() -> String {
 thread_local! {
     pub(crate) static UNLEDGERED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// `SELECTED` runs once in [`checked`], behind its selection of the start that it judges, which reads that
+    /// start's record, and ahead of each later read of the state directory.
+    pub(crate) static SELECTED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 pub(crate) fn ledgered(
@@ -3875,11 +3894,14 @@ pub(crate) fn checked<'p, C: Call>(
         super::replace::unfinished(base)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
-        let (last, opening) = last_open(exercise, &workload)?;
+        let (last, opening, start) = selected(exercise, &workload)?;
+        #[cfg(test)]
+        if let Some(between) = SELECTED.take() {
+            between();
+        }
         if publisher.is_none() {
             formless(dir)?;
         }
-        let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;
         let (peer, pair) = peer(exercise)?.unzip();
