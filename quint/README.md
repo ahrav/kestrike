@@ -349,7 +349,9 @@ map, one line per case, beside the `tests` list of case names and the
 `blocked` map. An entry holds `outcome`: `ok` for a typecheck, a replay or the
 simulation, and for a TLC case the declared outcome and the property the case
 checks, such as `violation distinctEpochs` or `ok safety`, the text an
-obligation record's control states for the case. A passing TLC case's entry
+obligation record's control states for the case. A replay that is the control
+of a regeneration holds `violation` alone, and its record's control states the
+case's property behind that word. A passing TLC case's entry
 also holds `distinct`, the distinct-state count its search must report, a
 positive integer, and no other entry holds one or any field other than
 `outcome` and `distinct`. The judge refuses as drift, by case name, a map that
@@ -366,7 +368,8 @@ checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map to a small registry and its edits, with each refusal
 written by hand. They require the violation of each control that an
 obligation record of the Quint job cites to be the outcome that the runner
-and the committed entry give for its case. A control of an added case, or of
+and the committed entry give for its case, with the case's property behind it
+where TLC does not check the case. A control of an added case, or of
 a family that `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
 lists, is cited once by its own record. The table `CITED` of that file holds
 one row for each such control, its record, its case and its violation, so a
