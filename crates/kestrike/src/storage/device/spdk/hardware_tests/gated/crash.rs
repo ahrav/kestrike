@@ -4714,6 +4714,14 @@ pub(super) fn judged(
         Ok(Carried::Misses(unserved, unread)) => (*unserved, unread.clone()),
         _ => (0, None),
     };
+    // Behind no interrupted start a record of the start's checks that does not read is named beside a miss
+    // that `changed` counts, as what `changed` could not read is.
+    let unread = match &alone {
+        Err(why) if unserved > 0 => {
+            Some(unread.map_or(why.clone(), |first| format!("{first}; {why}")))
+        }
+        _ => unread,
+    };
     let proven = unserved + alone.as_ref().map_or(0, |failing| *failing);
     let holds = || {
         let result = line_of(printed, "RESULT");
@@ -5360,17 +5368,16 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// also where that read found the key: `reuse` read the miss behind the same recovery, and a miss of an owed
 /// fill fails the cycle at whichever of the two reads it was met. The report counts such a key in
 /// `missed_failing` or `missed_passing` and outside `missed_noted`, which holds what the standing check's own
-/// reads missed. A key that both reads missed is judged by each read's own rows, the standing check's miss by
-/// the whole ledger and the record's by the rows ahead of its first count: it fails where one of the two
-/// fails, and it is counted once. A key of `earlier`, the keys that the record of the judged start's checks names ([`Missed`])
+/// reads missed. A key of `earlier`, the keys that the record of the judged start's checks names ([`Missed`])
 /// with the count of the ledger's rows at each key's latest miss,
 /// is judged as a key whose first read by the standing check missed, by [`misses`], and is counted
 /// like a key that the reuse record names as missed, outside `missed_noted`: a standing check of the start
 /// read its miss and was about to refill it, so a later check of the start reads a hit of it, and the miss
 /// of an owed
-/// fill fails the cycle at every `check` of its start. A key of the reuse record is charged by the rows ahead
-/// of that record's first count, which alone its pass could read, and a key of `earlier` by every row of
-/// `ledger`; a key that both name is charged once, as the reuse record's.
+/// fill fails the cycle at every `check` of its start. Each of these misses is judged by the rows that its own
+/// read could see: the standing check's by the whole ledger, the reuse record's by the rows ahead of that
+/// record's first count, and one of `earlier` by the rows ahead of the count beside its key. A key that more
+/// than one read missed fails where one of its misses fails, and it is counted once.
 /// The rule on a credited key behind `late` takes such a
 /// key only where its miss was read behind the pass, the count of rows at that miss at or past the pass's
 /// last row: a miss that a check read ahead of the pass is the one that the pass refilled.
@@ -5482,49 +5489,37 @@ pub(super) fn ruled(
     };
     let (failing, passing) = misses(ledger, &sessions, missed, flight);
     let (noted, counted) = (failing + passing, report["missed_fills"].as_u64());
-    // A key that the admitted reuse record names as missed and that the standing check's first read found:
-    // `reuse` read that miss behind the same recovery, so it is judged as a miss of the standing check's read
-    // is, beside the count held to `missed_fills`, which holds only what that check's own reads missed. It is
-    // charged by the rows that the record's pass could read, as the record's keys are admitted by them: a
-    // row behind its first count excuses no miss that the pass read ahead of it.
-    let found: BTreeSet<u64> = (reused.into_iter())
-        .flat_map(|reused| reused.missed.iter().copied())
-        .filter(|key| !missed.contains(key))
-        .collect();
-    let read = reused.map(|reused| ahead(ledger, reused.pass[0]));
-    let read = read.as_ref().unwrap_or(ledger);
-    let (mut unserved, excused) = misses(read, &sessions, &found, flight);
-    let mut passing = passing + excused;
-    // A key that both reads missed is judged by each read's own rows: the standing check's miss by the whole
-    // ledger, as above, and the record's by the rows ahead of its first count. It fails where one of the two
-    // fails, and it is counted once.
+    // Three reads of the judged tenure can miss a key: the standing check's first read, the pass of `reuse`,
+    // whose admitted record names its misses, and an earlier check of the start, whose record names the keys
+    // that it was about to refill. Each miss is judged by the rows that its own read could see: the standing
+    // check's by the whole of `ledger`, the reuse record's by the rows ahead of that record's first count, as
+    // its keys are admitted by them, and a recorded one by the rows ahead of the count beside its key. So a row
+    // behind a read excuses no miss of it, and a key that a later read found served is judged as well.
+    // `fates` holds each key that one of these reads missed where its rows hold the key as filled, with whether
+    // one of its misses fails: a key fails where one of them does, and it counts once. The count held to
+    // `missed_fills` is `noted`, what the standing check's own reads missed.
     let one = |rows: &Ledger, key: u64| misses(rows, &sessions, &BTreeSet::from([key]), flight);
-    for &key in reused.into_iter().flat_map(|reused| &reused.missed) {
-        let (counted, excused) = one(ledger, key);
-        if missed.contains(&key) && counted == 0 && one(read, key).0 > 0 {
-            (unserved, passing) = (unserved + 1, passing - excused);
+    let mut fates: BTreeMap<u64, bool> = BTreeMap::new();
+    let mut judge = |rows: &Ledger, key: u64| {
+        let (fails, passes) = one(rows, key);
+        if fails + passes > 0 {
+            *fates.entry(key).or_default() |= fails > 0;
         }
+    };
+    missed.iter().for_each(|&key| judge(ledger, key));
+    if let Some(reused) = reused {
+        let read = ahead(ledger, reused.pass[0]);
+        reused.missed.iter().for_each(|&key| judge(&read, key));
     }
-    // A key that the record of the start's checks names is judged the same way: an earlier check of the start
-    // read its miss and refilled it, so this check's read found it. No pass of `reuse` bounds what that check
-    // read, so such a key is charged by the whole of `ledger`, and one that the reuse record names as well is
-    // charged once, by that record's rows.
-    let recorded: BTreeSet<u64> = (earlier.keys().copied())
-        .filter(|key| !missed.contains(key) && !found.contains(key))
-        .collect();
-    let (refilled, spared) = misses(ledger, &sessions, &recorded, flight);
-    let (unserved, passing) = (unserved + refilled, passing + spared);
-    // The filled keys that a read of the judged tenure missed, the standing check's, the reuse record's and an
-    // earlier check's: the words of an answer that lowers no debt name those of them that were filled above
-    // the record's count.
-    let any: BTreeSet<u64> = [missed, &found, &recorded]
-        .into_iter()
-        .flatten()
-        .copied()
-        .collect();
+    for (&key, &rows) in earlier {
+        judge(&ahead(ledger, rows), key);
+    }
+    // The keys that a read of the judged tenure missed: the words of an answer that lowers no debt name those of
+    // them that were filled above the record's count.
+    let any: BTreeSet<u64> = missed.iter().chain(fates.keys()).copied().collect();
     // Behind `late`, a key that the admitted reuse record credits and that the standing check's first read
     // missed: the owner acknowledged the key's refill in the judged tenure, and the scan of that tenure did
-    // not find it. Its miss fails, also where no row of an interrupted session binds it. `misses` counts each
+    // not find it. Its miss fails, also where no row of an interrupted session binds it. `fates` counts each
     // such key once, so one that an owed fill binds fails once, and the count held to `missed_fills` stays.
     // The record's word alone charges no miss: the key is charged only where the ledger holds the row of its
     // refill, as `backed` reads it. A credited key with no such row charges nobody, and `unfilled` then cuts
@@ -5542,11 +5537,16 @@ pub(super) fn ruled(
         }
         None => BTreeSet::new(),
     };
-    let (_, unowed) = misses(ledger, &sessions, &gone, flight);
-    let (failing, passing) = (failing + unowed, passing - unowed);
+    for key in &gone {
+        if let Some(fails) = fates.get_mut(key) {
+            *fails = true;
+        }
+    }
+    let failing = fates.values().filter(|fails| **fails).count() as u64;
+    let passing = fates.len() as u64 - failing;
     // The owed fill that the ledger lacks is no filled key of the ledger, so neither count of missed fills reads
     // its key: its miss fails beside the misses that `misses` counts, outside the count held to `missed_fills`.
-    let failing = failing + unserved + u64::from(lost.is_some_and(|key| missed.contains(&key)));
+    let failing = failing + u64::from(lost.is_some_and(|key| missed.contains(&key)));
     let differ = (counted != Some(noted)).then(|| {
         format!("the standing check counts {counted:?} missed fills and its reads show {noted}")
     });

@@ -2127,8 +2127,9 @@ What a verdict of `check` rests on, beside the rules above:
   at the record's admission and at the charge of its misses, behind an interrupted start and behind none.
   So a record that names a key over a first count of 0 is refused, a miss of a key that a later round
   invalidated is admitted and charged as the pass read it, and a hit of a key whose last row ahead of the
-  pass is an invalidation is no read. A key that the `reuse` and the check's first read both missed is judged
-  by each read's own rows, fails where one of the two fails, and counts once. Where those rows refuse a record
+  pass is an invalidation is no read. A key that more than one read of a start missed, its `reuse`, an earlier
+  check that recorded it in `cell-missed.<ordinal>` and the check's own first read, is judged
+  by each read's own rows, fails where one of them fails, and counts once. Where those rows refuse a record
   that the whole ledger admits, a row behind the count is what admits it, and what the record names is not
   read. A first count that takes in a row of a later session than that of the record's own start is refused
   ahead of the hit and of the miss that the record names: the pass ran ahead of each such row. The
