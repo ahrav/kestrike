@@ -589,8 +589,9 @@ fn over_a_mount(name: &str, planted: &[(&str, &str)]) {
 /// start that `variable` names in a directory named `row`, and with `KESTRIKE_REQUIRE_BODY` set
 /// where `required` and taken out of its environment otherwise. It returns the process's status
 /// and both of its streams. The started process makes a [`Lane`], which waits for the launcher's
-/// call as [`super::tool::warmed`] states, so its bound holds that wait and 120 seconds for the
-/// case.
+/// call as [`super::tool::warmed`] states. Its bound is one budget for the whole process: the
+/// sum of that call's limits, [`super::tool::WARM`], and 120 seconds for the case. It is a sum
+/// of limits and no measure of the longest wait.
 fn again(variable: &str, name: &str, row: &str, required: bool) -> (Option<i32>, String, String) {
     let case = crate::case_id(module_path!(), name);
     let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
@@ -665,11 +666,13 @@ fn a_lane_over_a_mount_does_not_run_where_unshare_makes_no_namespace() {
 /// a mount where `unshare` makes the namespace and every `mount` is refused.
 const REFUSED: &str = "KESTRIKE_TOOLS_RUST_LANE_NO_MOUNT";
 
-/// An `unshare` that makes no `mount` of its own and reads the words of [`Lane::over_mount`]
-/// and of the probe alone. It ends at 1 for a word that is none of them. Where the words leave
-/// the propagation of the mount tree to it, which `unshare` changes by a `mount`, it ends at 1
-/// with the line of `unshare` for that `mount` refused. Where they keep the propagation, in
-/// either spelling of that option, it starts its program.
+/// An `unshare` that simulates the answers of a host that makes the namespace and turns down
+/// the `mount` by which `unshare` changes the propagation of the mount tree. It takes `--user`,
+/// `--map-root-user`, `--mount` and the propagation option, in any order and any number, and
+/// ends at 1 for another option. Where its words leave the propagation to it, it ends at 1 with
+/// the line of `unshare` for that `mount` refused. Where they keep the propagation, in either
+/// spelling of that option, it starts its program. It holds a caller's words to no exact list
+/// and no order: it requires no option but the kept propagation.
 const KEEPS: &str = r#"#!/bin/sh
 kept=
 while [ "$#" -gt 0 ]; do
@@ -812,11 +815,12 @@ echo started >> "${0%/bin/unshare}/starts"
 exec "$0.row" "$@"
 "#;
 
-/// The wrapper's mark, and no look at the host, tells a lane's own exit from an end ahead of the
-/// lane, so [`Lane::mount_kept`] judges a run on every host. Each row of [`RUNS`] is one start of
-/// the test executable without `KESTRIKE_REQUIRE_BODY`, as the ordinary gate starts a case: a row
-/// that the helper read as a case that did not run would pass its process, and fails here. The
-/// row's `unshare` and a `mount` that ends at 0 are its host, with no namespace of the real one.
+/// The wrapper's mark, and no look at the host, tells a run that reached its mount from one that
+/// ended ahead of it, so [`Lane::mount_kept`] judges a run on every host. Each row of [`RUNS`] is
+/// one start of the test executable without `KESTRIKE_REQUIRE_BODY`, as the ordinary gate starts
+/// a case: a row that the helper wrongly read as a case that did not run would pass its process,
+/// and fails here. The row's `unshare` and a `mount` that ends at 0 are its host, with no
+/// namespace of the real one.
 /// The lane's own exit of 1, with its failure record and the kept entry, passes with the line of
 /// its body, which a reading of every exit of 1 as a host with no namespace does not print. So
 /// does a lane that looks for a descriptor of the mark's file: the wrapper closed its own ahead
@@ -893,7 +897,9 @@ fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_
 /// of the case below ahead of a run; the directory's name is the host's.
 const PROBED: &str = "KESTRIKE_TOOLS_RUST_LANE_PROBED_HOST";
 
-/// An `unshare` that starts its program behind the words of [`PRIVATE`] and ends at 2 for others.
+/// An `unshare` that simulates the answer of a host that makes the namespace: it starts its
+/// program where its first three words are those of [`PRIVATE`], and ends at 2 otherwise. It
+/// holds the words behind those three to no list, and so a caller's words to no exact one.
 const STARTS: &str = r#"#!/bin/sh
 [ "$1 $2 $3" = '--user --map-root-user --mount' ] || exit 2
 shift 3

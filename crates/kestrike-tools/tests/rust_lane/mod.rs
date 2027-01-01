@@ -149,7 +149,8 @@ const UNCHANGED: [&str; 5] = [
 ];
 
 /// What the wrapper of [`Lane::over_mount`] writes once its bind stands: the mark by which
-/// [`Lane::mount_kept`] knows a run that started the lane's command over the mount.
+/// [`Lane::mount_kept`] knows a run whose bind stood. The mark shows the bind and its own write,
+/// and not that the lane's command started behind it.
 const MOUNTED: &str = "mounted\n";
 
 /// The wrapper of [`Lane::over_mount`], which Bash runs with the lane's command as its words. It
@@ -494,11 +495,11 @@ impl Lane {
     /// `exec`s `command`'s program with its words, in its directory and its environment.
     ///
     /// The wrapper marks the run for [`Lane::mount_kept`] in a file that `over_mount` makes for
-    /// this run and that only a descriptor reaches. The wrapper inherits one, whose number
-    /// `MOUNT_MARK` gives it, and closes it ahead of the `exec`, and the `Lane` keeps another. A
-    /// process of the lane therefore inherits no descriptor of the file, and the file has no name
-    /// but those that `/proc` gives the descriptors of the test process, so a lane's command
-    /// neither writes a mark nor takes one away.
+    /// this run. The file is no entry of a directory, so no removal of a tree reaches it. The
+    /// `Lane` keeps one descriptor of it. The wrapper inherits another, whose number
+    /// `MOUNT_MARK` gives it, and the `mount` that the wrapper starts inherits that one too. The
+    /// wrapper closes it ahead of the `exec`, so no process of the lane inherits a descriptor of
+    /// the file.
     ///
     /// # Panics
     ///
@@ -604,8 +605,9 @@ impl Lane {
     /// of the lane, for a run that the host ended ahead of the lane's command, and says so
     /// through [`unrun`]. It reads the wrapper's mark and the run's exit:
     ///
-    /// - A run with the mark started the lane's command over the mount, so its exit is the
-    ///   lane's, a 77 included, and it is judged whole.
+    /// - A run with the mark got its bind and the wrapper's write. The mark does not show that
+    ///   the lane's command started, so the run is judged whole, and an exit of 77 behind the
+    ///   mark fails as every exit but 1 does.
     /// - A run without the mark that ended at 77 met a host that makes the namespace and turns
     ///   the mount down.
     /// - A run without the mark that ended at 1 met a host on which `unshare` makes no
