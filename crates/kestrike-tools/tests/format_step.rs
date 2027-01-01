@@ -25,6 +25,7 @@
 //! toolchain and its rustfmt on the host.
 
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::Command;
 
@@ -68,18 +69,27 @@ const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
 const REVIEW_LIST: [&str; 4] = ["git", "ls-files", "-z", "'*.rs'"];
 
 /// `stated` returns the two halves of the format step that `guide`, a file of the repository's root,
+/// states, as [`stated_in`] reads them from the file's text.
+///
+/// # Panics
+///
+/// `stated` panics where `guide` cannot be read, and where [`stated_in`] panics on its text.
+fn stated(guide: &str) -> (Vec<String>, Vec<String>) {
+    let path = top().join(guide);
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    stated_in(guide, &text)
+}
+
+/// `stated_in` returns the two halves of the format step that `text`, the text of the guide `guide`,
 /// states in one code span: the words of the list in front of the pipe, and every word behind it,
 /// from `xargs` to the end of the span.
 ///
 /// # Panics
 ///
-/// `stated` panics where `guide` cannot be read, where words that open with `xargs` stand behind a list
-/// of Rust files at no place of the guide or at more than one, or where no backquote opens or closes
-/// the step.
-fn stated(guide: &str) -> (Vec<String>, Vec<String>) {
-    let path = top().join(guide);
-    let text =
-        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+/// `stated_in` panics where words that open with `xargs` stand behind a list of Rust files at no
+/// place of the text or at more than one, or where no backquote opens or closes the step.
+fn stated_in(guide: &str, text: &str) -> (Vec<String>, Vec<String>) {
     let mut steps = text
         .match_indices(LIST_END)
         .filter(|(at, end)| text[at + end.len()..].starts_with("xargs "));
@@ -97,9 +107,9 @@ fn stated(guide: &str) -> (Vec<String>, Vec<String>) {
     (words(list.trim_end_matches(" | ")), words(span))
 }
 
-/// `checking` returns the words that a checking place states behind its list, built from the writer's
-/// step: the words that `AGENTS.md` states behind its list, up to the `&&` that chains its build
-/// commands, with `through` directly ahead of the one word `rustfmt` and one `--check` at the end.
+/// `checking` returns the words that a checking place states behind its list, built from `step`, the
+/// words that the writer's guide states behind its list: those words up to the `&&` that chains its
+/// build commands, with `through` directly ahead of the one word `rustfmt` and one `--check` at the end.
 /// With no word in `through` they are the writer's words with `--check`, which report each file the
 /// writer would rewrite and leave the tree as it is.
 ///
@@ -107,24 +117,58 @@ fn stated(guide: &str) -> (Vec<String>, Vec<String>) {
 ///
 /// `checking` panics where the writer's step holds `--check`, or names `rustfmt` at no place or at
 /// more than one.
-fn checking(through: &[&str]) -> Vec<String> {
-    let (_, mut words) = stated("AGENTS.md");
-    let chained = words.iter().position(|word| word == "&&");
-    words.truncate(chained.unwrap_or(words.len()));
+fn checking(step: &[String], through: &[&str]) -> Vec<String> {
+    let chained = step.iter().position(|word| word == "&&");
+    let mut words = step[..chained.unwrap_or(step.len())].to_vec();
     assert!(
         !words.iter().any(|word| word == "--check"),
-        "AGENTS.md states the step a writer runs: {words:?}"
+        "the writer's guide states the step a writer runs: {words:?}"
     );
     let mut formatters = words
         .iter()
         .enumerate()
         .filter(|(_, word)| *word == "rustfmt");
     let (Some((at, _)), None) = (formatters.next(), formatters.next()) else {
-        panic!("AGENTS.md names rustfmt once in its format step: {words:?}");
+        panic!("the writer's guide names rustfmt once in its format step: {words:?}");
     };
     words.splice(at..at, through.iter().map(|word| (*word).to_owned()));
     words.push("--check".to_owned());
     words
+}
+
+/// `through` returns the words through which the review starts rustfmt: `rustup`, `run` and `pin`.
+fn through(pin: &str) -> [&str; 3] {
+    ["rustup", "run", pin]
+}
+
+/// `held` returns the words that a case starts for the two guides' steps: first the words that
+/// [`checking`] builds from the writer's step `writer` with nothing ahead of `rustfmt`, then `review`,
+/// every word that the review's guide states behind its list.
+///
+/// # Panics
+///
+/// `held` panics where `review` is another text than the words that [`checking`] builds from `writer`
+/// with [`through`] of `pin` ahead of `rustfmt`, and where [`checking`] panics on `writer`.
+fn held(writer: &[String], review: Vec<String>, pin: &str) -> [Vec<String>; 2] {
+    let through = through(pin);
+    assert_eq!(
+        review,
+        checking(writer, &through),
+        "the review starts rustfmt through {through:?} and states no other word behind its list"
+    );
+    [checking(writer, &[]), review]
+}
+
+/// `listing` returns the words that Git takes for `list`, the words of a guide's list: each word
+/// behind `git`, without the quotes that a shell takes off.
+///
+/// # Panics
+///
+/// `listing` panics where the first word of `list` is another word than `git`.
+fn listing(list: &[String]) -> Vec<&str> {
+    let words: Vec<&str> = list.iter().map(|word| word.trim_matches('\'')).collect();
+    assert_eq!(words.first(), Some(&"git"), "{words:?}");
+    words[1..].to_vec()
 }
 
 /// `pins` lists each stable toolchain that the workflow file `name` pins, as [`stable_pins`] reads
@@ -207,6 +251,17 @@ fn run(tree: &Path, words: &[String]) -> Run {
     ))
 }
 
+/// `shell` runs `list`, a pipe and `words` as one command through a shell in `tree`, with the
+/// environment that [`reviewing`] gives.
+fn shell(tree: &Path, list: &str, words: &[String]) -> Run {
+    let command = format!("{list} | {}", words.join(" "));
+    let shell = &mut Command::new("sh");
+    finished(spawn_with_input(
+        reviewing(shell.args(["-c", command.as_str()]), tree),
+        "",
+    ))
+}
+
 /// `reported` lists the path of each line of `printed` that heads a report, `Diff in <path>:<line>:`,
 /// in the order printed. The path is the one rustfmt resolved, which ends with the name the list gave.
 /// A whole header line is one report, whatever stands between two headers.
@@ -244,7 +299,7 @@ fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted
     }
     let plain = PLAIN.map(str::to_owned);
     let steps = [
-        ("AGENTS.md", checking(&[])),
+        ("AGENTS.md", checking(&stated("AGENTS.md").1, &[])),
         ("REVIEW.md", stated("REVIEW.md").1),
     ];
 
@@ -318,7 +373,7 @@ fn the_review_s_format_step_is_the_writer_s_with_check_through_rustup_run_and_th
     let (_, review) = stated("REVIEW.md");
     assert_eq!(
         review,
-        checking(&["rustup", "run", pin.as_str()]),
+        checking(&stated("AGENTS.md").1, &through(&pin)),
         "the review's words are the writer's with `--check` and with rustfmt started through \
          `rustup run` and the workflows' pin"
     );
@@ -347,15 +402,9 @@ fn the_review_s_format_step_is_the_writer_s_with_check_through_rustup_run_and_th
 #[test]
 fn a_toolchain_file_of_the_reviewed_checkout_does_not_choose_the_review_s_rustfmt() {
     let pin = pin();
-    let through = ["rustup", "run", pin.as_str()];
     let (list, review) = stated("REVIEW.md");
     assert_eq!(list, REVIEW_LIST, "REVIEW.md lists the tracked Rust files");
-    assert_eq!(
-        review,
-        checking(&through),
-        "REVIEW.md starts rustfmt through {through:?} and states no other word behind its list"
-    );
-    let bare = checking(&[]);
+    let [bare, review] = held(&stated("AGENTS.md").1, review, &pin);
     let list = list.join(" ");
     let planted = format!("fn kept() {{}}\n{UNFORMATTED}");
     for name in TOOLCHAIN_FILES {
@@ -373,22 +422,17 @@ fn a_toolchain_file_of_the_reviewed_checkout_does_not_choose_the_review_s_rustfm
         let path = chosen.to_str().expect("the scratch tree's path is UTF-8");
         fs::write(tree.join(name), format!("[toolchain]\npath = {path:?}\n"))
             .expect("the toolchain file is written");
-        let shell = |words: &[String]| {
-            let command = format!("{list} | {}", words.join(" "));
-            let shell = &mut Command::new("sh");
-            finished(spawn_with_input(
-                reviewing(shell.args(["-c", command.as_str()]), tree),
-                "",
-            ))
-        };
 
-        let ran = shell(&review);
+        let ran = shell(tree, &list, &review);
         assert!(
             !marker.exists(),
             "{name}: the review's command started the program that the tree's file names: {ran:?}"
         );
         let plain = &mut Command::new("xargs");
-        plain.arg("-0").args(through).args(["rustfmt", "--check"]);
+        plain
+            .arg("-0")
+            .args(through(&pin))
+            .args(["rustfmt", "--check"]);
         let plain = finished(spawn_with_input(reviewing(plain, tree), "planted.rs\0"));
         assert_ne!(plain.code, Some(0), "{name}: {plain:?}");
         assert_eq!(ran.code, plain.code, "{name}: {review:?}: {ran:?}");
@@ -403,7 +447,7 @@ fn a_toolchain_file_of_the_reviewed_checkout_does_not_choose_the_review_s_rustfm
             "{name}: the check leaves the planted file as it was"
         );
 
-        let control = shell(&bare);
+        let control = shell(tree, &list, &bare);
         assert!(
             marker.exists(),
             "{name}: {bare:?} left no marker in {}: the host's `rustfmt` is not rustup's proxy, \
@@ -465,11 +509,88 @@ fn the_writer_s_list_names_a_path_once_while_the_index_holds_several_stages_of_i
     );
 
     let (list, _) = stated("AGENTS.md");
-    let list: Vec<&str> = list.iter().map(|word| word.trim_matches('\'')).collect();
-    assert_eq!(list.first(), Some(&"git"), "{list:?}");
+    let list = listing(&list);
     assert_eq!(
-        names(git(&list[1..], "")),
+        names(git(&list, "")),
         ["tracked.rs", "unmerged.rs", "untracked.rs"],
         "{list:?}"
+    );
+}
+
+/// A guide that states another utility, another Git command or a pin of another form has none of its
+/// words started. Each planting is a guide's text with one wrong word, handed to [`stated_in`], and the
+/// case takes what that returns through the checks and the start of the cases above, in their order.
+/// The wrong word of each planting leads to the stand-in `stand-in` of the scratch repository, which
+/// writes a marker beside itself, so a planting that a check lets through leaves the marker:
+///
+/// - both guides name the stand-in behind `xargs`, ahead of the words that start rustfmt, and the
+///   case starts the writer's words from [`held`] as [`run`] does;
+/// - the writer's list is a Git command whose alias names the stand-in, and the case starts Git with
+///   the words from [`listing`];
+/// - the pin, in the review's guide and as the workflows' value, ends with `;` and the stand-in's
+///   name, and the case hands the review's words from [`held`] to a shell as [`shell`] does.
+///
+/// Each check panics on its planting, and no planting leaves the marker.
+#[test]
+fn a_planted_guide_with_another_utility_git_command_or_pin_form_starts_no_program() {
+    let own = Own::new();
+    let tree = own.0.as_path();
+    git_in(tree, &["init", "--quiet"], "");
+    executable(&tree.join("stand-in"), &format!("#!/bin/sh\n{MARK}\n"));
+    let marker = tree.join("ran");
+    let planted = |list: &str, step: &str| {
+        stated_in(
+            "a planted guide",
+            &format!("Run `{list} | {step}` after a change."),
+        )
+    };
+    let tracked = "git ls-files -z '*.rs'";
+    let writer = "xargs -0 -P 0 -n 64 rustfmt --config skip_children=true && cargo check";
+    let plantings: [(&str, &dyn Fn()); 3] = [
+        ("another utility", &|| {
+            let writer = "xargs -0 -P 0 -n 64 ./stand-in rustfmt --config skip_children=true";
+            let review = "xargs -0 -P 0 -n 64 ./stand-in rustup run 1.99.0 rustfmt --config \
+                          skip_children=true --check";
+            let [bare, _] = held(
+                &planted(tracked, writer).1,
+                planted(tracked, review).1,
+                "1.99.0",
+            );
+            run(tree, &bare);
+        }),
+        ("another Git command", &|| {
+            let (list, _) = planted("git -c alias.listed=!./stand-in listed '*.rs'", writer);
+            git_in(tree, &listing(&list), "");
+        }),
+        ("a pin of another form", &|| {
+            let review = "xargs -0 -P 0 -n 64 rustup run 1.99.0;./stand-in rustfmt --config \
+                          skip_children=true --check";
+            let [_, review] = held(
+                &planted(tracked, writer).1,
+                planted(tracked, review).1,
+                "1.99.0;./stand-in",
+            );
+            shell(tree, tracked, &review);
+        }),
+    ];
+    let outcomes: Vec<(&str, bool, bool)> = plantings
+        .iter()
+        .map(|(planting, start)| {
+            let refused = catch_unwind(AssertUnwindSafe(start)).is_err();
+            let started = marker.exists();
+            if started {
+                fs::remove_file(&marker).expect("the marker is removed");
+            }
+            (*planting, refused, started)
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            ("another utility", true, false),
+            ("another Git command", true, false),
+            ("a pin of another form", true, false),
+        ],
+        "each planting with whether a check refused it and whether its stand-in started"
     );
 }
