@@ -24,6 +24,17 @@ pub(crate) const INVALIDATES_A_BLOCK: [(BlockWrite, bool, u64, usize); 6] = [
     (Sealed, true, 2, 116),
 ];
 
+/// The least and the most uploads of one extent that end in a full block where each evicts an object, a removal and an
+/// insert each, by the same three.
+pub(crate) const FILLS_A_BLOCK: [(BlockWrite, bool, u64, (usize, usize)); 6] = [
+    (Atomic, false, 0, (23, 24)),
+    (Atomic, true, 0, (32, 33)),
+    (Atomic, true, 2, (30, 31)),
+    (Sealed, false, 0, (22, 23)),
+    (Sealed, true, 0, (31, 32)),
+    (Sealed, true, 2, (29, 30)),
+];
+
 fn limits(uncertified: u64) -> SuffixLimits {
     SuffixLimits {
         flush_ns: FLUSH_NS as u32,
@@ -190,6 +201,45 @@ fn the_kept_blocks_take_54_invalidates_each_and_158_or_120_in_the_short_form_and
     for (write, short_removals, back, a_block) in INVALIDATES_A_BLOCK {
         the_kept_blocks_take(write, short_removals, SESSION - back, a_block);
     }
+}
+
+#[test]
+fn a_full_block_takes_22_to_24_uploads_that_each_evict_an_object_and_29_to_33_in_the_short_form() {
+    const J: u64 = 16_387;
+    const FILLS: usize = 6_400;
+    let taken = FILLS_A_BLOCK.map(|(write, short_removals, back, _)| {
+        let mut log = SuffixLog::under(short_removals);
+        log.seals(write);
+        let suffix = Suffix {
+            session: SESSION,
+            start: 0,
+            certified: 0,
+            end: J,
+        };
+        let own = (Crc32c::detect(), shard());
+        assert!(log.open(own, (limits(2_048), &layout(J)), suffix, 0));
+        let mut ended = vec![0_usize; 1];
+        for n in 0..FILLS {
+            let evicted = CaptureEntry {
+                session: SESSION - back,
+                ..resident(n)
+            };
+            let gone = log.append(0, &remove(&evicted, Cause::Evict));
+            let stored = log.append(0, &Record::Insert(resident(FILLS + n)));
+            assert!(gone.is_ok() && stored.is_ok(), "{n}: {gone:?}, {stored:?}");
+            ended.resize(log.head() as usize + 1, 0);
+            *ended.last_mut().expect("the open block") += 1;
+            while let Some((lsn, _)) = take(&mut log) {
+                log.written(lsn);
+            }
+        }
+        // The last block is still open.
+        ended.pop();
+        let least = ended.iter().copied().min().expect("full blocks");
+        let most = ended.iter().copied().max().expect("full blocks");
+        (write, short_removals, back, (least, most))
+    });
+    assert_eq!(taken, FILLS_A_BLOCK);
 }
 
 fn the_kept_blocks_take(write: BlockWrite, short_removals: bool, session: u64, a_block: usize) {

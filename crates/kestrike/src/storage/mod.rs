@@ -1413,7 +1413,7 @@ pub(crate) use recovery::suffix::{INVALIDATE_ROOM, SuffixRefusal, sealed_cut};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog, SuffixShort};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix_invalidate_room_tests::INVALIDATES_A_BLOCK;
+pub(crate) use recovery::suffix_invalidate_room_tests::{FILLS_A_BLOCK, INVALIDATES_A_BLOCK};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

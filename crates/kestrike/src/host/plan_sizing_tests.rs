@@ -3755,13 +3755,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let share = crate::storage::AttachShape::free_slot_share(Nvme);
     let cap = super::super::SLOT_SHARE * super::super::FREE_SLOTS_MOST / share;
-    let fills = 33 * row.limits.queue_blocks as u64;
-    let gathered = 22 * turning.limits.queue_blocks as u64;
+    let held = |short: bool| {
+        let rows = crate::storage::FILLS_A_BLOCK.into_iter();
+        rows.filter(move |(_, shortened, ..)| *shortened == short)
+    };
+    let long = held(false).map(|(.., (least, _))| least).min();
+    let short = held(true).map(|(.., (_, most))| most).max();
+    let (long, short) = (
+        long.expect("a long form") as u64,
+        short.expect("a short form") as u64,
+    );
+    let fills = short * row.limits.queue_blocks as u64;
+    let gathered = long * turning.limits.queue_blocks as u64;
     assert_eq!(crate::storage::AttachShape::free_slot_share(Hdd), share);
     page.states(&format!(
         "On an NVMe device and a rotating disk it is one slot in {share}, up to {}: {} at 1,000,000 \
-         keys, where the removals of a full journal queue of {} blocks on `nvme` hold {} slots at 33 fills a block and \
-         those of {} blocks on a rotating disk {} at 22, each above the share",
+         keys, where the removals of a full journal queue of {} blocks on `nvme` hold {} slots at {short} fills a block and \
+         those of {} blocks on a rotating disk {} at {long}, each above the share",
         grouped(cap as u64),
         grouped((1_000_000 + u64::from(super::super::SPARE)) / share as u64),
         row.limits.queue_blocks,
@@ -3776,14 +3786,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(row.limits.uncertified * 4096)
     ));
     page.states(&format!(
-        "at most {} on an NVMe device, {} fills where a block holds 33, {} on a rotating disk, {} fills where a block \
-         holds 22, and {queue} blocks on an EBS volume, {} fills, or {sent} and {} where both of its rates are stated",
+        "at most {} on an NVMe device, {} fills where a block holds {short}, {} on a rotating disk, {} fills where a block \
+         holds {long}, and {queue} blocks on an EBS volume, {} fills, or {sent} and {} where both of its rates are stated",
         row.limits.queue_blocks,
         grouped(fills),
         grouped(turning.limits.queue_blocks as u64),
         grouped(gathered),
-        22 * queue,
-        22 * sent
+        long * queue as u64,
+        long * sent as u64
     ));
     page.states(&format!(
         "Simulated cases of `host::plan::tests::flush` hold the row of an NVMe device at a drive's rate of 97,000 fills \

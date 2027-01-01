@@ -255,38 +255,64 @@ fn lived(
 struct Replayed {
     own: usize,
     earlier: usize,
-    again: usize,
+    /// The keys that an insert behind their short removal stores again.
+    again: BTreeSet<[u8; 32]>,
 }
 
+/// The short removals that a start reads: those of a block whose session and LSN lie in a suffix of the shard record,
+/// below its certified end where a later session follows. A key is stored again where a later insert of it follows such
+/// a removal of the object that a block read earlier stored under the removal's own allocation and session.
 fn short_removals_above_the_cut(
     volume: &Volume,
     layout: &crate::failover::records::Layout,
 ) -> Replayed {
     let (media, units) = (volume.media.borrow(), journal_units(layout));
     let region = &media[units.start as usize * IO_UNIT..units.end as usize * IO_UNIT];
-    let lsn = |page: &[u8]| u64::from_le_bytes(page[48..56].try_into().unwrap());
+    let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap());
+    let (lsn, session) = (
+        |page: &[u8]| word(&page[48..56]),
+        |page: &[u8]| word(&page[56..64]),
+    );
+    let shard = volume.shard();
+    let suffixes = shard.ancestry.as_slice();
+    let read = |page: &[u8]| {
+        suffixes.iter().enumerate().any(|(at, suffix)| {
+            let closed = suffixes[at + 1..]
+                .iter()
+                .any(|later| later.session != suffix.session);
+            let end = if closed { suffix.certified } else { suffix.end };
+            suffix.session == session(page) && (suffix.start..end).contains(&lsn(page))
+        })
+    };
     let written = |page: &&[u8]| page.iter().any(|&byte| byte != 0);
     let mut pages: Vec<_> = region.chunks(IO_UNIT).filter(written).collect();
     pages.sort_by_key(|page| lsn(page));
     let (mut found, mut keys) = (Replayed::default(), BTreeMap::new());
-    let (mut gone, cut) = (BTreeSet::new(), volume.shard().cut);
-    for page in pages {
+    let (mut gone, cut) = (BTreeSet::new(), shard.cut);
+    for page in pages.into_iter().filter(|page| read(page)) {
         for (kind, body) in parts(page) {
             let new = match kind {
                 7 | 8 => {
                     let earlier = body[8] & 0x80 != 0;
+                    let of = match earlier {
+                        true => word(&body[9..17]),
+                        false => session(page),
+                    };
                     if lsn(page) >= cut {
                         found.own += usize::from(!earlier);
                         found.earlier += usize::from(earlier);
-                        gone.extend(keys.get(&body[..8]).copied());
+                        gone.extend(keys.get(&(word(&body[..8]), of)).copied());
                     }
                     &body[if earlier { 17 } else { 9 }..]
                 }
                 _ => body,
             };
             if !new.is_empty() {
-                found.again += usize::from(gone.contains(&new[..32]));
-                keys.insert(&new[32..40], &new[..32]);
+                let key: [u8; 32] = new[..32].try_into().unwrap();
+                if gone.contains(&key) {
+                    found.again.insert(key);
+                }
+                keys.insert((word(&new[32..40]), word(&new[40..48])), key);
             }
         }
     }
@@ -354,9 +380,16 @@ fn a_start_over_short_removals_misses_each_removed_key_and_serves_a_key_stored_a
         );
         assert!(tenure == 0 || installed > 0, "tenure {tenure} started warm");
         if steps.is_empty() {
+            let served = (lasts.iter().zip(&read).enumerate())
+                .filter(|(key, ((stored, _), (outcome, _)))| {
+                    stored.is_some()
+                        && *outcome == Fetched::Complete
+                        && shown.again.contains(&turning_key(*key as u32))
+                })
+                .count();
             assert!(
-                shown.own > 0 && shown.again > 0,
-                "premise: tenure {tenure} reads short removals, and a key stored again behind one: {shown:?}"
+                shown.own > 0 && served > 0,
+                "premise: tenure {tenure} reads short removals, and serves a key stored again behind one: {shown:?}"
             );
             assert_eq!(
                 read, left,
