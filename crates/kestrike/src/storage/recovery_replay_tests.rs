@@ -64,8 +64,8 @@
 //! - the open fills that are not ready (`vol.queue`), the applied feed position (`vol.replayed`) and the
 //!   reservations the recovered tenure holds (`vol.reused`);
 //! - the record header on each unit's extent (`per.media`), which the record format's own check takes for a header of an
-//!   object's sole extent, at index and payload offset zero, and no header that the format's scan can claim on an empty
-//!   unit, a unit that no reservation has named standing for an empty one;
+//!   object's sole extent, at index and payload offset zero, and no header of the storage's own chunk length that the
+//!   format's scan can claim on an empty unit, a unit that no reservation has named standing for an empty one;
 //! - the entries of the last written checkpoint, read from its slot on the medium, and ahead of the first one that none
 //!   is named (`per.roots`);
 //! - the write commands of the dead tenure that the device holds (`old.q`), each with such a header and with a range
@@ -581,8 +581,9 @@ impl World {
     /// The record whose header starts `bytes`, the whole bytes of a record on `unit`'s extent: the one whose fill took
     /// the identity that the format's scan reads there, and for which the record format's own check, under a reader of
     /// session `reader`, takes that header as the one of an object's sole extent, whose index and payload offset are
-    /// zero. `Some(None)` where the scan claims a header there that is no such record's, and `None` where it claims none.
-    /// What the scan reads in the header is no part of what the check expects.
+    /// zero. `Some(None)` where the scan claims a header of the storage's own chunk length there that is no such
+    /// record's, and `None` where it claims no header of that length. What the scan reads in the header is no part of
+    /// what the check expects.
     fn headed(
         &self,
         format: &ValidRecordConfig,
