@@ -1234,7 +1234,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   service and the new standby together: past it the gate halts `progress-unverified` (`Gate::action_halt` in
   `failover/rollout/gate.rs`), unless another halt stands already. That bound is the gate's, and a halt is acted on at
   once. The target's serving check has a time of its own: `{recovery_wait}` from the first recorded read of the shard
-  record that names the target owner. Without a pass by then escalate to `{escalation_owner}` with the record and the
+  record that names the target owner. Record that deadline. Without a pass by then escalate to `{escalation_owner}` with the record and the
   entries read.
 - **Deviation:** the target refuses `Local::Ended`: see [a transfer to an ended target](#a-transfer-to-an-ended-target).
   The shard record names the target owner and the target's entry does not read `serving`, with or without that

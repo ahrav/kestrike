@@ -337,7 +337,7 @@
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Timeout"}],
-   "in": ["That bound is the gate's, and a halt is acted on at once. The target's serving check has a time of its own: `{recovery_wait}` from the first recorded read of the shard record that names the target owner."]},
+   "in": ["That bound is the gate's, and a halt is acted on at once. The target's serving check has a time of its own: `{recovery_wait}` from the first recorded read of the shard record that names the target owner. Record that deadline."]},
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "docs/runbooks/failover/RB-unknown-write.md",
    "region": [{"step": "4", "field": "Deviation"}],

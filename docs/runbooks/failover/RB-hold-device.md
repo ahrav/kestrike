@@ -276,7 +276,8 @@ the device acceptance record, so no hold stands on that record's refusal.
 ### Step D2: Watch the hold end
 
 - **Effect:** READ-ONLY
-- **Precondition:** step D1.
+- **Precondition:** step D1, or three refusals behind the bump in a row that
+  [step L1](#step-l1-read-the-arms-refusal) identified.
 - **Target proof:** the shard record's `(g, owner, E)` and standby across reads.
 - **Action:** for a shard record of shared reach, follow
   [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). The rerun is the supervisor's, the
@@ -685,7 +686,9 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
   For every other entry of this refusal the latest rerun that is shown to have ended with it decides, by two lines of
   that rerun: its held `end` line and its open line with `refused restart::Check::Lineage`, by
   [the line check](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal), whose command is a lab build's alone:
-  on every other build the read is `TBD - BLOCKS EXECUTION`. First, its open line reads `step=Full` and `E` stands
+  on every other build the read is `TBD - BLOCKS EXECUTION`. Both files outlive a reboot, so where nothing binds the two
+  lines to this boot of the host, the refusal counts as unproved and takes the third branch.
+  First, its open line reads `step=Full` and `E` stands
   where it stood ahead of it: the arm refused before its bump at a full table; go to
   [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it) with that rerun and the `(g, E)` of its record read,
   whatever the reruns ahead of it showed. Second, it ended with a refusal of this arm behind its own bump, a refused
@@ -704,7 +707,8 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the reports and the record reads, and for each rerun that a branch rests on its matched `open` and
-  `end` lines, the boot and the incarnation that they name and the `E` read ahead of it and behind it. Keep the
+  `end` lines, the incarnation that both lines name, what binds them to this boot of the host, and the `E` read ahead
+  of it and behind it. Keep the
   `open` line at once: the next child writes its own over it.
 
 ## A full registrant table
