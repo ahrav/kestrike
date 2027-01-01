@@ -2,6 +2,17 @@
 //! name identifies one admitted caller connection. The launcher must assign each
 //! name once because serials restart on open; a retained reply must still
 //! name the old attachment. A framing refusal yields no call to the volume.
+//!
+//! A request, little-endian at fixed offsets: the version `u32` at 0; the call's name, which is the
+//! attachment `u64` at 4, the serial `u64` at 12 and the queue tag `u32` at 20; the flag word `u32` at 24
+//! with the operation in its low byte (0 read, 1 write, 2 flush, 3 discard, 5 write zeroes); the length
+//! `u32` at 28 and the start `u64` at 32, both in sectors of 512 bytes. The body of a write begins at 40,
+//! and no other operation has one.
+//!
+//! A reply is laid out by the version of the request that it answers: the call's name in the same 20 bytes
+//! at 0; the code word `u32` at 20, which is the number of the [`Code`], from 0 in its order, with bit 31
+//! set where the count of bytes is absent and bit 30 set for a loss beside the terminal; the raw status
+//! `u32` at 24; the count of bytes `u32` at 28, zero where it is absent. The body of a `Data` begins at 32.
 
 use std::io::{self, Read};
 
@@ -14,14 +25,21 @@ mod tests;
 
 const SECTORS_PER_BLOCK: u64 = (BLOCK / SECTOR) as u64;
 pub const MAX_BODY: usize = MAX_BLOCKS * BLOCK;
+/// The first word of a request, at the same place in every version. A change of either layout takes a new
+/// number.
+const VERSION: u32 = 1;
 const ID: usize = 20;
-const REQUEST: usize = 36;
+const REQUEST: usize = 40;
 const REPLY_HEADER: usize = 32;
+
+/// The name of one admitted caller connection. No connection has the name 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attachment(pub u64);
 
 /// The attachment, serial and queue tag identify a call together. Tags can repeat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallId {
-    pub attachment: u64,
+    pub attachment: Attachment,
     pub serial: u64,
     pub tag: u32,
 }
@@ -29,20 +47,21 @@ pub struct CallId {
 impl CallId {
     fn decode(bytes: &[u8]) -> Self {
         Self {
-            attachment: get64(bytes, 0),
+            attachment: Attachment(get64(bytes, 0)),
             serial: get64(bytes, 8),
             tag: get32(bytes, 16),
         }
     }
 
     fn encode(self, bytes: &mut [u8]) {
-        put64(bytes, 0, self.attachment);
+        put64(bytes, 0, self.attachment.0);
         put64(bytes, 8, self.serial);
         put32(bytes, 16, self.tag);
     }
 }
 
-/// The operation in the low byte of a descriptor's flags.
+/// The operation in the low byte of a descriptor's flags. The bits above it change neither the operation
+/// nor what [`Code::Done`] says, so no [`Request`] carries them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Read,
@@ -63,15 +82,15 @@ pub struct Descriptor {
 /// The admitted attachment and its fixed size in whole blocks, supplied by the launcher.
 #[derive(Clone, Copy)]
 pub struct Export {
-    attachment: u64,
+    attachment: Attachment,
     blocks: u64,
 }
 
 impl Export {
     /// Admits a nonzero attachment and nonempty size whose byte length fits in `u64`.
-    pub fn new(attachment: u64, blocks: u64) -> Option<Self> {
+    pub fn new(attachment: Attachment, blocks: u64) -> Option<Self> {
         blocks.checked_mul(BLOCK as u64)?;
-        (attachment != 0 && blocks != 0).then_some(Self { attachment, blocks })
+        (attachment.0 != 0 && blocks != 0).then_some(Self { attachment, blocks })
     }
 
     fn sectors(self) -> u64 {
@@ -99,11 +118,12 @@ impl Export {
         };
         let sector = descriptor.sector;
         let sectors = u64::from(descriptor.sectors);
-        if op == Op::Flush {
+        let lba = if op == Op::Flush {
             // A flush has no range. The queue may set its unused sector to all ones.
             if sectors != 0 {
                 return Err(bad);
             }
+            0
         } else {
             let end = sector.checked_add(sectors).ok_or(PortError::Shape(id))?;
             // The admitted export already fits in bytes, so every sector up to its end does too.
@@ -115,17 +135,24 @@ impl Export {
             {
                 return Err(bad);
             }
-        }
-        Ok(Request { id, descriptor, op })
+            sector / SECTORS_PER_BLOCK
+        };
+        Ok(Request {
+            id,
+            op,
+            lba,
+            bytes: descriptor.sectors as usize * SECTOR,
+        })
     }
 }
 
-/// A shaped descriptor that retains the caller's flag bits and sector fields.
+/// A shaped call: its name, its operation and its range. The range of a flush is empty, at block 0.
 #[derive(Clone, Copy, Debug)]
 pub struct Request {
     id: CallId,
-    descriptor: Descriptor,
     op: Op,
+    lba: u64,
+    bytes: usize,
 }
 
 impl Request {
@@ -136,23 +163,22 @@ impl Request {
         self.op
     }
     pub fn lba(self) -> u64 {
-        if self.op == Op::Flush {
-            0
-        } else {
-            self.descriptor.sector / SECTORS_PER_BLOCK
-        }
+        self.lba
     }
     pub fn bytes(self) -> usize {
-        self.descriptor.sectors as usize * SECTOR
+        self.bytes
     }
 }
 
-/// The member's terminal code. `Data` names checked read bytes; `Done` names a full mutation or ordered flush.
+/// The member's terminal code. `Data` names checked read bytes.
 /// The member that builds the reply vouches for its code; `Reply::header` writes it unchecked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Code {
     Data,
+    /// A full mutation that already survives a crash of the process or the host, and each loss of power that
+    /// its device is stated to cover, whatever the flags of the call ask. For a flush, every mutation answered
+    /// ahead of it: the flush adds no durability and covers no call that is still open.
     Done,
     RingFull,
     RangeFull,
@@ -204,6 +230,8 @@ impl Reply {
 #[derive(Debug)]
 pub enum PortError {
     Space,
+    /// The word that stands where a request names its version. No other field of its header was read.
+    Version(u32),
     Shape(CallId),
     Stale(CallId),
     Stream(io::Error),
@@ -256,24 +284,31 @@ impl Requests {
     ///
     /// `Stream` reports EOF or a read error; `WouldBlock` leaves the prefix held.
     /// `Stale` also refuses a serial at or behind the last delivered call.
-    /// On `Stale` or `Shape`, the caller must close the stream: the bytes behind the
+    /// On `Version`, `Stale` or `Shape`, the caller must close the stream: the bytes behind the
     /// refused header can belong to its body.
     pub fn next(&mut self, input: &mut impl Read) -> Result<Option<Call<'_>>, PortError> {
         let at = self.used;
         if at < REQUEST {
             self.used += read_piece(input, &mut self.header[at..])?;
-            if self.used < REQUEST {
-                return Ok(None);
+        }
+        // Another version's header can be shorter, so its word is refused without a wait for the rest.
+        if self.used >= 4 {
+            let version = get32(&self.header, 0);
+            if version != VERSION {
+                return Err(PortError::Version(version));
             }
         }
-        let id = CallId::decode(&self.header);
+        if self.used < REQUEST {
+            return Ok(None);
+        }
+        let id = CallId::decode(&self.header[4..]);
         if id.serial <= self.last {
             return Err(PortError::Stale(id));
         }
         let descriptor = Descriptor {
-            op_flags: get32(&self.header, ID),
-            sectors: get32(&self.header, 24),
-            sector: get64(&self.header, 28),
+            op_flags: get32(&self.header, 24),
+            sectors: get32(&self.header, 28),
+            sector: get64(&self.header, 32),
         };
         let request = self.export.request(id, descriptor)?;
         let len = if request.op == Op::Write {
