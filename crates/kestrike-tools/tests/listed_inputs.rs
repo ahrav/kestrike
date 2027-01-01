@@ -9,12 +9,13 @@
 //! Of the adapter's directory, [`ADAPTER`], the cases read the name and the kind of each entry at every
 //! depth and hold the regular files to the paths of the list, both ways; [`adapter_held`] states what
 //! passes. An entry that is neither a regular file nor a directory, a link among them, is refused by its
-//! own name, and the cases open nothing through it. Of a listed file of that directory they read each line
-//! for the texts `fixture` and `_tests`, and nothing else of its text. They leave out what the adapter's
-//! files name: those files name the cache library, which the list leaves out, so [`scan`] is not turned on
-//! them. [`adapter_present`] holds the directory and the list to a floor: the root of the end-to-end
-//! program, which [`MANIFEST`] names, is a regular file of the directory and has a row. The checkout's case
-//! takes the refusals of both from [`adapter_refusals`] and calls neither of the two itself.
+//! own name, and the cases open nothing through it. Of a regular file of that directory that has a row and
+//! is no test file they read each line for the texts `fixture` and `_tests`, and nothing else of its text;
+//! that rule reads no other file of the list. They leave out what the adapter's files name: those files
+//! name the cache library, which the list leaves out, so [`scan`] is not turned on them.
+//! [`adapter_present`] holds the directory and the list to a floor: the root of the end-to-end program,
+//! which [`MANIFEST`] names, is a regular file of the directory and has a row. The checkout's case takes
+//! the refusals of both from [`adapter_refusals`] and calls neither of the two itself.
 //!
 //! [`scan`] states what a file passes. Of the names that reach other code it judges each `use`, each path
 //! written with `::`, each module's declaration, each `extern crate`, the word `super` in a root and the
@@ -1075,13 +1076,15 @@ fn standing(top: &Path) -> BTreeMap<String, bool> {
 /// 2. each row below the directory names a regular file that stands there and is no [`adapter_test_file`];
 /// 3. no line of a file with such a row holds the text `fixture`, and none holds the text `_tests` unless
 ///    the line directly ahead of it is `#[cfg(test)]`: a test file that a listed file reads, or declares as
-///    a module of every build, would pass as a test file, with no row.
+///    a module of every build, would pass as a test file, with no row. The rule reads the regular files
+///    below the directory that have a row and are no test files, and no other file of the list.
 ///
 /// An entry under the directory that is neither a regular file nor a directory, a link among them, is
 /// refused by its own name, with a row or without one and under a test file's name as well, and is held to
 /// none of the three rules. Nothing is opened through it, so a row that names a link does not pass as the
-/// file that the link names; the tool `workload-inputs` refuses such a row as well. A case watches the file
-/// that a listed link names and counts no open of it.
+/// file that the link names; the tool `workload-inputs` refuses such a row as well. A case watches one
+/// file that a listed link names, by its inode, and counts no event of an open of it across the helper's
+/// two calls on the links. That count says nothing of another file.
 ///
 /// The third rule searches each line as text and parses no predicate: a line that holds `_tests` passes
 /// where the line directly ahead, without the blanks at its ends, is the text `#[cfg(test)]`. A comment that
@@ -1166,8 +1169,11 @@ fn adapter_present(top: &Path, listed: &BTreeSet<String>) -> Vec<String> {
 
 /// The refusals of the adapter's directory of the tree at `top` against the list `listed`: those of
 /// [`adapter_held`] and, behind them, those of the floor, [`adapter_present`]. The checkout's case takes
-/// its lines from this function alone, and a planted tree of test files alone is held to the floor's two
-/// lines through it, so a function that loses the floor fails that case.
+/// its lines from this function alone. A planted tree of test files alone is held to the floor's two lines
+/// through it, so a function that loses the floor fails that case. A planted tree with a list that is not
+/// empty is held through it to the comparison's line and, behind it, the floor's two, so a function that
+/// loses the comparison, asks the floor under an empty list alone or joins the two in the other order
+/// fails that case.
 fn adapter_refusals(top: &Path, listed: &BTreeSet<String>) -> Vec<String> {
     let mut refusals = adapter_held(top, listed);
     refusals.extend(adapter_present(top, listed));
@@ -1196,16 +1202,6 @@ fn planted(files: &[(&str, &str)]) -> Scratch {
 fn linked(tree: &Scratch, link: &str, target: &str) {
     let link = tree.0.join(ADAPTER).join(link);
     std::os::unix::fs::symlink(target, link).expect("the link is made");
-}
-
-/// Makes `name` an entry of [`ADAPTER`] of `tree` that is a socket: neither a regular file, a directory nor
-/// a link. The socket is bound by its name below the descriptor of the directory, since a socket's address
-/// holds fewer bytes than the path of a scratch tree can have. The entry stays when the listener is dropped.
-fn socketed(tree: &Scratch, name: &str) {
-    let directory = fs::File::open(tree.0.join(ADAPTER)).expect("the directory opens");
-    let held = std::os::fd::AsRawFd::as_raw_fd(&directory);
-    let bound = std::os::unix::net::UnixListener::bind(format!("/proc/self/fd/{held}/{name}"));
-    drop(bound.expect("the socket is bound"));
 }
 
 /// The rows of `files`, paths below [`ADAPTER`], as a list gives them.
@@ -1336,24 +1332,33 @@ fn a_listed_file_that_names_a_test_file_behind_no_cfg_test_is_refused() {
 }
 
 /// An entry under the adapter's directory that is neither a regular file nor a directory is refused by its
-/// own name, and nothing is read through it. A link with a row is refused, where a walk that takes every
-/// entry that is no directory as a file judges the row as the file that the link names. A link with no row
-/// is refused in the same words, where a refusal that a row alone brings names it as a file that the list
-/// lacks, and a link with a test file's name is refused, where a rule that takes the test files first
-/// passes it. A link to a directory is refused and the directory behind it is not walked, where a walk
-/// that reads an entry's kind through the link refuses a file below it instead. A row of a link whose
-/// target does not stand is refused in the same words: a helper that opens the target of a link has
-/// nothing to read there. An entry of another kind than a link, a socket under a test file's name with no
-/// row, is refused in the same words, where a walk that turns links alone away takes it for a test file
-/// and passes it.
+/// own name, and nothing is read through it. A link with a row, `linked.rs`, is refused where the file that
+/// it names is a regular file with a row of its own: a walk that takes every entry that is no directory as
+/// a file passes the row as the file that the link names, and a helper that admits a listed link where its
+/// target has a row as well, and turns every other link away without reading it, gives no line for the
+/// link. A link with no row is refused in the same words, where a refusal that a row alone brings names it
+/// as a file that the list lacks, and a link with a test file's name is refused, where a rule that takes
+/// the test files first passes it. A link to a directory is refused and the directory behind it is not
+/// walked, where a walk that reads an entry's kind through the link refuses a file below it instead. A row
+/// of a link whose target does not stand is refused in the same words: a helper that opens the target of a
+/// link has nothing to read there. An entry of another kind than a link, a FIFO under a test file's name
+/// with no row, is refused in the same words, where a walk that turns links alone away takes it for a test
+/// file and passes it.
 ///
-/// The link with a row names `fixture/plan`, a file with no row whose text holds `fixture`: the helper has
-/// no ground of its own to open it, and a helper that judged the link as the file it names would refuse
-/// the row for that text. The case watches that file for opens across the helper's two calls on the links
-/// and counts none, where a helper that reads a listed path and throws the text away gives the same lines.
-/// It then reads the file once itself and counts one open, so a watch that sees nothing does not pass. The
-/// watch is an inotify watch of [`crate::measure`], under that module's `cfg`; on a host that gives none,
-/// the case says so on standard error and holds the lines alone. The socket is bound behind both counts.
+/// A second link with a row, `watched.rs`, names `fixture/plan`, a file with no row whose text holds
+/// `fixture`: the helper has no ground of its own to open it, and a helper that judged the link as the
+/// file it names would refuse the row for that text. The case watches that one file, by its inode, for
+/// events of opens across the helper's two calls on the links and counts none, where a helper that reads a
+/// listed path and throws the text away gives the same lines. It then reads the file once itself and
+/// counts one event, so a watch that sees nothing does not pass. Two opens with no other event between
+/// them can read as one event. A count of 0 says nothing of another file, `page.rs` among them, and
+/// nothing of the helper's call behind the FIFO, which is made behind both counts.
+///
+/// The watch is an inotify watch of [`crate::measure`], and that module's `fifo` makes the FIFO. The three
+/// blocks that use the module are built where it is built, on 64-bit Linux for x86-64 and aarch64. There
+/// a host that gives no watch is named on standard error where the error is one that the module's `held`
+/// takes, and any other error ends the case. On another target the three blocks are not built, and nothing
+/// says so. A run without a watch counted nothing, which is no count of 0: it holds the lines alone.
 #[test]
 fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_its_target_is_not_read() {
     let tree = planted(&[
@@ -1362,10 +1367,11 @@ fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_its_targe
         ("fixture/plan", "fixture\n"),
     ]);
     for (link, target) in [
-        ("linked.rs", "fixture/plan"),
+        ("linked.rs", "page.rs"),
         ("loose.rs", "page.rs"),
         ("linked_tests.rs", "page.rs"),
         ("deeper", "fixture"),
+        ("watched.rs", "fixture/plan"),
     ] {
         linked(&tree, link, target);
     }
@@ -1385,17 +1391,28 @@ fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_its_targe
         opens.map(|opens| (opens, plan))
     };
     assert_eq!(
-        adapter_held(&tree.0, &rows(&["mod.rs", "page.rs", "linked.rs"])),
-        ["deeper", "linked.rs", "linked_tests.rs", "loose.rs"].map(refused)
+        adapter_held(
+            &tree.0,
+            &rows(&["mod.rs", "page.rs", "linked.rs", "watched.rs"])
+        ),
+        [
+            "deeper",
+            "linked.rs",
+            "linked_tests.rs",
+            "loose.rs",
+            "watched.rs"
+        ]
+        .map(refused)
     );
     linked(&tree, "gone.rs", "absent.rs");
-    let listed = rows(&["mod.rs", "page.rs", "linked.rs", "gone.rs"]);
+    let listed = rows(&["mod.rs", "page.rs", "linked.rs", "gone.rs", "watched.rs"]);
     let links = [
         "deeper",
         "gone.rs",
         "linked.rs",
         "linked_tests.rs",
         "loose.rs",
+        "watched.rs",
     ];
     assert_eq!(adapter_held(&tree.0, &listed), links.map(refused));
     #[cfg(all(
@@ -1411,18 +1428,25 @@ fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_its_targe
         fs::read(plan).expect("the plan reads");
         assert_eq!(opens.taken(), 1, "the watch counts one open of the plan");
     }
-    socketed(&tree, "bound_tests.rs");
-    assert_eq!(
-        adapter_held(&tree.0, &listed),
-        [
-            "crates/kestrike/benches/end_to_end/bound_tests.rs: neither a regular file nor a directory",
-            "crates/kestrike/benches/end_to_end/deeper: neither a regular file nor a directory",
-            "crates/kestrike/benches/end_to_end/gone.rs: neither a regular file nor a directory",
-            "crates/kestrike/benches/end_to_end/linked.rs: neither a regular file nor a directory",
-            "crates/kestrike/benches/end_to_end/linked_tests.rs: neither a regular file nor a directory",
-            "crates/kestrike/benches/end_to_end/loose.rs: neither a regular file nor a directory",
-        ]
-    );
+    #[cfg(all(
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        crate::measure::fifo(&tree.0.join(ADAPTER), "bound_tests.rs");
+        assert_eq!(
+            adapter_held(&tree.0, &listed),
+            [
+                "crates/kestrike/benches/end_to_end/bound_tests.rs: neither a regular file nor a directory",
+                "crates/kestrike/benches/end_to_end/deeper: neither a regular file nor a directory",
+                "crates/kestrike/benches/end_to_end/gone.rs: neither a regular file nor a directory",
+                "crates/kestrike/benches/end_to_end/linked.rs: neither a regular file nor a directory",
+                "crates/kestrike/benches/end_to_end/linked_tests.rs: neither a regular file nor a directory",
+                "crates/kestrike/benches/end_to_end/loose.rs: neither a regular file nor a directory",
+                "crates/kestrike/benches/end_to_end/watched.rs: neither a regular file nor a directory",
+            ]
+        );
+    }
 }
 
 /// A tree in which no measuring file stands under the adapter's directory and no row names one is refused,
@@ -1478,6 +1502,28 @@ fn a_directory_and_a_list_that_are_both_empty_are_refused_by_the_root_that_the_m
     assert_eq!(
         adapter_present(&tree.0, &listed),
         [format!("{outside}: {absent}")]
+    );
+}
+
+/// The function that the checkout's case calls gives the comparison's lines and, behind them, the floor's,
+/// also under a list that is not empty: a measuring file stands with no row beside a listed one, and the
+/// root that the manifest names neither stands nor has a row. The comparison's line stands first, though
+/// the root's path sorts ahead of the file's. A function that gives the floor's lines alone loses the
+/// first line, a function that asks the floor only where the list is empty loses the other two, and a
+/// function that joins the two halves in the other order gives the floor's two lines first.
+#[test]
+fn the_joined_function_gives_the_comparison_s_line_ahead_of_the_floor_s_two_lines() {
+    let manifest = "[[bin]]\nname = \"kestrike-end-to-end\"\n\
+                    path = \"benches/end_to_end/kestrike-end-to-end.rs\"\n";
+    let tree = planted(&[("mod.rs", ""), ("page.rs", "")]);
+    written(&tree, "crates/kestrike/Cargo.toml", manifest);
+    assert_eq!(
+        adapter_refusals(&tree.0, &rows(&["mod.rs"])),
+        [
+            "crates/kestrike/benches/end_to_end/page.rs: the list lacks the file",
+            "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs: the root of kestrike-end-to-end is no regular file below the adapter's directory",
+            "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs: the list lacks the root of kestrike-end-to-end",
+        ]
     );
 }
 
@@ -1537,10 +1583,11 @@ fn the_floor_asks_for_the_named_root_where_another_bin_table_s_file_stands_with_
 
 /// The floor reads the root in the manifest's spelling and asks for a regular file. It joins the table's
 /// `path`, as written, to the cache crate's directory and looks that text up among the standing paths and
-/// the rows: a `path` that opens with `./` is refused as a root that neither stands nor has a row, where
-/// the file stands with a row under its plain path, and a floor that normalizes one side of the comparison
-/// alone gives one of the two lines. The root as a link, with a row, is no root either, where a floor that
-/// asks for any entry at the root's path passes the link.
+/// the rows. A `path` that opens with `./` names no standing path, and no row in the plain spelling: it is
+/// refused as a root that neither stands nor has a row where the file stands with a row under its plain
+/// path, and a floor that normalizes one side of the comparison alone gives one of the two lines. A row in
+/// the same dotted spelling would be found, and no case plants one. The root as a link, with a row, is no
+/// root either, where a floor that asks for any entry at the root's path passes the link.
 #[test]
 fn the_floor_reads_the_root_as_the_manifest_spells_it_and_asks_for_a_regular_file() {
     let manifest =
@@ -1568,6 +1615,27 @@ fn the_floor_reads_the_root_as_the_manifest_spells_it_and_asks_for_a_regular_fil
     );
 }
 
+/// The floor asks for the row of a root that stands as a regular file. The manifest names the root under a
+/// test file's name, which the comparison leaves alone with no row: under a measuring file's name the
+/// comparison refuses the same file as one that the list lacks. The comparison gives this tree no line,
+/// and the floor's own function gives its one line on the missing row and no other. A floor that is
+/// content once it has found a regular root passes the tree.
+#[test]
+fn the_floor_asks_for_the_row_of_a_root_that_stands_as_a_regular_file() {
+    let manifest = "[[bin]]\nname = \"kestrike-end-to-end\"\n\
+                    path = \"benches/end_to_end/root_tests.rs\"\n";
+    let tree = planted(&[("mod.rs", ""), ("root_tests.rs", "")]);
+    written(&tree, "crates/kestrike/Cargo.toml", manifest);
+    let listed = rows(&["mod.rs"]);
+    assert_eq!(adapter_held(&tree.0, &listed), [""; 0]);
+    assert_eq!(
+        adapter_present(&tree.0, &listed),
+        [
+            "crates/kestrike/benches/end_to_end/root_tests.rs: the list lacks the root of kestrike-end-to-end"
+        ]
+    );
+}
+
 /// The floor's read of the manifest ends in a panic where no `bin` table carries the program's name with a
 /// `path`: a read that takes another table's file there, or no file, gives the floor a root that the
 /// manifest does not name.
@@ -1576,6 +1644,20 @@ fn the_floor_reads_the_root_as_the_manifest_spells_it_and_asks_for_a_regular_fil
 fn a_manifest_with_no_bin_table_of_the_program_s_name_and_a_path_ends_the_floor_s_read() {
     let manifest = "[[bin]]\nname = \"kestrike-measure\"\npath = \"benches/end_to_end/measure.rs\"\n\n\
                     [[bin]]\nname = \"kestrike-end-to-end\"\n";
+    let tree = planted(&[("measure.rs", "")]);
+    written(&tree, "crates/kestrike/Cargo.toml", manifest);
+    adapter_present(&tree.0, &rows(&["measure.rs"]));
+}
+
+/// The floor's read of the manifest ends in the same panic where no `bin` table carries the program's name
+/// at all: the one table has another name and a `path`, and its file stands with a row. A read that asks
+/// for a `path` where the named table stands, and takes another table's file where no table carries the
+/// name, gives the floor that file for the root and passes the tree.
+#[test]
+#[should_panic(expected = "the manifest names the program's root")]
+fn a_manifest_with_no_bin_table_of_the_program_s_name_at_all_ends_the_floor_s_read() {
+    let manifest =
+        "[[bin]]\nname = \"kestrike-measure\"\npath = \"benches/end_to_end/measure.rs\"\n";
     let tree = planted(&[("measure.rs", "")]);
     written(&tree, "crates/kestrike/Cargo.toml", manifest);
     adapter_present(&tree.0, &rows(&["measure.rs"]));
@@ -1603,6 +1685,32 @@ fn a_module_of_a_test_file_under_cfg_all_test_is_refused_in_a_listed_file() {
             "crates/kestrike/benches/end_to_end/mod.rs: line 2 holds the text _tests behind no line #[cfg(test)]",
             "crates/kestrike/benches/end_to_end/mod.rs: line 5 holds the text _tests behind no line #[cfg(test)]",
             "crates/kestrike/benches/end_to_end/mod.rs: line 6 holds the text _tests behind no line #[cfg(test)]",
+        ]
+    );
+}
+
+/// The gate of the third rule is the whole line `#[cfg(test)]`, without the blanks at its ends, and it
+/// opens the text `_tests` alone. A line that holds `fixture` directly behind the gate is refused, where a
+/// rule that lets the gate open both texts passes it. A module of a test file behind a comment that holds
+/// the gate's text is refused, where a rule that looks for that text anywhere in the line ahead passes it.
+/// A module behind a gate with blanks at both ends passes, where a rule that compares the line with its
+/// blanks refuses it.
+#[test]
+fn the_gate_of_the_third_rule_is_the_whole_line_and_opens_the_text_tests_alone() {
+    let text = "#[cfg(test)]\nconst PLAN: &str = include_str!(\"fixture/plan\");\n\
+                // #[cfg(test)]\nmod page_tests;\n  #[cfg(test)]  \nmod double_tests;\n";
+    let files = [
+        ("mod.rs", text),
+        ("fixture/plan", ""),
+        ("page_tests.rs", ""),
+        ("double_tests.rs", ""),
+    ];
+    let tree = planted(&files);
+    assert_eq!(
+        adapter_held(&tree.0, &rows(&["mod.rs"])),
+        [
+            "crates/kestrike/benches/end_to_end/mod.rs: line 2 holds the text fixture",
+            "crates/kestrike/benches/end_to_end/mod.rs: line 4 holds the text _tests behind no line #[cfg(test)]",
         ]
     );
 }

@@ -18,16 +18,19 @@ with its file; the tool `workload-inputs` does that. The case takes its lines fr
   a comparison of two counts passes a file that takes the place of another, and a row whose file
   is gone pins nothing.
 - An entry under the directory that is neither a regular file nor a directory is refused by its
-  own name and is held to no other rule. The cases plant a symbolic link with a row, one with no
-  row, one under a test file's name, one to a directory and one whose target does not stand, and
-  a socket under a test file's name with no row. The case reads an entry's kind as the directory
-  gives it and does not walk a linked directory. It opens nothing through such an entry: the
-  link's case watches the file that its listed link names, a file with no row of its own, for
-  opens across the two calls of the helper that it makes on its links, counts none, and then
-  counts its own one read of the file. Reason: a row that names a link would pass as the file
-  that the link names, and the tool `workload-inputs` refuses such a row, so the case and the
-  tool agree; an entry of another kind under a test file's name would pass with no row; and a
-  read through a link that is made and thrown away changes no line.
+  own name and is held to no other rule. The cases plant a symbolic link with a row onto a
+  regular file with a row, a second link with a row onto a file with none, a link with no row,
+  one under a test file's name, one to a directory and one whose target does not stand, and a
+  FIFO under a test file's name with no row. The case reads an entry's kind as the directory
+  gives it and does not walk a linked directory. The helper gives such an entry its refusal and
+  opens nothing through it; the cases count that for one file. The link's case watches the file
+  that its second listed link names, a file with no row of its own, for opens across the two
+  calls of the helper that it makes on its links, counts none, and then counts its own one read
+  of the file; the limits say what that count holds. Reason: a row that names a link would pass
+  as the file that the link names, and the tool `workload-inputs` refuses such a row, so the
+  case and the tool agree; a helper that admits a listed link where its target has a row as
+  well would pass the first link; an entry of another kind under a test file's name would pass
+  with no row; and a read through a link that is made and thrown away changes no line.
 - The floor: the file that `crates/kestrike/Cargo.toml` names as the root of the end-to-end
   program, by the `path` of its `bin` table named `kestrike-end-to-end`, is a regular file under
   the directory and has a row. The table is taken by its name, ahead of another `bin` table or
@@ -37,8 +40,11 @@ with its file; the tool `workload-inputs` does that. The case takes its lines fr
   The root is read from the manifest because the build takes it from there; a name written into
   the case could differ from it.
 - The checkout's case calls `adapter_refusals` and neither the comparison nor the floor by
-  itself, and a planted tree of test files alone is held to the floor's two lines through that
-  function. Reason: a case that joins the two by itself can lose the floor with no case failing.
+  itself. A planted tree of test files alone is held to the floor's two lines through that
+  function, and a planted tree with a list that is not empty to the comparison's line and,
+  behind it, the floor's two. Reason: a case that joins the two by itself can lose the floor
+  with no case failing, and a joining function that is held under an empty list alone can lose
+  the comparison, or ask the floor under no other list, with no case failing.
 
 ## What counts as a test file
 
@@ -54,14 +60,19 @@ places is a test file where its own name ends in `_tests.rs`, by the first rule.
 
 ## The third rule
 
-No line of a file with a row holds the text `fixture`, and none holds the text `_tests` unless the
-line directly ahead of it is `#[cfg(test)]`. Reason: a test file needs no row, so a listed file
-that reads a fixture, or that declares a test file as a module of every build, would bring a file
-with no row into the program.
+No line of a regular file below the directory that has a row and is no test file holds the text
+`fixture`, and none holds the text `_tests` unless the line directly ahead of it is
+`#[cfg(test)]`. The rule reads those files and no other file of the list: not the file of a row
+outside the directory, not a test file with a row, and not an entry with a row that is no
+regular file. Reason: a test file needs no row, so a listed file that reads a fixture, or that
+declares a test file as a module of every build, would bring a file with no row into the
+program.
 
 The rule reads each line as text. It reads no token and parses no predicate: a line that holds
 `_tests` passes where the line directly ahead, without the blanks at its ends, is the text
-`#[cfg(test)]`. Reason: the adapter's files name the cache library, which the list leaves out, so
+`#[cfg(test)]`. The gate is that whole line, so a comment that holds its text opens nothing, and
+it opens the text `_tests` alone: a line that holds `fixture` is turned down directly behind it
+as well. Reason: the adapter's files name the cache library, which the list leaves out, so
 the token scan that holds the three tool directories is not turned on them, and a search of text
 errs toward a refusal. It turns down a comment that names a fixture or a test file as well. It
 does not find a path that a file puts together from parts, or a declaration that a macro writes,
@@ -70,9 +81,9 @@ so a pass does not show that no listed file reaches a test file.
 A module of a test file under `#[cfg(all(test, unix))]` is turned down, as it is under
 `#[cfg(any(test, unix))]` and under a `#[cfg(test)]` that stands one line further up, behind
 another attribute. Reason: a rule that reads text cannot tell a predicate that requires `test`
-from one that holds without it, so it takes one form, the line `#[cfg(test)]`. Each line of the
-checkout's listed files that holds `_tests` stands directly behind that line, or the checkout's
-case fails.
+from one that holds without it, so it takes one form, the line `#[cfg(test)]`. Each line that
+holds `_tests` in a file that the rule reads in the checkout stands directly behind that line,
+or the checkout's case fails.
 
 ## Where the rule differs from the one on the three tool directories
 
@@ -107,32 +118,53 @@ written, and reads no other spelling: the tool `workload-inputs` refuses a row w
 empty part, `.` or `..`. The floor holds the root in one spelling as well: it joins the `path` of
 the manifest's table, as written, to the cache crate's directory and looks that text up among the
 standing paths and the rows. It normalizes neither side, so a `path` that opens with `./` names no
-standing path and no row, and the floor refuses it. The case evaluates no `cfg` and builds
-nothing, so it does not show which files the program's build reads;
-`bash scripts/tool.sh end-to-end-inputs check` reads the compiler's record of that build. It
-takes the root from a `bin` table that states its `path`, and its read ends in a panic on a
-manifest that names the program in no such table. The count of opens is an inotify watch of one
-file, the one that the listed link of the link's case names, over the two calls that stand ahead
-of the socket, and is built on 64-bit Linux for x86-64 and aarch64: on a host that gives no watch
-the case says so and holds the lines alone, and an open of another file is not counted. No
-measuring run was made for this entry.
+standing path, and no row in the plain spelling: the floor refuses it for the file, and for the
+row as well unless a row is written in the same dotted spelling, which the floor would find and
+the tool `workload-inputs` refuses. The case evaluates no `cfg` and builds nothing, so it does
+not show which files the program's build reads; `bash scripts/tool.sh end-to-end-inputs check`
+reads the compiler's record of that build. It takes the root from a `bin` table that states its
+`path`, and its read ends in a panic on a manifest that names the program in no such table.
+
+The count of opens is an inotify watch of one file, by its inode: the file that the second listed
+link of the link's case names. It counts events of opens over the two calls of the helper that
+stand ahead of the FIFO. Two opens with no other event between them can read as one event. A
+count of 0 says nothing of another file, and nothing of the helper's call behind the FIFO. The
+watch and the FIFO are made by the module of the measuring tools' cases, so the three blocks of
+the link's case that use that module are built where it is built, on 64-bit Linux for x86-64 and
+aarch64. The third assertion of the link's case, on the FIFO, is one of them: it is built where
+the two watch blocks are built, and on another Linux target it is not built, where the assertion
+on the socket that it replaces was built on every Linux target. Where the blocks are built, a
+host that gives no watch is named on standard error where the error is one that the module's
+`held` takes (`ENOSYS`, `EMFILE`, `ENFILE`, `ENOMEM` or `ENOSPC`), and any other error ends the
+case. On another target the three blocks are not built, and nothing says so. A run without a
+watch counted nothing: it is no count of 0.
 
 The cases of that file that plant a tree hold each rule to a wrong form:
 
 - `a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_its_target_is_not_read`
-  the walk that takes every entry that is no directory as a file, the walk that turns links
-  alone away, and the helper that reads a listed path and throws the text away;
+  the walk that takes every entry that is no directory as a file, the helper that admits a
+  listed link where its target has a row as well, the walk that turns links alone away, and the
+  helper that reads a listed path and throws the text away;
 - `a_directory_and_a_list_that_are_both_empty_are_refused_by_the_root_that_the_manifest_names`
   the comparison with no floor, in the two helpers and in the function that the checkout's case
   calls;
+- `the_joined_function_gives_the_comparison_s_line_ahead_of_the_floor_s_two_lines` the function
+  that gives the floor's lines alone, the function that asks the floor under an empty list
+  alone, and the function that joins the two in the other order;
 - `the_floor_asks_for_the_named_root_where_another_bin_table_s_file_stands_with_a_row`
   the floor that takes any measuring file with a row, and the floor that takes the manifest's
   last `bin` table;
 - `the_floor_reads_the_root_as_the_manifest_spells_it_and_asks_for_a_regular_file` the floor
   that normalizes one side of its comparison alone, and the floor that takes any entry at the
   root's path;
+- `the_floor_asks_for_the_row_of_a_root_that_stands_as_a_regular_file` the floor that is content
+  once it has found a regular root; the root stands under a test file's name, which the
+  comparison leaves alone with no row;
 - `a_manifest_with_no_bin_table_of_the_program_s_name_and_a_path_ends_the_floor_s_read` the read
   that takes another table's file, or none, for the root;
+- `a_manifest_with_no_bin_table_of_the_program_s_name_at_all_ends_the_floor_s_read` the read that
+  asks for a `path` where the named table stands and takes another table's file where no table
+  carries the name;
 - `a_row_below_a_sibling_directory_is_left_alone_and_a_row_that_a_standing_name_opens_is_refused`
   a matcher that takes the directory's name with no `/` behind it, or a standing file's name for
   each row that it opens;
@@ -140,4 +172,7 @@ The cases of that file that plant a tree hold each rule to a wrong form:
   matcher that takes a row's name for each standing file that it opens;
 - `a_module_of_a_test_file_under_cfg_all_test_is_refused_in_a_listed_file` the third
   rule with the tool directories' reading of `cfg(all(test, ..))`, with a look further up than
-  one line, or with a read of code alone.
+  one line, or with a read of code alone;
+- `the_gate_of_the_third_rule_is_the_whole_line_and_opens_the_text_tests_alone` the third rule
+  whose gate opens the text `fixture` as well, whose gate is any line that holds the text
+  `#[cfg(test)]`, or whose gate is compared with the blanks at its ends.
