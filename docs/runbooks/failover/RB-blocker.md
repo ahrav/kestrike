@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 275 |
+| Revision | 276 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; the retained bytes' root format IDs print in the `roots:` line of `kestrike-inspect --image`, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). `device-refused` (ticket) reads the label on the parked entry and enters through [the recovery route guide](RB-route-recovery.md#decision-table); at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1 as well. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1651,8 +1651,9 @@ owner's thread, the topology from files under `/sys/devices/system/node` and by 
 start, under that start's own paths and settings, with the monotonic sample taken ahead of it and the word
 whether that start's own wait for its first trusted reading still runs, and the scale and the size of the
 reader that start opens (`StartClock`, module
-`storage::portable`; the wait's rule is that of `SegmentV2::open_waiting`: at most 30 s, and only while the
-segment is written and, on AArch64, an admitted writer stands). The check asks the load's clock verdict over
+`storage::portable`; the wait's rule is that of `SegmentV2::open_waiting`: at most the bound that its composer
+gives it, and only while the segment is written and, on AArch64, an admitted writer stands). The check asks the
+load's clock verdict over
 that reading under the next clock contract. The serving volume's own reader is not asked: it can trust, up to
 its snapshot's void-after instant, a snapshot that a reader opened now refuses, and behind a segment made anew
 it can read untrusted for its life. An incarnation whose serving inputs hold a request intake and no
@@ -1669,7 +1670,8 @@ through `SegmentV2::open` makes no wait: a check that waited through a wide part
 passes at a narrow moment, and that start's load can take its one reading at a wide moment and hold
 `Unrestorable` with no owner for the shard. A composer that hands a bound of 0 for such a start has nearly
 every ask refused on a sound clock, since a reader's first reading stands ahead of the daemon's next write.
-In this tree the soak's start alone opens its reader through `SegmentV2::open_waiting` (module `soak::bound`).
+In this tree three starts open their reader through `SegmentV2::open_waiting`: the soak's, within 30 s (module
+`soak::bound`), the lab owner program's under `clock=segment`, within 5 s, and the measuring cell's, within 30 s.
 
 The owner that the start plan builds composes its own next start (`Plan::serving` and `Next`, module
 `host::plan`): the plan of the configuration that its process loaded, again, on the same host, volume and
@@ -1677,9 +1679,15 @@ state directory, over one reading of its host's clock for each ask and the budge
 handed, with the serving owner's bytes, which the duties state ahead of each ask (`Composes::owner_charged`,
 module `host::duties`). So its roll at the bound runs this check over a record that names a standby and over
 one that names none, and over a record that names none the roll starts 50 s or more behind the tenure's open, or sooner behind a failed write of the tenure's metadata area where the supervisor started the incarnation 50 s or more behind the one before
-(`roll_starts`, module `host::duties`). The lab owner program hands its duties that composition over the lab
-clock, whose every reading is the same trusted interval, so its clock verdict turns only where the host's
-tick sample fails. Over a record that names no standby the program also has the configuration file that the
+(`roll_starts`, module `host::duties`). The lab owner program hands its duties that composition over the clock
+that its key `clock` names. Under `clock=fixture` that is the lab clock, whose every reading is the same trusted
+interval, so its clock verdict turns only where the host's tick sample fails. Under `clock=segment` it is a
+`StartClock` over the daemon's segment, with the values and the bound of 5 s of the program's own start. Its
+first ask opens the segment and, where that reading is not yet trusted inside the width, waits for the daemon's
+next write, and so does an ask behind a restart of the daemon. Where the daemon stays away the ask ends in a
+refusal: at once where the segment does not open, and about one second later where nobody writes it or, on
+AArch64, no admitted writer stands. Over a record that names no standby the program also has the configuration
+file that the
 next start loads read again ahead of the restart, and judged as that start judges it: the loader, then the
 plan (`judged`, module `host::plan`). A thread on the recovery CPUs reads the file (`Reader::run`). The duties
 ask for the judgment on the owner's thread with no wait (`Composes::filed`, module `host::duties`) and ask
@@ -1753,13 +1761,14 @@ retry, whether or not the configuration was corrected in between, and a second r
 [RB-wave](RB-wave.md). A roll at the bound checks again by itself and needs no request. Any other send of a
 restart request is `TBD - BLOCKS EXECUTION`.
 
-A clock reading that the next start's own wait still covers is no refusal. The next start waits up to 30 s for
-its first trusted reading inside the contract's width, so while the composition's reader reports that wait as
-running, the check answers that it waits: a requested restart stays accepted ahead of its first drain stage,
+A clock reading that the next start's own wait still covers is no refusal. The next start waits for its first
+trusted reading inside the contract's width, up to its own bound, so while the composition's reader reports that
+wait as running, the check answers that it waits: a requested restart stays accepted ahead of its first drain
+stage,
 with its attempt count unchanged and under its capped deadline, and a roll at the bound starts no drain. The
 tenure serves, and the owner asks again every 100 ms. The wait ends with the reader's: at a trusted reading
 inside the width the action goes on, and where the reader's wait ends with none (a second with no write of the
-segment or, on AArch64, with no admitted writer; a cause that no wait changes; 30 s) the check refuses with the
+segment or, on AArch64, with no admitted writer; a cause that no wait changes; the bound) the check refuses with the
 load's reason. At the withdrawal's check, behind the drain, a reading that still waits resumes the restart as
 a refusal does: the tenure reopens in place, and the next request waits ahead of its drain. A request whose
 capped deadline passes while it waits for the clock ends `resumed-deadline`, before any drain stage and with

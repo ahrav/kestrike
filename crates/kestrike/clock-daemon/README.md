@@ -434,14 +434,18 @@ where its layout is another, where disruption support is off, where the table is
 stands outside it, the start goes on at once; on x86-64, where the reader opens no path again, it also goes
 on at once where the marker device did not open, and, where the segment's file stands on another file system than a tmpfs, at the first reading whose cause is `UnorderedWriter`. The soak's start ends its wait at a SIGTERM as well.
 
-In this tree the soak's start is the one start that opens its reader this way (`soak/bound.rs`). The check
+In this tree three starts open their reader this way: the soak's (`soak/bound.rs`), the measuring cell's
+(`hardware_tests/cell/binding.rs`) and, under `clock=segment`, the lab owner program's, within 5 s
+(`run/clock.rs` of `kestrike-owner`). The check
 that an owner runs before a planned restart, where its duties hold the composition of its next start
 (`Composes`, module `host::duties`), takes that start to open its reader this way as well, with the segment
 path, marker path, attempt count, bracket limit and
 bound that the composer gave its `StartClock`, and with the scale and the maximum uncertainty of the next
 clock contract, which that `StartClock` takes as its scale and its width: the check
 waits through this wait and judges by it. Whether a start does so is its composer's to hold. A start that opens its reader through `SegmentV2::open`
-makes no wait, so that check's answer does not hold for it.
+makes no wait, so that check's answer does not hold for it. The owner program gives its `StartClock` the values
+of its own start. So behind a restart of the daemon the check opens the segment again and waits for the new
+daemon's next write, and ahead of the drain the owner serves in that time.
 
 A start that held for the clock is started again. An owner whose warm load is refused for the clock ends
 `Held` and ends its process, and the supervisor's rule of `RB-activation` step 1 starts it again behind its
