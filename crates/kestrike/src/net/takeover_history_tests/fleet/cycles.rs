@@ -1129,24 +1129,33 @@ impl Fleet<'_> {
         (self.cycles.holds.iter()).any(|hold| hold.0 == at && Some(hold.2) == tenure)
     }
 
-    /// Each background INVALIDATE whose tenure's duties acknowledged it: it leaves the held set and the cell's
-    /// unsettled entries, and is recorded as the shard's INVALIDATE. A hold whose tenure no longer serves leaves the
-    /// held set; `Cell::close` resolved its unsettled entry.
+    /// Each background INVALIDATE whose tenure's duties acknowledged an entry of its key, one for each entry: it leaves
+    /// the held set and the cell's unsettled entries, and is recorded as the shard's INVALIDATE with that entry's own
+    /// interval. A hold whose tenure no longer serves leaves the held set; `Cell::close` resolved its unsettled entry.
     pub(super) fn background_acks(&mut self, live: &Live<'_>) {
         if self.config.scenario != Scenario::Cycles || self.cycles.holds.is_empty() {
             return;
         }
-        for (at, n, tenure, submitted) in std::mem::take(&mut self.cycles.holds) {
-            let Some(serving) = live[at].as_ref().filter(|serving| serving.tenure == tenure) else {
+        let serves = |at: usize, tenure| {
+            let serving = live[at].as_ref();
+            serving.is_some_and(|serving| serving.tenure == tenure)
+        };
+        (self.cycles.holds).retain(|&(at, _, tenure, _)| serves(at, tenure));
+        let cells = live.iter().enumerate();
+        let duties =
+            cells.filter_map(|(at, serving)| Some((at, serving.as_ref()?.duties.as_ref()?)));
+        let adopted = duties.flat_map(|(at, duties)| {
+            let acknowledged = duties.acknowledged().iter();
+            acknowledged.map(move |entry| (at, *entry))
+        });
+        for (cell, (key, interval)) in adopted {
+            let answered = self.cycles.holds.iter().position(|(at, n, ..)| {
+                *at == cell && crate::storage::warm_sim::object_key(*n) == key
+            });
+            let Some(answered) = answered else {
                 continue;
             };
-            let key = crate::storage::warm_sim::object_key(n);
-            let acknowledged = (serving.duties.as_ref())
-                .and_then(|duties| duties.acknowledged().iter().find(|(of, _)| *of == key));
-            let Some(&(_, interval)) = acknowledged else {
-                self.cycles.holds.push((at, n, tenure, submitted));
-                continue;
-            };
+            let (at, n, tenure, submitted) = self.cycles.holds.remove(answered);
             let cell = &mut self.cells[at];
             cell.unsettled
                 .retain(|entry| !(entry.0 == n && entry.2 == tenure));

@@ -202,6 +202,8 @@ fn run(others: u64, arrangement: u8, refill: Option<(u64, bool)>) -> Seen {
         |world, serving, outcome| {
             let served = serving.read_all(world);
             if let Some(refill) = refill {
+                let opened = serving.open_suffix(&world.records);
+                assert!(opened, "premise: D's suffix opens");
                 refilled(world, serving, MEMBER, refill);
             }
             (outcome, served)
@@ -224,8 +226,9 @@ fn run(others: u64, arrangement: u8, refill: Option<(u64, bool)>) -> Seen {
 /// Each INVALIDATE that the lost tenure acknowledged stands in the history with its own version. D fills the member
 /// again under a new label. Version 30, which the burst's second INVALIDATE of the key names, fails where it is served:
 /// "a hit of a version an acknowledged invalidation covered". Version 31, which none names, is the owner's own fill, and
-/// the history passes. The general helper that runs the page writes ([`publish`]) records two INVALIDATEs of one key so
-/// as well, each once.
+/// the history passes. The general helper that runs the page writes ([`publish`]) records a burst as well, each entry
+/// once and with both ends of its interval: a new label at 29 fails behind an acknowledged 17 to 30, and one at 31 is the
+/// owner's own fill. One entry of the burst names an object that the world does not list, and its row stops no judgment.
 #[test]
 fn a_refill_at_the_version_of_an_acknowledged_invalidate_fails_and_its_neighbour_passes() {
     for (version, admitted) in [(30, false), (31, true)] {
@@ -243,7 +246,15 @@ fn a_refill_at_the_version_of_an_acknowledged_invalidate_fails_and_its_neighbour
         );
     }
 
-    let burst = [(2, 17), (2, 30), (3, 17)];
+    for (version, admitted) in [(29, false), (31, true)] {
+        a_refill_behind_a_burst_of_intervals(version, admitted);
+    }
+}
+
+/// C acknowledges the burst in one page write and holds the refill of object 2 at `version`, which its owner admits
+/// where `admitted`.
+fn a_refill_behind_a_burst_of_intervals(version: u64, admitted: bool) {
+    let burst = [(2, [0, 0]), (2, [17, 30]), (3, [17, 17]), (200, [17, 17])];
     let mut world = World::new(4, false);
     serve_taken(&mut world, c_host(), |world, serving, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
@@ -251,11 +262,15 @@ fn a_refill_at_the_version_of_an_acknowledged_invalidate_fails_and_its_neighbour
             serving.open_suffix(&world.records),
             "premise: C's suffix opens"
         );
-        for (n, version) in burst {
-            hold(serving, &object_key(n), one(version));
+        serving.read_all(world);
+        for (n, versions) in burst {
+            let [low, high] = versions.map(CacheVersion);
+            let interval = Interval::new(low, high).expect("an ordered interval");
+            hold(serving, &object_key(n), interval);
         }
         let mut client = store_client(&world.records);
         assert!(publish(world, serving, 2, &mut client), "the page write");
+        refilled(world, serving, 2, (version, admitted));
     });
     let recorded = world.events.iter().filter_map(|event| match event {
         Event::Invalidate { n, covers, .. } => Some((*n, *covers)),
@@ -263,10 +278,14 @@ fn a_refill_at_the_version_of_an_acknowledged_invalidate_fails_and_its_neighbour
     });
     let mut recorded: Vec<_> = recorded.collect();
     recorded.sort_by_key(|(n, covers)| (*n, format!("{covers:?}")));
-    assert_eq!(
-        recorded,
-        burst.map(|(n, version)| (n, cover_of(one(version))))
-    );
+    let covers = burst.map(|(n, [lo, hi])| (n, Cover::Range { lo, hi }));
+    assert_eq!(recorded, covers);
+    let judged = world.judged_history();
+    assert_eq!(judged.is_ok(), admitted, "version {version}: {judged:?}");
+    if !admitted {
+        let covered = "a hit of a version an acknowledged invalidation covered";
+        assert_eq!(violated(judged), (Obligation::History, covered));
+    }
 }
 
 /// Sibling: the same history with a burst of 20 held INVALIDATEs, in each arrangement of the two pages. The lost

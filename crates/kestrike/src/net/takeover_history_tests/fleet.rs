@@ -3727,8 +3727,9 @@ impl Cell {
     /// object's key or is saturated: the warm loader excludes version 0 of a key while any interval of the key is
     /// held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
     /// refuses is no evidence. A later version, such as a successor's fence, does not hide an earlier one. Each object
-    /// such a version excludes leaves the retained set, and the history records its invalidation; an INVALIDATE no
-    /// version covers leaves its object retained.
+    /// such a version excludes leaves the retained set, and the history records an INVALIDATE of it with the coverage in
+    /// force, every version under a saturated page: the event stands for a hold that got no acknowledgment, and for the
+    /// other objects of such a page. An INVALIDATE no version covers leaves its object retained.
     fn settle_held(&mut self, tenure: Tenure) {
         use crate::failover::records::CoveragePage;
         use crate::storage::page_coverage::{decode_entries, page_of};
@@ -7920,9 +7921,10 @@ fn duties_acknowledged(
 }
 
 /// [`duties_acknowledged`] for the held INVALIDATEs of the objects `held`, at most [`OPEN_ROUNDS`] rounds an object:
-/// the rounds end once every object is acknowledged. Each round records the INVALIDATE event of every object its
-/// turn's adopted commit acknowledged, since the duties' next turn replaces that list. Returns the acknowledged
-/// objects in the order their events were recorded. With no object held, no round runs.
+/// the rounds end once every object is acknowledged. Each round records an INVALIDATE event for every entry of those
+/// objects that its turn's adopted commit acknowledged, with the entry's own interval, since the duties' next turn
+/// replaces that list. Returns the acknowledged objects in the order their events were recorded. With no object held,
+/// no round runs.
 fn duties_acknowledged_each(
     world: &mut World,
     serving: &mut Serving<'_>,
@@ -7947,19 +7949,20 @@ fn duties_acknowledged_each(
         };
         // The turn that ran is read ahead of the break on its exit: a turn may adopt the commit and name an exit.
         let adopted = duties.acknowledged();
-        pending.retain(|&n| {
-            let key = crate::storage::warm_sim::object_key(n);
-            let Some(&(_, interval)) = adopted.iter().find(|(of, _)| *of == key) else {
-                return true;
+        for (key, interval) in adopted {
+            let of_object = |n: &u8| crate::storage::warm_sim::object_key(*n) == *key;
+            let Some(&n) = held.iter().find(|n| of_object(n)) else {
+                continue;
             };
             world.events.push(super::Event::Invalidate {
                 n,
-                covers: super::cover_of(interval),
+                covers: super::cover_of(*interval),
                 tenure: Some(serving.tenure),
             });
-            acknowledged.push(n);
-            false
-        });
+            if let Some(at) = pending.iter().position(of_object) {
+                acknowledged.push(pending.remove(at));
+            }
+        }
         if exited {
             break;
         }

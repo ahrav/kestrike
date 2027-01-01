@@ -106,9 +106,10 @@
 //! first damage rows, a whole-volume row among them, ahead of the next `Activate`, `Restore` or `Read` row of any
 //! tenure and of the first row the tenure wrote behind its load, its own `LoadRefused` or `Dropped` row or a
 //! `Publish` or `Invalidate` row tagged with it. Each is a fault of the history's own bookkeeping, as a row
-//! rewritten by hand leaves it, and no figure of a report passes behind one. The installed leg needs the note's one
-//! `Activate` row and nothing else of these: the judge holds it for every noted load ahead of the failed-units leg of
-//! any, so no such stop hides a load's installed count.
+//! rewritten by hand leaves it, and no figure of a report passes behind one. The lies' rows are compared by their units
+//! alone, so a row of a lied unit that another fault wrote in that place passes for the lie's. The installed leg needs
+//! the note's one `Activate` row and nothing else of these: the judge holds it for every noted load ahead of the
+//! failed-units leg of any, so no such stop hides a load's installed count.
 //!
 //! The legs reach the loads of a history that `World::judged` judges and no other. `World::judged_history`,
 //! `World::judged_group` and the cycles' own judgment of a window call the oracle without them. A history that
@@ -118,9 +119,9 @@
 //!
 //! A note also says for which units `activate` writes a `LoadRefused` row ([`Load::refused_on`]): the load
 //! refused the whole cut on damage, two of its reads covered the unit, and a recorded fault names it. The units are the
-//! journal's
-//! blocks, or the data units of a checkpoint none of whose data units was whole. The oracle
-//! reads no figure of a report, so the condition on the report stands there and nowhere else.
+//! journal's blocks, or the data units of the seeded checkpoint where none of them was whole. The oracle reads no figure
+//! of a report, so the condition on the report stands there and nowhere else. A load of another checkpoint gets no row
+//! for a data unit, since the harness knows no repair of its units.
 //!
 //! Two covering reads support such a row and are no proof that the unit failed its checks. One wrong refusal passes by
 //! that. Two certified journal blocks are neighbours. Two flips of the first leave its bytes as they were behind two
@@ -148,7 +149,7 @@ use super::*;
 use crate::failover::records::{Layout, Suffix as Recorded};
 use crate::oracle::{OpId, RuleText, Violation};
 use crate::storage::checkpoint::Plant;
-use crate::storage::device::sim::{Attempt, Captured};
+use crate::storage::device::sim::{Attempt, Capture, Captured};
 use crate::storage::warm_sim::{block_unit, region};
 
 /// The rule of the installed leg.
@@ -182,6 +183,10 @@ const NO_LIE_ROWS: &str =
 /// commands than the device accepted, by its count now or since it was built, or the device's count of accepted
 /// commands fell below one the tenure read, as a rebase leaves it. Each way it proves no unit unread.
 const NO_CAPTURE: &str = "the report match lacks the whole capture of a noted load's device, which passed its bound or was emptied";
+
+/// What [`Load::clipped`] presumes of a clipped load: the index in the world's events behind which its rows stand, its
+/// tenure and cut, and the unit of each refusal row. A load with no unit held, and its `Activate` row goes out.
+pub(super) type Clipped = (usize, (Tenure, CutId), Vec<u32>);
 
 /// One load as [`activate`] noted it.
 #[derive(Clone)]
@@ -217,8 +222,8 @@ pub(super) struct Load {
     /// counts left standing, shows none ahead of the emptying, so `unread` then proves no unit unread, and the
     /// judgment stops on the note.
     complete: bool,
-    /// Whether the load ended `Unloadable`, for whatever reason.
-    unloadable: bool,
+    /// How the load ended.
+    outcome: MetadataOutcome,
     /// Whether the load's count of failed units stands: its attach began no warm read, or the owner holds the
     /// warm load's loss account as decided (`Volume::warm_decided`), by its commit or by an ending refused as
     /// unloadable, collided or with failed metadata behind the stage that recorded the account. A load that began
@@ -366,13 +371,21 @@ impl Load {
     pub(super) fn noted(
         serving: &Serving<'_>,
         cut: Option<CutId>,
-        (at, lies): (usize, &[u32]),
+        rows: (usize, &[u32]),
         seeded: bool,
+    ) -> Self {
+        Self::of_capture(serving, &serving.control.capture(), cut, (rows, seeded))
+    }
+
+    fn of_capture(
+        serving: &Serving<'_>,
+        device: &Capture,
+        cut: Option<CutId>,
+        ((at, lies), seeded): ((usize, &[u32]), bool),
     ) -> Self {
         let loaded = serving.restores.filter(|_| cut.is_some());
         let layout = serving.owner.warm_layout();
         let slot = loaded.map_or(Err(NO_UNITS), |named| read_units(named, layout));
-        let device = serving.control.capture();
         let submitted = |event: &&Captured| matches!(event, Captured::Submitted { .. });
         let submitted = device.events.iter().filter(submitted).count() as u64;
         // A rebase empties the capture and sets the device's counts to zero with it, so a rebased capture agrees
@@ -382,7 +395,7 @@ impl Load {
             || serving.rebased()
             || submitted != serving.control.accepted_since_built();
         let complete = !device.overflow && !emptied;
-        let boundary = crate::net::adapters::boundary(&device);
+        let boundary = crate::net::adapters::boundary(device);
         let read = read_ranges(&boundary);
         let mut unread = slot
             .as_ref()
@@ -423,10 +436,7 @@ impl Load {
             journal,
             confirmed,
             complete,
-            unloadable: matches!(
-                serving.owner.volume_metadata_outcome(),
-                MetadataOutcome::Unloadable(_)
-            ),
+            outcome: serving.owner.volume_metadata_outcome(),
             staged,
             report: serving.owner.recovery_report(),
             repairs: serving.repairs.clone(),
@@ -442,7 +452,10 @@ impl Load {
     /// As [`Load::judged`] states, and with [`NO_LIE_ROWS`] where the damage rows behind the `Activate` row are not
     /// those of the noted lies.
     pub(super) fn lied(&self, events: &[Event]) -> Option<(Tenure, usize, Vec<usize>)> {
-        let (cut, at) = self.judged(events).filter(|_| !self.lies.is_empty())?;
+        if self.lies.is_empty() {
+            return None;
+        }
+        let (cut, at) = self.judged(events)?;
         let rows = self.lie_rows(events, (cut, at));
         let rows = rows.unwrap_or_else(|lack| panic!("{lack}"));
         Some((self.tenure, at, rows))
@@ -507,19 +520,17 @@ impl Load {
 
     /// The device units for which the load, which ended with `outcome`, gets a refusal row, each of which two or more
     /// reads of the load each delivered whole and a recorded fault names: the journal blocks below their suffix's
-    /// certified end, where the report counts
-    /// a damaged suffix, and every data unit of the checkpoint, where the report counts as many failed units and each of
-    /// them meets these conditions: the load then has no
-    /// whole entry of the slot to install beside the suffixes'. The fault is one of
-    /// the load's lies, or a damage row of `events` ahead of the load's `Activate` row and behind both the cut's record
-    /// and the last restore from the cut that read the unit whole: for a journal block the last one of all, since a load
-    /// that restored from the cut read each certified block of its own journal
-    /// whole, and for a data unit the last one of an entry on it ([`read_whole_by`]). A fault behind which the harness
-    /// noted a repair is none ([`Load::repaired`]).
+    /// certified end, where the report counts a damaged suffix, and every data unit of the seeded checkpoint, where the
+    /// report counts as many failed units and each of them meets these conditions: the load then has no whole entry of
+    /// the slot to install beside the suffixes'. The fault is one of the load's lies, or a damage row of `events` ahead
+    /// of the load's `Activate` row and behind both the cut's record and the last restore from the cut that read the
+    /// unit whole: for a journal block the last one of all, since a load that restored from the cut read each certified
+    /// block of its own journal whole, and for a data unit the last one of an entry on it ([`read_whole_by`]). A fault
+    /// of a data unit behind which the harness noted a repair is none ([`Load::repaired`]). A journal block is asked for
+    /// no repair, since the world's image holds none to land again.
     ///
     /// None unless the load ended `Unloadable(StaleWrite)` with nothing installed and its report counts no unread, no
-    /// missed and
-    /// no disputed unit or block; none for a cut with no record; none under a device
+    /// missed and no disputed unit or block; none for a cut with no record; none under a device
     /// capture that is not whole; and none for a load that read no checkpoint unit under the fixture's layout, the one
     /// that places the note's journal blocks.
     ///
@@ -550,8 +561,7 @@ impl Load {
             let whole = |&row: &usize| restored(&ahead[row]) && read(row);
             let since = (record..ahead.len()).rev().find(whole).unwrap_or(record);
             let names = |event: &Event| matches!(event, Event::Damaged { unit: of } if *of == unit);
-            let recorded = ahead[since..].iter().any(names) && !self.repaired(ahead, unit);
-            self.lies.contains(&unit) || recorded
+            self.lies.contains(&unit) || ahead[since..].iter().any(names)
         };
         let journal = self.journal.iter().copied();
         let journal = journal.filter(|&unit| warm.suffix_damage > 0 && faulted(unit, &|_| true));
@@ -559,20 +569,42 @@ impl Load {
         let data = units.start + 1..units.end;
         let failed = |unit: u32| {
             let read = |row| read_whole_by(ahead, row, self.at, unit);
-            self.confirmed.contains(&unit) && faulted(unit, &read)
+            let repaired = !self.lies.contains(&unit) && self.repaired(ahead, unit);
+            self.confirmed.contains(&unit) && faulted(unit, &read) && !repaired
         };
-        let each = u64::from(warm.failed_units) >= data.len() as u64 && data.clone().all(failed);
+        let each = self.seeded
+            && u64::from(warm.failed_units) >= data.len() as u64
+            && data.clone().all(failed);
         journal.chain(data.filter(|_| each)).collect()
     }
 
-    /// The activation of a load that ended unloadable with nothing installed under a capture that is not whole: the
-    /// load's tenure and cut with the index of its `Activate` row in `events`. No read of the load is a witness then, so
-    /// it got neither a refusal row nor an `Unread` row whatever the recorded faults are, and a loss that this
-    /// activation reads has no ground. `None` for every other load.
-    pub(super) fn clipped(&self, events: &[Event]) -> Option<((Tenure, CutId), usize)> {
-        let clipped = !self.complete && self.unloadable && self.report.warm.installed == 0;
-        let (cut, at) = self.judged(events).filter(|_| clipped)?;
-        Some(((self.tenure, cut), at))
+    /// What a whole capture could have put into the history for a load that it clipped, where one of the two writers
+    /// writes a row for the load's outcome. A load that refused the cut on damage gets a refusal row for each recorded
+    /// fault ahead of its activation and for each of its lies, behind the rows of the lies. A load that held on an unread
+    /// block gets an `Unread` row in place of its `Activate` row. `None` for every other load, and for a refusal with no
+    /// recorded fault, which no whole capture explains either.
+    pub(super) fn clipped(&self, events: &[Event]) -> Option<Clipped> {
+        let refused = match self.outcome {
+            MetadataOutcome::Unloadable(LoadRefusal::StaleWrite) => true,
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable) if self.lies.is_empty() => false,
+            _ => return None,
+        };
+        if self.complete || self.report.warm.installed > 0 {
+            return None;
+        }
+        let (cut, at) = self.judged(events)?;
+        let recorded = events[..at].iter().filter_map(|event| match event {
+            Event::Damaged { unit } => Some(*unit),
+            _ => None,
+        });
+        let faults = recorded.chain(self.lies.iter().copied());
+        let faults: Vec<u32> = faults.filter(|_| refused).collect();
+        if refused && faults.is_empty() {
+            return None;
+        }
+        let lies = self.lie_rows(events, (cut, at)).ok()?;
+        let behind = lies.last().copied().unwrap_or(at);
+        Some((behind, (self.tenure, cut), faults))
     }
 
     /// The cut of a load the legs judge and the index of its `Activate` row in `events`: a load whose activation
@@ -855,7 +887,7 @@ fn note(tenure: Tenure, at: usize) -> Load {
         journal: Vec::new(),
         confirmed: Vec::new(),
         complete: true,
-        unloadable: false,
+        outcome: MetadataOutcome::Open,
         staged: true,
         report: Default::default(),
         repairs: Vec::new(),
@@ -1422,20 +1454,40 @@ fn assert_each_member_excused(world: &World) {
 #[test]
 fn a_load_that_read_its_damaged_block_once_gets_no_refusal_row() {
     let (removal, _) = certified_units();
-    let (mut world, mut read) = refused_load(|world| world.corrupt(removal));
+    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
+    world.corrupt(removal);
+    let once = serve_taken(&mut world, c_host(), |world, serving, outcome| {
+        assert_eq!(outcome, stale);
+        let mut capture = serving.control.capture();
+        let covered = |capture: &Capture| {
+            let boundary = crate::net::adapters::boundary(capture);
+            let read = read_ranges(&boundary);
+            let covers = |of: &&Range<u64>| read_whole(std::slice::from_ref(of), removal);
+            read.iter().filter(covers).count()
+        };
+        assert_eq!(
+            covered(&capture),
+            2,
+            "the first read and the confirming one"
+        );
+        let second = (0..capture.events.len()).rev().find(|&at| {
+            let mut short = capture.clone();
+            let event = short.events.remove(at);
+            matches!(event, Captured::Delivered { .. }) && covered(&short) == 1
+        });
+        capture
+            .events
+            .remove(second.expect("the confirming delivery"));
+        let rows = (world.loads[0].at, &[][..]);
+        Load::of_capture(serving, &capture, Some(CUT), (rows, true))
+    });
     assert_eq!(row_units(&world), [removal]);
     assert_each_member_excused(&world);
-    let certified = restart_tests::shard_now(&world.records).ancestry;
-    let confirmed = |read: &[Range<u64>]| confirmed_blocks(read, 0, certified.as_slice());
-    assert_eq!(confirmed(&read), [removal]);
-    let second = (read.iter()).rposition(|of| read_whole(std::slice::from_ref(of), removal));
-    read.remove(second.expect("the confirming read"));
-    assert!(read_whole(&read, removal), "the first read");
 
-    let load = &mut world.loads[0];
-    load.journal = confirmed(&read);
-    let (tenure, stale) = (load.tenure, LoadRefusal::StaleWrite);
-    let named = load.refused_on(&world.events, MetadataOutcome::Unloadable(stale));
+    assert!(once.complete, "the capture holds every command");
+    let (tenure, named) = (once.tenure, once.refused_on(&world.events, stale));
+    world.loads[0] = once;
     (world.events).retain(|event| !matches!(event, Event::LoadRefused { .. }));
     let rows = named.into_iter().map(|unit| Event::LoadRefused {
         tenure,
@@ -1449,7 +1501,8 @@ fn a_load_that_read_its_damaged_block_once_gets_no_refusal_row() {
 /// A fault that the injector undid explains no refusal. Two flips of the removal's block put its bytes back, so the
 /// load reads the block once, and the replacement's block, flipped with no damage row, fails the load: no row names the
 /// removal's block, and the history fails "a retained entry outside every damage set was lost on host loss". A third
-/// flip damages the block again, its row names it, and the history passes with each member excused.
+/// flip damages the block again, its row names it, and the history passes with each member excused. A repair of the block
+/// in the note of that load takes no row away: the world's image holds no journal block, so no such repair is one.
 #[test]
 fn a_block_that_the_injector_repaired_gets_no_refusal_row() {
     let (removal, replacement) = certified_units();
@@ -1463,9 +1516,13 @@ fn a_block_that_the_injector_repaired_gets_no_refusal_row() {
     let repaired = flipped(2);
     assert_eq!(row_units(&repaired), [0; 0]);
     assert_eq!(violated(repaired.judged()), LOST);
-    let damaged = flipped(3);
+    let mut damaged = flipped(3);
     assert_eq!(row_units(&damaged), [removal]);
     assert_each_member_excused(&damaged);
+    let load = &mut damaged.loads[0];
+    load.repairs.push((removal, 3));
+    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    assert_eq!(load.refused_on(&damaged.events, stale), [removal]);
 }
 
 /// Where each data unit of the checkpoint failed, the load has no whole entry of the slot, and it installs nothing of
@@ -1531,7 +1588,9 @@ fn loaded(world: &mut World, host: Host) -> (MetadataOutcome, Vec<u32>, Vec<u8>)
 /// With both data units of the checkpoint bad, the load leaves out the one member that the suffix holds too. It gets a
 /// row for each of the two, its index is empty, and the history passes with each member excused. So it does where a
 /// certified block failed beside them and no damage row names it, since the two data units account for the refusal by
-/// themselves. With one of them sound
+/// themselves. A fault of the slot's first unit, which holds no entry, stands for neither of them, and so does a read
+/// of it, though the report counts two failed units; and a load of another checkpoint than the seeded one gets no such
+/// row, since the harness knows no repair of its units. With one of the two sound
 /// the load opens over the other, gets no row, and holds the member of the suffix and each of the sound unit.
 #[test]
 fn two_bad_data_units_get_a_row_each_and_one_gets_none() {
@@ -1549,6 +1608,21 @@ fn two_bad_data_units_get_a_row_each_and_one_gets_none() {
         let whole = account(world.judged());
         let counts = (whole.members, whole.served, whole.excused.len());
         assert_eq!(counts, (49, 0, 49));
+        let header = data[0] - 1;
+        for unit in data {
+            let mut short = world.loads[0].clone();
+            short.confirmed.push(header);
+            let fault = |event: &Event| matches!(event, Event::Damaged { unit: of } if *of == unit);
+            let at = world.events.iter().position(fault).expect("its fault");
+            world.events[at] = Event::Damaged { unit: header };
+            assert_eq!(short.refused_on(&world.events, stale), [0; 0]);
+            world.events[at] = Event::Damaged { unit };
+            assert_eq!(short.refused_on(&world.events, stale), data);
+            short.confirmed.retain(|of| *of != unit);
+            assert_eq!(short.refused_on(&world.events, stale), [0; 0]);
+        }
+        world.loads[0].seeded = false;
+        assert_eq!(world.loads[0].refused_on(&world.events, stale), [0; 0]);
     }
 
     let (mut sound, data) = two_data_units();
@@ -1582,18 +1656,62 @@ fn a_restore_from_one_data_unit_leaves_the_fault_of_the_other_standing() {
 }
 
 /// A clipped device trace is no witness of a refused load's reads, so the load gets no refusal row, and the loss that
-/// its history then reads has no ground: [`World::judged`] answers `Truncated`. The loss beside a load that opened over a
-/// unit flipped with no damage row stays a loss under a clipped trace.
+/// its history then reads has no ground: [`World::judged`] answers `Truncated`, and so it does for a load that held on an
+/// unread block. The loss stays a loss, by the verdict of the history's own rows, where no fault is recorded ahead of
+/// the load, where a live miss of an object that the world does not list shows the tenure in use, where a cold start
+/// behind the load fails by another rule, and where the load ended on a limit, for which no row is written. The loss
+/// beside a load that opened over a unit flipped with no damage row stays one as well.
 #[test]
 fn a_loss_beside_a_refused_load_with_a_clipped_trace_is_inconclusive() {
-    let (removal, _) = certified_units();
-    let (refused, _) = refused_load(|world| {
-        world.corrupt(removal);
-        world.capture_bound = Some(0);
-    });
-    assert_eq!(violated(refused.judged_history()), LOST);
-    let clipped = Verdict::Inconclusive(Inconclusive::Truncated);
-    assert_eq!(refused.judged().map(|_| ()), Err(clipped));
+    let refused_with = |harm: fn(&mut World), behind: fn(Tenure) -> Option<Event>| {
+        let (mut world, _) = refused_load(|world| {
+            harm(world);
+            world.capture_bound = Some(0);
+        });
+        let tenure = world.loads[0].tenure;
+        world.events.extend(behind(tenure));
+        world
+    };
+    let recorded = |world: &mut World| world.corrupt(certified_units().0);
+    let unrecorded = |world: &mut World| world.flip(certified_units().0);
+    let used = |tenure| {
+        Some(Event::Read {
+            n: 200,
+            tenure,
+            high_water: Some(tenure),
+            answer: Answer::Missing,
+        })
+    };
+    let cold = |tenure: Tenure| {
+        let tenure = Tenure {
+            a: tenure.a + 1,
+            ..tenure
+        };
+        Some(Event::Activate { tenure, cut: None })
+    };
+    for world in [
+        refused_with(unrecorded, |_| None),
+        refused_with(recorded, used),
+        refused_with(recorded, cold),
+    ] {
+        let first = world.judged_history();
+        assert_eq!(violated(first.clone()), LOST);
+        assert_eq!(world.judged(), first);
+    }
+    let ends = [
+        (LoadRefusal::StaleWrite, true),
+        (LoadRefusal::Unreadable, true),
+        (LoadRefusal::Limits, false),
+    ];
+    for (refusal, answered) in ends {
+        let mut world = refused_with(recorded, |_| None);
+        world.loads[0].outcome = MetadataOutcome::Unloadable(refusal);
+        let first = world.judged_history();
+        assert_eq!(violated(first.clone()), LOST);
+        let clipped = Err(Verdict::Inconclusive(Inconclusive::Truncated));
+        let verdict = if answered { clipped } else { first };
+        assert_eq!(world.judged(), verdict, "{refusal:?}");
+    }
 
     let mut open = World::new(50, false);
     open.flip(row_unit(open.a.named, 0));
@@ -1626,12 +1744,31 @@ fn a_clipped_trace_leaves_the_loss_of_another_load_standing() {
                     *answer = Answer::Missing;
                 }
             }
-            assert_eq!(violated(world.judged()), LOST);
+            let first = world.judged_history();
+            assert_eq!(violated(first.clone()), LOST);
+            assert_eq!(world.judged(), first);
         } else {
             let clipped = Verdict::Inconclusive(Inconclusive::Truncated);
             assert_eq!(world.judged().map(|_| ()), Err(clipped));
         }
     }
+}
+
+/// A load with no noted lie asks nothing of the rows behind its activation. With the cut taken out of its `Activate`
+/// row, its restores name a checkpoint that no store named, and the history fails by that rule, ahead of every check of
+/// the note.
+#[test]
+fn a_load_with_no_lie_leaves_an_edited_activation_to_the_history() {
+    let mut world = World::new(2, false);
+    let (outcome, ..) = loaded(&mut world, c_host());
+    assert_eq!(outcome, MetadataOutcome::Open);
+    for event in &mut world.events {
+        if let Event::Activate { cut, .. } = event {
+            *cut = None;
+        }
+    }
+    let rule = "a recorded restore from a checkpoint the store did not name";
+    assert_eq!(violated(world.judged()), (Obligation::History, rule));
 }
 
 /// A load that read under another layout than the note's, or whose suffix runs past the region, gets no refusal row:

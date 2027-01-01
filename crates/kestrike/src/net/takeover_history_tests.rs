@@ -80,9 +80,6 @@ mod store_fault;
 const EVIDENCE: Hypothesis = Hypothesis("warm-takeover");
 /// The retained cut: the capturing tenure's capture 9 and the suffixes the record names.
 const CUT: CutId = CutId(9);
-/// The unit of the fault that a history presumes of a clipped load ([`World::judged`]): no world of the harness holds a
-/// device of that many units.
-const PRESUMED: u32 = u32::MAX;
 const CLIENT: ClientId = ClientId(1);
 const STALE_CLIENT: ClientId = ClientId(2);
 const METADATA: u32 = 4;
@@ -1778,9 +1775,9 @@ impl World {
         self.history_presuming(group, false)
     }
 
-    /// [`World::history`], and where `presumed`, with the refusal of each clipped load
-    /// ([`report_match::Load::clipped`]) put down to a recorded fault that the load met: a damage row that begins
-    /// ahead of the load's activation, and a refusal row of its unit, [`PRESUMED`].
+    /// [`World::history`], and where `presumed`, with the rows that a whole capture could have put there for each clipped
+    /// load ([`report_match::Load::clipped`]): a refusal row for each recorded fault ahead of the load, unless the whole
+    /// history shows its tenure in use, and no activation for a load that held on an unread block.
     fn history_presuming(&self, group: Option<&[u8]>, presumed: bool) -> crate::oracle::History {
         assert!(
             self.lies.is_empty(),
@@ -1793,13 +1790,13 @@ impl World {
             armed.is_empty(),
             "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
-        let mut used = self.used_drops().into_iter();
-        let lied = self.loads.iter().filter_map(|load| load.lied(&self.events));
-        let lied: Vec<_> = lied.collect();
         let clipped = self.loads.iter().filter(|_| presumed);
         let clipped: Vec<_> = clipped
             .filter_map(|load| load.clipped(&self.events))
             .collect();
+        let mut used = self.used_drops(&clipped).into_iter();
+        let lied = self.loads.iter().filter_map(|load| load.lied(&self.events));
+        let lied: Vec<_> = lied.collect();
         let mut script = Script::new();
         let mut open = std::collections::BTreeMap::new();
         for (at, event) in self.events.iter().enumerate() {
@@ -1812,30 +1809,28 @@ impl World {
                 }
                 script.in_tenure(None);
             }
+            let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
+            let of_row = row && used.next() == Some(true);
+            let clipped = clipped.iter().find(|(of, ..)| *of == at);
+            let clipped = clipped.filter(|_| used.next() != Some(true));
+            let held = clipped.is_some_and(|(.., faults)| faults.is_empty());
             if let Some(lie) = open.remove(&at) {
                 script.close(lie, None);
-                continue;
-            }
-            if let Some(&(load, _)) = clipped.iter().find(|(_, of)| *of == at) {
-                script.in_tenure(Some(load.0));
-                let fault = script.begin_damaged(EVIDENCE, Some(PRESUMED));
-                script.in_tenure(None);
-                event.record(&mut script);
-                script.close(fault, None);
-                script.load_refused(EVIDENCE, load, PRESUMED);
-                continue;
-            }
-            let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
-            let used = row && used.next() == Some(true);
-            if event
-                .object()
-                .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
+            } else if !held
+                && event
+                    .object()
+                    .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
             {
-                if used {
+                if of_row {
                     script.without_information_next();
                 }
                 let stale = self.stale_reads.contains(&at);
                 event.record_by(if stale { STALE_CLIENT } else { CLIENT }, &mut script);
+            }
+            if let Some((_, load, faults)) = clipped {
+                for &unit in faults {
+                    script.load_refused(EVIDENCE, *load, unit);
+                }
             }
         }
         script.finish()
@@ -1846,16 +1841,19 @@ impl World {
     /// before the first activation.
     /// A durable eviction counts as use in the active tenure.
     /// `used_drops` reads the whole history because a qualifying event in any key group counts as use when its tenure
-    /// matches the drop's tenure.
-    fn used_drops(&self) -> Vec<bool> {
+    /// matches the drop's tenure. A load of `clipped` counts as one row more, behind its activation.
+    fn used_drops(&self, clipped: &[report_match::Clipped]) -> Vec<bool> {
         let row =
             |event: &Event| matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
-        if !self.events.iter().any(row) {
+        if clipped.is_empty() && !self.events.iter().any(row) {
             return Vec::new();
         }
         let mut script = Script::new();
-        for event in &self.events {
+        for (at, event) in self.events.iter().enumerate() {
             event.record(&mut script);
+            if let Some((_, load, _)) = clipped.iter().find(|(of, ..)| *of == at) {
+                script.load_refused(EVIDENCE, *load, 0);
+            }
         }
         crate::oracle::used_drops(&script.finish())
     }
@@ -1903,14 +1901,15 @@ impl World {
     }
 
     /// Asserts the premise under which the key groups hold every row the judgment reads for an object: an event
-    /// names an object the world does not list only as a read that missed or was refused. The groups are cut from
-    /// the listed objects, so no group's history holds a row of an unlisted object: the summed accounts would lack
-    /// each entry a cut captured of it, and no group would hold a hit of it to a publication. The premise
-    /// therefore refuses a publication, a capture, an invalidation, an eviction or a restore of such an object,
-    /// and a read of it that found a label, which the history records as a hit whether the read was served bytes
-    /// or none. A read of it that missed or was refused passes. No group's history holds that read's row, and two
-    /// readers outside the groups still read it: the client judgment over the whole history, and
-    /// [`World::used_drops`], which takes a miss as a use by its tenure in every group.
+    /// names an object the world does not list only as a read that missed or was refused, or as an acknowledged
+    /// invalidation. The groups are cut from the listed objects, so no group's history holds a row of an unlisted
+    /// object: the summed accounts would lack each entry a cut captured of it, and no group would hold a hit of it to a
+    /// publication. The premise therefore refuses a publication, a capture, an unanswered invalidation, an eviction or a
+    /// restore of such an object, and a read of it that found a label, which the history records as a hit whether the
+    /// read was served bytes or none. A read of it that missed or was refused passes, and so does an acknowledged
+    /// invalidation of it, which names nothing that a group owes. No group's history holds either row, and two readers
+    /// outside the groups still read it: the client judgment over the whole history, and [`World::used_drops`], which
+    /// takes each as a use by its tenure in every group.
     fn only_missed_or_refused_reads_name_unlisted_objects(&self) {
         let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
         let mut unlisted: Vec<String> = Vec::new();
@@ -1918,7 +1917,6 @@ impl World {
             let (n, kind) = match event {
                 Event::Publish { n, .. } => (*n, "a publication"),
                 Event::Captured { n, .. } => (*n, "a capture"),
-                Event::Invalidate { n, .. } => (*n, "an invalidation"),
                 Event::Unanswered { n, .. } => (*n, "an unanswered invalidation"),
                 Event::Evict { n, .. } => (*n, "an eviction"),
                 Event::Restore { n, .. } => (*n, "a restore"),
@@ -1939,6 +1937,7 @@ impl World {
                 // A witness names the object of its next `Publish`, and that row is refused above where the
                 // world does not list the object.
                 Event::Untrusted { .. } => continue,
+                Event::Invalidate { .. } => continue,
                 Event::Cut { .. }
                 | Event::Damaged { .. }
                 | Event::VolumeLost
@@ -1976,11 +1975,10 @@ impl World {
     /// the volume's steps: a violation under `Restart`, `Inconclusive::Malformed`, or `Inconclusive::Truncated` when a
     /// device capture passed its bound. An ownership verdict's op indexes the volume's step list, not a history row;
     /// for an empty step list the monitor returns `Malformed` at op 0.
-    /// A loss beside a load that ended unloadable under a device capture that is not whole
-    /// ([`report_match::Load::clipped`]) is judged once more with that load's refusal presumed right, since no witness
-    /// of its reads can give it a refusal row. What still fails is a failure of another activation or another rule, and
-    /// it is the verdict. Where nothing fails, the loss was the clipped load's alone, and the monitor's `Truncated`
-    /// stands in its place for a capture that passed its bound.
+    /// A loss is judged once more with the rows that a whole capture could have put there for a clipped load
+    /// ([`World::history_presuming`]). Where that history passes whole, the clipped capture is the one ground of the
+    /// loss, and the monitor's `Truncated` stands in its place for a capture that passed its bound. Where it fails, by
+    /// whatever rule, the first verdict stands, with its own row.
     /// When the monitor passes, the two legs of [`report_match`] judge each load [`activate`] noted against the
     /// history's rows; a broken leg is a violation under `Restart` whose rule is the leg's text and whose op indexes
     /// the load's `Activate` row in the world's events.
@@ -2012,15 +2010,8 @@ impl World {
     ///   record holds a conflict or a skipped slot, which panics whether or not a guard is armed.
     fn judged(&self) -> Result<Vec<Preserved>, Verdict> {
         let judged = self.judged_history();
-        let lost = |verdict: &Verdict| {
-            matches!(verdict.violated(), Some((Obligation::Restart, _)))
-                && self
-                    .loads
-                    .iter()
-                    .any(|load| load.clipped(&self.events).is_some())
-        };
-        if judged.as_ref().is_err_and(lost) {
-            self.judged_presuming(true)?;
+        let lost = |verdict: &Verdict| matches!(verdict.violated(), Some((Obligation::Restart, _)));
+        if judged.as_ref().is_err_and(lost) && self.judged_presuming(true).is_ok() {
             self.ownership()?;
         }
         let total = judged?;
@@ -2463,7 +2454,7 @@ fn a_get_that_ended_with_no_byte_behind_an_admitted_frame_keeps_that_its_owner_f
             cause: LoadCause::Saved,
         });
         assert_eq!(
-            world.used_drops(),
+            world.used_drops(&[]),
             [admitted],
             "admitted {admitted}: the tenure used its cut where an owner of it found an object"
         );
@@ -2608,7 +2599,7 @@ fn a_whole_history_with_a_hit_of_an_unlisted_object_that_was_served_no_byte_is_r
 }
 
 /// The whole-history judgment refuses each kind of row that names an unlisted object, and its refusal names the
-/// row's kind and the object's number: a publication, an invalidation, an unanswered one, an eviction, a restore,
+/// row's kind and the object's number: a publication, an unanswered invalidation, an eviction, a restore,
 /// and a read cut short behind a prefix of the content. Each row stands alone in a world of its own that lists
 /// object 1.
 #[test]
@@ -2624,14 +2615,6 @@ fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object
                 tenure: None,
             },
             "a publication of object 201",
-        ),
-        (
-            Event::Invalidate {
-                n: 202,
-                covers: cover_of(interval()),
-                tenure: None,
-            },
-            "an invalidation of object 202",
         ),
         (
             Event::Unanswered {
@@ -6746,6 +6729,7 @@ fn a_refill_of_an_invalidated_version_fails_under_a_new_label_and_the_next_versi
         serve_taken(&mut world, c_host(), |world, c, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open);
             assert_eq!(c.read_all(world), [1, 3, 4], "the covered object misses");
+            assert!(c.open_suffix(&world.records), "premise: C's suffix opens");
             refilled(world, c, 2, (version, version == 1));
         });
         if version == 1 {
@@ -6757,14 +6741,10 @@ fn a_refill_of_an_invalidated_version_fails_under_a_new_label_and_the_next_versi
     }
 }
 
-/// Opens `serving`'s suffix, fills object `n` again at `version` under [`SECOND`] and serves it. The owner has to admit
+/// Fills object `n` again at `version` under [`SECOND`] and serves it. The owner has to admit
 /// the fill where `admitted` and to refuse it otherwise. The rows of a refused fill and of its hit are then written by
 /// hand, with the exact bytes of the new label.
 fn refilled(world: &mut World, serving: &mut Serving<'_>, n: u8, (version, admitted): (u64, bool)) {
-    assert!(
-        serving.open_suffix(&world.records),
-        "premise: the suffix opens"
-    );
     let filled = readmitted::fill_as(world, serving, n, version, SECOND);
     assert_eq!(filled, admitted, "version {version}: the owner's fill");
     if filled {

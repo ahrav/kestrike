@@ -46,9 +46,11 @@
 //! retained set: every entry of the cut, and every FILL an earlier tenure acknowledged before its boundary, that no
 //! acknowledged INVALIDATE covers and no injected unit holds is served its exact bytes in every tenure's opening sweep,
 //! the oracle's account of each tenure holds at least the entries the harness expects and served, and every FILL a
-//! tenure acknowledged is served in that tenure. A legal miss satisfies safety and never retention. A verdict whose
-//! oracle judgment did not run for some group of keys reads inconclusive. Progress is that every recovery reached
-//! `Live`, every offered request settled in one bucket, every GET drain and every boundary finished within its round or
+//! tenure acknowledged is served in that tenure. The oracle judges each tenure's window by key groups, and the groups
+//! take no witness from each other: a restore of one group that read a damaged row unit whole ends no excuse of an entry
+//! of another group on that unit, where `World::judged_history` judges the pair of them. A legal miss satisfies safety
+//! and never retention. A verdict whose oracle judgment did not run for some group of keys reads inconclusive. Progress
+//! is that every recovery reached `Live`, every offered request settled in one bucket, every GET drain and every boundary finished within its round or
 //! tick bound, every tenure started a capture pass that walked exactly its resident entries, the store refused a
 //! tenure's suffix only at the chain cap, and every INVALIDATE and every FILL of the run's fill range a tenure with an
 //! open suffix was offered was acknowledged; a FILL offered past the range settles refused under no progress rule.
