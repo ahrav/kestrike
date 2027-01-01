@@ -2086,7 +2086,8 @@ What a verdict of `check` rests on, beside the rules above:
   exits 0, whatever else it could not read. The report states `result`, a null `no_result` and, under
   `refused`, what would have withheld the result: a reuse record that does not read or is refused, a coverage
   that no row backs, an instant that was not reached, an interrupted session that left no record, behind
-  `late` the rules on the owner's record and the settle record, the reservation of a pass that was cut, an
+  `late` the rules on the owner's record and the settle record, a settle record or an armed record of the
+  judged start that does not read, the reservation of a pass that was cut, an
   answer below what its fill waited for, and beside a miss that an earlier recovery's reuse recorded a later
   record that was not read. Such a carried miss was judged by its own recovery's records, and it stands
   ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before.
@@ -2100,6 +2101,13 @@ What a verdict of `check` rests on, beside the rules above:
   attribute them, and the report lists the keys under `missed_unattributed`, so a reader sees that a loss is
   not excluded. At a point of the crash exercise's kill the point's own rules still withhold a result ahead
   of a counted miss.
+- **Failures that stand beside what does not read.** A reuse record that names a hit with other bytes
+  and a miss is judged by its hit first, on its own list where the ledger has left its name. A hit with
+  other bytes that the judged start's own record names fails the cycle with `check:1` also where the listing
+  of the reuse records does not read, with the listing's refusal under `refused`. Behind `late`, a check
+  whose scan ended ahead of its report fails the cycle with `check:missed-fill` where a reuse record of the
+  cycle carries a miss that fails at the recovery that read it, as it fails the cycle on a hit with other
+  bytes, and its report states the count under `missed_carried`.
 - **One `reuse` for each start.** At its head, ahead of the ledger's opening, `reuse` exits 2 and changes
   no entry where `cell-reuse-attempt.<ordinal>` or `cell-reuse.<ordinal>` of the last start stands. A
   reuse record that stands ends the attempt in the reservation's words, whatever it names, a hit with other

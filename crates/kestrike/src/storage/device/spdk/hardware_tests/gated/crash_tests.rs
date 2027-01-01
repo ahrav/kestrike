@@ -8451,6 +8451,110 @@ fn a_refused_reuse_record_of_the_judged_start_that_names_a_miss_is_no_result_and
     );
 }
 
+/// A record that names a hit with other bytes and a miss is judged by its hit first. Start 1 fills, and its
+/// `reuse` in the same tenure reads a miss of the first filled key and other bytes at the second, at which it
+/// ends. The check of start 1 fails the cycle with `check:1`. Where the ledger leaves its name between the
+/// standing check and the judgment, the hit is judged on the record's own list, and the cycle still fails
+/// with `check:1`: the miss that the record names beside the hit asks for no ledger ahead of it.
+#[test]
+fn a_record_that_names_a_hit_with_other_bytes_and_a_miss_fails_on_its_hit_where_the_ledger_has_left_its_name()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (sent, reused, named, moved), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            let sent = fill(exercise, &given);
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let keys = filled(&held.expect("the cycle's ledger").0);
+            let (missed, other) = (keys[0].0, keys[1].0);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Changing {
+                    call,
+                    miss: Some(missed),
+                    other: Some(other),
+                    sent: None,
+                })
+            };
+            let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
+            let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+            assert_eq!(
+                (&tally.missed, &tally.other),
+                (&vec![missed], &vec![other]),
+                "premise: the record names the miss and the hit with other bytes: {tally:?}"
+            );
+            let named = check(exercise);
+            let ledger = dir.join(LEDGER);
+            let mut aside = dir.as_os_str().to_owned();
+            aside.push(".ledger");
+            let moved = check_behind(exercise, || std::fs::rename(&ledger, &aside).unwrap());
+            std::fs::rename(&aside, &ledger).unwrap();
+            (sent, reused, named, moved)
+        });
+    assert_eq!(
+        (first.open, sent, reused),
+        (Opened::Cold, (0, String::new()), 0),
+        "{first:?}"
+    );
+    for (held, (exit, out)) in [("stands under", named), ("has left", moved)] {
+        let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
+        assert_eq!(
+            (exit, result["ok"].as_bool(), result["reason_code"].as_str()),
+            (0, Some(false), Some("check:1")),
+            "the ledger {held} its name: the hit with other bytes that the record names fails the cycle: \
+             {out}"
+        );
+    }
+}
+
+/// A failure of rule 1 that the rules find in the judged start's own record stands beside a listing of the
+/// reuse records that does not read. Start 1 fills and is killed, and the `reuse` of start 2 meets other
+/// bytes at one key: the check fails the cycle with `check:1`. An entry `cell-reuse.x` then stands in the
+/// state directory, which the listing of the reuse records refuses. The record of start 2 still reads, and
+/// the hit that it names still fails the cycle, with the listing's refusal under `refused`.
+#[test]
+fn a_hit_with_other_bytes_in_the_judged_start_s_own_record_stands_beside_a_listing_that_does_not_read()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let (met, listed, stray) = behind_a_kill(&cycle, || {
+        let met = reuse_meeting(exercise, Some(first_filled(exercise)));
+        let listed = check_with(exercise, None, 2);
+        let stray = dir.join("cell-reuse.x");
+        std::fs::write(&stray, b"").unwrap();
+        let unlisted = check_with(exercise, None, 2);
+        std::fs::remove_file(&stray).unwrap();
+        (met, listed, unlisted)
+    });
+    let (exit, result, report) = listed;
+    assert_eq!(
+        (met, exit, result["reason_code"].as_str()),
+        (0, 0, Some("check:1")),
+        "premise: the reuse of start 2 met other bytes, and its record fails the cycle: {report}"
+    );
+    let (exit, result, report) = stray;
+    let named = report["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            result["reason_code"].as_str(),
+            result_of(&report),
+            &report["no_result"]
+        ),
+        (0, Some("check:1"), &result, &Value::Null),
+        "the hit that the judged start's own record names stands beside the listing that does not read: \
+         {report}"
+    );
+    assert!(
+        named.contains("the reuse records"),
+        "the report names the listing under `refused`: {report}"
+    );
+}
+
 /// A connection to an owner whose open loaded nothing: it answers the read of a key as a miss until a fill of
 /// that key was acknowledged through it.
 struct Emptied<C> {

@@ -7607,6 +7607,189 @@ fn behind_an_emptied_open_the_row_of_the_standing_check_s_own_refill_backs_no_re
     );
 }
 
+/// One cycle that is settled behind `late` and killed, and its second tenure. Where `lacking`, the `reuse` of
+/// the first tenure reads the first filled key as a miss. The second tenure runs its pass and `quiet`, and
+/// then `commands` with the cycle's state directory, its exercise and the first and the last filled key. It
+/// returns what `commands` returned.
+fn behind_a_settled_late_cycle<T: Send>(
+    lacking: bool,
+    commands: impl FnOnce(&Path, &Exercise, (u64, u64)) -> T + Send,
+) -> T {
+    let given = late(SCALED_TIMEOUT_US);
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = |ordinal, boot| Started {
+        ordinal,
+        given: &given,
+        boot,
+        counts: Some(Rc::clone(&counts)),
+    };
+    let first = started(1, None);
+    let (first, (sent, reused, settled)) =
+        tenure(&cycle, (&mut rig, &mut kept), first, &delay, |kill| {
+            let sent = fill(exercise, &given);
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let missed = filled(&held.expect("the cycle's ledger").0)[0].0;
+            let reading = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(super::crash_tests::Changing {
+                    call,
+                    miss: lacking.then_some(missed),
+                    other: None,
+                    sent: None,
+                })
+            };
+            let start_us = wall_us();
+            delay.raise(true);
+            let reused = reusing(exercise, own_euid(), reading, &mut clock_us);
+            delay.raise(false);
+            delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
+            let settled =
+                waited(|waiting, out| settling(base, own_euid(), Form::Settled, waiting, out));
+            kill.store(true, Ordering::Release);
+            (sent, reused, settled)
+        });
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    assert_eq!((sent.0, reused, settled.0), (0, 0, 0), "{}", settled.1);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let keys = filled(&cycle.ledger());
+    let ends = (keys[0].0, keys[keys.len() - 1].0);
+    let second = started(2, Some(NEXT_BOOT));
+    let (second, done) = tenure(&cycle, (&mut rig, &mut kept), second, &delay, |_| {
+        let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+        assert_eq!(reused, 0, "premise: the pass of start 2");
+        let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
+        assert_eq!(quiet.0, 0, "{}", quiet.1);
+        commands(dir, exercise, ends)
+    });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    done
+}
+
+/// A settle record that does not read, and an armed record of the judged start that does not read, stand as
+/// refusals beside a miss that the rules count. The cycle is settled behind `late`, and the check of start 2
+/// misses the first filled key, whose refill the pass of start 2 had acknowledged: the miss fails the cycle.
+/// With bytes that are no record under the settle record's name, and then under the name of the armed record
+/// of start 2, the miss still fails the cycle, and the report names the record that did not read under
+/// `refused`. Each of the two beside a check that misses nothing withholds the result.
+#[test]
+fn a_settle_record_and_an_armed_record_of_the_judged_start_that_do_not_read_stand_beside_a_counted_miss()
+ {
+    let (plain, unsettled, unarmed) = behind_a_settled_late_cycle(false, |dir, exercise, ends| {
+        // One check that misses `miss`, with its report.
+        let judged = |miss: Option<u64>| {
+            let checked = check_changed(exercise, (miss, None));
+            (checked, check_report(dir, 2))
+        };
+        let key = Some(ends.0);
+        let plain = judged(key);
+        let settle = record_name("settle", 1);
+        let stated = state::read(dir, &settle).unwrap();
+        let stated = stated.expect("the settle record");
+        state::publish(dir, &settle, b"no record\n").unwrap();
+        let unsettled = [judged(key), judged(None)];
+        state::publish(dir, &settle, stated.as_bytes()).unwrap();
+        let armed = dir.join(record_name("armed", 2));
+        std::fs::write(&armed, b"no record\n").unwrap();
+        let unarmed = [judged(key), judged(None)];
+        std::fs::remove_file(&armed).unwrap();
+        (plain, unsettled, unarmed)
+    });
+    let ((exit, result), report) = plain;
+    assert_eq!(
+        (
+            exit,
+            result["ok"].as_bool(),
+            &report["missed_failing"],
+            report.get("refused")
+        ),
+        (0, Some(false), &json!(1), None),
+        "premise: the miss of a key whose refill the pass acknowledged fails the cycle: {report}"
+    );
+    for (record, [lost, whole]) in [("cell-settle.1", unsettled), ("cell-armed.2", unarmed)] {
+        let ((exit, result), report) = lost;
+        let named = report["refused"].as_str().unwrap_or_default();
+        assert_eq!(
+            (
+                exit,
+                result["ok"].as_bool(),
+                &report["missed_failing"],
+                &report["no_result"]
+            ),
+            (0, Some(false), &json!(1), &Value::Null),
+            "{record} does not read: the miss that the rules counted still fails the cycle: {report}"
+        );
+        assert!(
+            named.contains(record),
+            "{record}: the report names the record that did not read under `refused`: {report}"
+        );
+        let ((exit, result), report) = whole;
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (exit, &result, &report["result"]),
+            (1, &Value::Null, &Value::Null),
+            "{record} does not read beside a check that misses nothing: the cycle is no result: {report}"
+        );
+        assert!(told.contains(record), "{record}: {report}");
+    }
+}
+
+/// A scan behind `late` that ends on the channel keeps a carried miss, as it keeps a hit. The `reuse` of the
+/// first tenure reads a miss of one filled key, which no interruption can account for; the cycle is settled
+/// behind `late` and killed, and the pass of start 2 reads each key. A check whose scan finishes fails the
+/// cycle on the miss that the record of start 1 names. A check whose scan ends at a bare error in answer to a
+/// read prints no standing verdict: the miss that the records carry still fails the cycle, with
+/// `check:missed-fill`, in a report whose scan reads unfinished.
+#[test]
+fn a_scan_behind_late_that_does_not_finish_keeps_a_miss_that_a_reuse_record_of_the_cycle_carries() {
+    let (finished, cut) = behind_a_settled_late_cycle(true, |dir, exercise, (_, later)| {
+        let finished = (check_changed(exercise, (None, None)), check_report(dir, 2));
+        let cut = check_through(exercise, |exercise, acts, opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(cut_short(call, opening, (None, later)))
+        });
+        (finished, (cut, check_report(dir, 2)))
+    });
+    let ((exit, result), report) = finished;
+    assert_eq!(
+        (
+            exit,
+            result["reason_code"].as_str(),
+            report.get("missed_carried"),
+            report.get("scan")
+        ),
+        (0, Some("check:missed-fill"), Some(&json!(1)), None),
+        "premise: behind a scan that finished the miss of the first tenure's reuse fails the cycle: {report}"
+    );
+    let ((exit, result), report) = cut;
+    assert_eq!(
+        (
+            exit,
+            result["ok"].as_bool(),
+            result["reason_code"].as_str(),
+            report.get("missed_carried"),
+            &report["scan"],
+            &report["reuse_other"]
+        ),
+        (
+            0,
+            Some(false),
+            Some("check:missed-fill"),
+            Some(&json!(1)),
+            &json!("unfinished"),
+            &json!(false)
+        ),
+        "a scan that ended at a read with no answer keeps the carried miss: {report}"
+    );
+}
+
 #[test]
 fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidation_covers_with_check_2()
  {

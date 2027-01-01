@@ -31,6 +31,18 @@ attributes. Such a cycle is not silent: its words count the filled keys
 that missed at the check's first read, and the report lists them, so a
 reader sees that a loss is not excluded.
 
+Four failures fell to no result beside a record that did not read, and
+stand now. A settle record, and behind an interruption an armed record
+of the judged start, that does not read is a refusal beside a miss that
+the rules count, and ends no history ahead of that count. A check
+behind `late` whose scan did not finish keeps a miss that a reuse
+record carries, as it keeps a hit with other bytes. A record that names
+a hit with other bytes and a miss is judged by its hit first, on its
+own list where the ledger has left its name. A hit that the rules find
+in the judged start's own record stands beside a listing of the reuse
+records that does not read. Reason: each of these failures is read from
+records that read, and needs none of what did not.
+
 **One `reuse` for each start.** A `reuse` behind a start whose
 reservation or reuse record stands exits 2 at its head, ahead of the
 ledger's opening, and changes no entry; a record that stands ends the
