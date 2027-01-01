@@ -52,6 +52,14 @@ impl Series {
         }
     }
 
+    /// The series' four lines. The longest span, the window and the time
+    /// the command ran print in milliseconds as [`span`](Self::span)
+    /// compares them: the whole milliseconds and, where the value holds a
+    /// part of one, a point and that part to its last digit that is not 0
+    /// (`millis`). So the span and the window that stand in the report
+    /// decide its `span:` line, and the window is the printed time over
+    /// [`WINDOWS`], cut to a whole nanosecond. The series' length is
+    /// compared with nothing and prints in whole milliseconds.
     #[must_use]
     pub fn report(&self, ran: Duration) -> String {
         let span = match self.span(ran) {
@@ -67,11 +75,25 @@ impl Series {
             self.readings,
             self.elapsed.as_millis(),
             self.starts,
-            self.longest.as_millis(),
-            (ran / WINDOWS).as_millis(),
-            ran.as_millis(),
+            millis(self.longest),
+            millis(ran / WINDOWS),
+            millis(ran),
         )
     }
+}
+
+/// `span` in milliseconds with no digit dropped: its whole milliseconds
+/// and, where it holds a part of one, a point and that part's nanoseconds
+/// as six digits less the zeros at their end. A `Duration` counts whole
+/// nanoseconds, so two spans print the same number only where they are
+/// equal, and a span of whole milliseconds prints those alone.
+fn millis(span: Duration) -> String {
+    let part = span.subsec_nanos() % 1_000_000;
+    if part == 0 {
+        return span.as_millis().to_string();
+    }
+    let part = format!("{part:06}");
+    format!("{}.{}", span.as_millis(), part.trim_end_matches('0'))
 }
 
 pub fn pause(span: Duration) -> io::Result<()> {
