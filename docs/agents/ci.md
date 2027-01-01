@@ -8135,6 +8135,27 @@ or one of those trees, the push ends with exit 2 and
 `pre-push: git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH: `
 before Git's error, ahead of every scan and check.
 
+Behind the weakened-test scan of each range the tool holds the rows of the
+workload files to their files over the same FROM..TIP, by the comparison of
+[`workload-inputs --commit`](tools.md#the-tool-workload-inputs) called in
+process. It takes each `workload-*.json` directly under
+`verification/measurement/targets/` from TIP's tree. A row that stands off its
+file at TIP passes where FROM, or TIP's merge base with
+`refs/remotes/origin/main` where the clone lists that ref, gives the same line
+for the same workload file, and is then listed as
+`pre-push: TIP: stale at a base too: WORKLOAD: LINE`, TIP cut to 12
+characters. Every other such row is a failed check,
+`pre-push: failed: WORKLOAD: LINE`, with LINE as the tool prints it, and
+behind the push's failures one sentence says when a row may be recorded; the
+step itself orders no recording. Where each workload file with a stale row
+gives at FROM the lines it gives at TIP, the step prints nothing. A workload
+file that the tool refuses at TIP is a failed check, named
+`scripts/tool.sh workload-inputs --commit TIP WORKLOAD` with the tool's
+reason; one that it refuses at a base, or that a base lacks, excuses no row. A
+change of a listed file therefore states the file's row again in the same
+push, in each workload file that lists it. A ref line with no comparison base
+runs no such comparison.
+
 Behind the weakened-test scans and before the guard, the tool scans each
 commit the push sends with the research-artifact scan of
 `scan-research-artifacts`, called inside the tool with the push's environment

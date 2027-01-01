@@ -5246,7 +5246,9 @@ the form of a row, the two lines and the bounds.
 A seal takes its rows at the commit it is made from, so a seal is checked with `--commit` and that
 commit: a pass of the first form holds for the working tree and shows nothing of a commit. Between
 two seals a change to a file that a row names leaves that row off its file until the rows are
-stated again, and no lane and no hook row starts the tool. The cases
+stated again. No lane and no row of the hook's table starts the tool. The pre-push tool makes its
+comparison of `--commit` in process for each pushed range, over the tip and its bases
+([the pre-push checks](ci.md#pre-push-checks)). The cases
 of `tools::workload_inputs::tests` and of `workload_inputs` in the test target `tools` run it over
 trees and repositories they make, and none runs it over the checkout's own workload files.
 

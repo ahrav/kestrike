@@ -10,7 +10,8 @@
 //! lines, and refuses the input before any Git read where a line's local or remote field is no full
 //! object id. [`Plan`] decides each line's checks, scans, guarded records and sent commits; the tool then
 //! runs the weakened-test scan of each range through [`scan_range`], with standard error as its report
-//! stream, the research-artifact scan of each sent commit through [`research_artifacts::scan`], with
+//! stream, the comparison of the range's workload rows with their files through [`workload_rows::stale`],
+//! the research-artifact scan of each sent commit through [`research_artifacts::scan`], with
 //! standard error as both of its streams, the chaos record guard, and each tip's checks in a worktree of
 //! the tip that the run adds and removes. The tool prints every failure as `pre-push: failed: <failure>`
 //! at the end.
@@ -125,6 +126,7 @@ mod lock;
 mod piped;
 mod place;
 mod selected;
+mod workload_rows;
 mod worktree;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -324,6 +326,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     }
     let environ = plan.environ();
     let mut failures = Vec::new();
+    let mut recording = false;
     for (base, tip) in plan.scans() {
         let said = say(&format!(
             "pre-push: {}: tool.sh scan-weakened-tests --base {}",
@@ -343,6 +346,23 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
             failures.push(format!(
                 "scripts/tool.sh scan-weakened-tests --base {base} --head {tip}"
             ));
+        }
+        let rows = workload_rows::stale(environ, &base.to_string(), &tip.to_string());
+        cancel::check()?;
+        match rows {
+            Ok(rows) => {
+                for row in &rows.held {
+                    let said = say(&format!(
+                        "pre-push: {}: stale at a base too: {row}",
+                        short(tip)
+                    ));
+                    cancel::check()?;
+                    said?;
+                }
+                recording |= !rows.fresh.is_empty();
+                failures.extend(rows.fresh);
+            }
+            Err(reason) => failures.push(reason),
         }
     }
     let stderr = io::stderr();
@@ -370,6 +390,11 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     }
     for failure in &failures {
         let said = say(&format!("pre-push: failed: {failure}"));
+        cancel::check()?;
+        said?;
+    }
+    if recording {
+        let said = say(&format!("pre-push: {}", workload_rows::RECORDING));
         cancel::check()?;
         said?;
     }

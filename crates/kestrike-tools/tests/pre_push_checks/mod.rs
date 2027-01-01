@@ -30,3 +30,4 @@ mod starts;
 mod unread;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(crate) mod validated;
+mod workload_rows;
