@@ -838,14 +838,26 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
             .filter(|run| run.contains("200_000"))
             .collect();
         assert_eq!(runs.len(), 1, "{name}: {runs:?}");
-        // The turns' clock ends its closure, also behind a hook of the run's own, at any indentation.
-        let words: Vec<&str> = runs[0].split_whitespace().collect();
-        let words = words.join(" ");
-        let clocks = "serving_clock: &Paced::open, ticks_ns: &|| ";
-        let ticks = (words.split_once(clocks))
-            .and_then(|(_, ticks)| ticks.split_once(", "))
-            .map(|(ticks, _)| ticks.trim_end_matches(['}', ' ']));
-        let paced = ticks.is_some_and(|ticks| ticks.ends_with("turns.read()"));
+        // The clock's field is read to its end, at either indentation of a run: the comma that a line of the
+        // run's own indentation follows. The turns' clock ends its closure, also behind a hook of the run's own.
+        let clock = "serving_clock: &Paced::open,\n";
+        let ticks = runs[0].split_once(clock).and_then(|(ahead, behind)| {
+            let indent = &ahead[ahead.rfind('\n').map_or(0, |at| at + 1)..];
+            let field = behind
+                .strip_prefix(indent)?
+                .strip_prefix("ticks_ns: &|| ")?;
+            let end = format!(",\n{indent}");
+            let ends = |(at, _): &(usize, &str)| !field[at + end.len()..].starts_with(' ');
+            let (at, _) = field.match_indices(end.as_str()).find(ends)?;
+            indent
+                .chars()
+                .all(|space| space == ' ')
+                .then_some(&field[..at])
+        });
+        let paced = ticks.is_some_and(|ticks| {
+            let ticks = ticks.trim_end_matches(['}', ' ', '\n']);
+            ticks.ends_with("turns.read()")
+        });
         assert!(paced, "{name}: {}", runs[0]);
     }
 }
