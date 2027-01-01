@@ -16,14 +16,23 @@ sentence:
   The driver takes no further turn and flushes the samples file, which ends
   with neither last line, and the program prints no digest.
 
-Behind each the program stops the client it started, in ordinary code, so the
-release runs and the stop lifts the mark of the boot. The stop stands ahead
-of the run's report: the program writes the run's lines and its sentence only
-behind the stop's return, so a stream that takes no byte holds a program
-whose client is stopped, and never one with its device and its port. A guard
-that is refused ends the run at status 2 with `the stop signals: ` and the
-system's word, and starts nothing. A signal behind the driver's return is not
-read and changes no status.
+Behind the second and the third the program stops the client it started, in
+ordinary code, which begins the ordered release. Where the stop's report
+holds a release, the program ends at status 1, and the stop lifts the mark of
+the boot only behind a release that ran to its end with the network function
+out of reach. Where the report holds no release, the stop returned on a
+containment's notice, and the program stays and gives no exit status. The
+stop stands ahead of the run's report: the program writes the run's lines and
+its sentence only behind the stop's return, so a stream that takes no byte
+holds a program whose client is stopped, and never one with its device and
+its port. A guard that is refused ends the run at status 2 with `the stop
+signals: ` and the system's word, and starts nothing. The last read of the
+record is the driver's last ask, ahead of its last turn. A signal behind that
+ask is not read and changes no status: a run that closes then ends at status
+0 with its file closed and its digest printed, also where the signal came
+inside the close's ask of `page_command`. A signal that is sent to the
+program's process group reaches that ask's command as well and can end it,
+and the samples file then states the close as unanswered.
 
 **Three parts.**
 

@@ -6307,9 +6307,10 @@ something asks the run to stop. At a name it takes no further turn and stops: th
 open phase's opening line and the rows that had ended, and neither last line. The stand-in keeps
 the provided answer of none. The adapter of `kestrike-end-to-end` answers with the name of the
 signal that asked its program to stop, `SIGTERM`, or `SIGINT` or `SIGHUP` where the program was
-not started with it ignored, and the program then ends at status 1 behind its client's stop; the
-module text of `program.rs` states where else that program reads the signal and where it reads
-none.
+not started with it ignored. The program then stops its client and ends at status 1 where that
+stop's report holds a release; where the report holds none, the program stays and gives no exit
+status. The module text of `program.rs` states where else that program reads the signal and
+where it reads none.
 The tool takes no `--help`: a
 command line it cannot read, that word among them, prints its cause and the whole usage text on
 standard error and exits 2.

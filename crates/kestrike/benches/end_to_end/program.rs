@@ -82,7 +82,13 @@
 //!   prints the `statuses` lines of the phases the driver began and no digest.
 //!
 //! Behind the second and the third the program stops the client it started, as behind every
-//! run. A signal behind the driver's return is not read and changes no status.
+//! run, and stays with no exit status where that stop's report holds no release. The last
+//! read of the record is the driver's last ask, which stands ahead of its last turn. A signal
+//! behind that ask is not read and changes no status: a run that closes then ends at status
+//! 0 with its file closed and its digest printed, also where the signal came inside the
+//! close's ask of `page_command`. The children stand in the program's process group, so a
+//! signal that is sent to that group reaches the close's command as well and can end it, and
+//! the samples file then states that close as unanswered.
 //!
 //! A fault of the plan, of the tape, of the command or of the samples file is named by its
 //! setting and never by its path: a path is a value of the settings file, which holds the
@@ -137,11 +143,13 @@
 //!   pass, behind a start that ran whole. No read stands inside an ask of `page_command`,
 //!   which holds the driver for up to its wait of 20 seconds, or inside a phase's bound,
 //!   which holds it for up to `port_wait_us`, as the fourth limit states. A signal behind the
-//!   driver's return is not read at all. Every other signal whose action ends the process
-//!   ends it with no stop, and so does one of the three ahead of the guard or behind its
-//!   return: the release does not run, the port's stop is not proven and the host is left as
-//!   a death by signal leaves it. No drop of the children runs either: a shell that still
-//!   waits ends at its input's end, and a command that had begun runs on to its own end, so
+//!   driver's last ask, which stands ahead of its last turn, is not read at all: that turn,
+//!   the closing bound and the close's ask of `page_command` run to their end. Every other
+//!   signal whose action ends the process ends it with no stop, and so does one of the three
+//!   ahead of the guard or behind its return: the release does not run, the port's stop is
+//!   not proven and the host is left as a death by signal leaves it. No drop of the children
+//!   runs either: a shell that still waits ends at its input's end, and a command that had
+//!   begun runs on to its own end, so
 //!   the launcher of a measured run ends what such an end leaves. A thread of the runtime
 //!   that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole process, over
 //!   the guard's handler too, and the program sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` to
@@ -193,12 +201,13 @@
 //!   nothing started. A signal the guard records ends the run at status 1 at the next of the
 //!   program's reads of the record, as the second limit states them, and the program then
 //!   stops the client it started in ordinary code, as behind every other end of a run and
-//!   ahead of the run's report: the release runs, and the mark of the boot is the stop's to
-//!   lift. A signal whose record no read finds, behind the driver's return, leaves the run's
-//!   status as it is. The driver writes each line of the load's progress on standard error
-//!   with a plain write: a standard error that takes no byte holds the load at that line,
-//!   ahead of the driver's next ask, so a signal in that state reaches no stop until the
-//!   stream takes the line.
+//!   ahead of the run's report: the stop begins the ordered release, and the mark of the
+//!   boot is the stop's to lift, which it does only behind a release that ran to its end
+//!   with the network function out of reach. A signal whose record no read finds, behind
+//!   the driver's last ask, leaves the run's status as it is. The driver writes each line of
+//!   the load's progress on standard error with a plain write: a standard error that takes
+//!   no byte holds the load at that line, ahead of the driver's next ask, so a signal in
+//!   that state reaches no stop until the stream takes the line.
 //! - THE STOP STANDS AHEAD OF THE REPORT: behind a client that started, the program writes
 //!   no byte of the run's lines or of its sentence ahead of the return of that client's
 //!   stop. [`ran`] forms the lines and writes none, and [`run`] writes the report behind
