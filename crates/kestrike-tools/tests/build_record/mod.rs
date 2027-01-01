@@ -689,6 +689,35 @@ fn an_output_is_taken_at_the_path_of_cargo_s_message_with_nothing_at_the_path_of
     );
 }
 
+/// A started output sees neither the writer's environment nor its standard input. The writer is
+/// given a variable, `BUILD_RECORD_CASE`, and a file of one line as its standard input, and the
+/// client's program notes at each of its starts, in a file beside itself, what it holds under
+/// that name and what it reads as a line of its own standard input. The run writes a record, and
+/// the program's two starts each note no variable and no line. A writer that passed its
+/// environment on to an output would have the program note the variable's value, and one that
+/// passed its standard input on would have the first start note the line.
+#[test]
+fn a_started_output_sees_neither_the_writer_s_environment_nor_its_standard_input() {
+    let case = Case::new("apart");
+    let noting = "#!/bin/sh\nIFS= read -r line\nprintf 'variable=%s input=%s\\n' \
+                  \"${BUILD_RECORD_CASE-unset}\" \"$line\" >> \"${0%/*}/saw\"\n";
+    case.rewrite("kestrike-client", "#!/bin/sh\n", noting);
+    case.write("state/input", "a line of standard input\n");
+    let input = fs::File::open(case.path("state/input")).expect("the input opens");
+    let mut tool = Command::new(BINARY);
+    tool.arg(case.path("top")).arg("build-record");
+    tool.args(["write", "--directory", &case.text("built")]);
+    tool.env_clear().envs(case.environment());
+    tool.env("BUILD_RECORD_CASE", "given").stdin(input);
+    let done = tool.output().expect("the tool starts");
+    let errors = String::from_utf8_lossy(&done.stderr);
+    assert_eq!((done.status.code(), &*errors), (Some(0), ""));
+    assert!(case.record().is_some(), "a record is written");
+    let saw = fs::read_to_string(case.path("built/release/saw"));
+    let saw = saw.expect("the client's program noted its starts");
+    assert_eq!(saw, "variable=unset input=\n".repeat(2));
+}
+
 /// A run whose command line, directory or environment is refused ends 2 with nothing on
 /// standard output, and Cargo does not start, for the configuration read either: other words
 /// than the one command, each of them with the usage; a directory that is relative, holds a
