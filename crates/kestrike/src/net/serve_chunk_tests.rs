@@ -3,12 +3,13 @@
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::net::frame::{Header, Kind, Status};
 use crate::net::requests::{RequestId, RequestTable};
 use crate::net::serve_tests::{CONFIG, Core, get, payload, session};
 use crate::net::served::Request;
 use crate::storage::EngineBudget;
 
-use super::{GetOutcome, Manifest};
+use super::{GetOutcome, Manifest, ReadEnd};
 
 type Chunk = Box<[u8]>;
 
@@ -100,4 +101,57 @@ fn a_chunk_with_more_checksums_than_the_cores_windows_stops_before_the_copy() {
         "no row of any request is written"
     );
     assert_eq!(core.retained(id), 0, "no chunk is held");
+}
+
+#[test]
+fn a_chunk_and_an_end_under_a_released_request_s_handle_leave_the_request_that_took_its_slot() {
+    let (mut core, old) = live();
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        metadata_len: 0,
+        body_len: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..get(0, 1, 1)
+    };
+    core.cancel(session(1), &cancel, 0);
+    let bytes = || -> Chunk { payload(1024).into() };
+    assert!(
+        !core.chunk_open(old, MANIFEST, 0..1024, bytes(), &[0xA5A5_0001], 1),
+        "an ended request that holds its slot takes no chunk"
+    );
+    assert_eq!(core.retained(old), 0);
+    assert_eq!(core.release_drained(|_| true), 1);
+    let GetOutcome::Read { id: new, .. } = core.get(session(1), &get(1, 1, 1), 2) else {
+        panic!("a new request");
+    };
+    core.read_started(new);
+    assert_eq!(
+        (new.slot(), new == old),
+        (old.slot(), false),
+        "premise: the new request holds the released request's slot under another handle"
+    );
+    let grants = core.wants_grant(new);
+    assert!(!core.chunk_open(old, MANIFEST, 0..1024, bytes(), &[0xA5A5_0001], 3));
+    core.read_done(old, ReadEnd::Complete(MANIFEST), 3);
+    assert_eq!(
+        (
+            core.retained(new),
+            core.is_ended(new),
+            core.wants_grant(new)
+        ),
+        (0, false, grants),
+        "the released handle's chunk and end reach no record"
+    );
+    let own = Manifest {
+        allocation: 8,
+        metadata_len: 0,
+        body_len: 2048,
+    };
+    assert!(
+        core.chunk_open(new, own, 0..1024, bytes(), &[0xA5A5_0002], 4),
+        "the new request binds its own manifest"
+    );
+    assert_eq!(core.retained(new), 1);
 }

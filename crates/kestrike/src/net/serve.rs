@@ -2035,6 +2035,16 @@ impl ServeCore {
         requests.serve(id).map(|serve| (serve.peer, serve.epoch))
     }
 
+    /// An unended GET exposes its peer and session epoch through this lookup.
+    pub(super) fn unended_session_of<C, F>(
+        &self,
+        requests: &Requests<C, F>,
+        id: RequestId,
+    ) -> Option<(PeerId, u64)> {
+        let serve = requests.serve(id).filter(|serve| !serve.ended)?;
+        Some((serve.peer, serve.epoch))
+    }
+
     /// Takes a verified chunk of request `id`: payload bytes `range` under `manifest`, whose windows' verified checksums are `window_crcs`, at most the core's `windows`.
     /// Returns whether the read should continue: false once the request ended, including by this manifest exceeding the GET's caps (`TooLarge`) or differing from the bound one (`IntegrityError`).
     #[inline]
@@ -2054,12 +2064,13 @@ impl ServeCore {
             digests,
             digest_valid,
         } = input;
-        if !self.bind(requests, id, manifest, now_us) {
-            return false;
-        }
         let Some(serve) = requests.serve_mut(id) else {
             return false;
         };
+        if let Err(status) = self.bind(serve, id, manifest) {
+            self.end(requests, id, Some(status), now_us);
+            return false;
+        }
         serve.commanded = serve.commanded.saturating_sub(1);
         if serve.ended {
             return false;
@@ -2112,29 +2123,22 @@ impl ServeCore {
         true
     }
 
+    /// An `Err` carries the status that ends request `id`; the caller ends it after its borrow of `serve`.
     #[inline]
-    fn bind<C: Chunk, F>(
+    fn bind<C: Chunk>(
         &mut self,
-        requests: &mut Requests<C, F>,
+        serve: &mut Serve<C>,
         id: RequestId,
         manifest: Manifest,
-        now_us: u64,
-    ) -> bool {
-        let Some(serve) = requests.serve_mut(id) else {
-            return false;
-        };
+    ) -> Result<(), Status> {
         match serve.manifest {
-            Some(bound) if bound == manifest => true,
-            Some(_) => {
-                // One read verifies one header, so a second manifest means the caller mixed reads.
-                self.end(requests, id, Some(Status::IntegrityError), now_us);
-                false
-            }
+            Some(bound) if bound == manifest => Ok(()),
+            // One read verifies one header, so a second manifest means the caller mixed reads.
+            Some(_) => Err(Status::IntegrityError),
             None => {
                 let caps = serve.fingerprint;
                 if manifest.metadata_len > caps.metadata_cap || manifest.body_len > caps.body_cap {
-                    self.end(requests, id, Some(Status::TooLarge), now_us);
-                    return false;
+                    return Err(Status::TooLarge);
                 }
                 let charged_short = serve.unsent_short();
                 serve.manifest = Some(manifest);
@@ -2150,7 +2154,7 @@ impl ServeCore {
                     self.long[slot / 64] |= 1 << (slot % 64);
                 }
                 self.mark(id);
-                true
+                Ok(())
             }
         }
     }
@@ -2164,14 +2168,14 @@ impl ServeCore {
         end: ReadEnd,
         now_us: u64,
     ) {
-        if let ReadEnd::Complete(manifest) = end
-            && !self.bind(requests, id, manifest, now_us)
-        {
-            return;
-        }
         let Some(serve) = requests.serve_mut(id) else {
             return;
         };
+        if let ReadEnd::Complete(manifest) = end
+            && let Err(status) = self.bind(serve, id, manifest)
+        {
+            return self.end(requests, id, Some(status), now_us);
+        }
         serve.commanded = 0;
         if serve.ended {
             return;

@@ -6241,11 +6241,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     range,
                     chunk,
                 } => {
-                    let live = request_of(by_op, bound, op).filter(|id| {
-                        *admission != Admission::Closed && !requests.get_is_ended(*id)
-                    });
+                    let found = request_of(by_op, bound, op)
+                        .filter(|_| *admission != Admission::Closed)
+                        .and_then(|id| Some((id, serve.unended_session_of(requests, id)?)));
+                    let live = found.map(|(id, _)| id);
                     // The digests are cached under the request's session when it is the peer's active one; a frame of that request later travels under that session or none.
-                    let session = live.and_then(|id| read_session(serve, requests, sessions, id));
+                    let session = found.and_then(|(_, named)| active_session(sessions, named));
                     let manifest = Manifest::from(&info);
                     if let Some((peer, nonces)) = session {
                         ring.with_data_hash(peer, endpoint, nonces, |hash| {
@@ -9741,7 +9742,11 @@ fn read_session<C, F>(
     sessions: &Sessions,
     id: RequestId,
 ) -> Option<Session> {
-    let (peer, epoch) = serve.session_of(requests, id)?;
+    let named = serve.session_of(requests, id)?;
+    active_session(sessions, named)
+}
+
+fn active_session(sessions: &Sessions, (peer, epoch): (PeerId, u64)) -> Option<Session> {
     let active = sessions
         .active(peer)
         .filter(|active| active.epoch == epoch)?;
