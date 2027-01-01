@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-hardware-lane-judge-credits-a-role-only-beside-its-end-event-of-status-0-one-run-s-cases-one-behind-the-other",
+  "kind": "contract-change",
+  "changed": "One invariant of verification/obligations.json, with the judge's reads of a role's own events in crates/kestrike-tools/src/hardware_lane/judge/run_files.rs. hardware-lane-judge-credits-a-role-only-beside-its-end-event-of-status-0 stated that a recorded case's start is one of the log's start events of the case where the log holds any. It now asks for that start event in the log whether or not the log holds one, asks that each recorded start event stands behind the exit event of the case the receipt records before it, and asks that no other exit event of the role under the ordinal of the role's last recorded exit event differs from that event; the example of start readings spelled as equal floats now names its refusal by the first case, whose start event is then none of the log's, and three examples are added: a second case's start event ahead of the first case's exit event, a log with no start event of a case with a receipt whose starts are null, and an exit event under the last exit's ordinal that differs in its clock reading alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "hardware-lane-judge-credits-a-role-only-beside-its-end-event-of-status-0",
+    "reason": "The record lists the cases that hold each changed clause, each of which fails on the form the clause shuts out: a_recorded_case_needs_its_start_event_in_the_log; a_recorded_case_starts_behind_the_exit_event_of_the_case_recorded_before_it; two_exit_events_of_a_role_under_one_ordinal_leave_its_end_event_naming_neither; a_recorded_start_event_behind_its_exit_event_in_the_log_earns_no_credit, which now expects the refusal by the start event for the float readings; and a_peer_s_log_that_holds_a_start_event_behind_its_case_s_exit_event_credits_no_pair."
+  }
+}

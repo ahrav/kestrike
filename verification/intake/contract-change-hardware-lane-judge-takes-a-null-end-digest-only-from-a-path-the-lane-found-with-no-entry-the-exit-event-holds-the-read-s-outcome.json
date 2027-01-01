@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-hardware-lane-judge-takes-a-null-end-digest-only-from-a-path-the-lane-found-with-no-entry-the-exit-event-holds-the-read-s-outcome",
+  "kind": "contract-change",
+  "changed": "One invariant of verification/obligations.json, with the judge's reads in crates/kestrike-tools/src/hardware_lane/judge/run_files.rs. hardware-lane-judge-takes-a-null-end-digest-only-from-a-path-the-lane-found-with-no-entry now asks as well that the exit event of a case that records a mappings digest holds the outcome of the lane's read behind the case, one of mappings_unchanged, mappings_changed and mappings_unread: the command judge refuses a case whose exit event holds none, as a lane that wrote no outcome left it, where it took the equality of the entry's two digests from the receipt before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "hardware-lane-judge-takes-a-null-end-digest-only-from-a-path-the-lane-found-with-no-entry",
+    "reason": "The record lists the case that holds the added clause: a_case_that_records_a_mappings_digest_needs_the_outcome_of_the_lane_s_read_in_its_exit_event takes the member out of the owner's exit event of a credited pair, in the receipt and in the log alike, and fails under a judge that holds the entry's digests to the exit event only where the event names one."
+  }
+}
