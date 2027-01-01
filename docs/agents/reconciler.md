@@ -2467,7 +2467,8 @@ An owner also writes the shard record. Once its suffix is open, a step is
 due each view period, and sooner once 1,024 blocks stand uncertified, once
 the head comes within 1,024 blocks of the reserved end, or while a PUT
 that found no room waits for the certified end that returns a removed
-object's place (`Duties::needed` in `crates/kestrike/src/host/duties.rs`).
+object's place, or while such places fill half of the units or of the slots
+that the plan keeps free for them (`Duties::needed` in `crates/kestrike/src/host/duties.rs`).
 A step sends at most
 one write, which raises the certified end, the reserved end or both: the
 certified end to the suffix's durable prefix, where that prefix passed it,
@@ -2486,6 +2487,7 @@ each time the head comes within 1,024 blocks of the reserved end, which a
 step sets 2,048 blocks past the head (`suffix_bounds` in
 `crates/kestrike/src/host/plan.rs`):
 once for each 1,024 blocks the journal grows. So where no PUT waits for room
+and the waiting places stay under that half
 the writes stay at or below
 one a view period and one for each 1,024 blocks of growth, which is 1.05 a
 view period where the journal grows by 50 blocks in it,
@@ -2708,7 +2710,10 @@ things:
 - **The certified ends.** They are the steps' writes of the shard record,
   as stated above, one write unit each. At 1,000 journal blocks a second
   and a `view_us` of 50,000 an owner asks at most 21 a second where no PUT
-  waits for room, and one write more for each checkpoint.
+  waits for room and the places that wait for a certified end stay under
+  half of what the plan keeps free for them, and one write more for each
+  checkpoint. Past that half a step follows each answered one while blocks
+  stand uncertified, so the store's answer time bounds the rate.
 - **The pages.** A purge that no page the owner committed already fences
   takes a write of its key's whole page, shared with the purges that the
   owner then holds for that page: 400 write units on a page of 400 KB.

@@ -538,7 +538,7 @@ holds no right. While admission is open, a slot whose position names a block of 
 that block lies below both the durable prefix and the certified end that the store acknowledged; a lost reply, an
 issued request and a deadline return none. Where the certifying write committed and its reply was lost, the
 tenure's own later read of the shard record returns the raised end, and the tenure's next store step over that
-read adopts it (`certain_end` in `crates/kestrike/src/storage/checkpoint.rs`, called by `lends` in
+read that the store does not refuse adopts it (`certain_end` in `crates/kestrike/src/storage/checkpoint.rs`, called by `lends` in
 `crates/kestrike/src/host/duties.rs`). A slot at `NO_RECORD`, the position of a retirement while the
 suffix holds no recorded removal, waits on no block and returns at any prefix, and the reserved word
 `UNSTAGED` does not return (`crates/kestrike/src/storage/recovery/durable.rs`, the module's documentation:
