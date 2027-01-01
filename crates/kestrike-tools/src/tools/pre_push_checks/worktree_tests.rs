@@ -5110,9 +5110,11 @@ fn a_directory_read_as_writable_at_a_parent_step_refuses_a_name_and_opens_a_pare
     );
 }
 
-/// The stand-in plants the mount ids of `sticky`, which every user can write, and of `private` in it;
-/// each other entry reads the id 7. The walk refuses `private` where the two ids differ and where
-/// either is unread, both unread included, as the path's last directory and as one on the way.
+/// The stand-in plants the mount ids of `sticky` and of `private` in it; each other entry reads the id
+/// 7. Where every user or the group alone can write `sticky`, the walk refuses `private` where the two
+/// ids differ and where either is unread, both unread included, as the path's last directory and as one
+/// on the way. It passes both paths where the two ids are one, and where `sticky` has the sticky bit
+/// and no write bit but its owner's.
 #[test]
 fn a_directory_in_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is_unread() {
     use std::os::unix::fs::PermissionsExt;
@@ -5122,18 +5124,25 @@ fn a_directory_in_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is
     let private = sticky.join("private");
     let inner = private.join("inner");
     std::fs::create_dir_all(&inner).expect("the directories are made");
-    for (path, mode) in [(&inner, 0o700), (&private, 0o700), (&sticky, 0o1777)] {
+    let set = |path: &std::path::Path, mode| {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
             .expect("the mode is set");
-    }
+    };
+    set(&inner, 0o700);
+    set(&private, 0o700);
     let me = crate::ownership::real_uid();
     let mounts = [mount_line(7, "rw"), mount_line(8, "rw")].concat();
-    for (above, below) in [
-        (Some(7), Some(8)),
-        (None, Some(8)),
-        (Some(7), None),
-        (None, None),
+    for (mode, above, below, refused) in [
+        (0o1777, Some(7), Some(8), true),
+        (0o1777, None, Some(8), true),
+        (0o1777, Some(7), None, true),
+        (0o1777, None, None, true),
+        (0o1777, Some(8), Some(8), false),
+        (0o1775, Some(7), Some(8), true),
+        (0o1775, Some(8), Some(8), false),
+        (0o1755, Some(7), Some(8), false),
     ] {
+        set(&sticky, mode);
         let entries = Stubbed {
             mount: &|held| {
                 Some(Ok(if holds(held, &sticky) {
@@ -5149,6 +5158,10 @@ fn a_directory_in_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is
         };
         for path in [&private, &inner] {
             let listing = || Some(mounts.clone().into_bytes());
+            let expected = match refused {
+                true => Walk::Foreign(private.clone(), Exposure::Crossed),
+                false => reached(path),
+            };
             assert_eq!(
                 walked(
                     Some(&scratch.0),
@@ -5158,8 +5171,8 @@ fn a_directory_in_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is
                     &entries,
                     listing
                 ),
-                Ok(Walk::Foreign(private.clone(), Exposure::Crossed)),
-                "{above:?} {below:?} {}",
+                Ok(expected),
+                "{mode:o} {above:?} {below:?} {}",
                 path.display()
             );
         }

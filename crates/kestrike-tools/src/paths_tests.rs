@@ -2094,9 +2094,11 @@ fn a_sticky_directory_of_another_account_is_refused() {
 
 /// A mount over an entry of a directory that others can write shows the walk its own root in the
 /// entry's place. The reader here plants the mount ids of the sticky directory and of the private
-/// one in it, and the id 7 for each other member. Where the two ids differ, and where either is
-/// unread, both unread included, the walk names the private directory, as the parent itself and
-/// as a member above it, with the clause on the mount.
+/// one in it, and the id 7 for each other member. Where every user or the group alone can write the
+/// sticky directory and the two ids differ, or either is unread, both unread included, the walk names
+/// the private directory, as the parent itself and as a member above it, with the clause on the
+/// mount. It names none where the two ids are one, and none below a directory that has the sticky
+/// bit and no write bit but its owner's.
 #[test]
 fn a_member_below_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is_unread() {
     let scratch = Scratch::new("paths-mount");
@@ -2106,16 +2108,20 @@ fn a_member_below_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is
     for path in [&sticky, &subject, &inner] {
         private(path);
     }
-    fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
     let (uid, root) = (real_uid(), root_id());
     let clause = "which does not read the mount id of the sticky directory above it that group or \
                   others can write";
-    for (above, below) in [
-        (Some(7), Some(8)),
-        (None, Some(8)),
-        (Some(7), None),
-        (None, None),
+    for (mode, above, below, refused) in [
+        (0o1777, Some(7), Some(8), true),
+        (0o1777, None, Some(8), true),
+        (0o1777, Some(7), None, true),
+        (0o1777, None, None, true),
+        (0o1777, Some(8), Some(8), false),
+        (0o1775, Some(7), Some(8), true),
+        (0o1775, Some(8), Some(8), false),
+        (0o1755, Some(7), Some(8), false),
     ] {
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("the mode is set");
         let planted = |path: &Path| match path {
             _ if path == sticky => above,
             _ if path == subject => below,
@@ -2124,8 +2130,8 @@ fn a_member_below_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is
         for parent in [&subject, &inner] {
             assert_eq!(
                 exposed_by(parent, uid, root, planted),
-                Some((subject.clone(), clause)),
-                "{above:?} {below:?} {}",
+                refused.then(|| (subject.clone(), clause)),
+                "{mode:o} {above:?} {below:?} {}",
                 parent.display()
             );
         }
