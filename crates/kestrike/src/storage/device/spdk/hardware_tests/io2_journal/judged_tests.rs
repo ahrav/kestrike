@@ -94,11 +94,24 @@ fn a_whole_run_reads_ok_and_each_withheld_group_reads_its_reason() {
         in_flight_us: length_us - 1,
         released_us: 1,
     };
+    released.closed[2].seen.in_flight -= 1;
+    released.closed[2].seen.released = 1;
     assert_eq!(of(&released), result(Some("judged:capture-withheld")));
 
     let mut flown = ran();
     flown.closed[1].span.flight.in_flight_us = 1;
+    flown.closed[1].seen.in_flight = 1;
     assert_eq!(of(&flown), result(Some("judged:lines")));
+    // A poll of the first span that saw a pass at one reading of the clock, and one that could not read the word, withhold that span's lines with no microsecond under either sum.
+    let mut seen = ran();
+    seen.closed[1].seen.in_flight = 1;
+    assert_eq!(of(&seen), result(Some("judged:lines")));
+    let mut unread = ran();
+    unread.closed[1].seen.unread = 1;
+    let stated_unread = stated(Some(&unread), &judges).record;
+    let word = &stated_unread["journal_run"]["rows"]["journal"]["withheld"];
+    assert_eq!(word, &json!("unread"));
+    assert_eq!(read(&stated_unread), result(Some("judged:lines")));
     let refused: Judged = Some(Err("the judge refused the samples".to_owned()));
     let unjudged = stated(Some(&ran()), &(refused, judges.1.clone()));
     assert_eq!((unjudged.exit, unjudged.measures.len()), (0, 2));
@@ -142,14 +155,19 @@ fn a_record_whose_counts_were_changed_by_one_is_refused() {
         }
     }
     changes.push((stretch(1, "hits"), -1, sums));
-    changes.push((stretch(1, "in_flight_us"), 1, reads));
-    changes.push((stretch(1, "released_us"), 1, reads));
-    changes.push((stretch(2, "released_us"), 1, reads));
+    changes.push((stretch(1, "in_flight_us"), 1, sums));
+    changes.push((stretch(1, "released_us"), 1, sums));
+    changes.push((stretch(2, "released_us"), 1, sums));
+    for name in ["polls_in_flight", "polls_released", "polls_unread"] {
+        changes.push((stretch(1, name), 1, reads));
+    }
+    changes.push((stretch(2, "polls_in_flight"), 1, sums));
+    changes.push((stretch(2, "polls_released"), 1, sums));
     for (pointer, by, words) in &changes {
         let refusal = read(&moved(&whole, pointer, *by)).expect_err(pointer);
         assert!(refusal.contains(words), "{pointer} by {by}: {refusal}");
     }
-    assert_eq!(changes.len(), 2 + 3 * 19 + 4);
+    assert_eq!(changes.len(), 2 + 3 * 19 + 9);
 
     let length_us = whole
         .pointer(&stretch(2, "length_us"))
@@ -171,11 +189,15 @@ fn a_record_whose_counts_were_changed_by_one_is_refused() {
 
     let mut behind = moved(&whole, &stretch(1, "sealed"), 1);
     behind = moved(&behind, &stretch(1, "log/closed/sealed"), 1);
-    behind = set(&behind, &stretch(1, "unwritten_most"), json!(0));
+    behind = set(
+        &behind,
+        &stretch(1, "sealed_unwritten_sampled_most"),
+        json!(0),
+    );
     let below = read(&behind).expect_err("a reading above the most");
     assert_eq!(
         below,
-        "journal: its count of unwritten_most does not add up"
+        "journal: its count of sealed_unwritten_sampled_most does not add up"
     );
     for once in ["polls", "cpu_us", "length_us"] {
         let stated = whole.pointer(&stretch(0, once)).expect(once);
@@ -221,19 +243,37 @@ fn a_record_of_another_kind_a_missing_member_and_a_group_withheld_beside_a_line_
                 "unstopped",
                 "release",
                 "limit",
+                "samples_sha256",
             ],
         ),
         (
             run,
-            vec!["rows", "stretches", "pass", "samples_sha256", "log_open"],
+            vec![
+                "rows",
+                "stretches",
+                "pass",
+                "samples_sha256",
+                "samples_held",
+                "working",
+                "log_open",
+            ],
         ),
         ("/journal_run/rows", vec!["journal", "capture", "rate"]),
         (
             "/journal_run/rows/capture",
             vec!["printed", "withheld", "targets"],
         ),
-        ("/journal_run/pass", vec!["intact"]),
+        (
+            "/journal_run/pass",
+            vec!["intact", "ended", "units", "pace_us", "encode_us"],
+        ),
         ("/journal_run/samples_sha256", vec!["journal", "capture"]),
+        ("/journal_run/samples_held", vec!["capture"]),
+        ("/journal_run/samples_held/capture", vec!["shift"]),
+        (
+            "/journal_run/working",
+            vec!["population", "requests_per_second", "steady_s"],
+        ),
         (
             "/journal_run/stretches/2",
             vec![
@@ -242,7 +282,8 @@ fn a_record_of_another_kind_a_missing_member_and_a_group_withheld_beside_a_line_
                 "records",
                 "sealed",
                 "written",
-                "unwritten_most",
+                "sealed_unwritten_sampled_most",
+                "boundary_sealed",
                 "refused",
                 "failed",
                 "fills_refused",
@@ -254,6 +295,9 @@ fn a_record_of_another_kind_a_missing_member_and_a_group_withheld_beside_a_line_
                 "in_flight_us",
                 "released_us",
                 "polls",
+                "polls_in_flight",
+                "polls_released",
+                "polls_unread",
             ],
         ),
         ("/journal_run/stretches/2/log", vec!["opened", "closed"]),
@@ -349,6 +393,93 @@ fn a_record_that_contradicts_itself_is_refused() {
     assert_eq!(read(&withheld("judge")), result(Some("judged:lines")));
 }
 
+/// The checker holds more than the record tells it. The stretches are the run's own: the load, the span "journal" and the span "journal-capture", each once and in that order, so a record that states a span twice, the spans in the other order or the load behind a span is refused. Each stretch holds the counts of its workload: a load whose counts add up to no fill at all, or to one fill fewer than the population, and a span whose hits and fills add up to another count of rows than the tape's, or whose fills are another count than the misses the second samples file is raised by, are each refused, though every sum inside the stretch holds. A pass stated as intact beside what ended it early, or beside a stage of no unit, is refused: the pass reads intact only at its own end. A record whose exit is not 0 and whose cut states nothing is refused: a run that printed no line states by what. And a record that names two digests of its first samples file is refused. A checker that read each stretch by itself would read a load of no fill as a whole load.
+#[test]
+fn a_record_of_other_stretches_counts_or_pass_than_the_run_s_is_refused() {
+    let whole = whole();
+    let refused = |record: &Value| read(record).expect_err("a refusal");
+    let stretch = |at: usize, name: &str| format!("/journal_run/stretches/{at}/{name}");
+    let listed = |order: &[usize]| {
+        let stretches = whole
+            .pointer("/journal_run/stretches")
+            .and_then(Value::as_array);
+        let stretches = stretches.expect("the stretches");
+        let again: Vec<Value> = order.iter().map(|at| stretches[*at].clone()).collect();
+        set(&whole, "/journal_run/stretches", json!(again))
+    };
+    let unordered = "the record's stretches are not the run's, each once and in its order";
+    for order in [
+        &[0, 1, 1][..],
+        &[0, 2, 1],
+        &[1, 0, 2],
+        &[0, 1, 2, 2],
+        &[1, 2],
+    ] {
+        assert_eq!(refused(&listed(order)), unordered, "{order:?}");
+    }
+    assert_eq!(read(&listed(&[0, 1, 2])), result(None), "premise");
+
+    let rows = "its count of rows against its workload's does not add up";
+    let emptied = |record: &Value, at: usize, fills: u64, hits: u64| {
+        let mut changed = record.clone();
+        let records = changed.pointer(&stretch(at, "log/opened/records")).cloned();
+        let opened = records
+            .and_then(|records| records.as_u64())
+            .expect("a count");
+        let completed = if at == 0 { fills } else { 2 * fills + hits };
+        for (name, count) in [
+            ("fills", fills),
+            ("hits", hits),
+            ("records", fills),
+            ("completed", completed),
+            ("log/closed/records", opened + fills),
+        ] {
+            changed = set(&changed, &stretch(at, name), json!(count));
+        }
+        changed
+    };
+    assert_eq!(read(&emptied(&whole, 0, 8, 0)), result(None), "premise");
+    assert_eq!(refused(&emptied(&whole, 0, 0, 0)), format!("load: {rows}"));
+    assert_eq!(refused(&emptied(&whole, 0, 7, 0)), format!("load: {rows}"));
+    assert_eq!(read(&emptied(&whole, 1, 2, 4)), result(None), "premise");
+    assert_eq!(
+        refused(&emptied(&whole, 1, 2, 3)),
+        format!("journal: {rows}")
+    );
+    assert_eq!(
+        refused(&emptied(&whole, 1, 3, 3)),
+        format!("journal: {rows}")
+    );
+    let capture = format!("journal-capture: {rows}");
+    assert_eq!(refused(&emptied(&whole, 2, 1, 5)), capture);
+    let shifted = set(&whole, "/journal_run/samples_held/capture/shift", json!(3));
+    assert_eq!(refused(&shifted), format!("journal: {rows}"));
+
+    let unsound = "the record's pass reads intact beside what ended it early, or beside no unit, pace or encode of its stage";
+    let early = set(
+        &whole,
+        "/journal_run/pass/ended",
+        json!("capture-unit 0: Busy"),
+    );
+    assert_eq!(refused(&early), unsound);
+    for (member, value) in [
+        ("units", json!(0)),
+        ("pace_us", json!(0)),
+        ("encode_us", Value::Null),
+    ] {
+        let unstaged = set(&whole, &format!("/journal_run/pass/{member}"), value);
+        assert_eq!(refused(&unstaged), unsound, "{member}");
+    }
+
+    let unrun = stated(None, &(None, None)).record;
+    assert_eq!(read(&unrun), result(Some("judged:cut")), "premise");
+    let uncut = "the record's exit is not 0 and its cut states nothing";
+    assert_eq!(refused(&set(&unrun, "/cut", Value::Null)), uncut);
+    let other = set(&whole, "/samples_sha256", json!("0".repeat(64)));
+    let twice = "the record names two digests of its first samples file";
+    assert_eq!(refused(&other), twice);
+}
+
 /// The variables of the case for the cases' run in `state`, with `cycle` as the cycle.
 fn variables(state: &Path, cycle: &str) -> impl Fn(&str) -> Option<OsString> {
     let (state, cycle) = (state.to_owned(), cycle.to_owned());
@@ -380,14 +511,49 @@ impl std::io::Write for Refusing {
     }
 }
 
-/// The case prints one line for the record of its run and cycle, and exits 0: a line feed, `RESULT`, the object and a line feed. It exits 1 with no line where the state directory holds no record, where the record is another cycle's, where its standard output refuses the line, and where the record states no `journal_run`, as the record of another entry's measure does not. It exits 2 with no line for a run, a cycle or a state directory that is not named, and for a state directory with a `..` component.
+/// The case prints one line for the record of its run and cycle, and exits 0: a line feed, `RESULT`, the object and a line feed. It exits 1 with no line where the state directory holds no record, where the record is another cycle's, where its standard output refuses the line, and where the record states no `journal_run`, as the record of another entry's measure does not. It holds each samples file that the record names a digest of to that digest: it exits 1 with no line where the state directory holds no such file, where the file holds other bytes than the ones the record names, and where a link stands at the file's name. It exits 2 with no line for a run, a cycle or a state directory that is not named, and for a state directory with a `..` component. A checker that read the record alone would print a result for rows whose samples the directory no longer holds.
 #[test]
 fn the_case_prints_one_result_line_for_the_record_of_its_run_and_cycle() {
     let state = Dir::new();
-    let whole = whole();
+    let ran = ran();
+    let whole = stated(Some(&ran), &both()).record;
     let line = format!("\nRESULT {}\n", result(None).unwrap());
     assert_eq!(checked(&variables(state.path(), "1")), (1, String::new()));
     std::fs::write(state.path().join(RECORD), format!("{whole}\n")).unwrap();
+    let (journal, capture) = (
+        state.path().join("cell-samples"),
+        state.path().join("cell-samples-capture"),
+    );
+    assert_eq!(
+        checked(&variables(state.path(), "1")),
+        (1, String::new()),
+        "no samples file"
+    );
+    std::fs::write(&journal, ran.journal.text()).unwrap();
+    assert_eq!(
+        checked(&variables(state.path(), "1")),
+        (1, String::new()),
+        "no second samples file"
+    );
+    std::fs::write(&capture, ran.capture.text()).unwrap();
+    assert_eq!(checked(&variables(state.path(), "1")), (0, line.clone()));
+    std::fs::write(&capture, ran.journal.text()).unwrap();
+    assert_eq!(
+        checked(&variables(state.path(), "1")),
+        (1, String::new()),
+        "other bytes"
+    );
+    std::fs::remove_file(&capture).unwrap();
+    let elsewhere = state.path().join("elsewhere");
+    std::fs::write(&elsewhere, ran.capture.text()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &capture).unwrap();
+    assert_eq!(
+        checked(&variables(state.path(), "1")),
+        (1, String::new()),
+        "a link at the file's name"
+    );
+    std::fs::remove_file(&capture).unwrap();
+    std::fs::write(&capture, ran.capture.text()).unwrap();
     assert_eq!(checked(&variables(state.path(), "1")), (0, line));
     assert_eq!(checked(&variables(state.path(), "2")), (1, String::new()));
     let var = variables(state.path(), "1");

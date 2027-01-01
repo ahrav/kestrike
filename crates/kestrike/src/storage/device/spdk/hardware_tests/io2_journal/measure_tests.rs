@@ -1,43 +1,196 @@
-//! The measure case's own parts over the cell's simulated rig: the words it refuses ahead of the input check, the rows it prints and withholds for a run, and the record it states. The judge is stood in for by the lines it prints, as the run's relay hands them on; the case's driver, its admission and its stand over a bound volume run on the cell alone.
+//! The measure case's own parts over the cell's simulated rig: the words it refuses ahead of the input check, the rows it prints and withholds for a run, and the record it states. The judge's lines are the tools' program's own: the cases run `measure-tape` and `measure-judge`, by the words the case sends them, over the two samples files that a whole run's writer makes on the simulated rig ([`judging`]). The program is the one the checkout's launcher builds, or the one `KESTRIKE_REPLAY_TOOLS` names, as a tree that holds other tools is handed the measured head's. The case's driver, its admission and its stand over a bound volume run on the cell alone.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 
+use super::super::cell::commands::lifecycle;
+use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::{Stopped, Untenured};
-use super::super::cell::owner::FORM;
+use super::super::cell::ops::Class;
+use super::super::cell::owner::{FORM, Shape};
+use super::super::cell::phases::Plan;
 use super::super::cell::record::Ended;
+use super::super::cell::samples::FILE_LIMIT;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
+use super::super::cell::tools::sha256_of;
+use super::super::io2::measure::AdmittedDir;
 use super::ceiling::CEILINGS;
+use super::judged::resulted;
 use super::measure::{
-    CAPTURE, CAPTURE_SAMPLES, Group, JOURNAL, Judged, RATE, Stated, TARGETED, TIMES, UNREAD, id,
-    lines, recorded, reserved, stale, tenure_concluded, words,
+    CAPTURE, CAPTURE_SAMPLES, Filed, Group, JOURNAL, Judged, Needed, RATE, Stated, TARGETED, TIMES,
+    budgeted, cycle_held, entered, filed, finished, judge_words, lines, recorded, reserved,
+    staged_at, stale, taken, tenure_concluded, unsealed, words,
 };
 use super::run::{Measured, Rows};
 use super::run_tests::{FIRST_US, Hooked, TAPE, clocked, held, plan, played};
 use super::tenure_form;
 use super::tenure_tests::Dir;
+use crate::bind::fixture::{output_quiet, tools};
+use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
 
 /// The kind's word of the cases' lines and records.
 pub(super) const KIND: &str = "made";
 
-/// The lines a judge prints for a samples file, as the run's relay hands them on: one of each of `measures`, in that order, under its row's id.
-pub(super) fn judged(measures: &[&str], suffix: &str) -> Judged {
-    let line = |measure: &&str| {
-        let target = id(KIND, measure, suffix);
-        format!("MEASURE {{\"target\": \"{target}\", \"value\": 0.5, \"low\": 0.5, \"high\": 0.5}}")
+/// The workload file of the run that the tools' program judges: eight objects of one class, 100 gets a second for eight seconds, half of them misses, so that each span holds near 400 hits and near 400 fills. The judge prints a 99th percentile with its confidence ranks from 368 rows on, and the golden tape's six steady rows give none.
+const WORKLOAD: &str = r#"{
+  "kind": "made",
+  "inputs": [
+    {"path": "crates/kestrike-tools/src/measure/bounds.rs", "sha256": "8888888888888888888888888888888888888888888888888888888888888888"},
+    {"path": "crates/kestrike-tools/src/measure/fio.rs", "sha256": "9999999999999999999999999999999999999999999999999999999999999999"},
+    {"path": "crates/kestrike-tools/src/measure/input.rs", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"path": "crates/kestrike-tools/src/measure/judge.rs", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"path": "crates/kestrike-tools/src/measure/mod.rs", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+    {"path": "crates/kestrike-tools/src/measure/reader.rs", "sha256": "2222222222222222222222222222222222222222222222222222222222222222"},
+    {"path": "crates/kestrike-tools/src/measure/samples.rs", "sha256": "7777777777777777777777777777777777777777777777777777777777777777"},
+    {"path": "crates/kestrike-tools/src/measure/sha256.rs", "sha256": "3333333333333333333333333333333333333333333333333333333333333333"},
+    {"path": "crates/kestrike-tools/src/measure/tape.rs", "sha256": "4444444444444444444444444444444444444444444444444444444444444444"},
+    {"path": "crates/kestrike-tools/src/measure/targets.rs", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+    {"path": "crates/kestrike-tools/src/measure/workload.rs", "sha256": "5555555555555555555555555555555555555555555555555555555555555555"},
+    {"path": "crates/kestrike-tools/src/tools/measure_judge.rs", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
+    {"path": "crates/kestrike-tools/src/tools/measure_tape.rs", "sha256": "6666666666666666666666666666666666666666666666666666666666666666"}
+  ],
+  "sizes": {
+    "object_bytes": [4096],
+    "metadata_bytes": [64],
+    "weights": [1],
+    "large_object_bytes": 4096,
+    "volume_gib": 1,
+    "population_objects": 8,
+    "keys": "uniform"
+  },
+  "rates": {
+    "concurrency": 2,
+    "requests_per_second": 100,
+    "miss_share": 0.5,
+    "raw_flush": false
+  },
+  "durations": {
+    "steady_s": 8,
+    "saturation_s": 1,
+    "restart_span_s": 1,
+    "refill_cap_s": 60
+  },
+  "seeds": [6]
+}
+"#;
+
+/// The plan of [`WORKLOAD`], as the run's caller makes it of that file.
+fn wide_plan() -> Plan {
+    let shape = Shape {
+        bytes: 64 << 20,
+        keys: 1024,
+        classes: vec![Class {
+            metadata: 64,
+            body: 4096,
+        }],
+        concurrency: 2,
+        record: None,
+        cpus: None,
     };
-    Some(Ok(measures.iter().map(line).collect()))
+    let seconds = [8, 1, 1, 60];
+    tenure_form::plan(
+        shape,
+        "made-run-1",
+        (8, 100),
+        seconds,
+        (u64::MAX, FILE_LIMIT),
+    )
 }
 
-/// The two judge runs of a run whose files both judged, each with its lines in another order than the run prints them in.
+/// Runs the tools' program with `words`, the tool's name first, to its end, and returns its exit code and what it printed on its standard output. The program is the launcher's build of this checkout's tools, or the binary that `KESTRIKE_REPLAY_TOOLS` names.
+fn program(words: &[OsString]) -> (i32, String) {
+    let tool = words[0].to_str().expect("a tool's name");
+    let mut command = tools(tool);
+    command.args(&words[1..]);
+    let ended = output_quiet(&mut command).expect("the tools' program starts");
+    let code = ended.status.code().expect("the tools' program exits");
+    let printed = String::from_utf8(ended.stdout).expect("UTF-8");
+    if code != 0 {
+        eprintln!("{}", String::from_utf8_lossy(&ended.stderr));
+    }
+    (code, printed)
+}
+
+/// One whole run over the simulated rig with what the tools' program made of it: the state directory that holds the workload file and the two samples files, the run, and the judge's exit code and output for each file, by the words the case sends it.
+pub(super) struct Judging {
+    dir: Dir,
+    pub(super) ran: Measured,
+    pub(super) judged: [(i32, String); 2],
+}
+
+impl Judging {
+    fn workload(&self) -> PathBuf {
+        self.dir.path().join("workload.json")
+    }
+
+    /// The judge's run over the file `name` of the directory as a file that holds `filed`.
+    fn judge(&self, name: &str, filed: Filed) -> (i32, String) {
+        let samples = self.dir.path().join(name);
+        program(&judge_words(&self.workload(), &samples, filed))
+    }
+}
+
+/// Plays [`WORKLOAD`] over the simulated rig: the tape is the one `measure-tape` prints for the workload file and its seed, the run is the journal tenure's over that tape, the two samples files are the run's writer's, and each is judged by `measure-judge` with the words of [`judge_words`] for what the file holds.
+pub(super) fn judging() -> Judging {
+    let dir = Dir::new();
+    let workload = dir.path().join("workload.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    let taped = ["measure-tape", "tape", "--workload"].map(OsString::from);
+    let seeded = ["--seed", "6"].map(OsString::from);
+    let words = [
+        &taped[..],
+        &[workload.clone().into_os_string()],
+        &seeded[..],
+    ]
+    .concat();
+    let (code, tape) = program(&words);
+    assert_eq!(code, 0, "measure-tape");
+    let (ran, _) = played(&wide_plan(), &tape);
+    assert_eq!((&ran.cut, &ran.pass_cut), (&None, &None));
+    std::fs::write(dir.path().join("journal"), ran.journal.text()).unwrap();
+    std::fs::write(dir.path().join("capture"), ran.capture.text()).unwrap();
+    let mut judging = Judging {
+        dir,
+        ran,
+        judged: [(0, String::new()), (0, String::new())],
+    };
+    let [first, second] = filed(judging.ran.misses);
+    judging.judged = [
+        judging.judge("journal", first),
+        judging.judge("capture", second),
+    ];
+    judging
+}
+
+/// What `measure-judge` printed for the two samples files of one whole run, which the cases that need a judge's lines share.
+fn printed_by_the_judge() -> &'static [String; 2] {
+    static PRINTED: OnceLock<[String; 2]> = OnceLock::new();
+    PRINTED.get_or_init(|| {
+        let Judging { judged, .. } = judging();
+        let [(first, journal), (second, capture)] = judged;
+        assert_eq!((first, second), (0, 0), "measure-judge");
+        [journal, capture]
+    })
+}
+
+/// The lines that the case takes of the judge's run over a whole run's samples file, the first file's for the suffix of the span "journal" and the second's for the capture span's: those of `measures`, each under its row's id, in the judge's order.
+pub(super) fn judged(measures: &[&str], suffix: &str) -> Judged {
+    let [journal, capture] = printed_by_the_judge();
+    let printed = if suffix == CAPTURE { capture } else { journal };
+    Some(taken((0, printed), KIND, (measures, suffix)))
+}
+
+/// The two judge runs of a run whose files both judged, as the case takes them: the judge prints its lines in another order than the run prints them in.
 pub(super) fn both() -> (Judged, Judged) {
-    let first = judged(&[TIMES[1], RATE[0], TIMES[0]], JOURNAL);
-    (first, judged(&[TIMES[1], TIMES[0]], CAPTURE))
+    let first = judged(&[TIMES[0], TIMES[1], RATE[0]], JOURNAL);
+    (first, judged(&TIMES, CAPTURE))
 }
 
 /// The ids of the lines of `groups`, in the groups' order.
@@ -62,12 +215,16 @@ fn ids(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| format!("{KIND}.{name}")).collect()
 }
 
-/// The cell's end of a run that its five phases did not make, as far as the case's record and its checker read it: the form, the run, the cycle and the kind, a cut, exit 1, and the marks of an end that is not clean as null.
+/// The cell's end of a run that its five phases did not make, as far as the case's record and its checker read it: the form, the run, the cycle and the kind, a cut, exit 1, the marks of an end that is not clean as null, and the members that the cell states of its own five phases, which this run makes none of, as the cell states them for a run that made none.
 pub(super) fn based() -> Ended {
     let record = json!({
         "form": FORM, "run": "made-run-1", "cycle": 1, "kind": KIND, "cut": "", "exit": 1,
         "measures": 0, "verdict": null, "judge": null, "teardown": null, "unstopped": null,
-        "release": null, "limit": null,
+        "release": null, "limit": null, "samples_sha256": null,
+        "opens": [], "gets_reported_from_draining": {"load": {"hit": 0, "other": 0}},
+        "payload_writes": {"load": {"commands": 0, "members": 0}},
+        "drive_seconds": {"load": []}, "restart_wait_us": null, "journal": "closed",
+        "phases": [],
     });
     Ended {
         exit: 1,
@@ -76,23 +233,131 @@ pub(super) fn based() -> Ended {
     }
 }
 
-/// The run's end that the case states for `ran` with a clean end and the judge runs `judges`.
+/// The run's end that the case states for `ran` with a clean end and the judge runs `judges`: the digests are those of the run's two samples texts, and the cell's own member of the first file's digest states the same.
 pub(super) fn stated(ran: Option<&Measured>, judges: &(Judged, Judged)) -> Ended {
     let groups = lines(ran, KIND, true, (&judges.0, &judges.1));
-    let digest = "0".repeat(64);
+    let digests =
+        ran.map(|ran| [&ran.journal, &ran.capture].map(|file| sha256_of(file.text().as_bytes())));
+    let digests = digests
+        .as_ref()
+        .map(|digests| digests.each_ref().map(String::as_str));
     let cut = ran.and_then(|ran| ran.cut.as_ref().map(|cut| cut.what.clone()));
+    let mut base = based();
+    base.record["samples_sha256"] = json!(digests.map(|digests| digests[0]));
     recorded(
-        based(),
+        base,
         Stated {
             ran,
             cut: cut.as_deref(),
             groups: &groups,
-            digests: [Some(&digest), Some(&digest)],
+            digests: digests.map_or([None, None], |digests| digests.map(Some)),
             judged: (&judges.0, &judges.1),
             rate: 3,
+            steady_s: 2,
+            population: 8,
             install_run: 64,
         },
     )
+}
+
+/// The tools' judge takes both samples files of a whole run, and the run prints its five rows from the judge's own lines. The run is one over the simulated rig, its tape the one `measure-tape` prints, its two files the run's writer's, and the judge the tools' program, run with the words the case sends it: the first file as one that holds the load and the steady rows with the tape's keys, the second as one that holds the steady rows with each miss key raised by the first span's count of misses. Both runs exit 0, and the case takes a line of each of its five rows from them and prints the five in its order.
+///
+/// The form of the judge's word with no roles refuses both files, as it did: the first lacks the restart's and the refill's rows, and the second the load's and the tape's own miss keys. Under the roles the judge refuses each file that departs from the tape: the first file with the key of one hit turned to another loaded key, the first file read as one that holds the steady rows alone, the second file read as one that holds the load as well, and the second file under a shift one above and one below its own and under none. Each of those runs exits 1 and prints no line. A case that sent the judge the words with no roles would take no line of either file.
+#[test]
+fn the_tools_judge_takes_both_files_of_a_whole_run_and_refuses_each_that_departs_from_the_tape() {
+    let judging = judging();
+    let [(first, journal), (second, capture)] = &judging.judged;
+    assert_eq!((*first, *second), (0, 0), "both files judge");
+    let misses = judging.ran.misses;
+    assert!(misses >= 368, "{misses} misses give no 99th percentile");
+    let first = Some(taken(
+        (0, journal),
+        KIND,
+        (&[TIMES[0], TIMES[1], RATE[0]], JOURNAL),
+    ));
+    let second = Some(taken((0, capture), KIND, (&TIMES, CAPTURE)));
+    let groups = lines(Some(&judging.ran), KIND, true, (&first, &second));
+    let rows = [
+        "fill-latency-p99-journal",
+        "hit-latency-p99-journal",
+        "fill-latency-p99-journal-capture",
+        "hit-latency-p99-journal-capture",
+        "fill-throughput-journal",
+    ];
+    assert_eq!(printed(&groups), ids(&rows));
+    assert_eq!(withheld(&groups), [None; 3]);
+    // The judge printed the lines of the named phases alone: no line of the saturation, the restart or the refill.
+    for printed in [journal, capture] {
+        let other = [
+            "hit-throughput",
+            "first-recovered-hit",
+            "origin-load",
+            "refill-time",
+        ];
+        assert!(
+            !other.iter().any(|name| printed.contains(name)),
+            "{printed}"
+        );
+    }
+    assert!(!capture.contains("fill-throughput"), "{capture}");
+
+    let [held_first, held_second] = filed(misses);
+    let refused = |name: &str, filed: Option<Filed>| {
+        let samples = judging.dir.path().join(name);
+        let words = judge_words(&judging.workload(), &samples, filed.unwrap_or(held_first));
+        let words = match filed {
+            Some(_) => &words[..],
+            None => &words[..6],
+        };
+        assert_eq!(program(words), (1, String::new()), "{name} as {filed:?}");
+    };
+    refused("journal", None);
+    refused("capture", None);
+
+    let steady = journal_steady(judging.ran.journal.text());
+    let hit = steady.iter().find(|line| line.ends_with(",\"hit\"]"));
+    let hit = hit.expect("a hit of the span");
+    let mut fields: Vec<&str> = hit.split(',').collect();
+    let turned = match fields[4] {
+        "0" => "1",
+        _ => "0",
+    };
+    fields[4] = turned;
+    let text = judging
+        .ran
+        .journal
+        .text()
+        .replacen(hit, &fields.join(","), 1);
+    assert_ne!(text, judging.ran.journal.text(), "premise: a key is turned");
+    std::fs::write(judging.dir.path().join("turned"), text).unwrap();
+    refused("turned", Some(held_first));
+
+    let steady_alone = Filed {
+        roles: "steady",
+        shift: 0,
+    };
+    refused("journal", Some(steady_alone));
+    let with_load = Filed {
+        roles: "load,steady",
+        shift: misses,
+    };
+    refused("capture", Some(with_load));
+    for shift in [misses + 1, misses - 1, 0] {
+        let shifted = Filed {
+            shift,
+            ..held_second
+        };
+        refused("capture", Some(shifted));
+    }
+}
+
+/// The rows of the phase `steady` in the samples text `samples`, each as its line.
+fn journal_steady(samples: &str) -> Vec<&str> {
+    let inside = (samples.lines())
+        .skip_while(|line| !line.starts_with("{\"phase\":\"steady\",\"begin_us\":"))
+        .skip(1)
+        .take_while(|line| line.starts_with('['));
+    inside.collect()
 }
 
 /// A whole run prints its five rows in their order, under the ids that the journal's ceilings are printed under: the fill's and the hit's time of the span "journal", the same two of the span "journal-capture", and the fills' rate of the load, whatever order the judge printed its lines in. A judge's line of a measure that is no row of the run is not printed. Each line carries the io2 case's member, the run exits 0, and the record states five lines, no cut and each group as printed with its ids.
@@ -147,10 +412,54 @@ fn a_whole_run_prints_its_five_rows_in_their_order_under_the_ceilings_ids() {
         .iter()
         .map(|span| span["polls"].as_u64().unwrap())
         .sum();
-    assert!(polls > 16 && json!(polls) != run["polls"] && run["polls"] == json!(ran.polls));
+    // The polls of the spans, of the pass's end, of the drain behind the run and of the check's read stand apart and sum to the tenure's count.
+    let counted = &run["polls"];
+    let of = |name: &str| counted[name].as_u64().unwrap_or_else(|| panic!("{name}"));
+    assert!(polls > 16 && of("spans") == polls, "{counted}");
+    assert_eq!(of("spans") + of("pass_end"), ran.polls);
+    assert!(of("pass_end") > 0 && of("check_read") > 0, "{counted}");
+    assert_eq!(of("all"), ran.polls + of("drain") + of("check_read"));
     assert_eq!(stretches[2]["released_us"], json!(0));
     let (flown, length) = (&stretches[2]["in_flight_us"], &stretches[2]["length_us"]);
     assert_eq!(flown.as_u64().map(|us| us + 250), length.as_u64());
+    let words: Vec<[u64; 3]> = (stretches.iter())
+        .map(|span| {
+            ["polls_in_flight", "polls_released", "polls_unread"]
+                .map(|name| span[name].as_u64().unwrap())
+        })
+        .collect();
+    let under = stretches[2]["polls"].as_u64().unwrap() + 1;
+    assert_eq!(words, [[0; 3], [0; 3], [under, 0, 0]]);
+    let boundary: Vec<&Value> = (stretches.iter())
+        .map(|span| &span["boundary_sealed"])
+        .collect();
+    assert_eq!(boundary, [&Value::Null, &Value::Null, &json!(1)]);
+    assert!(stretches[0].get("sealed_unwritten_sampled_most").is_some());
+    assert!(stretches[0].get("unwritten_most").is_none(), "the old name");
+    let opening = &run["opening"];
+    assert!(
+        opening["leaves_out"]
+            .as_str()
+            .is_some_and(|text| text.contains("attach"))
+    );
+    let held = json!({
+        "journal": {"roles": "load,steady", "shift": 0},
+        "capture": {"roles": "steady", "shift": 2},
+    });
+    assert_eq!(run["samples_held"], held);
+    // The record leaves out what the cell states of its own five phases, which this run makes none of.
+    for unobserved in [
+        "opens",
+        "gets_reported_from_draining",
+        "payload_writes",
+        "drive_seconds",
+        "restart_wait_us",
+        "journal",
+        "phases",
+    ] {
+        assert!(record.get(unobserved).is_none(), "{unobserved}");
+        assert!(based().record.get(unobserved).is_some(), "premise");
+    }
     assert_eq!(
         (&run["cut_in"], &run["log_open"]),
         (&Value::Null, &json!(true))
@@ -300,6 +609,8 @@ fn an_end_that_is_not_clean_and_a_judge_that_refuses_withhold_what_they_touch() 
         digests: [None, None],
         judged: (&refused, &None),
         rate: 3,
+        steady_s: 2,
+        population: 8,
         install_run: 64,
     };
     let ended = recorded(based(), unbound);
@@ -315,24 +626,113 @@ fn an_end_that_is_not_clean_and_a_judge_that_refuses_withhold_what_they_touch() 
     assert_eq!((&run["pass"], &run["polls"]), (&Value::Null, &Value::Null));
     assert_eq!(run["stretches"], json!([]));
     assert_eq!(run["rows"]["rate"]["withheld"], json!("unrun"));
+
+    // A run that no step cut and that printed no line states what withheld each group as its cut.
+    let unjudged = stated(Some(&ran), &(refused.clone(), refused));
+    let by_what = json!("no line: journal judge, capture judge, rate judge");
+    assert_eq!((unjudged.exit, &unjudged.record["cut"]), (1, &by_what));
 }
 
-/// The words that the run refuses are refused by their variables' names ahead of the cell's input check, and so ahead of every read of the state directory and every act on a device. A step gate is refused in the io2 case's words, ahead of a targets file, which is refused as a file this run gives no meaning, ahead of each of the eight variables of the cell that choose what this run's own tenure fixes, which is refused where it is set, whatever its value, ahead of an admitted serial of another form than the kind's: a value with a space, with an `=`, of no character or of 21. A serial of the kind's form is handed on, and an absent serial is handed on as none. Through every one of those reads nothing but the eleven variables is asked for. The entry reads the words ahead of the input check, ahead of the name it reserves in the state directory, of the kind's admission, of the guard of the state directory, of the cell's admission and of the bind, in that order of its text. An entry that read its inputs first would have opened the step gate's descriptors and the workload ahead of the refusal.
+/// The lines of `out`, a run's standard output, that open with `tag`, each without its tag.
+fn tagged_in<'o>(out: &'o str, tag: &str) -> Vec<&'o str> {
+    let head = format!("{tag} ");
+    out.lines()
+        .filter_map(|line| line.strip_prefix(&head))
+        .collect()
+}
+
+/// A seal that fails turns the record's groups ahead of the print. Under the owner lock the record of a whole run is published as the case stated it and the run prints its five lines and the record, with exit 0, and the checker reads the published record as `ok`. With no lock the seal's publication fails: the cell's seal amends the record to exit 1 with no measure, and the case turns each group to withheld by the seal with no id and states the seal as the record's cut, ahead of the print, so the run prints no line and a record that the checker reads as cut. A record that kept its groups as the run selected them would state five printed ids beside no line, and the checker would refuse it with no result.
+#[test]
+fn a_seal_that_fails_turns_the_record_s_groups_ahead_of_the_print() {
+    let (ran, _) = played(&plan(), TAPE);
+    let scratch = Dir::new();
+    let given = run_words(scratch.path());
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = Inputs::read(&|name| given.get(name).cloned().map(Into::into)).unwrap();
+    let ended_by = |locked: bool| {
+        let (mut out, held) = (Vec::new(), Cell::new(false));
+        let ended = stated(Some(&ran), &both());
+        let exit = finished(&inputs, ended, locked, &mut out, || held.set(true));
+        assert!(held.get(), "the hold runs behind the print");
+        (exit, String::from_utf8(out).expect("text"))
+    };
+
+    let (exit, out) = ended_by(true);
+    assert_eq!((exit, tagged_in(&out, "MEASURE").len()), (0, 5), "{out}");
+    let printed = tagged_in(&out, "RECORD");
+    let published = state::read(&state, "cell-record").unwrap();
+    assert_eq!(published, Some(format!("{}\n", printed[0])));
+    let ok = resulted(printed[0], ("made-run-1", 1), KIND).unwrap();
+    assert_eq!(
+        (&ok["ok"], &ok["reason_code"]),
+        (&json!(true), &Value::Null)
+    );
+
+    let (exit, out) = ended_by(false);
+    assert_eq!((exit, tagged_in(&out, "MEASURE").len()), (1, 0), "{out}");
+    let printed = tagged_in(&out, "RECORD");
+    let record: Value = serde_json::from_str(printed[0]).expect("a record");
+    let turned = json!({"printed": false, "withheld": "seal", "targets": []});
+    for group in ["journal", "capture", "rate"] {
+        assert_eq!(record["journal_run"]["rows"][group], turned, "{group}");
+    }
+    assert_eq!(
+        (&record["exit"], &record["measures"]),
+        (&json!(1), &json!(0))
+    );
+    assert_eq!(record["unsynced"], json!("WouldBlock"));
+    let cut = json!("seal: the record's publication: WouldBlock");
+    assert_eq!(record["cut"], cut);
+    let read = resulted(printed[0], ("made-run-1", 1), KIND).unwrap();
+    assert_eq!(read["reason_code"], json!("judged:cut"));
+
+    // The groups as the run selected them, beside the amended exit, are what the checker refuses.
+    let mut kept = stated(Some(&ran), &both()).record;
+    (kept["exit"], kept["measures"]) = (json!(1), json!(0));
+    kept["unsynced"] = json!("WouldBlock");
+    assert!(resulted(&kept.to_string(), ("made-run-1", 1), KIND).is_err());
+    assert!(unsealed(&mut kept), "premise: a record whose seal failed");
+    assert_eq!(kept["cut"], cut);
+    let mut sealed = stated(Some(&ran), &both()).record;
+    let stood = sealed.clone();
+    assert!(!unsealed(&mut sealed) && sealed == stood, "a sealed record");
+}
+
+/// The variables of the cell that the run refuses because its own tenure fixes what they choose, written out here and not taken from the case's list, so that a name dropped from that list is still asked of the case.
+const REFUSED: [&str; 9] = [
+    "KESTRIKE_CELL_OWNER",
+    "KESTRIKE_CELL_COMPARE",
+    "KESTRIKE_CELL_ENDS",
+    "KESTRIKE_CELL_CLOCK",
+    "KESTRIKE_CELL_FILLS_IN_FLIGHT",
+    "KESTRIKE_CELL_GETS_IN_FLIGHT",
+    "KESTRIKE_CELL_JOURNAL",
+    "KESTRIKE_CELL_BODIES",
+    "KESTRIKE_CELL_ARRIVAL_US",
+];
+
+/// The words that the run refuses are refused by their variables' names ahead of the cell's input check, and so ahead of every read of the state directory and every act on a device. A step gate is refused in the io2 case's words, ahead of a targets file under another class than `candidate`, ahead of each of the nine variables of the cell that choose what this run's own tenure fixes, the pace of a body's fragments among them, which is refused where it is set, whatever its value, ahead of an admitted serial of another form than the kind's: a value with a space, with an `=`, of no character or of 21. A serial of the kind's form is handed on, and an absent serial is handed on as none. Under the class `candidate` a targets file is no refusal, with or without one: the cell's input check asks for it there. Through every one of those reads nothing but the thirteen variables is asked for, and a run that the words refuse asks for none beside them through its whole entry: not for the workload, the state directory or the device. The entry takes those steps ahead of the kind's admission, of the guard of the state directory, of the staging names, of the rule of a state directory and the lifecycle lock, of the cell's admission and of the bind, in that order of its text. It drops the lifecycle lock behind the tenure's conclusion, which holds the release, and behind the hand-back of a bind that did not finish. An entry that read its inputs first would have opened the step gate's descriptors and the workload ahead of the refusal.
 #[test]
 fn the_words_the_run_refuses_are_refused_ahead_of_the_input_check() {
     let asked = RefCell::new(Vec::new());
-    let over = |given: &[(&str, &str)]| {
-        let var = |name: &str| {
+    let reader = |given: &[(&str, &str)]| {
+        let given: Vec<(String, String)> = (given.iter())
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let asked = &asked;
+        move |name: &str| {
             asked.borrow_mut().push(name.to_owned());
-            let named = given.iter().find(|(variable, _)| *variable == name);
+            let named = given.iter().find(|(variable, _)| variable == name);
             named.map(|(_, value)| OsString::from(value))
-        };
-        words(&var)
+        }
     };
-    let (step, targets, serial) = (
+    let over = |given: &[(&str, &str)]| words(&reader(given));
+    let (step, targets, serial, class) = (
         "KESTRIKE_CELL_STEP",
         "KESTRIKE_CELL_TARGETS",
         "KESTRIKE_CELL_ADMITTED_SERIAL",
+        "KESTRIKE_CELL_CLASS",
     );
     assert_eq!(over(&[]), Ok(None));
     let admitted = "vol0123456789abcdef0";
@@ -345,42 +745,291 @@ fn the_words_the_run_refuses_are_refused_ahead_of_the_input_check() {
         TARGETED.starts_with("KESTRIKE_CELL_TARGETS: "),
         "{TARGETED}"
     );
+    for other in ["baseline", "noise", "characterization", "Candidate", ""] {
+        let refused = over(&[(class, other), (targets, "/targets")]);
+        assert_eq!(refused, Err(TARGETED.to_owned()), "the class {other:?}");
+    }
+    let candidate = [(class, "candidate"), (targets, "/targets")];
+    assert_eq!(over(&candidate), Ok(None), "a candidate's targets file");
+    assert_eq!(over(&candidate[..1]), Ok(None), "a candidate with none");
     for other in ["a b", "a=b", "", "123456789012345678901"] {
         let refused = over(&[(serial, other)]).expect_err(other);
         assert!(refused.contains("ADMITTED_SERIAL"), "{other:?}: {refused}");
     }
-    for name in UNREAD {
-        let variable = format!("KESTRIKE_CELL_{name}");
-        for value in ["whole", "scripted", "plan", ""] {
-            let refused = over(&[(variable.as_str(), value), (serial, "a b")]).expect_err(name);
+    for variable in REFUSED {
+        for value in ["whole", "scripted", "plan", "250", ""] {
+            let refused = over(&[(variable, value), (serial, "a b")]).expect_err(variable);
             let opens = format!("{variable}: this entry gives the variable no meaning");
             assert!(refused.starts_with(&opens), "{value:?}: {refused}");
         }
     }
-    let mut names = asked.into_inner();
-    names.sort_unstable();
-    names.dedup();
-    let mut read: Vec<String> = (UNREAD.iter())
-        .map(|name| format!("KESTRIKE_CELL_{name}"))
-        .chain([serial, step, targets].map(str::to_owned))
+    let read = || {
+        let mut names = asked.take();
+        names.sort_unstable();
+        names.dedup();
+        names
+    };
+    let mut thirteen: Vec<String> = (REFUSED.iter())
+        .chain(&[serial, step, targets, class])
+        .map(|name| (*name).to_owned())
         .collect();
-    read.sort_unstable();
-    assert_eq!(names, read, "the variables read");
+    thirteen.sort_unstable();
+    assert_eq!(read(), thirteen, "the variables read");
+
+    // The whole entry ahead of the device asks for nothing more where a word refuses the run.
+    for given in [
+        &[(step, "3,4")][..],
+        &[(targets, "/targets")],
+        &[(REFUSED[8], "250")],
+        &[(serial, "a b")],
+    ] {
+        assert!(entered(&reader(given)).is_err(), "{given:?}");
+        let beside: Vec<String> = (read().into_iter())
+            .filter(|name| !thirteen.contains(name))
+            .collect();
+        assert_eq!(beside, Vec::<String>::new(), "{given:?}");
+    }
 
     let source = include_str!("measure.rs");
-    let entry = source.split("\nfn measured(").nth(1).expect("the entry");
-    let at = |call: &str| entry.find(call).unwrap_or_else(|| panic!("{call}"));
-    let order = [
+    let text_of = |opening: &str| {
+        let behind = source.split(opening).nth(1);
+        let behind = behind.unwrap_or_else(|| panic!("{opening}"));
+        behind.split("\n}\n").next().expect("a body")
+    };
+    let ordered = |body: &str, order: &[&str]| {
+        let at = |call: &&str| body.find(call).unwrap_or_else(|| panic!("{call}"));
+        let places: Vec<usize> = order.iter().map(at).collect();
+        assert!(places.is_sorted(), "{order:?} at {places:?}");
+    };
+    let ahead = [
         "words(var)",
-        "checked(var)",
+        "checked(read)",
+        "class_admitted(",
+        "budgeted(",
         "reserved(&inputs.state, ",
+        "reread(",
+    ];
+    ordered(text_of("\npub(super) fn entered("), &ahead);
+    let entry = [
+        "entered(var)",
         "admitted(var, ",
         "AdmittedDir::at(",
+        "staged_at(",
+        "state_rule(",
+        "cycle_held(&guard)",
         "admit(&through, ",
         "bind(&device, ",
+        "tenure_concluded(",
+        "unwound(&device, ",
+        "drop(cycle);",
     ];
-    let places = order.map(at);
-    assert!(places.is_sorted(), "{order:?} at {places:?}");
+    ordered(text_of("\nfn measured("), &entry);
+}
+
+/// The workload file of the cases that run the cell's input check: the cell's own cases' workload, eight objects at three requests a second for two seconds.
+const CELL_WORKLOAD: &str = r#"{"kind":"made","inputs":[],
+"sizes":{"object_bytes":[4096,1048576],"metadata_bytes":[64,256],"weights":[0,1],"large_object_bytes":1048576,
+"volume_gib":1,"population_objects":8,"keys":"uniform"},
+"rates":{"concurrency":2,"requests_per_second":3,"miss_share":0.25,"raw_flush":false},
+"durations":{"steady_s":2,"saturation_s":1,"restart_span_s":3,"refill_cap_s":60},"seeds":[6,5]}"#;
+
+/// The variables of a baseline's run that the cell's input check takes, over `scratch`, a directory of the case's own: the workload file and a copy of the shell that the case owns, as the check's hold of a tools program asks, stand in it, and the state directory is a name in it.
+fn run_words(scratch: &Path) -> HashMap<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let at = |name: &str| scratch.join(name).to_str().expect("UTF-8").to_owned();
+    std::fs::write(scratch.join("workload.json"), CELL_WORKLOAD).unwrap();
+    std::fs::copy("/bin/sh", scratch.join("sh")).unwrap();
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(scratch.join("sh"), mode).unwrap();
+    let pairs = [
+        ("RUN", "made-run-1".to_owned()),
+        ("CYCLE", "1".to_owned()),
+        ("DEVICE", "/dev/nvme1n1".to_owned()),
+        ("BYTES", "1073741824".to_owned()),
+        ("STATE", at("state")),
+        ("LIMIT_S", "600".to_owned()),
+        ("WC_MANIFEST", "/etc/kestrike/wc.json".to_owned()),
+        ("WORKLOAD", at("workload.json")),
+        ("SEED", "6".to_owned()),
+        (
+            "COMMIT",
+            "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        ),
+        ("TOOLS", at("sh")),
+        ("TOP", at("script")),
+        ("CLASS", "baseline".to_owned()),
+    ];
+    (pairs.into_iter())
+        .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value))
+        .collect()
+}
+
+/// Runs `run` on a thread of its own that is held to the three lowest CPUs below the driver's bound on which the caller may run, as the cell's input check takes its CPU pair from such a set; the caller keeps its own mask.
+fn on_low_cpus<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    let permitted = CpuSet::current().unwrap();
+    let low: Vec<usize> = (permitted.cpus().filter(|&cpu| cpu < bound))
+        .take(3)
+        .collect();
+    assert!(low.len() >= 2, "premise: two CPUs below {bound}: {low:?}");
+    let masked = move || {
+        CpuSet::from_cpus(&low).unwrap().apply_current().unwrap();
+        run()
+    };
+    std::thread::scope(|scope| match scope.spawn(masked).join() {
+        Ok(ran) => ran,
+        Err(panic) => std::panic::resume_unwind(panic),
+    })
+}
+
+/// The variables of a run that the cell's input check takes, with the class and the targets file of `class`: a baseline's run names no targets file, and a candidate's names `targets`.
+fn given_as(
+    whole: &HashMap<String, String>,
+    class: &str,
+    targets: Option<&Path>,
+) -> HashMap<String, String> {
+    let mut given = whole.clone();
+    given.insert("KESTRIKE_CELL_CLASS".to_owned(), class.to_owned());
+    if let Some(targets) = targets {
+        let path = targets.to_str().expect("UTF-8").to_owned();
+        given.insert("KESTRIKE_CELL_TARGETS".to_owned(), path);
+    }
+    given
+}
+
+/// What the entry's steps ahead of the device give for `given`: the class that the cell's input check read, the digest of the sealed copy of a targets file, and whether the checked inputs name such a copy; or what refused the run.
+fn entered_with(given: &HashMap<String, String>) -> Result<(String, Option<String>, bool), String> {
+    on_low_cpus(|| {
+        let entered = entered(&|name| given.get(name).cloned().map(Into::into))?;
+        let inputs = &entered.checked.inputs;
+        let sealed = inputs.targets.is_some();
+        Ok((inputs.class.clone(), entered.targets_sha256, sealed))
+    })
+}
+
+/// The words of a candidate's run and those of a baseline's each pass the entry's steps ahead of the device: the words it refuses, the cell's own input check, the class, the limit and the reserved name. The candidate names a targets file, which the cell's check asks for under that class: the entry hands it on, and the check seals a copy whose digest the entry keeps for `RECORD`. The baseline names none and keeps no digest. A candidate with no targets file is refused by the cell's check under the variable's name, and a baseline or a noise run that names one by the entry's own words, so neither class runs with the other's words. An entry that refused the variable under every class, as the cell's check asks for it under one, would start no run of the class `candidate`.
+#[test]
+fn a_candidate_s_words_and_a_baseline_s_each_pass_the_entry_ahead_of_the_device() {
+    let scratch = Dir::new();
+    let whole = run_words(scratch.path());
+    let targets = scratch.path().join("targets.json");
+    std::fs::write(&targets, b"a candidate's targets").unwrap();
+    let digest = sha256_of(b"a candidate's targets");
+
+    let baseline = entered_with(&given_as(&whole, "baseline", None));
+    assert_eq!(baseline, Ok(("baseline".to_owned(), None, false)));
+    let candidate = entered_with(&given_as(&whole, "candidate", Some(&targets)));
+    assert_eq!(candidate, Ok(("candidate".to_owned(), Some(digest), true)));
+
+    let unset = entered_with(&given_as(&whole, "candidate", None));
+    let unset = unset.expect_err("a candidate with no targets file");
+    assert!(unset.starts_with("KESTRIKE_CELL_TARGETS"), "{unset}");
+    assert_ne!(unset, TARGETED, "the cell's check refuses it");
+    for class in ["baseline", "noise"] {
+        let named = entered_with(&given_as(&whole, class, Some(&targets)));
+        assert_eq!(named, Err(TARGETED.to_owned()), "{class}");
+    }
+}
+
+/// A limit below what the run needs by its own plan is refused ahead of the device, by the limit's variable, with each part of the need. The parts of the kind's run, 1,000 requests a second for 300 seconds: 180 seconds for the opening's wait at its bound, 299.999 seconds to the last due row of each span, and 30 seconds for the pass's end, 809.998 seconds in all, so 809 seconds are refused and 810 pass, and 500 seconds, which the cell's own check of the limit takes, are refused. The entry holds its own run to the same rule: the cases' workload, three requests a second for two seconds, needs 213,333,332 microseconds, so a limit of 213 seconds is refused and one of 214 passes. A run under a limit below its need works for the time it is given and loses its rows to the limit in its second span.
+#[test]
+fn a_limit_below_what_the_run_needs_by_its_plan_is_refused_ahead_of_the_device() {
+    let kind = Plan {
+        rate: 1000,
+        steady_s: 300,
+        ..plan()
+    };
+    let needed = Needed::of(&kind).expect("the kind's parts");
+    let parts = Needed {
+        opening_us: 180_000_000,
+        spans_us: [299_999_000; 2],
+        pass_end_us: 30_000_000,
+    };
+    assert_eq!((needed, needed.sum_us()), (parts, Some(809_998_000)));
+    assert_eq!(budgeted(810, &kind), Ok(()));
+    for short in [809, 500, 1] {
+        let refused = budgeted(short, &kind).expect_err("a short limit");
+        let opens = format!("KESTRIKE_CELL_LIMIT_S: {short} s are fewer than the 809998000 us");
+        assert!(refused.starts_with(&opens), "{refused}");
+        for part in [
+            "180000000 us for the opening",
+            "299999000 us and 299999000 us",
+            "30000000 us for the pass's end",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+
+    let scratch = Dir::new();
+    let whole = run_words(scratch.path());
+    let limited = |limit_s: &str| {
+        let mut given = whole.clone();
+        given.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), limit_s.to_owned());
+        entered_with(&given).map(|(class, ..)| class)
+    };
+    assert_eq!(limited("214"), Ok("baseline".to_owned()));
+    let refused = limited("213").expect_err("a short limit");
+    let opens = "KESTRIKE_CELL_LIMIT_S: 213 s are fewer than the 213333332 us";
+    assert!(refused.starts_with(opens), "{refused}");
+}
+
+/// An entry that stands at the staging name of one of the run's three published files refuses the run ahead of its admission, by that name, and stays: the first samples file's, the second's and the record's, whether the entry is a file with bytes, an empty file, a directory or a link. A directory with none of them, and entries at the files' own names, which the run retires or replaces, refuse nothing. The cell's publication refuses a staging name that links another file than the one it wrote, so a run that began beside such an entry would work through both spans and publish no second samples file.
+#[test]
+fn an_entry_at_a_staging_name_of_the_run_s_files_refuses_the_run_and_stays() {
+    let state = Dir::new();
+    assert_eq!(staged_at(state.path()), None);
+    for name in ["cell-samples", "cell-samples-capture", "cell-record"] {
+        std::fs::write(state.path().join(name), b"an earlier run's").unwrap();
+    }
+    assert_eq!(staged_at(state.path()), None, "the files' own names");
+    for name in [
+        "cell-samples.tmp",
+        "cell-samples-capture.tmp",
+        "cell-record.tmp",
+    ] {
+        let at = state.path().join(name);
+        let stood = Some(name.to_owned());
+        std::fs::write(&at, b"another writer's").unwrap();
+        assert_eq!(staged_at(state.path()), stood, "a file with bytes");
+        assert_eq!(std::fs::read(&at).unwrap(), b"another writer's", "it stays");
+        std::fs::write(&at, b"").unwrap();
+        assert_eq!(staged_at(state.path()), stood, "an empty file");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        assert_eq!(staged_at(state.path()), stood, "a directory");
+        std::fs::remove_dir(&at).unwrap();
+        std::os::unix::fs::symlink("nowhere", &at).unwrap();
+        assert_eq!(staged_at(state.path()), stood, "a link that leads nowhere");
+        std::fs::remove_file(&at).unwrap();
+        assert_eq!(staged_at(state.path()), None, "{name} removed");
+    }
+}
+
+/// The run holds the cell's lifecycle lock of its guarded state directory from its take to the drop of what the take returned. While it is held, the cell's own take by the directory's name, which a start, fill, check, stop or measure of the cell makes, is refused as one that would block, and a second take through the guard is refused with the io2 case's word of a busy directory, by the state's variable. Behind the drop the cell's take passes. A take that opened the lock file and locked nothing would leave the cell's commands free to adopt the binding that the run can still release.
+#[test]
+fn the_run_s_lifecycle_lock_holds_out_the_cell_s_commands_until_it_is_dropped() {
+    let state = Dir::new();
+    let guard = AdmittedDir::at(state.path()).expect("the run's guard");
+    let busy =
+        |taken: std::io::Result<std::fs::File>| taken.map(drop).map_err(|error| error.kind());
+    let cycle = cycle_held(&guard).expect("a directory that no command holds");
+    assert_eq!(
+        busy(lifecycle(state.path())),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a command of the cell"
+    );
+    let again = cycle_held(&guard).map(drop);
+    assert_eq!(
+        again,
+        Err("KESTRIKE_CELL_STATE: another start, fill, check, stop or measure of this state directory runs".to_owned())
+    );
+    drop(cycle);
+    assert_eq!(busy(lifecycle(state.path())), Ok(()), "behind the drop");
+    // A lock that a command of the cell holds refuses the run in the same words.
+    let command = lifecycle(state.path()).expect("a command's take");
+    assert_eq!(cycle_held(&guard).map(drop), again);
+    drop(command);
+    assert_eq!(cycle_held(&guard).map(drop), Ok(()));
 }
 
 /// An input that stands at or below the name the run publishes its second samples file under, in the state directory, is refused by its variable: the name itself, the name with `.tmp` behind it, a path below it, and a link elsewhere that leads to it. The first samples file's name, a longer name that opens with the second's, and the second's name in another directory are no refusal, and a variable with no path is passed over. A run that took such an input would judge a file that its own publication replaces.
