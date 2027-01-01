@@ -719,6 +719,15 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "running_file::tests::the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone",
     "running_file::a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line",
     "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file",
+    "measure::judge::a_file_moved_onto_the_device_s_name_behind_the_check_takes_no_byte_of_fio_s",
+    "measure::judge::a_shape_run_s_fio_writes_the_devices_fio_run_holds_and_no_byte_of_a_file_a_name_moves_to",
+    "measure::judge::a_shape_run_whose_last_device_s_name_names_another_file_behind_fio_s_exit_is_refused",
+    "measure::judge::a_held_device_whose_name_names_another_file_is_refused_with_both_identities",
+    "measure::judge::a_job_directory_replaced_behind_its_open_gives_fio_no_other_job_text",
+    "measure::judge::an_output_directory_replaced_behind_its_open_has_no_file_written_or_truncated",
+    "measure::judge::a_receipt_directory_replaced_behind_its_open_gains_no_entry_and_the_held_one_keeps_no_stage",
+    "measure::judge::a_receipt_directory_moved_away_behind_its_open_refuses_the_run_and_keeps_no_stage",
+    "measure::judge::fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

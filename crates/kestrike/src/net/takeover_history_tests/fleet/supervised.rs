@@ -549,20 +549,28 @@ impl Fleet<'_> {
         }
     }
 
-    /// Whether `member`'s process for cell `at` ended at an exit and its next incarnation waits in the queue
-    /// for its turn ([`Fleet::refused`]): the supervisor's child is marked ended ([`Fleet::note_waited`]) and
-    /// the incarnation is queued. Such a process runs no period of a wait until that turn, an idle one
+    /// Whether `member`'s process for cell `at` ended and its next incarnation waits in the queue for its turn
+    /// ([`Fleet::refused`]): the incarnation is queued, and the supervisor's child is marked ended at an exit
+    /// ([`Fleet::note_waited`]) or, under the rerun arm ([`Fleet::held_rerun_rounds`]), the process holds the shard
+    /// ([`Fleet::held`]). Such a process runs no period of a wait until that turn, an idle one
     /// ([`Fleet::standby_waits`], [`Fleet::unnamed_waits`]) or one that carries a witness
     /// ([`Fleet::take_over`]). The queued
     /// incarnation is its next run: it reads the child's end and takes the one start that follows it, under
     /// that exit's label, and its role read starts the wait again. A period ahead of it would take that start,
     /// and the queued incarnation a second one, behind an end that no exit produced and under no label.
     pub(super) fn awaits_rerun(&self, member: usize, at: usize) -> bool {
+        if !self.refused.contains_key(&(at, member)) {
+            return false;
+        }
+        let holds = self.cells[at].held.iter().any(|(of, _)| *of == member);
+        if holds && self.held_rerun_rounds.is_some() {
+            return true;
+        }
         let supervisors = self.supervisors.borrow();
         let child = supervisors
             .get(&(member, at))
             .and_then(|of| of.child.as_ref());
-        child.is_some_and(|child| child.waited) && self.refused.contains_key(&(at, member))
+        child.is_some_and(|child| child.waited)
     }
 
     /// Forgets the exit noted for the child of `member`'s supervisor for cell `at`: the end of a process a kill

@@ -932,7 +932,7 @@ directory file or on the status key file quotes none of its file's text.
 at any place on the command line, and `version` as its first word, answer
 ahead of every check above and read no file. The answer is
 `kestrike-reconciler <revision>` on standard output, then one line for each
-format the binary reads or writes,
+format the binary declares for `--version`,
 `family=<name> reads=<low>-<high> writes=<low>-<high>`,
 with `reads=` for a format it reads and `writes=` for one it writes, each
 with the lowest and the highest version: the store records its survey
@@ -4142,7 +4142,9 @@ back over the file of a stopped unit alone. A running service does not
 notice that another writer wrote over its file at the file's own length, as
 `cp`, `dd conv=notrunc` and `rsync --inplace` write a copy there: a raise in
 place looks at the link count of its file, at the file that the name holds
-and at the length, and reads none of the file's bytes. The run prints no
+and at the length, and holds none of the file's bytes against its marks.
+Within one block's write span, unchanged slots are written back as read. The
+run prints no
 line on the write and its status shows nothing of it, so no alarm row fires
 for it, and a later start that loads the file takes its floor from it with
 no line. The running process still holds every mark in memory and checks
@@ -4263,7 +4265,13 @@ which takes that exit.
 That outcome rests on a replay of the service's system calls into the trees
 a cut can leave and on kills of the process, with no power cut, and it
 assumes that the file size limit of the running process is not lowered
-below the file's length during the run. Outside the premises two outcomes
+below the file's length during the run. A raise in place changes each
+4,096-byte block of the file by one write call, so the outcome assumes as
+well that the file system writes back in units of at most 4,096 bytes, that
+one write call's change of a cached block lands whole, and that no writeback
+reads a block while the raise changes it. With a larger unit, a crash can
+leave a slot half changed, and the next start then refuses the file. Outside
+the premises two outcomes
 stand. A sector
 written in part, or a renamed file whose bytes the mount lost, leaves a
 file that fails the load's checks: the next start exits 4 with the line
