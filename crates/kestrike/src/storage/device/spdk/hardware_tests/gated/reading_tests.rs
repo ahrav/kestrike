@@ -18,7 +18,7 @@ use super::super::cell::binding::{
 };
 use super::super::cell::commands::{own_euid, taken as custody_taken};
 use super::super::cell::exercise::{fill, last_start, record_name, start_record, tenure_record};
-use super::super::cell::inputs::Base;
+use super::super::cell::inputs::{Base, Launch};
 use super::super::cell::measure::{Steps, Stopped, marked, tagged};
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::{Arm, Event};
@@ -1626,6 +1626,22 @@ fn base(state: &Path) -> Base {
         cycle: CYCLE,
         ..super::authority::based(state.to_path_buf())
     }
+}
+
+/// Publishes the start record of the start 2 anew, as the start states it that launched the owner which
+/// [`served`] runs: that owner states the launch it was handed in its open record, and the check takes no
+/// start record beside it that states another or none.
+fn launched_as_served(state: &Path) {
+    let launch = Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: (0, 0),
+    };
+    let base = Base {
+        launch: Some(launch),
+        ..base(state)
+    };
+    let record = start_record(&base, 2, SECOND_BOOT, (1, None, None), true);
+    state::publish(state, &record_name("start", 2), record.as_bytes()).unwrap();
 }
 
 /// Publishes the record a start of `ordinal` leaves in `state` ahead of its bind.
@@ -4668,6 +4684,7 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     // begin the payload at the planted piece, so each write the tenure completed is one ahead of it.
     armed_beside(&setup.state, (FILL, planted));
     kept_beside(&setup.state, &medium, planted);
+    launched_as_served(&setup.state);
     assert_eq!(bound(&setup, &scratch, &host, Some(capped())), unread);
     let report = standing(&setup.state).unwrap().expect("the start's report");
     let read = (report.held.map(|unit| unit.whole), report.observed.unread);
@@ -7616,6 +7633,59 @@ fn a_later_tenure_whose_writes_record_does_not_read_is_refused_with_the_code_rea
     }
 }
 
+/// A run, a cycle and an ordinal name a start and no launch. The pair of an earlier attempt under the same three,
+/// its start record and its whole reading, is put back behind a new launch: the owner's admission and its
+/// selection refuse it, for the start record states another launch than the owner was handed. So do they where
+/// the start record states none, as one of a build ahead of the member does, and where the owner was handed none
+/// beside a record that states one. The owner of the launch that the record states passes both. The check is
+/// handed no launch: it holds the start record to the open record that the new launch's owner left.
+#[test]
+fn an_earlier_launch_s_start_record_and_reading_pass_for_no_other_launch() {
+    use super::super::cell::exercise::open_row;
+    let launch = |digit: &str| Launch {
+        id: digit.repeat(32),
+        state: (1, 2),
+    };
+    let (earlier, own) = (Some(launch("a")), Some(launch("b")));
+    let rows = [
+        ("the record's own launch", &earlier, &earlier, true),
+        ("another launch", &earlier, &own, false),
+        ("a record that states none", &None, &own, false),
+        ("an owner that was handed none", &earlier, &None, false),
+    ];
+    for (what, stated, handed, passes) in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        evidenced(&dir, None);
+        let of = |launch: &Option<Launch>| Base {
+            launch: launch.clone(),
+            ..base(&dir)
+        };
+        let record = start_record(&of(stated), 2, SECOND_BOOT, (1, None, None), true);
+        state::publish(&dir, &record_name("start", 2), record.as_bytes()).unwrap();
+        let report = Report {
+            started: Some(sha256_of(record.as_bytes())),
+            ..whole_report()
+        };
+        state::publish(&dir, READING, report.filed().as_bytes()).unwrap();
+        let (owner, later) = (of(handed), Armed::Later(HELD, 1));
+        let admitted = super::commands::read_first(later, &owner, 2).is_ok();
+        let selected = recorded(&owner, 2, later).map(drop);
+        let selected = selected.map_err(|refused| refused.code);
+        let due = match passes {
+            true => Ok(()),
+            false => Err("reading".to_owned()),
+        };
+        assert_eq!((admitted, selected), (passes, due), "{what}");
+        // The open record of the owner that was handed the launch stands at the check.
+        let opened = open_row(&owner, 2, json!({}));
+        state::publish(&dir, &record_name("open", 2), opened.as_bytes()).unwrap();
+        let (result, _) = checked(&dir, None, &passing_cell());
+        let read = if passes { WHOLE } else { (false, UNREAD) };
+        assert_eq!(verdict(&result), read, "{what}");
+    }
+}
+
 /// A check that names no state is none of a cycle that armed one, under either arm: it exits 2 with the cell's
 /// check not run and prints nothing, beside the three records that such a cycle leaves, where one of them stands
 /// alone, and beside an entry at one of their names that does not read. Taken as a check of a cycle with no
@@ -9057,6 +9127,7 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         }
         assert_eq!(entries_of(&dir), at_park.entries, "{name}: behind the park");
         restarted(&dir);
+        launched_as_served(&dir);
         let (scratch, medium) = (Scratch::new(), rig.media.borrow().clone());
         let host = hosted(&scratch);
         let node = prebind(&host, &medium, Fault::None);

@@ -2832,10 +2832,50 @@ pub(crate) fn record(dir: &Path, by: &Start, cap: u64) -> Result<Replay, String>
 /// `launched` is the SHA-256 of the start record of the start `ordinal` in `dir`. That record states the
 /// start's boot and its clock readings, so its digest is one start's own, whatever ordinal another start of
 /// the directory drew: a report states it for the start that read, and the check holds it to the record that
-/// stands. `None` where the record does not read.
+/// stands. `None` where the record does not read, and where an open record of the same ordinal stands that
+/// states another launch than the record does ([`launch_in`]), or does not read: the owner of the launch wrote
+/// that open record, so the start record beside it is another launch's, as one that an earlier attempt left is.
 pub(crate) fn launched(dir: &Path, ordinal: u64) -> Option<String> {
     let record = state::read(dir, &record_name("start", ordinal)).ok()??;
-    Some(sha256_of(record.as_bytes()))
+    let opened = state::read(dir, &record_name("open", ordinal)).ok()?;
+    let own = opened.is_none_or(|opened| launch_in(&opened) == launch_in(&record));
+    own.then(|| sha256_of(record.as_bytes()))
+}
+
+/// The identifier of the launch that `record`, a start's or an open's, states: `start` draws it, hands it to its
+/// owner in the owner's words and states it in its record. `None` for a record that states none, as one of a
+/// build whose start record held no launch: it is no record of an owner that was handed one.
+fn launch_in(record: &str) -> Option<String> {
+    let record: Value = serde_json::from_str(record).ok()?;
+    record["launch"].as_str().map(str::to_owned)
+}
+
+/// `tied_to` is [`tied`] for an owner that was handed the launch `own`, or none: the start record whose digest the
+/// report states is that launch's. A run, a cycle and an ordinal name a start, and a repeated attempt uses them
+/// again: an earlier attempt's start record and its reading, put back together, agree with one another and not
+/// with what the owner was handed.
+///
+/// # Errors
+///
+/// As [`tied`], and the reason where the start record states another launch than `own`, or one of the two states
+/// none beside the other's.
+pub(crate) fn tied_to(
+    dir: &Path,
+    by: &Start,
+    own: Option<&str>,
+) -> Result<(Report, String), String> {
+    let (report, launch) = tied(dir, by)?;
+    let record = state::read(dir, &record_name("start", by.ordinal))
+        .ok()
+        .flatten();
+    let record = record.filter(|record| sha256_of(record.as_bytes()) == launch);
+    match record.is_some_and(|record| launch_in(&record).as_deref() == own) {
+        true => Ok((report, launch)),
+        false => Err(format!(
+            "the start record of the start {} is another launch's than this owner's",
+            by.ordinal
+        )),
+    }
 }
 
 /// A reading whose report does not stand as published: why its publish did not happen or failed, and what

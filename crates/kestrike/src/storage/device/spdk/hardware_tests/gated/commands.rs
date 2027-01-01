@@ -810,9 +810,10 @@ pub(super) fn admitted(var: Var<'_>, base: &Base, ordinal: u64) -> Result<hold::
 }
 
 /// `read_first` refuses, for the owner of the start `ordinal`, a later tenure beside a standing writes
-/// record where no report of the owner's own start stands in the state directory ([`reading::tied`]): a
+/// record where no report of the owner's own start stands in the state directory ([`reading::tied_to`]): a
 /// report that reads, of the owner's run, cycle and ordinal, that states the digest of the start record
-/// that stands for the start. The device then holds what the interruption left and no reading of this
+/// that stands for the start, where that start record states the launch the owner was handed. The device then
+/// holds what the interruption left and no reading of this
 /// start read it. A start leaves no such report where it read its words beside no writes record and
 /// launched its owner behind another start's whole tenure, where it reused a standing bind and ran no bind
 /// step, and where its report did not publish; a report another start left is none of this owner's. A
@@ -831,12 +832,7 @@ pub(super) fn read_first(
     ordinal: u64,
 ) -> Result<hold::Armed, String> {
     if let hold::Armed::Later(..) = armed {
-        let by = reading::Start {
-            run: base.run.clone(),
-            cycle: base.cycle,
-            ordinal,
-        };
-        reading::tied(&base.state, &by).map_err(|why| {
+        own_reading(base, ordinal).map_err(|why| {
             let rule = unread(ordinal, &why);
             let rule = format!("{rule}: this owner issues no device command");
             unarmed(point_armed(base), &rule)
@@ -845,8 +841,24 @@ pub(super) fn read_first(
     Ok(armed)
 }
 
+/// The report and the start record's digest of the owner's own start, as one look at them gives both, for the
+/// launch that the owner of `base` was handed.
+///
+/// # Errors
+///
+/// As [`reading::tied_to`].
+fn own_reading(base: &Base, ordinal: u64) -> Result<(reading::Report, String), String> {
+    let by = reading::Start {
+        run: base.run.clone(),
+        cycle: base.cycle,
+        ordinal,
+    };
+    let own = base.launch.as_ref().map(|launch| launch.id.as_str());
+    reading::tied_to(&base.state, &by, own)
+}
+
 /// The rule a later tenure is refused by where no report of its own start stands: `why` is the report
-/// that is missing, as [`reading::tied`] states it.
+/// that is missing, as [`reading::tied_to`] states it.
 fn unread(ordinal: u64, why: &str) -> String {
     let report = reading::READING;
     format!(
@@ -1184,11 +1196,6 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
         hold::Armed::First(instant) | hold::Armed::Pointed(instant) => instant,
         hold::Armed::Later(..) => {
             told(format_args!("{WRITES} stands: this tenure is unrecorded"));
-            let by = reading::Start {
-                run: base.run.clone(),
-                cycle: base.cycle,
-                ordinal,
-            };
             let refused = |rule: String| {
                 told(format_args!(
                     "{rule}: the open is refused and the cache gets no driver"
@@ -1197,7 +1204,7 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
             };
             // A later tenure runs only behind a report of the owner's own start. Where none stands the
             // tenure is refused; where one does, the driver reads what that report leaves it, or nothing.
-            let tied = reading::tied(&base.state, &by);
+            let tied = own_reading(base, ordinal);
             let tied = tied.map_err(|why| refused(unread(ordinal, &why)))?;
             let owed = reading::owed(&base.state, tied).map_err(|error| {
                 let (report, kind) = (reading::READING, error.kind());

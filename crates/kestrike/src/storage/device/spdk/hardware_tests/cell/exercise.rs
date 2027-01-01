@@ -1151,7 +1151,7 @@ pub(crate) fn start_record(
     (monotonic_us, boottime_us, wall_us): (u64, Option<u64>, Option<u64>),
     host_time: bool,
 ) -> String {
-    let value = json!({
+    let mut value = json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
@@ -1162,6 +1162,9 @@ pub(crate) fn start_record(
         "boottime_us": boottime_us,
         "wall_us": wall_us,
     });
+    if let Some(launch) = &base.launch {
+        value["launch"] = launch.id.clone().into();
+    }
     format!("{value}\n")
 }
 
