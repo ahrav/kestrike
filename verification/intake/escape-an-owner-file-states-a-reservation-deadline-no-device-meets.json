@@ -1,0 +1,26 @@
+{
+  "id": "escape-an-owner-file-states-a-reservation-deadline-no-device-meets",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/config.rs",
+    "function": "Config::parse"
+  },
+  "defect": "`Config::parse` took a `report_deadline_us` and a `preempt_deadline_us` as low as one microsecond. A standby that has not served uses both for the first time in its takeover, behind the store write that names it the shard's owner. A value that the device could not meet refused the takeover there, and each rerun of that process gave its commands the same time, so the shard had no server while required commands kept timing out; a failed first Report never reached Preempt.",
+  "property": {
+    "text": "The loader of an owner's file refuses a report_deadline_us or a preempt_deadline_us below 100,000 microseconds, by its key, its value and the floor.",
+    "place": "documentation",
+    "pointer": "docs/sizing.md#the-serving-bounds-of-an-owner"
+  },
+  "fix": {
+    "state": "merged",
+    "regression": {
+      "path": "crates/kestrike/src/host/config_tests.rs",
+      "tests": [
+        "host::config::tests::a_preempt_deadline_below_a_tenth_of_a_second_is_refused",
+        "host::config::tests::a_report_deadline_below_a_tenth_of_a_second_is_refused",
+        "host::config::tests::a_reservation_deadline_below_the_floor_is_refused_with_its_key_its_value_and_the_floor"
+      ]
+    }
+  }
+}

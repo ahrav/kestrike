@@ -1,0 +1,25 @@
+{
+  "id": "escape-an-unserved-shard-of-a-gone-host-never-pages-behind-a-refused-report",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/failover/zone_loop/unserved.rs",
+    "function": "Clocks::survey"
+  },
+  "defect": "`Clocks::survey` passed over a shard whose owner's report it had not read at that survey, ahead of its arm for an owner whose host is gone. A host whose instance has ended writes no later report, and its shard's clock stood still while its final report remained refused, and the page `shard-unserved` did not fire for the shard.",
+  "property": {
+    "text": "The unserved clock of a shard that the directory lists, whose own record reads and whose owner's host is gone runs on each survey behind the warm-up that reads the directory and the census, whether or not the survey read the owner's report.",
+    "place": "obligation",
+    "pointer": "zone-loop-pages-a-shard-that-nobody-serves-past-its-bound"
+  },
+  "fix": {
+    "state": "merged",
+    "regression": {
+      "path": "crates/kestrike/src/failover/zone_loop_tests/unserved_page.rs",
+      "tests": [
+        "failover::zone_loop::tests::unserved_page::a_shard_whose_owner_s_last_report_is_refused_pages_at_the_bound_once_its_host_is_gone",
+        "failover::zone_loop::tests::unserved_page::a_retired_host_whose_instance_has_ended_pages_at_the_bound_where_its_report_s_read_fails"
+      ]
+    }
+  }
+}
