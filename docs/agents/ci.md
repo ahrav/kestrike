@@ -6110,7 +6110,10 @@ and the receipt step. `row` reads the record once and holds the judged
 receipt to the digest of those bytes: a receipt that binds no digest of
 the record, or another, is exit 2. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
-can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
+can write, a plain `/tmp` among them, is exit 2. A checkout whose sparse
+patterns leave a tracked file out is exit 2 ahead of any copy: the index marks
+such a file as skipped, and the command's opening comparison refuses an entry
+that is no plain tracked file. Every run, one on a stored
 lane run among them, stages the files of the admission's census under
 `TMPDIR`, or `/tmp` where it names none: a `TMPDIR` inside the tree, its
 Git directories or the evidence, or one at or under a directory that
@@ -6135,7 +6138,9 @@ that reaches the command from its read of `HEAD`'s commit on, which stands
 ahead of every read of the checkout's files: a run that a signal
 interrupts there is an incomplete one, but for a signal that
 ends a Git child of an opening read or of a scratch copy, or that the
-admission's census takes, which is exit 2; where its closing
+admission's census takes, which is exit 2; a signal of a terminal that also
+ends the Git of the comparison of a plan's copy leaves the run an incomplete
+one, at exit 3, whose receipt says so; where its closing
 comparison of the checkout then
 fails, as under a signal that also ends that comparison's Git, it is exit
 3 still and writes no receipt. Ahead of that point a signal ends the
@@ -6147,7 +6152,8 @@ another user owns or can write is exit 2, and so is a receipt whose
 directory, at the run's end, no longer stands where the run checked it: a
 directory that was moved, with a link left at its old name, takes no
 receipt. A receipt's `run` names the judged commit, says in `evidence`
-whether the judged lane run was `stored` or one from a `clean-tree`, and
+whether the judged lane run was `stored` or one from a `clean-tree`, or
+`none` where a signal ended the run ahead of that judgment, and
 holds in `lane_receipt_sha256` the digest of the lane's saved receipt as the
 judgment read it, `null` where it read none. Its `key` has no member for the
 three, and its detail names the commit for a credited row and a surviving
@@ -6212,7 +6218,9 @@ judged commit's workspace, or that `scripts/test-inventory.json` does
 not list for the package, or lists for another as well, is exit 2. A run
 of exact tests, stored or live, reads those targets in a scratch copy of
 `HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run
-from a clean tree does. The mutant
+from a clean tree does. That copy is held to the commit, its `HEAD` and each file
+that the commit lists, behind the reading, as a lane's copy is behind the last child
+ahead of the lane's receipt: a copy that departs from it is exit 2. The mutant
 run takes a test by its package and target, the library as `lib` or an
 integration test of the package: a target of another kind, a binary's
 among them, is exit 2 ahead of the lane's judgment. A record's test is
@@ -6228,18 +6236,27 @@ of one below it is, one at whose name, or at whose worktree's, another entry sta
 than the directory that the run made, as where a child moved it and left a
 link, and one that it cannot read to tell. The last three hold as well of
 the directory that Git keeps for the copy's worktree in the checkout's own,
-which Git's removal empties too. A run the
+which Git's removal empties too, and a copy stays where one of the two files
+that join the worktree to that directory, its `.git` and the directory's
+`gitdir`, leads elsewhere. The run asks behind the copy's making, ahead of its
+first use, behind each child and ahead of the removal. A run the
 system kills leaves `verify-receipts-row-*` under `TMPDIR` as well.
 `git worktree remove --force --force <directory>/tree` and the directory's
 removal clear each of these copies, and neither looks at what it takes: run
 them once no process writes there, nothing is mounted in the copy or in that
-directory of Git's, and the three directories are the ones that were made. The
-refusal names the first entry that it met, and there can be more. A bind
+directory of Git's, the three directories are the ones that were made, and the
+worktree's `.git` and that directory's `gitdir` lead to each other. The
+refusal names the first entry that it met, and there can be more. For a copy
+whose `.git` or `gitdir` leads elsewhere the refusal names that file and the
+path that it holds, and no removal: the run asked Git for none and made none,
+so find out who wrote the file ahead of any removal by hand. A bind
 mount of the copy's own file system below one of these directories is not seen:
 the removal then takes the files behind it and can fail at the mount itself, so
 the copy can stay behind in part. A copy stays too where the Cargo that reads
-its configuration was not seen to end, or a process still held that Cargo's
-output open when the time of the reading was over.
+its configuration was not seen to end, or its output was not read to the end,
+which it reaches once no process holds it: a process still held it when the time
+of the reading was over, it passed the bound of the reading, or the reading
+failed.
 
 A row of the Loom lane names its module and selects one record of that
 module, or exact tests of the library that holds the module as
@@ -7214,7 +7231,7 @@ require:
   prints
   `pre-push-checks: cargo: the process PID has not ended 10 seconds after its SIGKILL`
   and
-  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, and both are the directories that were made, remove it with git worktree remove --force --force -- PATH`,
+  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, both are the directories that were made, and the worktree's .git and that directory's gitdir lead to each other, remove it with git worktree remove --force --force -- PATH`,
   with the command's PATH written as one word of a POSIX shell, or, for a
   path that is no UTF-8, the command and the words
   `and the worktree's path as one argument` in its place. The tool
@@ -7783,8 +7800,8 @@ refuses the push. An unavailable old tip cannot be replaced by
 `origin/main` for either comparison.
 
 The hook runs the row at a base only where `git merge-base --is-ancestor`
-reads the base as a commit of the tip's history and the base's tree holds the
-row's marker file wherever the tip's tree holds it (`chaos/ledger.json` for
+reads the base as a commit of the tip's history and the base's commit holds the
+row's marker file wherever the tip's commit holds it (`chaos/ledger.json` for
 the contract check, `crates/kestrike-tools/src/chaos_judges/mod.rs` for the
 judges' row), so the base's launcher, Cargo and build scripts start only from
 commits the pushed history holds. For any other base the hook prints the
@@ -8417,7 +8434,9 @@ worktree is the base's, the first line names the comparison in the place of
 `cargo`, and the tip's worktree is removed. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
-the guard, and the two scans are not interrupted; the record is acted on when each
+the guard, the two scans and the comparison of a worktree with its commit,
+with its Git children and its read of each file that the commit lists, are
+not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. Each Git
@@ -8475,7 +8494,7 @@ registered, and the checks' results decide the exit. A worktree that holds
 a directory of another file system than its own, as a
 mount of one below it is, is not removed: it stays whole and registered, the tool
 prints
-`pre-push: REV: the worktree PATH stays, since ENTRY stands on another file system, whose files the removal would take; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, and both are the directories that were made, remove it with git worktree remove --force --force -- PATH`,
+`pre-push: REV: the worktree PATH stays, since ENTRY stands on another file system, whose files the removal would take; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, both are the directories that were made, and the worktree's .git and that directory's gitdir lead to each other, remove it with git worktree remove --force --force -- PATH`,
 and the checks' results decide the exit here too. REV is the abbreviated id
 of the commit that the worktree holds, a tip or the base that a tip is
 compared with, and a PATH that is no UTF-8 stands as in the kept worktree's
@@ -8486,13 +8505,37 @@ moved it and left a link, stays in the same way, and the line's reason reads
 So does one that the tool cannot read to tell, with
 `since ENTRY cannot be read: ERROR`, a directory that it may not list among
 them. The same three are asked of the directory that Git keeps for the
-worktree in the repository's own, which Git's removal empties too. The line
-names the first entry that the tool met, and there can be more. A bind mount
+worktree in the repository's own, which Git's removal empties too, and the
+worktree stays as well where the file `.git` of the worktree or `gitdir` of
+that directory leads elsewhere. Its line names that file and the path that the
+file holds, says that the tool asked Git for no removal and made none itself,
+and names no command:
+`pre-push: REV: the worktree PATH stays, since ENTRY no longer joins the worktree to the directory that Git keeps for it and names NAMED; the tool asked Git for no removal and made none itself: find out who wrote that file ahead of any removal by hand`.
+That directory is asked of behind an add that failed or was stopped too, where the
+worktree holds a `.git` file. The line
+names the first entry that the tool met, with each character of its name that is
+not printable as an escape, and there can be more. A bind mount
 of the worktree's own file system below one of the two directories is not seen:
 the removal then takes the files behind it and can fail at the mount itself, so
-the worktree can stay behind in part. The tool asks the same ahead of each check
-it starts in the worktree, where nothing at one of the two names stops the check
-as well: that check does not run, and it is one of the push's failures.
+the worktree can stay behind in part. Behind a removal that Git made the tool
+removes nothing further. The tool asks the same ahead of each check
+it starts in the worktree, of a tip or of a base, where nothing at one of the two
+names stops the check as well, and on Linux it then holds the worktree to the
+commit: its `HEAD`, and each file that the commit lists, with the bytes that the
+commit stores. The tool adds each worktree with `core.sparseCheckout` off, so
+it holds each of those files also where the checkout that is pushed from is
+sparse. On another host the contract check starts with no such comparison.
+It asks the first question once more behind that comparison. Where an
+earlier check left another commit or changed one of those files, or one of them
+cannot be compared, the check does not run, and it is one of the push's failures,
+as `COMMAND: its worktree holds FILE otherwise than REV lists it by now`. So does a
+file that the checkout converts, by an attribute of its path or by a setting of
+your own such as `core.autocrlf`: the comparison starts no filter of Git's to tell.
+A tracked file of more than 1 GiB is past what the comparison reads, so no check runs
+over it either, and the line says that the worktree cannot be compared.
+A file that
+the commit does not list stops no check, and a file that a check changed and put
+back is not seen.
 A check, or `git worktree add` and what it starts, that
 reads the terminal or changes its modes stops by SIGTTIN or SIGTTOU in its
 background group, and the tool waits for it. SIGKILL cannot be caught: a
