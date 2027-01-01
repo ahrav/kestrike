@@ -13,6 +13,7 @@ use crate::history::{History, Sample};
 use crate::model::totals;
 use crate::signals::{Severity, Signal, detect};
 use crate::snapshot::Snapshot;
+use crate::source::Source;
 
 /// Version of both `check --json` objects, [`json_report`] and
 /// [`json_failure`].
@@ -33,7 +34,8 @@ pub fn fail(mode: Mode, error: &str, out: &mut dyn Write, err: &mut dyn Write) {
     let _ = emit(err, &format!("campaign-monitor: {}\n", printable(error)));
 }
 
-/// Opens the history `options` names, in memory when it names none.
+/// Opens the history `options` names, in memory when it names none. For a
+/// `--file` source it keeps its newer samples when an older file is read.
 ///
 /// # Errors
 ///
@@ -45,15 +47,20 @@ pub fn open_history(
     err: &mut dyn Write,
 ) -> Result<History, u8> {
     match &options.history {
-        Some(path) => History::open(path).map_err(|error| {
-            fail(
-                options.mode,
-                &format!("history unusable: {error}"),
-                out,
-                err,
-            );
-            EXIT_HISTORY
-        }),
+        Some(path) => History::open(path)
+            .map(|history| match options.source {
+                Source::File(_) => history.of_saved(),
+                Source::Command { .. } => history,
+            })
+            .map_err(|error| {
+                fail(
+                    options.mode,
+                    &format!("history unusable: {error}"),
+                    out,
+                    err,
+                );
+                EXIT_HISTORY
+            }),
         None => Ok(History::in_memory()),
     }
 }
@@ -453,6 +460,47 @@ mod tests {
         let (code, report) = run(600_000, true);
         assert_eq!(code, EXIT_CRITICAL);
         assert_eq!(report["signals"][0]["title"], "NEW violation in get");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The same current snapshot is checked ahead of a saved one of a day
+    /// before, with the same history, and behind it. 110 GiB free at hour 25
+    /// and 100 GiB at hour 26 fill the disk in 10 hours. Rejects a check that
+    /// reads the older file as a clock step and drops the newer samples.
+    #[test]
+    fn an_archived_check_keeps_the_newer_space_baseline() {
+        let dir = scratch("archive");
+        let run = |hour: u64, free_gib: u64| {
+            let observed = crate::state::tests::complete(json!({
+                "observed_ms": hour * 3_600_000, "state": "/s",
+                "space": {"free_bytes": free_gib << 30, "free_inodes": 1_000_000},
+            }));
+            std::fs::write(dir.join("s.json"), observed.to_string()).unwrap();
+            let line = format!(
+                "check --json --file {0}/s.json --history {0}/h.jsonl",
+                dir.display()
+            );
+            let options = parse(&args(&line), None).unwrap();
+            let history = open_history(&options, &mut Vec::new(), &mut Vec::new()).unwrap();
+            let (code, report) = run_check(&line, history);
+            (code, report["signals"][0]["title"].clone())
+        };
+        let quiet = (0, Value::Null);
+        let filling = (
+            EXIT_WARNING,
+            json!("state filesystem fills in about 10h00m"),
+        );
+        assert_eq!(run(25, 110), quiet);
+        assert_eq!(
+            [run(26, 100), run(26, 100)],
+            [filling.clone(), filling.clone()]
+        );
+        assert_eq!(run(1, 100), quiet);
+        assert_eq!(
+            run(26, 100),
+            filling,
+            "the same snapshot behind the archive"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -6,8 +6,10 @@
 //! [`LATE_MS`] before the newest is a re-read or a late record from a
 //! concurrent monitor and is skipped. A sample further back marks a clock
 //! step and starts the history over from that sample, so no trend spans a
-//! step and a far-future stamp stops blocking later samples. The file
-//! replays to the samples a handle holds in memory.
+//! step and a far-future stamp stops blocking later samples. A history
+//! [`of_saved`](History::of_saved) snapshots skips such a sample as well,
+//! because there it is a file of an earlier day. The file replays to the
+//! samples a handle holds in memory.
 //!
 //! Writers hold an exclusive lock on `<path>.lock` for each record, waiting
 //! at most [`LOCK_WAIT`] for it, and reload a file another writer changed,
@@ -212,6 +214,8 @@ pub struct History {
     /// The file at `path` as of this handle's last load or write; `None`
     /// when no file existed then.
     seen: Option<FileState>,
+    /// Whether the samples to record come from saved snapshots.
+    saved: bool,
 }
 
 impl History {
@@ -222,6 +226,7 @@ impl History {
             samples: Vec::new(),
             lines: 0,
             seen: None,
+            saved: false,
         }
     }
 
@@ -245,7 +250,18 @@ impl History {
             samples,
             lines,
             seen,
+            saved: false,
         })
+    }
+
+    /// This history for samples of saved snapshots. A saved snapshot older
+    /// than the newest sample says nothing of a clock, so its sample is left
+    /// out and the newer ones stay.
+    pub fn of_saved(self) -> Self {
+        Self {
+            saved: true,
+            ..self
+        }
     }
 
     /// The newest [`KEPT`] samples, oldest first.
@@ -310,6 +326,7 @@ impl History {
         let placement = placement(&self.samples, sample.observed_ms);
         let kept = match placement {
             Placement::Skip => return Ok(()),
+            Placement::Reset if self.saved => return Ok(()),
             Placement::Append => self.samples.len(),
             Placement::Reset => 0,
         };

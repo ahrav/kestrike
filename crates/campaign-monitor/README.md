@@ -65,7 +65,9 @@ While the snapshot's clock runs with the wall clock, a watch of one poll a
 second records at most 3,600 samples an hour. Between history resets,
 watches that share a history record each stamp at most once; for three that
 each see stamps of their own, the most is 10,800. A stamp more than 15
-minutes behind the newest one resets the history. At the same rate of
+minutes behind the newest one resets the history, as a clock that stepped
+back needs it. From a saved snapshot (`--file`) such a stamp is not
+recorded: reading an archive keeps the newer samples. At the same rate of
 accepted samples per wall second, a slower clock leaves less snapshot time
 visible. Poll less often, or split histories with `--history` if the
 watches add different stamps.
