@@ -26,6 +26,9 @@ const PROFILE_WIDTH: u16 = 12;
 /// Columns of `campaign/run`. A long campaign is cut, so that the run stays.
 const CAMPAIGN_RUN_WIDTH: u16 = 16;
 
+/// Columns of the attempts listed and allowed.
+const ATTEMPTS_WIDTH: u16 = 5;
+
 /// The columns one frame gives the Outcome and Profile cells.
 #[derive(Clone, Copy)]
 struct Room {
@@ -70,7 +73,7 @@ impl JobColumn {
             Self::Profile => Constraint::Min(PROFILE_WIDTH),
             Self::CampaignRun => Constraint::Length(CAMPAIGN_RUN_WIDTH),
             Self::Wall => Constraint::Length(7),
-            Self::Attempts => Constraint::Length(5),
+            Self::Attempts => Constraint::Length(ATTEMPTS_WIDTH),
             Self::Id => Constraint::Length(12),
         }
     }
@@ -141,7 +144,8 @@ impl JobColumn {
                 }
             }
             Self::Attempts => {
-                Cell::from(format!("{}/{}", attempts_text(job), job.attempts_allowed))
+                let text = format!("{}/{}", attempts_text(job), job.attempts_allowed);
+                Cell::from(clip(&text, usize::from(ATTEMPTS_WIDTH)))
             }
             Self::Id => Cell::from(prefix(&job.id, 12).to_owned()).style(t.muted),
         }
@@ -153,11 +157,13 @@ fn run_text(job: &Job) -> String {
         .map_or_else(|| "-".to_owned(), |run| run.to_string())
 }
 
-/// How many attempts `job` has, `?` where its history is held and lists none.
+/// How many attempts `job` has. Where its history is held, those listed are not
+/// all: `2+` behind two listed, and `?` behind none.
 fn attempts_text(job: &Job) -> String {
-    match &job.attempts_held {
-        Some(_) if job.attempts.is_empty() => "?".to_owned(),
-        _ => job.attempts.len().to_string(),
+    match (&job.attempts_held, job.attempts.len()) {
+        (Some(_), 0) => "?".to_owned(),
+        (Some(_), listed) => format!("{listed}+"),
+        (None, all) => all.to_string(),
     }
 }
 

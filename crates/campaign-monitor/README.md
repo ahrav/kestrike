@@ -98,7 +98,9 @@ failed), `simulator` (the worker or replay disagrees with itself),
 
 A name that a table has no room for ends in `…`. Where the subjects of a
 signal do not fit, `y` copies all of them as the screen has them; a `check`
-reads the source anew and can find others.
+reads the source anew and can find others. On Jobs, `2+/3` says that two
+attempts are listed of a history that is not whole, and `?/3` that the
+history is unavailable.
 
 `campaign calibrate` runs faulty controls that have to fail, and two of
 them, `cluster-late-leak` and `cluster-version-end`, end `unsuccessful`

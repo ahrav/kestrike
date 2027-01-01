@@ -376,8 +376,10 @@ fn a_held_job_shows_only_its_identity_and_reason() {
 }
 
 /// A queued job has run no attempt. The same job with a settlement that names
-/// attempt 1 and a history that is held can have run. Rejects `no attempts
-/// yet` and a count of 0 for the held one.
+/// attempt 1 and a history that is held can have run, and one whose history has
+/// a gap has run more than the two attempts listed. Rejects `no attempts yet`
+/// and a count of 0 for the second, and the two of the third as its whole
+/// count.
 #[test]
 fn an_unavailable_attempt_history_is_not_shown_as_no_attempts_yet() {
     let hold = "settlement entry has no attempt history";
@@ -388,6 +390,9 @@ fn an_unavailable_attempt_history_is_not_shown_as_no_attempts_yet() {
     held["state"] = json!("held");
     held["result"] = json!({"attempt": 1, "class": "violation"});
     held["attempts_held"] = json!({"held": hold});
+    let mut gapped = held.clone();
+    gapped["attempts"] = json!([{"number": 1}, {"number": 3}]);
+    gapped["attempts_held"] = json!({"held": "attempt history has gaps or duplicates"});
     let mut app = app(Vec::new(), json!({}));
     app.filter = JobFilter::All;
     app.tab = Tab::Jobs;
@@ -395,6 +400,7 @@ fn an_unavailable_attempt_history_is_not_shown_as_no_attempts_yet() {
     for (row, said, unsaid) in [
         (queued, [" 0/3 ", "no attempts yet"], "unavailable"),
         (held, [" ?/3 ", &unavailable], "no attempts yet"),
+        (gapped, [" 2+/3 ", " 0003 "], " 2/3 "),
     ] {
         app.feed(parsed(json!({"jobs": [row]})), Duration::ZERO);
         let shown = screen(&app, 120, 40);
@@ -1285,8 +1291,9 @@ fn visible_members_include_the_replay_targets_updated_triage() {
 /// A failed run that two signals name, its outcome and the seed change of its
 /// workload, with one attempt. At 120x18 the pane has two rows behind the
 /// identity, and at 60x16 none. Rejects a pane that drops a signal and the
-/// attempt and speaks of the attempts alone, and one that counts none for a
-/// history that is unavailable.
+/// attempt and speaks of the attempts alone, one that counts none for a
+/// history that is unavailable, and one that counts the attempts listed beside
+/// a gap as all of them.
 #[test]
 fn a_short_jobs_pane_counts_both_lists_it_cannot_show() {
     let mut failed = job(1, "get", "unsuccessful");
@@ -1305,6 +1312,10 @@ fn a_short_jobs_pane_counts_both_lists_it_cannot_show() {
         let short = detail(&failed, width, height);
         assert!(short.contains(counted), "{width}x{height}: {short}");
     }
+    failed["attempts"][0]["number"] = json!(2);
+    failed["attempts_held"] = json!({"held": "attempt history has gaps or duplicates"});
+    let gapped = detail(&failed, MIN_WIDTH, MIN_HEIGHT);
+    assert!(gapped.contains(" 1+ attempt(s); "), "{gapped}");
     failed["attempts"] = json!([]);
     failed["attempts_held"] = json!({"held": "attempt history cannot be listed"});
     let held = detail(&failed, MIN_WIDTH, MIN_HEIGHT);
