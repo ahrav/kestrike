@@ -298,7 +298,7 @@ The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_
 `cell/counted/sealed.rs`, one in `cell/counted/sealed_tests.rs`, one in
 `cell/device.rs`, six in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
 `cell/holds_tests/gone.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`, two in
-`cell/loads_tests.rs`, four in `cell/measure.rs`, two in `cell/measure_steps_tests.rs`, five in
+`cell/loads_tests.rs`, three in `cell/measure.rs`, two in `cell/measure_steps_tests.rs`, five in
 `cell/measure_tests.rs`, one in `cell/memory.rs`, one in `cell/memory_tests.rs`, two in `cell/merge_tests.rs`,
 ten in `cell/owner_tests.rs`, one in `cell/owner_tests/program_lock.rs`, one in `cell/owner_tests/reach.rs`,
 one in `cell/owners.rs`, one in `cell/owners_tests.rs`, one in `cell/peer.rs`, one in `cell/peer_tests.rs`, one
