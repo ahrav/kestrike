@@ -35,16 +35,19 @@ no suffix, and `storable` binds the format after it. A build that reads format
 8 and could not store it was the other form. It is not taken: such a build
 could start no tenure over a record with an account.
 
-(3) Each writer that keeps the active volume keeps the account:
+(3) The following writes keep the active volume and carry the account:
 the bump, the bound bump, the takeover, the designation, both label writes,
 the naming, the removal and the retirement of the spare, the two confirming
 writes and the rewrite of the chain. The write that names the next checkpoint
 ends it, whether or not a sealed report carried it. A flip and a supersession
-end it as well, since it speaks of the volume that they leave.
-`ShardRecord::succeeds` refuses every other change as `Ancestry`. The
-invariant kept: only the current owner writes the record, by one
-exact-version write bound to the read it was decided on. `cleared` and the
-watermark's checks read no account.
+end it as well, since it speaks of the volume that they leave. Where the
+checks ahead of it pass, `ShardRecord::succeeds` refuses as `Ancestry` a
+successor with no checkpoint that changes the account and one with a
+checkpoint that holds an account. The invariant kept: each update of an
+existing shard record is conditioned on the version read. The checkpoint drop
+also checks that the read matches the owner's tenure. The owner, a standby
+that takes over and the reconciler that names or retires a spare write it so.
+`cleared` and the watermark's checks read no account.
 
 (4) The entry of an attach that opened cold reports the account of the shard
 record that its own tenure's restart or takeover completed on, from the first
@@ -64,5 +67,10 @@ until the cold tenure's next checkpoint, and a rollback is wanted most where
 the new build fails to publish one. A digest that no release lists still
 counts for formats 2 to 4 alone.
 
-Limits: no build writes format 8 into a store yet. The cases run on the store
-double and the simulated disk, and they plant the account by a raw write.
+Limits: for an owner's restart, the stored-format check accepts a version in
+the target's listed writes. For stored 8 a listed read of 8 also suffices;
+reads and writes of 2 to 7 fail that check, as does an unlisted restart
+target. This build can write back the account it read but cannot introduce it.
+The store and cold-open cases seed records; the gate case inserts a record
+into its view, the next-record comparisons use records in memory, and the
+codec cases include hand-written bytes.

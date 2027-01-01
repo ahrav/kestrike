@@ -23,9 +23,11 @@
 //!
 //! Shard format 8 is the format-4 layout followed by the account of a dropped load, one byte for its refusal and one
 //! for its cause: [`ACCOUNT_LEN`] bytes. The encoder writes it for a record whose ancestry holds an account
-//! ([`Ancestry::account`]) and for no other, whatever the record's reach and standby. Its decoder admits a record that
-//! names no checkpoint and no suffix at `E > 0`, whose spare, standby, label and binding its reach admits, and refuses
-//! any other with `Field`. A record of formats 2 to 7 decodes with no account.
+//! ([`Ancestry::account`]) and for no other, whatever the record's reach and standby. Where the codec's other checks
+//! pass, its decoder admits a cause that drops a checkpoint, `E > 0`, no named checkpoint, a cut of zero and no suffix,
+//! with neither label nor binding for Shared reach, neither spare nor standby for single reach, and a standby distinct
+//! from the owner if present. A disallowed combination of valid fields returns `Field`; an out-of-table refusal or cause
+//! returns `Flag` when the decoder reaches that byte. A record of formats 2 to 7 decodes with no account.
 //!
 //! The volume record tracks the next unused attachment-event sequence number across the volume's lifetime. Format 2
 //! stores the first retained number, numbers the rest consecutively, and holds attach, detach and force-detach
