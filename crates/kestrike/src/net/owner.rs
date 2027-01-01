@@ -7868,6 +7868,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.disk_reached()
     }
 
+    /// The owner's volume, for a case that reads an object or moves a count beside the owner's own turns.
+    #[cfg(test)]
+    pub(crate) fn volume_mut(&mut self) -> &mut Volume<'s, 'a, P, D> {
+        &mut self.volume
+    }
+
     pub(crate) fn volume_label(&self) -> crate::storage::Labeled {
         self.volume.label()
     }
