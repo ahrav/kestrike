@@ -9484,22 +9484,42 @@ fn a_failing_stopped_record_put_leaves_the_last_running_record() {
         ),
         "1500",
     );
-    // Each line the log gains from here on is written behind this count.
-    let asked = case.log().len();
-    assert_eq!(
-        case.events("sweep", "exit").len(),
-        0,
-        "the sweep stands until the stop"
-    );
     stop(runner);
     let log = case.log();
-    let uploads = put_lines(&log, "roots/");
+    // The stop ended the one sweep: its exit line says that a signal
+    // ended it. The final pass is read from that line on: behind it the
+    // root's list is stored, and the stored list is the one line the
+    // sweep appended as it ended, its run 0 of sweep 0.
+    let exits = case.events("sweep", "exit");
+    assert_eq!(exits.len(), 1, "one sweep ran: {exits:?}");
+    assert_eq!(
+        (&exits[0]["index"], &exits[0]["terminated"]),
+        (&json!(0), &json!(true)),
+        "the stop ended the sweep: {exits:?}"
+    );
+    let exit = sweep_line(&log, "exit", 0);
+    let uploads = put_lines(&log, &format!("roots/{root}/"));
+    let list = sim_host::snapshot::key(&root, sim_host::snapshot::SUSPECTS);
+    assert!(
+        uploads.iter().any(|(place, entry)| *place > exit
+            && entry["event"] == "done"
+            && entry["key"] == list.as_str()),
+        "the final pass stores {list} behind the sweep's exit: {uploads:?}"
+    );
+    assert_eq!(
+        case.object(&list)
+            .map(|stored| String::from_utf8_lossy(&stored).into_owned()),
+        Some(format!(
+            "{{\"campaign\":\"{root}\",\"run\":0,\"sweep\":0}}\n"
+        )),
+        "the stored list is the line the sweep appended as the stop ended it"
+    );
     let final_pass = uploads
         .iter()
-        .filter(|(place, entry)| *place >= asked && entry["event"] == "done")
+        .filter(|(place, entry)| *place > exit && entry["event"] == "done")
         .map(|(place, _)| *place)
         .max()
-        .expect("the final snapshot upload stores an object behind the signal");
+        .expect("the final pass stores an object behind the sweep's exit");
     let puts = record_puts(&case);
     let finals: Vec<&RecordPut> = puts.iter().filter(|put| put.called > final_pass).collect();
     assert_eq!(
