@@ -522,6 +522,35 @@ fn a_read_that_has_ended_is_no_neighbour() {
 }
 
 #[test]
+fn a_read_that_no_read_out_touches_is_placed_with_no_look_at_the_reads_that_are_out() {
+    let mut pages = vec![0u8; 6 * PAGE];
+    let mut disk = driver("scripted:pairs-apart", limits_of(8, 10, 2), 2, &mut pages);
+    let before = LOOKED.get();
+    for (token, unit) in [(0, 0), (1, 8), (2, 16), (3, 24)] {
+        let read = submit_at(&mut disk, Kind::Read, (token, unit), &mut pages);
+        assert_eq!(read, Ok(()), "read {token}");
+    }
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([1, 0]));
+    assert_eq!(pick(&mut disk, 8), [0], "the read of unit 0 ends");
+    assert_eq!(submit_at(&mut disk, Kind::Read, (4, 1), &mut pages), Ok(()));
+    assert_eq!(
+        LOOKED.get(),
+        before,
+        "four reads eight units apart, and one beside a read that has ended"
+    );
+    assert_eq!(submit_at(&mut disk, Kind::Read, (5, 9), &mut pages), Ok(()));
+    assert!(
+        LOOKED.get() > before,
+        "unit 9 begins where the read of unit 8 ends"
+    );
+    assert_eq!(
+        placed(),
+        [0, 1, 0, 1, 0, 1],
+        "the first five go by the count, and the last beside the read of unit 8 with 2 out on each pair"
+    );
+}
+
+#[test]
 fn a_driver_of_one_pair_places_a_read_with_no_look_at_the_reads_that_are_out() {
     for (kind, pairs) in [
         (DeviceKind::Ebs, 1),

@@ -35,6 +35,62 @@ const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
 const PINS: usize = 256;
 
+/// [`edge_slot`] takes `EDGE_SLOTS.trailing_zeros()` bits of a hash, so the count is a power of two.
+const EDGE_SLOTS: usize = 4096;
+
+/// Selecting high product bits lets lower offset bits influence the slot even when offsets share trailing zeros.
+fn edge_slot(edge: u64) -> usize {
+    (edge.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (u64::BITS - EDGE_SLOTS.trailing_zeros())) as usize
+}
+
+/// `Edges` counts the read ranges that [`Staging`] holds: `begins` by the slot of each range's first byte offset
+/// and `ends` by the slot of the offset behind its last byte. A zero in `begins` rules out a held range that
+/// starts at an offset of that slot, and a zero in `ends` one that ends there. A count that reached `u8::MAX`
+/// stays there until [`clear`](Self::clear).
+struct Edges {
+    begins: Box<[u8; EDGE_SLOTS]>,
+    ends: Box<[u8; EDGE_SLOTS]>,
+}
+
+impl Edges {
+    fn new() -> Self {
+        Self {
+            begins: Box::new([0; EDGE_SLOTS]),
+            ends: Box::new([0; EDGE_SLOTS]),
+        }
+    }
+
+    fn keep(&mut self, (began, ended): (u64, u64)) {
+        for count in [
+            &mut self.begins[edge_slot(began)],
+            &mut self.ends[edge_slot(ended)],
+        ] {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    fn forget(&mut self, (began, ended): (u64, u64)) {
+        for count in [
+            &mut self.begins[edge_slot(began)],
+            &mut self.ends[edge_slot(ended)],
+        ] {
+            if *count != u8::MAX {
+                *count = count.saturating_sub(1);
+            }
+        }
+    }
+
+    /// `false` rules out a held range that ends at `start` and one that begins at `end`.
+    fn may_touch(&self, (start, end): (u64, u64)) -> bool {
+        self.ends[edge_slot(start)] != 0 || self.begins[edge_slot(end)] != 0
+    }
+
+    fn clear(&mut self) {
+        self.begins.fill(0);
+        self.ends.fill(0);
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// `LOOKED` counts the read ranges that placements of new reads compared on this thread.
@@ -79,7 +135,10 @@ pub(crate) struct Staging {
     free: Vec<u32>,
     placed: Box<[u32]>,
     queues: Box<[Queue]>,
+    /// Each record's read range, or [`NO_READ`]. [`keep_read`](Self::keep_read),
+    /// [`forget_read`](Self::forget_read) and [`discard`](Self::discard) update `ranges` and `edges` together.
     ranges: Box<[(u64, u64)]>,
+    edges: Edges,
     commands: u32,
     first: usize,
     second_at: u32,
@@ -156,6 +215,7 @@ impl Slots {
                 })
                 .collect(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
+            edges: Edges::new(),
             commands,
             first,
             second_at: second_at.min(commands),
@@ -270,9 +330,16 @@ impl Staging {
         Some(index)
     }
 
+    /// With multiple qpairs, a read uses the first touching held range's qpair that has room, and otherwise the
+    /// qpair [`open`](Self::open) selects. `accept_read` scans held ranges only when
+    /// `edges.may_touch((start, end))` returns `true`.
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
         if self.queues.len() == 1 {
             return self.accept_on(token, 0);
+        }
+        if !self.edges.may_touch((start, end)) {
+            let pair = self.open(end - start);
+            return self.accept_on(token, pair);
         }
         let joins = |&(began, ended): &(u64, u64)| {
             #[cfg(test)]
@@ -294,7 +361,18 @@ impl Staging {
     }
 
     pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
-        self.ranges[index as usize] = range;
+        self.forget_read(index);
+        if range != NO_READ {
+            self.ranges[index as usize] = range;
+            self.edges.keep(range);
+        }
+    }
+
+    fn forget_read(&mut self, index: u32) {
+        let range = std::mem::replace(&mut self.ranges[index as usize], NO_READ);
+        if range != NO_READ {
+            self.edges.forget(range);
+        }
     }
 
     pub(crate) fn reading(&self) -> (u32, u32) {
@@ -438,7 +516,7 @@ impl Staging {
             self.queues[self.placed[index as usize] as usize].out -= 1;
         }
         self.records[index as usize] = Record::Free;
-        self.ranges[index as usize] = NO_READ;
+        self.forget_read(index);
         self.free.push(index);
     }
 
@@ -468,7 +546,7 @@ impl Staging {
         if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
             self.note_event(index, status);
         }
-        self.ranges[index as usize] = NO_READ;
+        self.forget_read(index);
         let pair = self.placed[index as usize];
         self.crossed += u64::from(self.polled != Some(pair));
         let out = &mut self.queues[pair as usize].out;
@@ -551,6 +629,7 @@ impl Staging {
             (queue.out, queue.rung) = (0, 0);
         }
         self.ranges.fill(NO_READ);
+        self.edges.clear();
         self.held.clear();
         self.parts.clear();
         self.failed_write = false;
