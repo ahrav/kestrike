@@ -397,14 +397,15 @@ impl Begins {
 }
 
 /// One incarnation over `world`, as C or, where the world is not the standby's, as A, with the statuses it
-/// published. A tenure stops at the first serving turn whose owner holds an entry, and a wait at its second view
-/// period. The cell is read at each reading of the turn clock, at each view period and behind the run.
+/// published, all of them through its link. A tenure stops at the first serving turn whose owner holds an entry, and
+/// a wait at its second view period. The cell is read at each reading of the turn clock, at each view period and
+/// behind the run.
 ///
 /// It starts unsettled, as its supervisor starts it: C's wait is the first run of C's supervisor, A's runs follow
 /// A's takeover, and no run here follows one that served.
 fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
     let (link, taken) = (Link::default(), RefCell::new(Vec::new()));
-    let take = || taken.borrow_mut().extend(link.status.take());
+    let take = || (taken.borrow_mut()).extend(std::iter::from_fn(|| link.status.take()));
     let (from, logged) = (road(&world.store), commands(&world.registry).len());
     let mut reading = begins.reading;
     let mut park = take;
@@ -429,8 +430,8 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
     let ran = incarnation(world, &link, drive);
     take();
     let ending = ran.ending.expect("an incarnation ends");
-    let mut statuses = taken.take();
-    statuses.extend(ending.unpublished.map(|status| *status));
+    assert_eq!(ending.unpublished, None, "the link took each status");
+    let statuses = taken.take();
     let part = ran.status.recovery(0);
     let record = shard_now(&world.store);
     let ends = Ends {
