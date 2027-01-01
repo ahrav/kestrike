@@ -1038,9 +1038,12 @@ mod tests {
     }
 
     /// The reader plants the mount IDs of the sticky directory and of the
-    /// directory in it, and the ID 7 for each one above. The call refuses
-    /// that directory, one that stands and one it makes, where the two
-    /// differ or either is unread.
+    /// directory in it, and the ID 7 for each one above. Where every user or
+    /// the group alone can write the sticky directory, the call refuses the
+    /// one in it, one that stands and one it makes, where the two differ or
+    /// either is unread, and makes nothing below it. It passes both where the
+    /// two are one, and where the sticky directory has no write bit but its
+    /// owner's. Each call that makes one takes a name of its own.
     #[test]
     fn a_directory_under_a_sticky_parent_is_refused_unless_both_read_one_mount_id() {
         use std::os::unix::fs::PermissionsExt;
@@ -1048,15 +1051,22 @@ mod tests {
         let dir = scratch("mount");
         let sticky = dir.join("sticky");
         private_dir(&sticky).expect("a directory");
-        private_dir(&sticky.join("standing")).expect("a directory");
-        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("its mode");
+        private_dir(&sticky.join("standing/state")).expect("a directory");
         let unread = || io::Error::from_raw_os_error(libc::ENOSYS);
-        for (above, below) in [
-            (Some(7), Some(8)),
-            (None, Some(8)),
-            (Some(7), None),
-            (None, None),
-        ] {
+        for (row, (mode, above, below, refuses)) in [
+            (0o1777, Some(7), Some(8), true),
+            (0o1777, None, Some(8), true),
+            (0o1777, Some(7), None, true),
+            (0o1777, None, None, true),
+            (0o1777, Some(8), Some(8), false),
+            (0o1775, Some(7), Some(8), true),
+            (0o1775, Some(8), Some(8), false),
+            (0o1755, Some(7), Some(8), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("its mode");
             let planted = |file: &File| {
                 let held = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
                 let id = match held.strip_prefix(&sticky) {
@@ -1066,10 +1076,20 @@ mod tests {
                 };
                 id.ok_or_else(unread)
             };
-            for (name, create) in [("standing", false), ("made", true)] {
+            let made = format!("made-{row}");
+            for (name, create) in [("standing", false), (made.as_str(), true)] {
                 let level = sticky.join(name);
-                let refused = private_by(&level.join("state"), create, planted);
-                let refused = refused.expect_err("the level under the sticky parent");
+                let state = level.join("state");
+                assert_eq!(level.exists(), !create, "{name}");
+                let walked = private_by(&state, create, planted);
+                assert!(level.is_dir(), "{name}");
+                if !refuses {
+                    walked.expect(name);
+                    assert!(state.is_dir(), "{name}");
+                    continue;
+                }
+                assert_eq!(state.exists(), !create, "{name}");
+                let refused = walked.expect_err(name);
                 assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
                 assert_eq!(
                     refused.to_string(),
@@ -1079,7 +1099,7 @@ mod tests {
                         level.display(),
                         sticky.display()
                     ),
-                    "{above:?} {below:?}"
+                    "{mode:o} {above:?} {below:?}"
                 );
             }
         }
