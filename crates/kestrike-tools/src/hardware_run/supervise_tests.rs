@@ -1450,7 +1450,7 @@ fn a_marker_that_fails_by_another_error_leaves_the_case_to_the_ending_step() {
     assert_eq!(member(&entry, "stop"), string("lane error"));
     assert!(
         lane.held().is_empty(),
-        "a hold that fails leaves the held list as it stood"
+        "a hold that fails for a member its entry lacks leaves the held list as it stood"
     );
     assert_eq!(place.markers(), [sentinel], "the sentinel guards the host");
 }
@@ -2096,7 +2096,10 @@ fn a_failed_ending_step_behind_a_written_marker_refuses_the_lane_s_next_case() {
     assert!(run.armed(), "the role arms its parent-death signal");
     let ending = lane.end(&mut reaped.0, &mut Object::new());
     assert!(matches!(ending, Err(Error::Custody(_))), "{ending:?}");
-    assert!(lane.held().is_empty(), "the failed hold adds no row");
+    assert!(
+        lane.held().is_empty(),
+        "a hold that fails for a member its entry lacks adds no row"
+    );
     refused_as_busy(&mut lane, "run-marked-unheld-next");
     assert_eq!(place.markers(), [marker], "the first group's marker stands");
     assert_eq!(

@@ -1833,9 +1833,9 @@ fn a_device_marker_whose_first_write_failed_is_written_at_the_grace_s_end_with_i
     }
 }
 
-/// The sentence of the device marker that the ending step lays where it contradicts a close
-/// that read clean, for an entry that names no mappings file.
-const CONTRADICTED: &str = "the stop of the case's device functions is unproven: the ready case exited 0 inside its grace behind SIGTERM with an empty group, and the ending step did not show its group gone; no mappings file names its port";
+/// The sentence of the device marker that the ending step lays behind a close that read clean,
+/// where the step fails or holds the group, for an entry that names no mappings file.
+const UNCONFIRMED: &str = "the stop of the case's device functions is unproven: the close read the ready case's exit 0 inside its grace behind SIGTERM and no other member of its group, and the ending step failed or held the group; no mappings file names its port";
 
 /// A ready case exits 0 on SIGTERM inside its grace, and the close's census of the lane's
 /// built process table lists no member of its group, so the close reads clean: it asks no
@@ -1936,7 +1936,7 @@ fn an_ending_step_that_does_not_confirm_a_clean_close_leaves_the_host_held_behin
             }
         };
         let ended = lane.end(&mut handle, &mut entry);
-        let custody = device_custody(CONTRADICTED);
+        let custody = device_custody(UNCONFIRMED);
         let mut rows = vec![(0, Text::from(custody.as_str()))];
         if road == "held" {
             ended.unwrap();

@@ -1,6 +1,7 @@
 //! A [`Lane`] is the state of one role's cases on a host: the role's custody over the resolved
 //! custody directory, its observer log, its clocks, the lane's recorded signal, the rows of what
-//! it holds and the role's first failure. A row names a group that a hold found alive or, under
+//! it holds and the role's first failure. A row names a group that a hold found alive, that
+//! stands behind its SIGKILL or whose hold by the ending step returned an error, or, under
 //! group 0, a host that a marker with no process group holds. [`Lane::wait_after`] waits for the
 //! predecessor's readiness, and `relay` appends a case's observations to the log.
 //!

@@ -10,15 +10,15 @@
 //! is written once more on the later of those roads that applies, for its first cause. A
 //! marker counts as written only where its write passed. A close that reads clean and leaves
 //! no written marker leaves the write to the ending step, which makes it through
-//! [`Lane::unconfirmed`] where it does not show the group gone, for the first cause of a
-//! marker whose write failed. Where the ending step's hold does not prove the stop of the
-//! case's group and no written marker stands for the case, the step writes the marker through
-//! [`Lane::unheld`]. The marker names no
+//! [`Lane::unconfirmed`] where it fails or holds the group, with the first cause where the
+//! close's write of a marker failed. Where the ending step's hold does not prove the stop of
+//! the case's group and no written marker stands for the case, the step writes the marker
+//! through [`Lane::unheld`]. The marker names no
 //! process group, so, once written, it holds the host whatever becomes of the group, and the
 //! lane holds a row of it under group 0, by which the role exits 4 where its lines are written
 //! and 1 where one of them cannot be. An acknowledged containment attempts the marker's removal
 //! and leaves no row; a removal that fails leaves the file, which still holds the host. An
-//! operator's removal of the file releases the host. A reboot releases it where the next
+//! operator's removal of the file releases this hold alone. A reboot releases it where the next
 //! reading of the custody directory reads the marker, the boot identity it records and the
 //! present one: a marker or a boot identity that cannot be read still holds.
 
@@ -49,8 +49,9 @@ const OUTLIVED: &str = "the ready case outlived its grace behind SIGTERM";
 const UNCLEAN: &str = "the ready case ended inside its grace behind SIGTERM with no clean close";
 
 /// Why that stop is unproven where a close read clean, the leader's exit 0 inside its grace with
-/// no member read in its group, and the ending step then did not show the group gone.
-const UNCONFIRMED: &str = "the ready case exited 0 inside its grace behind SIGTERM with an empty group, and the ending step did not show its group gone";
+/// no other member read in its group, and the ending step then returned an error or held the
+/// group.
+const UNCONFIRMED: &str = "the close read the ready case's exit 0 inside its grace behind SIGTERM and no other member of its group, and the ending step failed or held the group";
 
 /// Why that stop is unproven where the ending step's hold of the case's group returned an
 /// error, which follows these words in the marker, and no written marker stood for the case.
@@ -120,9 +121,9 @@ impl<C: Clocks> Lane<'_, C> {
     /// the withheld kill; a close that reaches neither, as one behind a clean exit, makes no
     /// second write and leaves it to the ending step.
     ///
-    /// A clean exit with an empty group that no written marker covers is not final: `close`
-    /// notes it in `supervised`, and [`Lane::end`] writes the marker where it does not show the
-    /// group gone, for the first cause of a marker whose write failed. `close` leaves the
+    /// A close that read clean and that no written marker covers is not final: `close`
+    /// notes it in `supervised`, and [`Lane::end`] writes the marker where it fails or holds the
+    /// group, with the first cause where a marker's write at the close failed. `close` leaves the
     /// marker as it stands at its return in `supervised` on every road, for the ending step.
     ///
     /// Unless the controller acknowledges the case's containment, the lane
@@ -267,8 +268,8 @@ impl<C: Clocks> Lane<'_, C> {
         *device = Some(self.mark_device(case, pgid, unproven));
     }
 
-    /// `unconfirmed` is the marking point of an ending step that did not show the group `pgid`
-    /// gone behind a close that read clean and left no written marker in `device`: the
+    /// `unconfirmed` is the marking point of an ending step that failed or held the group `pgid`
+    /// behind a close that read clean and left no written marker in `device`: the
     /// close's census can miss a member, so its clean result is final only behind an ending
     /// step that passes and holds no row for the group. [`Lane::end`] calls it for the case
     /// `case`, and it writes the marker as [`Lane::lay_at_the_end`] states.

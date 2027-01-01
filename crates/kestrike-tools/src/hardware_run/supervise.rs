@@ -100,9 +100,9 @@ pub struct Supervised {
     /// marker.
     unconfirmed: AtomicBool,
     /// The case's device marker as [`Lane::close`] left it at its return and as the ending
-    /// step's marking points then leave it: none where no close wrote one or an acknowledged
-    /// containment lifted it, and otherwise the marker of the last write, which stands in the
-    /// custody directory only where that write passed.
+    /// step's marking points then leave it: none where no close attempted one or an
+    /// acknowledged containment lifted it, and otherwise the marker of the last write, which
+    /// stands in the custody directory only where that write passed.
     device: Mutex<Option<Device>>,
     started: Option<u64>,
     ended: Result<Ended, Error>,
@@ -641,9 +641,10 @@ impl<C: Clocks> Lane<'_, C> {
     /// Where [`Lane::close`] read the case clean and left no written device marker, `end` takes
     /// that result as final only where it passes and holds no row for the group. On every other
     /// end, a group it holds, a member its probe finds and each other error among them, `end`
-    /// writes the device marker through [`Lane::unconfirmed`], for the first cause of a marker
-    /// whose write at the close failed, and holds its row under group 0, ahead of its
-    /// return: the close's census can miss a member, and the group's marker goes with the group.
+    /// writes the device marker through [`Lane::unconfirmed`] and holds its row under group 0,
+    /// ahead of its return: the close's census can miss a member, and the group's marker goes
+    /// with the group. Behind a marker whose write at the close failed, that write names the
+    /// marker's first cause, and its row takes the place of the first write's.
     ///
     /// After `end` succeeds, another call with the same `supervised` returns
     /// `Ok(())` immediately on the same lane. Another lane returns `Error::Refused`. `end` leaves the

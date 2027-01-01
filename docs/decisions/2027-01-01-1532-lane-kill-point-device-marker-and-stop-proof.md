@@ -86,33 +86,39 @@ the grace spent, and at the end inside the grace with no clean close.
 The lane holds one row for the marker, the row of the later write;
 where that write fails as well, the row carries the instruction to take
 the host offline and no file stands. A close that reaches neither
-point, as one behind a clean exit, makes no second write. The two new
-roads write no `device_stop` and no other member into the case's entry,
-no event into the observer's log and no `killed` marker.
+point, as one behind a clean exit, makes no second write and leaves it
+to the ending step, below. The two new roads write no `device_stop` and
+no other member into the case's entry, no event into the observer's log
+and no `killed` marker.
 
 The ending step (`Lane::end` of `hardware_run/supervise.rs`) writes the
 marker on a fourth road, through the same writer (`Lane::unconfirmed`
-of `hardware_run/close.rs`). A close that read clean, the leader's exit
-0 inside its grace with no member read in its group, and that wrote no
+of `hardware_run/close.rs`). A marker counts as written only where its
+write passed. A close that read clean, the leader's exit 0 inside its
+grace with no other member read in its group, and that left no written
 marker is final only where the ending step passes and holds no row for
 the group, the condition under which the role's end lifts the group's
 marker. On every other end the ending step writes the marker and holds
 its row under group 0 ahead of its return: where it holds the group for
-a member its census reads, where its hold of the group returns an
-error, where its probe of the kernel behind the leader's reap finds a
-member, and on each other error of the step, a clock that does not
-read, a leader that another waiter reaped and a probe that the kernel
-denies among them. `<why>` is
-`the ready case exited 0 inside its grace behind SIGTERM with an empty group, and the ending step did not show its group gone`.
-This road writes no member into the case's entry either. Cases hold
-three of those ends: a member the step holds, a member its probe finds
-and a reading of the clock that fails. Reason: the close's census, two
-passes over the process table, can miss a member that a fork hands on,
-and the group's marker goes once the group has gone, with nothing asked
-of the device. What it costs: an error of the
-ending step that has nothing to do with the device now holds the host
-until an operator shows the group gone or boots the host anew, by the
-roads the runbook has today.
+a member its census reads, where its probe of the kernel behind the
+leader's reap finds a member, and on each other error of the step, a
+clock that does not read, a leader that another waiter reaped and a
+probe that the kernel denies among them. `<why>` is
+`the close read the ready case's exit 0 inside its grace behind SIGTERM and no other member of its group, and the ending step failed or held the group`.
+Behind a marker whose write at the close's start failed, the step
+writes once more with the cause of the withheld kill, and the row of
+that write takes the place of the first one. This road writes no member
+into the case's entry either. Cases hold three of those ends: a member
+the step holds, a member its probe finds and a reading of the clock
+that fails, and one case holds that reading behind a marker whose first
+write failed. Reason: the close's census, two passes over the process
+table, can miss a member that a fork hands on, and the group's marker
+goes once the group has gone, with nothing asked of the device. What it
+costs: an error of the ending step that has nothing to do with the
+device now holds the host until the marker's file is removed, which its
+release text allows once the case's device functions are shown stopped
+or the host is contained, or until a sweep reads it as the marker of an
+earlier boot. A removal of the file releases this hold alone.
 
 One place lifts the marker: the branch of `Lane::close` that reads
 `acknowledged: true` in the entry's `containment`, the controller's
@@ -125,7 +131,7 @@ under group 0 with the custody text. A role that holds a row exits 4
 where its lines are written, and 1 where its verdict line or a custody
 line cannot be written. The end of the case's process group, the ending
 step's reap and every other answer of a controller leave the marker. An
-operator's removal of the file releases the host. A reboot releases it
+operator's removal of the file releases this hold alone. A reboot releases it
 where the next reading of the directory reads the marker, the boot
 identity it records and the present one: a marker or a boot identity
 that cannot be read still holds the host.
@@ -142,9 +148,11 @@ binding in one boot behind an end that is not proven.
 
 What an operator and the sweep see: a role that ended so prints the
 marker's custody line and exits 4 where it exited by its failure alone,
-or 1 where a line of its output cannot be written; the next sweep on
-the host refuses before any role with `custody held on this host`, and
-names the marker and its release text, while the marker holds. On the
+or 1 where a line of its output cannot be written. A sweep reads the
+custody directory it was given and no other, so every call has to name
+the same resolved directory: the next sweep that names it refuses
+before any role with `custody held on this host`, and names the marker
+and its release text, while the marker is judged held. On the
 fourth road an exit status changes: a role whose close read clean and
 whose ending step then returned an error with no row for the group, as
 where its probe finds a member behind the leader's reap, exited 2 and
@@ -155,11 +163,12 @@ error, in the next section.
 Limits, beside those of the entry of 2026-12-29. The lane cannot tell a
 ready case that a signal from outside ended while it drained cleanly
 from one whose device functions still run, so the host of either is
-held until a controller acknowledges the containment or an operator
-removes the file. A ready case that exits by itself, with no stop of
-the lane, and leaves a member of its group takes no marker: the lane
-holds that group by its own marker while a recorded member lives, and
-this decision leaves that road as it was.
+held until a controller acknowledges the containment, behind which the
+lane attempts the file's removal, or an operator removes the file. A
+ready case that exits by itself, with no stop of the lane, and leaves a
+member of its group takes no marker where the lane's hold of that group
+passes: the lane holds the group by its own marker while a recorded
+member lives, and this decision leaves that road as it was.
 
 ## A read that fails is no proof of a stop
 
@@ -171,10 +180,13 @@ which takes `ENOENT` and `ESRCH` as a process that is gone and returns
 every other failure, and it takes a task list as absent on those two
 errors alone. Each other failed read of a record or of a task list is
 the walk's error, `CustodyError::Processes`, at the first walk that
-meets it. One read inside the walk is outside that rule: the walk reads
-a member's `status` for the flag `CoreDumping` (`dumping`), and a
-status that cannot be read counts as an empty one, that of a member
-whose core the kernel does not dump. Where a walk returns an error, the
+meets it. Two reads inside the walk are outside that rule, both in
+`dumping`. The walk reads a member's `status` for the flag
+`CoreDumping`, and a status that cannot be read counts as an empty one,
+that of a member whose core the kernel does not dump. Behind that flag
+it reads the member's `stat` record once more for the number of the
+signal, and a record that cannot be read there gives the number 0 and
+no error. Where a walk returns an error, the
 proof gives no list: the close returns the error, records neither
 `stopped` nor `containment`, and asks no controller.
 
@@ -184,13 +196,25 @@ known: the ending step (`hold` of `hardware_run/supervise.rs`) holds a
 row for the group,
 `unknown: the stop of process group <pgid> is not proven: <error>; the group is left for an operator`,
 with the entry's `device_stop` behind it where the entry holds one, and
-returns the error; the group's marker stands. Of the close's error and
-the hold's, the role takes the first as its failure where it has no
-earlier one, and its verdict line prints the role's first failure. The
-role exits 4 where it exited 2, so the sweep that started it starts no
-further role on the host. One error of a hold takes no row: the one of
-the marker's write for an entry that lacks a member or holds a
-`custody` that is no text, which comes behind the proof. `Custody::hold`
+returns the error; the group's marker stands. That marker goes with the
+group, so the step also writes the device marker where no written one
+stands for the case, on a fifth road of that marker and through the
+same writer (`Lane::unheld` of `hardware_run/close.rs`), and holds its
+row under group 0. `<why>` is
+`the ending step did not prove the stop of the case's process group: <error>`;
+behind a marker whose earlier write failed, the write names that
+marker's first cause. Reason: the group's row stands in the role's
+memory alone, and a reading of the custody directory drops the group's
+marker once the group has ended, so a sweep of another episode was
+admitted to the boot with the stop of the case's device functions never
+shown. A case holds it: behind the group's end, a sweep of another
+episode that names the same custody directory ends with exit 4 and
+names the marker. Of the close's error and the hold's, the role takes
+the first as its failure where it has no earlier one, and its verdict
+line prints the role's first failure. The role exits 4 where it exited
+2, where its lines are written. One error of a hold takes no row and no
+device marker: the one of the group marker's write for an entry that
+lacks a member or holds a `custody` that is no text. `Custody::hold`
 itself pushes no row on an error, as before. No retry and no wait is
 added, and the walk at the limit stands as it was.
 

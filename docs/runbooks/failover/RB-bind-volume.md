@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 193 |
+| Revision | 194 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -2772,28 +2772,29 @@ What the read does not see:
   that role's own command, and `/var/tmp/kestrike-hardware-custody` where the command names none. A sweep of
   the lane passes its own `--custody` on to each role it starts, and a role can be run with no sweep. Where
   the role's command is not known, that directory is not known, and the account stays open. The lane writes
-  that marker where nothing showed the case's device functions stopped. Its `custody` names which of four
+  that marker where nothing showed the case's device functions stopped. Its `custody` names which of five
   ends that was: the case's kill was withheld at its kill point, for a custody notice in the case's output or
   for an output the lane could not read; the ready case outlived its grace behind SIGTERM; the ready case
-  ended inside its grace behind SIGTERM with no clean close; or the ready case exited 0 inside its grace
-  behind SIGTERM with an empty group, and the lane's ending step did not show its group gone. The marker
-  records the episode, the profile, the role and the case and names no process group, so the end of the
-  case's processes removes nothing of it, a clean exit inside the grace included. The lane attempts its
-  removal in one case alone, where the controller it asked acknowledged the case's containment in the same
-  close; a removal that failed leaves the file, and the file still holds. Behind every other end it stands
+  ended inside its grace behind SIGTERM with no clean close; the close read the ready case's exit 0 inside
+  its grace behind SIGTERM and no other member of its group, and the lane's ending step failed or held the
+  group; or the ending step did not prove the stop of the case's process group, and the marker names the
+  error of its hold. The marker records the episode, the profile, the role and the case and names no
+  process group, so the end of the case's processes removes nothing of it, a clean exit inside the grace
+  included. The lane attempts its removal in one case alone, where the controller it asked acknowledged
+  the case's containment in the same close; a removal that failed leaves the file, and the file still
+  holds. Behind every other end it stands
   until an operator removes the file, which its `release` allows once the case's device functions are shown
-  stopped or the host is contained, or until a sweep reads it as the marker of an earlier boot. While it
-  stands, a sweep of the lane starts no role on the host and prints `custody held on this host`; a marker
-  that a sweep cannot read, and each marker while the host's boot identity cannot be read, holds the host as
-  well. The role that wrote the marker ends with exit 4, the lane's status of a held host, where it wrote its
-  lines, and with exit 1 where a line of its output could not be written. A role ends with exit 4 as well
-  where it holds a row for the case's process group, with this marker or without it, and so on two ends that
-  earlier builds of the lane ended with exit 2: an ending step whose hold of the case's group returned an
-  error, but for the error of a member that the case's entry lacks, and an ending step that returned an error
-  behind a close that read clean, as where it finds a member of the group behind its leader's reap. A marker
+  stopped or the host is contained, or until a sweep reads it as the marker of an earlier boot. A sweep
+  reads the custody directory its command names and no other, so every call of the lane, a role's and a
+  sweep's, has to name the same resolved directory. While the marker is judged held there, a sweep of the
+  lane starts no role on the host and prints `custody held on this host`; a marker that a sweep cannot
+  read, and each marker while the host's boot identity cannot be read, is judged held as well. A role of
+  the lane that still holds a row at its end, for this marker or for a process group, ends with exit 4,
+  the lane's status of a held host, where its lines are written, and with exit 1 where a line of its
+  output could not be written. A marker
   whose `boot` is the present boot's is the lane's own record that the custody of the invocation it names is
   not shown ended, whatever that invocation's exit, and is a veto on the release. A custody directory that
-  holds no such marker shows nothing of an invocation: the lane writes the marker on those four ends alone,
+  holds no such marker shows nothing of an invocation: the lane writes the marker on those five ends alone,
   and a write that failed leaves none.
   One item of step 3's Deviation, and no second, sends a refused attach to this step, whichever way the step
   is entered, from the Entry points row or on the word of that Deviation's last item among them: an attach
@@ -5164,7 +5165,7 @@ statements, and what does not:
   status 1 for a PID that is gone and no heading for a PID list it cannot parse, ran on the host of that
   earlier form
   (procps-ng 3.3.17).
-- The hardware lane's marker (step 4): that the lane writes `device-<episode>-<pgid>.json` on the four ends
+- The hardware lane's marker (step 4): that the lane writes `device-<episode>-<pgid>.json` on the five ends
   the step's account names, with no process group named in it, and attempts its removal on an acknowledged
   containment alone, is the code of the lane's close and of its ending step, which cases of the tools crate
   hold on a worker, over child processes they start themselves and with no device. The repository records 0
