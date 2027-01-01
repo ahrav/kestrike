@@ -223,20 +223,20 @@ pub(super) fn each_edit(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
         let (Step::Whole(op) | Step::Open(_, op)) = steps[at] else {
             continue;
         };
-        let mut shut = at;
-        if let Step::Open(name, _) = steps[at] {
-            let end = steps.iter().position(|step| *step == Step::Shut(name));
-            shut = end.unwrap_or(steps.len() - 1);
-        }
+        // The operation's last step, where it has one.
+        let end = match steps[at] {
+            Step::Open(name, _) => steps.iter().position(|step| *step == Step::Shut(name)),
+            _ => Some(at),
+        };
         if op.act != Act::Capture {
             let mut out = steps.to_vec();
-            if shut > at {
-                out.remove(shut);
+            if let Some(end) = end.filter(|&end| end > at) {
+                out.remove(end);
             }
             out.remove(at);
             visit(&out);
             let mut twice = steps.to_vec();
-            twice.insert(shut + 1, Step::Whole(op));
+            twice.insert(end.map_or(steps.len(), |end| end + 1), Step::Whole(op));
             visit(&twice);
         }
         let publishes = matches!(op.act, Act::Publish | Act::Settle);

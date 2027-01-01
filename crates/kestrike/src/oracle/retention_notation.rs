@@ -29,12 +29,13 @@
 //! | `~` | a publication, an invalidation | the request did not record its target tenure |
 //! | `+` | a capture, a damage | A's second pair of units in place of its first |
 //!
-//! On another operation a mark would stand in no row, so [`rows`] refuses it. Ahead of
-//! an operation but an activation, `0'` says that tenure 0 recorded it behind a
-//! later activation. `(1x3?` opens an operation that `)1` closes, or the history's
-//! end. A hit, `hA` or `jA`, has the row of its release behind it, and no other
-//! operation has one. A and B are the labels of the judged key, C is one of the
-//! other key.
+//! On another operation a mark would stand in no row, so [`rows`] refuses it, and
+//! [`steps`] a mark that another one overwrites, as in `A1?!`, or one behind a closing
+//! token. Ahead of an operation but an activation, `0'` says that tenure 0 recorded it
+//! behind a later activation, as in `0'hA` and `0'1<A`. `(1x3?` opens an operation
+//! that `)1` closes, or the history's end. A hit, `hA` or `jA`, has the row of its
+//! release behind it, and no other operation has one. A and B are the labels of the
+//! judged key, C is one of the other key.
 
 use super::action::ActionKind;
 use super::coverage::Cover;
@@ -45,6 +46,7 @@ use super::outcome::{NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
 use super::script::{Open, Script};
 use super::tenure::Place;
+use std::mem::replace;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Act {
@@ -200,15 +202,17 @@ fn head(rest: &mut Rest<'_>) -> Op {
         cut: 0,
         second_units: false,
     };
-    if let Some(number) = rest.number() {
-        if rest.take('<') {
-            op.act = Act::Capture;
-            op.cut = number;
-            op.label = rest.label();
-            return op;
-        }
-        assert!(rest.take('\''), "no operation at {:?}", rest.0);
-        op.tenure = Some(number);
+    let mut number = rest.number();
+    if rest.take('\'') {
+        op.tenure = Some(number.expect("a tenure's mark names the tenure"));
+        number = rest.number();
+    }
+    if let Some(cut) = number {
+        assert!(rest.take('<'), "no operation at {:?}", rest.0);
+        op.act = Act::Capture;
+        op.cut = cut;
+        op.label = rest.label();
+        return op;
     }
     let labelled = [
         ('f', Act::Fill),
@@ -263,30 +267,34 @@ fn step(text: &str) -> Step {
         rest.0 = behind;
     }
     if let (true, Some(name)) = (shut, name) {
+        assert!(rest.0.is_empty(), "a mark behind a closing token in {text}");
         return Step::Shut(name);
     }
     let mut op = head(&mut rest);
     while !rest.0.is_empty() {
-        if rest.take('w') {
-            op.witness = true;
+        let free = if rest.take('w') {
+            !replace(&mut op.witness, true)
         } else if rest.take('?') {
-            op.said = Said::TimedOut;
+            replace(&mut op.said, Said::TimedOut) == Said::Acknowledged
         } else if rest.take('!') {
-            op.said = Said::Refused;
+            replace(&mut op.said, Said::Refused) == Said::Acknowledged
         } else if rest.take('~') {
-            op.unplaced = true;
+            !replace(&mut op.unplaced, true)
         } else if rest.take('+') {
-            op.second_units = true;
+            !replace(&mut op.second_units, true)
         } else if rest.take('@') {
-            op.clock = Some(if rest.take('-') {
+            let clock = if rest.take('-') {
                 ClockSample::Unavailable
             } else {
                 ClockSample::Seconds(rest.number().expect("a sample names its second"))
-            });
+            };
+            op.clock.replace(clock).is_none()
         } else {
             assert!(rest.take('<'), "no mark at {:?} of {text}", rest.0);
-            op.deadline = Some(rest.number().expect("a deadline names its second"));
-        }
+            let second = rest.number().expect("a deadline names its second");
+            op.deadline.replace(second).is_none()
+        };
+        assert!(free, "a mark overwrites another one in {text}");
     }
     name.map_or(Step::Whole(op), |name| Step::Open(name, op))
 }

@@ -9,6 +9,7 @@ use super::action::ActionKind;
 use super::checker::check;
 use super::golden::{J, K};
 use super::history::History;
+use super::ids::Tenure;
 use super::obligation::Obligation;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
@@ -19,6 +20,7 @@ use super::retention_notation::{Step, line, rows, steps, stored};
 use super::row::Row;
 use super::verdict::{Verdict, Violation};
 use std::collections::HashSet;
+use std::panic::catch_unwind;
 
 /// The definition's word on both keys: the first key that fails gives the fault.
 fn defined(rows: &[Row]) -> Option<Fault> {
@@ -101,7 +103,9 @@ fn four_orders(rows: &[Row]) -> Vec<History> {
         .collect()
 }
 
-/// The number of the step, from one, that records the row of `fault`.
+/// The number of the step, from one, at which `fault`'s operation opened, also
+/// where it stayed open across later steps. A publication apart from its fill has a
+/// step of its own.
 fn step_of(steps: &[Step], fault: Fault) -> usize {
     let breaks = |row: &Row| (row.op, row.kind) == (fault.op, fault.kind);
     let records = |at: &usize| rows(&steps[..*at]).is_some_and(|rows| rows.iter().any(breaks));
@@ -121,7 +125,11 @@ fn hold(named: &[Named]) -> usize {
         assert_eq!(said, (due, at), "{history}");
         let mut counts = Counts::default();
         counts.take(&rows);
-        let parts = counts.wrong_passes + counts.wrong_failures + counts.orders_part;
+        assert_eq!(
+            counts.orders_part, 0,
+            "the storage orders part on {history}"
+        );
+        let parts = counts.wrong_passes + counts.wrong_failures;
         let others = counts.other_rule + counts.other_row + counts.other_key_rule;
         let found = match (parts, others) {
             (0, 0) => SAME,
@@ -136,7 +144,7 @@ fn hold(named: &[Named]) -> usize {
 
 #[test]
 fn the_definition_gives_each_named_history_the_word_that_is_due() {
-    assert_eq!(hold(NAMED), 19);
+    assert_eq!(hold(NAMED), 22);
 }
 
 #[test]
@@ -172,6 +180,48 @@ fn a_mark_of_another_operation_makes_no_history() {
 }
 
 #[test]
+fn a_mark_that_another_one_overwrites_or_behind_a_closing_token_is_refused() {
+    let overwrites = "a mark overwrites another one";
+    let refused = [
+        ("A1w? 0<A!? A2? 1<A T<1 rA", overwrites),
+        ("A1ww", overwrites),
+        ("A1??", overwrites),
+        ("A1?!", overwrites),
+        ("A1~~", overwrites),
+        ("0<A++", overwrites),
+        ("m@5@5", overwrites),
+        ("A1@-@5", overwrites),
+        ("A1<5<9", overwrites),
+        ("(1x1? )1!", "a mark behind a closing token"),
+    ];
+    for (history, text) in refused {
+        let panic = catch_unwind(|| steps(history)).expect_err(history);
+        let said = panic.downcast::<String>().expect(history);
+        assert!(said.contains(text), "{history}: {said}");
+    }
+}
+
+#[test]
+fn the_mark_of_a_tenure_ahead_of_a_capture_stands_in_its_row() {
+    let history = "A1 0<A T<0 0'1<A";
+    let steps = steps(history);
+    assert_eq!(line(&steps), history);
+    let rows = rows(&steps).expect(history);
+    let captures = rows.iter().filter(|row| row.kind == ActionKind::Captured);
+    let tenures: Vec<_> = captures.map(|row| row.tenure).collect();
+    assert_eq!(tenures, [None, Some(Tenure::INITIAL)]);
+}
+
+#[test]
+fn an_edit_that_takes_out_an_operation_never_closed_leaves_the_last_step() {
+    let mut edits = Vec::new();
+    each_edit(&steps("A1 0<A (1x1? T<0"), &mut |edited| {
+        edits.push(line(edited));
+    });
+    assert!(edits.iter().any(|edit| edit == "A1 0<A T<0"), "{edits:?}");
+}
+
+#[test]
 fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
     let mut counts = Counts::default();
     let mut met = HashSet::new();
@@ -190,14 +240,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_914,
-        wrong_passes: 1_268,
-        wrong_failures: 332,
+        histories: 5_087,
+        wrong_passes: 1_269,
+        wrong_failures: 372,
         other_rule: 312,
-        other_row: 115,
+        other_row: 161,
         other_key_rule: 153,
         orders_part: 0,
-        orders_differ: 69,
+        orders_differ: 104,
     };
     assert_eq!(counts, registered);
 }
@@ -233,8 +283,9 @@ enum Stands {
     Parts,
 }
 
-/// A history with the rule that it breaks, the step that breaks it, from one, and
-/// how the check's word stands against the definition's.
+/// A history with the rule that it breaks, the step at which the operation that
+/// breaks it opened, from one, and how the check's word stands against the
+/// definition's.
 type Named = (&'static str, &'static str, usize, Stands);
 
 /// Each breaks the recorder's rule: a label is acknowledged behind its own
@@ -508,10 +559,10 @@ const NAMED: &[Named] = &[
     ("A1w? A2?@- 0<A T<0", PASS, 0, SAME),
     ("A1 0<A x1?@- T<0", LOST, 2, SAME),
     ("A1 0<A x1@- T<0", PASS, 0, SAME),
-    // A restore retires the damage ahead of it on the row units that it may have
-    // read, unless damage that counts struck one of them behind its start. Damage
-    // of a payload unit stays, and so does that of a capture made behind the
-    // restoring tenure's activation.
+    // A restore retires the damage ahead of it on the row units that it can have
+    // read, where each of them, were it the one read, leaves a capture that nothing
+    // excuses. Damage of a payload unit stays, and so does that of a row unit that
+    // only a capture behind the restoring tenure's activation names.
     ("A1 0<A qA T<0 rA T<0", LOST, 2, SAME),
     ("A1 0<A uA T<0 rA T<0", PASS, 0, SAME),
     ("A1 0<A T<0 (1rA qA )1 T<0", PASS, 0, PARTS),
@@ -526,6 +577,21 @@ const NAMED: &[Named] = &[
     ("A1 0<A 0<A+ qA qA+ T<0 rA T<0", LOST, 2, OTHER),
     ("A1 0<A 0<A+ qA T<0 rA qA+ T<0", PASS, 0, PARTS),
     ("A1 0<A uA T<0 0<A+ qA+ rA T<0", PASS, 0, PARTS),
+    ("A1 0<A uA T<0 0<A+ qA+ 0<A rA T<0", LOST, 7, OTHER),
+    // A unit whose captures all stay excused leaves a doubt: the restore may have read
+    // that one, and then it says nothing of the other.
+    ("A1 0<A uA 0<A+ T<0 qA+ rA T<0", PASS, 0, PARTS),
+    ("A1 0<A 0<A+ T<0 qA+ rA uA T<0", PASS, 0, PARTS),
+    // The restore undid the eviction, so the later activation is held to both captures.
+    ("A1 0<A eA 0<A+ qA+ T<0 rA qA T<0", PASS, 0, PARTS),
+    ("A1 0<A eA 0<A+ qA+ T<0 rA T<0", LOST, 2, OTHER),
+    // One capture of a unit that nothing excuses is enough, wherever it stands.
+    ("A1 0<A uA 0<A qA T<0 rA T<0", LOST, 4, SAME),
+    ("A1 0<A uA T<0 0<A qA rA T<0", LOST, 5, SAME),
+    ("A1 0<A 0<A+ qA+ T<0 rA qA 0<A T<0", LOST, 3, OTHER),
+    // The restore has to name the judged cut: the one from cut 1 retires nothing of
+    // cut 0.
+    ("A1 0<A qA 1<A T<1 rA T<0", PASS, 0, PARTS),
     ("A3 (1eA fB 0<A )1 pB5! T<0", LOST, 4, PARTS),
     ("A3 (1eA fB 0<A pB5! )1 T<0", PASS, 0, SAME),
     ("A1 eA (1neA 0<A )1 T<0", LOST, 4, PARTS),
