@@ -7613,12 +7613,13 @@ fn behind_an_emptied_open_the_row_of_the_standing_check_s_own_refill_backs_no_re
     );
 }
 
-/// One cycle that is settled behind `late` and killed, and its second tenure. Where `lacking`, the `reuse` of
-/// the first tenure reads the first filled key as a miss. The second tenure runs its pass and `quiet`, and
+/// One cycle that is settled behind `late` and killed, and its second tenure. Where `lacking[0]`, the `reuse`
+/// of the first tenure reads the first filled key as a miss, and where `lacking[1]`, the pass of the second
+/// tenure does. The second tenure runs its pass and `quiet`, and
 /// then `commands` with the cycle's state directory, its exercise and the first and the last filled key. It
 /// returns what `commands` returned.
 fn behind_a_settled_late_cycle<T: Send>(
-    lacking: bool,
+    lacking: [bool; 2],
     commands: impl FnOnce(&Path, &Exercise, (u64, u64)) -> T + Send,
 ) -> T {
     let given = late(SCALED_TIMEOUT_US);
@@ -7646,7 +7647,7 @@ fn behind_a_settled_late_cycle<T: Send>(
                 let call = commands::remote(exercise, acts, opening)?;
                 Ok(super::crash_tests::Changing {
                     call,
-                    miss: lacking.then_some(missed),
+                    miss: lacking[0].then_some(missed),
                     other: None,
                     sent: None,
                 })
@@ -7669,7 +7670,16 @@ fn behind_a_settled_late_cycle<T: Send>(
     let ends = (keys[0].0, keys[keys.len() - 1].0);
     let second = started(2, Some(NEXT_BOOT));
     let (second, done) = tenure(&cycle, (&mut rig, &mut kept), second, &delay, |_| {
-        let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+        let reading = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(super::crash_tests::Changing {
+                call,
+                miss: lacking[1].then_some(ends.0),
+                other: None,
+                sent: None,
+            })
+        };
+        let reused = reusing(exercise, own_euid(), reading, &mut clock_us);
         assert_eq!(reused, 0, "premise: the pass of start 2");
         let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
         assert_eq!(quiet.0, 0, "{}", quiet.1);
@@ -7688,26 +7698,27 @@ fn behind_a_settled_late_cycle<T: Send>(
 #[test]
 fn a_settle_record_and_an_armed_record_of_the_judged_start_that_do_not_read_stand_beside_a_counted_miss()
  {
-    let (plain, unsettled, unarmed) = behind_a_settled_late_cycle(false, |dir, exercise, ends| {
-        // One check that misses `miss`, with its report.
-        let judged = |miss: Option<u64>| {
-            let checked = check_changed(exercise, (miss, None));
-            (checked, check_report(dir, 2))
-        };
-        let key = Some(ends.0);
-        let plain = judged(key);
-        let settle = record_name("settle", 1);
-        let stated = state::read(dir, &settle).unwrap();
-        let stated = stated.expect("the settle record");
-        state::publish(dir, &settle, b"no record\n").unwrap();
-        let unsettled = [judged(key), judged(None)];
-        state::publish(dir, &settle, stated.as_bytes()).unwrap();
-        let armed = dir.join(record_name("armed", 2));
-        std::fs::write(&armed, b"no record\n").unwrap();
-        let unarmed = [judged(key), judged(None)];
-        std::fs::remove_file(&armed).unwrap();
-        (plain, unsettled, unarmed)
-    });
+    let (plain, unsettled, unarmed) =
+        behind_a_settled_late_cycle([false, false], |dir, exercise, ends| {
+            // One check that misses `miss`, with its report.
+            let judged = |miss: Option<u64>| {
+                let checked = check_changed(exercise, (miss, None));
+                (checked, check_report(dir, 2))
+            };
+            let key = Some(ends.0);
+            let plain = judged(key);
+            let settle = record_name("settle", 1);
+            let stated = state::read(dir, &settle).unwrap();
+            let stated = stated.expect("the settle record");
+            state::publish(dir, &settle, b"no record\n").unwrap();
+            let unsettled = [judged(key), judged(None)];
+            state::publish(dir, &settle, stated.as_bytes()).unwrap();
+            let armed = dir.join(record_name("armed", 2));
+            std::fs::write(&armed, b"no record\n").unwrap();
+            let unarmed = [judged(key), judged(None)];
+            std::fs::remove_file(&armed).unwrap();
+            (plain, unsettled, unarmed)
+        });
     let ((exit, result), report) = plain;
     assert_eq!(
         (
@@ -7755,14 +7766,15 @@ fn a_settle_record_and_an_armed_record_of_the_judged_start_that_do_not_read_stan
 /// `check:missed-fill`, in a report whose scan reads unfinished.
 #[test]
 fn a_scan_behind_late_that_does_not_finish_keeps_a_miss_that_a_reuse_record_of_the_cycle_carries() {
-    let (finished, cut) = behind_a_settled_late_cycle(true, |dir, exercise, (_, later)| {
-        let finished = (check_changed(exercise, (None, None)), check_report(dir, 2));
-        let cut = check_through(exercise, |exercise, acts, opening| {
-            let call = commands::remote(exercise, acts, opening)?;
-            Ok(cut_short(call, opening, (None, later)))
+    let (finished, cut) =
+        behind_a_settled_late_cycle([true, false], |dir, exercise, (_, later)| {
+            let finished = (check_changed(exercise, (None, None)), check_report(dir, 2));
+            let cut = check_through(exercise, |exercise, acts, opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(cut_short(call, opening, (None, later)))
+            });
+            (finished, (cut, check_report(dir, 2)))
         });
-        (finished, (cut, check_report(dir, 2)))
-    });
     let ((exit, result), report) = finished;
     assert_eq!(
         (
@@ -7793,6 +7805,56 @@ fn a_scan_behind_late_that_does_not_finish_keeps_a_miss_that_a_reuse_record_of_t
             &json!(false)
         ),
         "a scan that ended at a read with no answer keeps the carried miss: {report}"
+    );
+}
+
+/// A scan behind `late` that ends on the channel judges the judged start's own record by its own debt. The
+/// cycle is settled behind `late` and killed, and the pass of start 2 reads a miss of one filled key, whose
+/// fill the interrupted session owes. A check whose scan finishes fails the cycle on that miss, by the rules
+/// of the start's own check. A check whose scan ends at a bare error in answer to a read prints no standing
+/// verdict, and none of those rules follows it: the miss that the start's own record names still fails the
+/// cycle, with `check:missed-fill`, in a report whose scan reads unfinished.
+#[test]
+fn a_scan_behind_late_that_does_not_finish_keeps_a_miss_of_an_owed_fill_in_the_judged_start_s_own_record()
+ {
+    let (finished, cut) =
+        behind_a_settled_late_cycle([false, true], |dir, exercise, (_, later)| {
+            let finished = (check_changed(exercise, (None, None)), check_report(dir, 2));
+            let cut = check_through(exercise, |exercise, acts, opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(cut_short(call, opening, (None, later)))
+            });
+            (finished, (cut, check_report(dir, 2)))
+        });
+    let ((exit, result), report) = finished;
+    assert_eq!(
+        (
+            exit,
+            result["reason_code"].as_str(),
+            &report["missed_failing"],
+            report.get("scan")
+        ),
+        (0, Some("check:missed-fill"), &json!(1), None),
+        "premise: behind a scan that finished the miss of the pass of start 2 fails the cycle: {report}"
+    );
+    let ((exit, result), report) = cut;
+    assert_eq!(
+        (
+            exit,
+            result["ok"].as_bool(),
+            result["reason_code"].as_str(),
+            report.get("missed_carried"),
+            &report["scan"]
+        ),
+        (
+            0,
+            Some(false),
+            Some("check:missed-fill"),
+            Some(&json!(1)),
+            &json!("unfinished")
+        ),
+        "a scan that ended at a read with no answer keeps the miss that the start's own record names: \
+         {report}"
     );
 }
 

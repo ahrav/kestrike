@@ -36,7 +36,9 @@ stand now. A settle record, and behind an interruption an armed record
 of the judged start, that does not read is a refusal beside a miss that
 the rules count, and ends no history ahead of that count. A check
 behind `late` whose scan did not finish keeps a miss that a reuse
-record carries, as it keeps a hit with other bytes. A record that names
+record carries, as it keeps a hit with other bytes, and judges the
+judged start's own record so too, since none of that start's own rules
+follows such a scan. A record that names
 a hit with other bytes and a miss is judged by its hit first, by the
 bytes of the ledger that the standing check holds, also where the
 ledger has left its name. A hit that the rules find

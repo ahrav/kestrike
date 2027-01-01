@@ -2108,7 +2108,9 @@ What a verdict of `check` rests on, beside the rules above:
   of the reuse records does not read, with the listing's refusal under `refused`. Behind `late`, a check
   whose scan ended ahead of its report fails the cycle with `check:missed-fill` where a reuse record of the
   cycle carries a miss that fails at the recovery that read it, as it fails the cycle on a hit with other
-  bytes, and its report states the count under `missed_carried`.
+  bytes, and its report states the count under `missed_carried`. The judged start's own record is one of
+  them there: no rule of that start's own check follows such a scan, so the record is judged by its own
+  debt, as the record of a start below it is.
 - **Which keys a pass could read.** A reuse record is held to the filled keys of the ledger's rows ahead
   of its first count, the first member of its `pass`: those alone its pass could read. One rule holds them
   at the record's admission and at the charge of its misses, behind an interrupted start and behind none.

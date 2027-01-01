@@ -3099,9 +3099,11 @@ fn unfinished(
     };
     // What the reuse records of the cycle carry to this check: a hit with other bytes, or the count of the
     // misses that fail at the recovery that read them. A carried miss was judged by its own recovery's
-    // records, so a scan that did not finish keeps it as it keeps a hit. What `changed` could not read is
+    // records, so a scan that did not finish keeps it as it keeps a hit. No rule of this start's own check
+    // follows a scan that did not finish, so the start's own record is judged here as the record of a start
+    // below it is, by its own debt. What `changed` could not read is
     // told and proves nothing here.
-    let (recorded, carried) = match changed(&held, &pattern, last) {
+    let (recorded, carried) = match changed(&held, &pattern, (last, false)) {
         Ok(Carried::Hit) => (true, 0),
         Ok(Carried::Misses(carried, unread)) => {
             if let Some(why) = unread {
@@ -3536,10 +3538,13 @@ pub(super) fn read_start(
 /// the record of a start below `last` stands behind an interrupted start, is admitted, names no hit with other
 /// bytes and names a key that missed, [`unserved`] judges its misses at that recovery, by the rules of that
 /// recovery's own `check`, and `changed` returns
-/// the sum of those that fail. The record of `last` itself carries none where the lookup of the start that
-/// `last` stands behind reads an interrupted start: the rules of its own `check` then read it. Where that
+/// the sum of those that fail. The record of `last` itself carries none where `ruled` holds, the rules of
+/// that start's own `check` following this call ([`judged`]), and the lookup of the start that
+/// `last` stands behind reads an interrupted start: those rules then read it. Where that
 /// lookup fails, it shows no such start, and the error is the record's as for a start below: a miss that
-/// the record names is then unread, and the cycle does not pass by it.
+/// the record names is then unread, and the cycle does not pass by it. Where `ruled` does not hold, behind a
+/// scan that did not finish ([`unfinished`]), no rule follows, and the record of `last` is judged as the
+/// record of a start below it is.
 /// A miss that a record of a start behind no interrupted start names is judged where no start below that
 /// start was interrupted, as [`uninterrupted`] reads the end records: in the pattern's own tenure, with no
 /// start below it, and behind clean stops alone. [`unserved_alone`] counts the misses that fail there, those
@@ -3586,7 +3591,11 @@ pub(super) fn read_start(
 /// fails, is then not passed over as one that names none. Beside a carried miss that fails, that record is
 /// no error: the count stands, and [`Carried::Misses`] names beside it the first thing that was not read, a
 /// record or a rule of a recovery's own check (PROVEN-MISS).
-fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, String> {
+fn changed(
+    held: &Held<'_>,
+    pattern: &Pattern,
+    (last, ruled): (u64, bool),
+) -> Result<Carried, String> {
     let (base, keys) = (&held.exercise.base, held.exercise.keys);
     let dir = base.state.as_path();
     let unlisted = |error: std::io::Error| format!("the reuse records: {:?}", error.kind());
@@ -3611,7 +3620,8 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
             ));
         };
         let (hit, named) = (!reused.other.is_empty(), !reused.missed.is_empty());
-        let carries = recovery < last && named;
+        // The record of `last` carries its misses where no rule of that start's own check follows this call.
+        let carries = (recovery < last || !ruled) && named;
         if !hit && !named {
             return Ok(Carried::Misses(0, None));
         }
@@ -4382,7 +4392,7 @@ pub(super) fn judged(
         loaded: sha256_of(&workload),
         named: std::cell::OnceCell::new(),
     };
-    let met = changed(&held, &pattern, last);
+    let met = changed(&held, &pattern, (last, true));
     // A pass of `reuse` that a signal cut, a reservation beside no reuse record, withholds the result at
     // whichever start up to the judged one it ran. A listing of the reservations that fails is a refusal as
     // well.
