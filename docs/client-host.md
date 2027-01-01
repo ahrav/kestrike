@@ -386,7 +386,9 @@ manager's default; under a start timeout of `infinity` the service manager
 ends a park ahead of `READY=1` only behind a stop of the unit, at the stop
 timeout. A served client also stops by itself, behind the word `loaded-stop`
 and behind a listener that failed: the service manager runs no stop job for
-that stop, so no stop timeout ends a park inside it. A stop or a restart of
+that stop, so no stop timeout ends a park inside it. Once `loaded-stop` has
+begun its load, it stops the start whether or not its asker still listens.
+A stop or a restart of
 the unit ends a park while serving, and one inside the client's own stop, the
 same way. None of these
 contains the device. A client asked to contain first writes the native log
@@ -588,7 +590,10 @@ recovery"). Three of them shape a caller that reads at a low rate:
   at a submit that the table refuses for another cause than `Busy`, at a
   submit that the word withholds because its asker has closed its end, or
   where `--limit-ms` leaves no time for a further one, and its reply
-  states the count of its attempts.
+  states the count of its attempts. Where the word read no attempt that
+  ended `Published`, its `put` fact names its last attempt alone:
+  `Unsubmitted` there says nothing of an attempt ahead of it, and one that
+  ended `Unknown` may have published.
 - **The first request behind a pause can fail while the owner serves.** A
   client with no request in flight sends no probe, and a unit of one owner
   opens a session

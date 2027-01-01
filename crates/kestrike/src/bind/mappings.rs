@@ -1583,7 +1583,8 @@ impl Mappings {
     /// file or from its read as `Other`, retaining the operation, path, and OS error as the cause.
     /// It returns `InvalidData` carrying [`Misplaced::Unread`](super::Misplaced::Unread), with the entry's name
     /// and the failed read's error, when a metadata read or a place read of the comparison between the opened
-    /// file and its pin fails, `NotFound` included.
+    /// file and its pin fails, `NotFound` included. Where the kernel gives no mount identity, a place read's
+    /// `Unsupported` is no such error: the comparison goes by device and inode number.
     /// It returns
     /// `InvalidData` for directories, special files, metadata `accept` refuses, or files longer than `bound` bytes,
     /// checked against the opened file's length before the read and against the bytes read after it.

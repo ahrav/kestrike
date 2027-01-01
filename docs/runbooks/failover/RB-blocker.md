@@ -727,10 +727,10 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
   that carries its entry reads its check, which step 3 routes. A report with no entry shows no outcome. A tenure of shared reach that withdrew `unheld`
   keeps its poll's cadence until a poll retires or deposes (POST-WITHDRAWAL-POLL in `failover/poll.rs`). Each poll
   judges by the last listing the owner took while that listing is at most one listing period old, and by no
-  listing otherwise (`view` in `host/duties.rs`). The owner asks the provider for one listing a listing period
+  listing otherwise (`view` in `host/duties.rs`). The owner plans one listing of the provider each listing period
   (`listing_us` of the owner's file, which is no shorter than the period of its polls, `view_us`; `list` in
-  `host/duties.rs`), so the polls between two listings judge by one listing: a second poll ahead of the owner's
-  next listing reads the records again and is no second look at the volume's attachments. For a second listing, wait
+  `host/duties.rs`), and a poll ahead of its next listing judges by the last one or by none: a second such poll
+  reads the records again and is no second look at the volume's attachments. For a second listing, wait
   one listing period: a poll whose view the owner submits more than `listing_us` behind the first poll's view
   carries no listing as old as the first poll's, and judges by a later listing or by none. Its authority submits no further Report unless a deposing
   command status owes one (the `pending` case below). Its polls read the last Report that completed, for less
