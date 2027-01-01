@@ -162,6 +162,12 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
+    /// Counts one following read as ended, for a case of a caller that reads the count.
+    #[cfg(test)]
+    pub(crate) fn count_following_end(&mut self) {
+        self.report.following_ended += 1;
+    }
+
     /// Every following-read terminal releases its read-share slot, decrements the count of outstanding following reads and increments `following_ended`. A `Failed` terminal also increments `following_failed` and ends following-read submission for the rest of the tenure.
     /// Dropping `terminal` returns its buffer to the pool.
     pub(super) fn apply_following(&mut self, terminal: Terminal<'a>) {

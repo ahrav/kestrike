@@ -1666,8 +1666,8 @@ fn turned<'w>(
             let report = owner.volume_report();
             assert_eq!(
                 status.io,
-                ended(&report),
-                "the status counts each payload and metadata command its turn's report counts as ended: \
+                ended(&report) + report.following_ended,
+                "the status counts each command its turn's report counts as ended, a following read among them: \
                  {status:?} {report:?}"
             );
             let registry = registry.borrow();
@@ -1733,6 +1733,36 @@ fn a_status_counts_a_following_read_in_io_from_its_end_on() {
         2,
         "behind the following read's end, one completed device command more"
     );
+}
+
+/// A following read belongs to no GET, so its end moves `following_ended` alone. The case counts one end between two
+/// statuses of an idle tenure, as the volume counts a following read's terminal, and reads the published `io`
+/// against the turn's own report.
+#[test]
+fn a_published_status_counts_a_following_read_from_its_end_on() {
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let mut apart = Vec::new();
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if apart.len() == 2 {
+                    owner.volume_mut().count_following_end();
+                }
+                let exit = duties.turn(owner, now);
+                let status = link.status.take().expect("each turn publishes a status");
+                apart.push(status.io - ended(&owner.volume_report()));
+                exit.or((apart.len() == 4).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            apart,
+            [0, 0, 1, 1],
+            "the ended commands of each status beside the payload and metadata commands of its report"
+        );
+    });
 }
 
 /// Whether nothing entered or left the table and the request census between two statuses: no command was
