@@ -909,8 +909,8 @@ mod deployed_tests {
         let rows: Vec<Row> = due.collect();
         let tape = Tape::checked(&rows).unwrap();
         standing_over(&plan, &mut |client, mut at, objects| {
-            let own = Front::tape((tape, at), objects, &plan).unwrap();
-            let other = Front::tape((tape, at), objects, &plan).unwrap();
+            let own = Front::tape((tape, at), objects, &plan, client).unwrap();
+            let other = Front::tape((tape, at), objects, &plan, client).unwrap();
             for (mut front, flights) in [(own, 1_u32), (other.limited(3), 3)] {
                 assert_eq!(step(&mut front, client, at), Ok(false));
                 let ran = (client.in_flight(), plan.stated(&front).load);

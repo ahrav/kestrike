@@ -11,7 +11,9 @@
 //!   time whatever its start. The rows start in their order, so a tape is refused where a row is due ahead of the one before
 //!   it: that row's sample would hold a wait that no owner caused. [`Tape::checked`] walks the rows for that. A caller runs
 //!   it ahead of the reading that the span begins at, so that no sample holds the walk, and nothing here holds it to that.
-//!   Nor does anything here hold the first step to the begin: what a caller does between the two stands in the samples of
+//!   The begin is a reading of the client's clock, held to the one ahead of it where the tape is armed: a begin below that
+//!   would give each row an intended time that the clock had passed, and no later step would show it. Nothing here bounds
+//!   the time from the begin to the first step: what a caller does between the two stands in the samples of
 //!   the rows that are due by then. A get that misses is answered by a fill of its object, which is started ahead of the
 //!   tape's next row and whose sample holds the get's intended time. That is the order of the starts. Where a flight is free
 //!   for the row as well, one turn sends both, and the product's client puts a get's frame ahead of a fill's.
@@ -159,21 +161,25 @@ impl<'r> Front<'r> {
         }
     }
 
-    /// The open-loop tape: each row of `tape` is due its offset behind `begin_us`, a reading of the clock that the steps
-    /// take, over as many flights as the load of `plan`. The work of this call between that reading and the first step does
-    /// not grow with the tape. No step's reading stands ahead of `begin_us`, or it is a cut.
+    /// The open-loop tape: each row of `tape` is due its offset behind `begin_us`, a reading of the clock that the turns of
+    /// `client` take, over as many flights as the load of `plan`. The work of this call between that reading and the first
+    /// step does not grow with the tape. The begin counts as the client's last reading, so no step's reading stands ahead of
+    /// it, or it is a cut. A caller can turn the client on between this call and the first step.
     ///
     /// # Errors
     ///
-    /// The cut says that the last row is due past the clock's end.
+    /// The cut says that the last row is due past the clock's end, or that the clock went back: `begin_us` stands below the
+    /// client's last reading.
     pub(super) fn tape(
         (tape, begin_us): (Tape<'r>, u64),
         objects: Objects<'r>,
         plan: &Plan,
+        client: &mut TapeClient<'_>,
     ) -> Result<Self, Cut> {
         if begin_us.checked_add(tape.last_us).is_none() {
             return Err(Cut::new("front: the last row is due past the clock's end"));
         }
+        client.read(&mut || Some(begin_us))?;
         Ok(Self {
             begin_us: Some(begin_us),
             ..Self::load(tape.rows, objects, plan)
@@ -252,7 +258,6 @@ impl<'r> Front<'r> {
             );
             return Err(Cut::new(why));
         }
-        client.follows(self.begin_us.unwrap_or(0));
         loop {
             self.turned(client, clock, take)?;
             let standing = self.standing;

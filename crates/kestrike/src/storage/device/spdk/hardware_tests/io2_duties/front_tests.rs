@@ -308,7 +308,7 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
             return true;
         };
         let begin_us = client.read(&mut || clock.read(received())).unwrap();
-        let armed = Front::tape((rows, begin_us), objects, &plan).unwrap();
+        let armed = Front::tape((rows, begin_us), objects, &plan, &mut client).unwrap();
         front = armed.limited(flights);
         left.stretches.push(Stretch {
             begin_us,
@@ -454,10 +454,14 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
     };
     let (rows, clock) = ([get(0, 0), get(0, 1)], Ticking::default());
     let (plan, tape) = (planned(&sized), Tape::checked(&rows).unwrap());
-    let mut front = Front::tape((tape, now_us()), objects, &plan).unwrap();
+    let mut front = None;
     let (mut read, mut sent_us, mut read_us) = (Vec::new(), 0, 0);
     watched_over(&plan, &mut |_| {}, &mut |turn| {
         let mut client = turn.client.borrow_mut();
+        let front = front.get_or_insert_with(|| {
+            let begin_us = clock.read(0).unwrap();
+            Front::tape((tape, begin_us), objects, &plan, &mut client).unwrap()
+        });
         let ends = frames(&client.net, 0).into_iter();
         let ends = ends.filter(|frame| frame.kind == Kind::Error).count();
         if client.in_flight() == 2 && ends < 2 && read.is_empty() {
@@ -529,23 +533,27 @@ fn a_tape_with_a_row_that_has_no_time_of_the_clock_is_refused() {
 /// it has a time behind both readings, so an arming that adds the offset of one of those takes both.
 #[test]
 fn a_checked_tape_is_armed_only_where_its_last_row_has_a_time_of_the_clock() {
-    let objects = Objects {
-        seed: SEED,
-        classes: &[],
-    };
     let rows = [get(0, 0), get(2, 1), get(6, 2)];
     let (plan, tape) = (planned(&mixed(4)), Tape::checked(&rows).unwrap());
-    let refused = |begin_us| Front::tape((tape, begin_us), objects, &plan).err();
-    assert_eq!(refused(u64::MAX - 6), None);
-    let why = Cut::new("front: the last row is due past the clock's end");
-    assert_eq!(refused(u64::MAX - 5), Some(why));
+    standing_over(&plan, &mut |client, _, objects| {
+        let mut refused = |begin_us| Front::tape((tape, begin_us), objects, &plan, client).err();
+        assert_eq!(refused(u64::MAX - 6), None);
+        let why = Cut::new("front: the last row is due past the clock's end");
+        assert_eq!(refused(u64::MAX - 5), Some(why));
+    });
 }
 
-/// The front of `rows` over the load of `plan`, its span begun at `at`, for a case that sets the clock: the walk over the
-/// rows takes none of its time.
-fn armed<'r>(plan: &Plan, rows: &'r [Row], at: u64, objects: Objects<'r>) -> Front<'r> {
+/// The front of `rows` over the load of `plan` and over `client`, its span begun at `at`, for a case that sets the clock:
+/// the walk over the rows takes none of its time.
+fn armed<'r>(
+    plan: &Plan,
+    rows: &'r [Row],
+    at: u64,
+    objects: Objects<'r>,
+    client: &mut TapeClient<'_>,
+) -> Front<'r> {
     let tape = Tape::checked(rows).unwrap();
-    Front::tape((tape, at), objects, plan).unwrap()
+    Front::tape((tape, at), objects, plan, client).unwrap()
 }
 
 /// What a record of the rows of the front that `plan` gives states, which a case reads for the plan's own figures.
@@ -573,7 +581,7 @@ fn a_row_starts_at_the_first_step_that_reads_its_time() {
     let plan = planned(&mixed(4));
     standing_over(&plan, &mut |client, at, objects| {
         let rows = [get(10, 0)];
-        let mut tape = armed(&plan, &rows, at, objects);
+        let mut tape = armed(&plan, &rows, at, objects, client);
         assert_eq!(step(&mut tape, client, at + 9), Ok(false));
         assert_eq!(client.in_flight(), 0, "a row ahead of its time");
         assert_eq!(step(&mut tape, client, at + 10), Ok(false));
@@ -589,7 +597,7 @@ fn a_row_that_comes_due_while_a_step_sends_starts_in_that_step() {
     let plan = planned(&mixed(4));
     standing_over(&plan, &mut |client, at, objects| {
         let rows = [get(0, 0), get(10, 1)];
-        let mut tape = armed(&plan, &rows, at, objects);
+        let mut tape = armed(&plan, &rows, at, objects, client);
         let mut readings = [at, at, at, at + 9].into_iter();
         let clock = &mut || readings.next().or(Some(at + 10));
         let none = &mut |sample| panic!("no request is answered: {sample:?}");
@@ -618,7 +626,7 @@ fn a_front_starts_as_many_flights_as_the_client_has_places_for_and_no_more() {
             for flights in [0, places + 1] {
                 let rows: Vec<Row> = due(flights).collect();
                 let tape = Tape::checked(&rows).unwrap();
-                let front = Front::tape((tape, at), objects, plan).unwrap();
+                let front = Front::tape((tape, at), objects, plan, client).unwrap();
                 let mut front = front.limited(flights);
                 let why = format!(
                     "front: {flights} flights over the {places} that the client has places for"
@@ -629,7 +637,7 @@ fn a_front_starts_as_many_flights_as_the_client_has_places_for_and_no_more() {
             for flights in [1, places] {
                 let rows: Vec<Row> = due(flights).collect();
                 let tape = Tape::checked(&rows).unwrap();
-                let front = Front::tape((tape, at), objects, plan).unwrap();
+                let front = Front::tape((tape, at), objects, plan, client).unwrap();
                 let mut front = front.limited(flights);
                 assert_eq!(step(&mut front, client, at), Ok(false));
                 let stands = (client.in_flight(), client.admitted());
@@ -655,9 +663,9 @@ fn a_front_is_cut_where_the_client_s_count_of_flights_is_not_its_own() {
             Err(Cut::new(format!("front: the client's count {counts}")))
         };
         let rows = [get(0, 0)];
-        let mut idle = armed(&plan, &[], at, objects);
+        let mut idle = armed(&plan, &[], at, objects, client);
         assert_eq!(step(&mut idle, client, at), Ok(true));
-        let mut left = armed(&plan, &rows, at, objects);
+        let mut left = armed(&plan, &rows, at, objects, client);
         assert_eq!(step(&mut left, client, at), Ok(false));
         assert_eq!(step(&mut idle, client, at), other(1, 0));
         let at = at + WAIT_US;
@@ -665,7 +673,7 @@ fn a_front_is_cut_where_the_client_s_count_of_flights_is_not_its_own() {
         client.turn(&mut || Some(at), end).unwrap();
         assert_eq!(client.in_flight(), 0, "the flight that the caller read");
         assert_eq!(step(&mut left, client, at), other(0, 1));
-        let mut next = armed(&plan, &rows, at, objects);
+        let mut next = armed(&plan, &rows, at, objects, client);
         assert_eq!(step(&mut next, client, at), Ok(false));
         assert_eq!(client.in_flight(), 1, "the next front's row");
     });
@@ -677,7 +685,7 @@ fn a_clock_that_goes_back_ends_a_front() {
     let plan = planned(&mixed(4));
     standing_over(&plan, &mut |client, at, objects| {
         let rows = [get(0, 0)];
-        let mut tape = armed(&plan, &rows, at, objects);
+        let mut tape = armed(&plan, &rows, at, objects, client);
         assert_eq!(step(&mut tape, client, at), Ok(false));
         for at in [at - 1, at] {
             assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
@@ -694,12 +702,40 @@ fn a_first_step_that_reads_ahead_of_the_begin_is_a_cut() {
     standing_over(&plan, &mut |client, at, objects| {
         let rows = [get(0, 0)];
         for rows in [&rows[..], &[]] {
-            let mut tape = armed(&plan, rows, at + 10, objects);
+            let mut tape = armed(&plan, rows, at + 10, objects, client);
             assert_eq!(step(&mut tape, client, at + 9), Err(Cut::new("clock")));
         }
-        let mut tape = armed(&plan, &rows, at + 10, objects);
+        let mut tape = armed(&plan, &rows, at + 10, objects, client);
         assert_eq!(step(&mut tape, client, at + 10), Ok(false));
         assert_eq!(client.in_flight(), 1, "a row at the begin");
+    });
+}
+
+/// A begin that reads a microsecond below the client's last reading arms no tape: the clock went back, and no step behind it
+/// would show that. One at that reading arms it, and the tape plays on over a first step that comes long behind the begin,
+/// with turns of the client between the two. Its row ends at the deadline behind its start, in a sample that holds the begin
+/// as the intended time.
+#[test]
+fn a_begin_below_the_client_s_last_reading_arms_no_tape() {
+    let plan = planned(&mixed(4));
+    standing_over(&plan, &mut |client, at, objects| {
+        let rows = [get(0, 0)];
+        let tape = Tape::checked(&rows).unwrap();
+        let back = Front::tape((tape, at - 1), objects, &plan, client).err();
+        assert_eq!(back, Some(Cut::new("clock")));
+        let mut front = armed(&plan, &rows, at, objects, client);
+        let none = &mut |_, _, _| Ok(());
+        client.turn(&mut || Some(at + 5_000), none).unwrap();
+        let late = at + 9_000;
+        assert_eq!(step(&mut front, client, late), Ok(false));
+        let mut samples = Vec::new();
+        let take = &mut |sample: Sample| {
+            samples.push((sample.intended_us, sample.start_us, sample.outcome));
+            Ok(())
+        };
+        let ended = front.step(client, &mut || Some(late + WAIT_US), take);
+        assert_eq!(ended, Ok(true));
+        assert_eq!(samples, [(at, late, Outcome::Error)]);
     });
 }
 
@@ -766,7 +802,7 @@ fn a_front_fills_no_class_that_its_plan_does_not_have() {
         assert_eq!(step(&mut load, client, at), Err(why));
         assert_eq!(client.in_flight(), 0, "a fill of another class");
         let rows = [get(0, 3)];
-        let mut tape = armed(&plan, &rows, at, longer);
+        let mut tape = armed(&plan, &rows, at, longer, client);
         assert_eq!(step(&mut tape, client, at), Ok(false));
         assert_eq!(client.in_flight(), 1, "a get of another class");
     });
@@ -795,7 +831,7 @@ fn a_get_that_the_client_took_ends_failed_in_the_turn_that_opens_at_its_deadline
     let plan = planned(&mixed(4));
     standing_over(&plan, &mut |client, at, objects| {
         let rows = [get(0, 0)];
-        let mut tape = armed(&plan, &rows, at, objects);
+        let mut tape = armed(&plan, &rows, at, objects, client);
         let mut ends = Vec::new();
         let take = &mut |sample: Sample| {
             ends.push((sample.start_us, sample.end_us, sample.outcome));
@@ -819,7 +855,7 @@ fn the_last_start_that_has_a_deadline_is_taken() {
     standing_over(&plan, &mut |client, _, objects| {
         let at = u64::MAX - WAIT_US;
         let rows = [get(0, 0), get(1, 1)];
-        let mut tape = armed(&plan, &rows, at, objects);
+        let mut tape = armed(&plan, &rows, at, objects, client);
         assert_eq!(step(&mut tape, client, at), Ok(false));
         let why = Cut::new("client: a deadline past the clock");
         assert_eq!(step(&mut tape, client, at + 1), Err(why));

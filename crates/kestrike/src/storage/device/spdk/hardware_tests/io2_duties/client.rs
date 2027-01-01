@@ -514,7 +514,8 @@ impl<'m> TapeClient<'m> {
             .map_err(|_| Cut::new("client: the initialization panicked"))
     }
 
-    /// A reading of `clock`, the one clock of the client's life.
+    /// A reading of `clock`, the one clock of the client's life. A reading that a caller took of that clock itself goes
+    /// through here as well, as a `clock` that gives it.
     ///
     /// # Errors
     ///
@@ -523,11 +524,6 @@ impl<'m> TapeClient<'m> {
         let at = clock().filter(|&at| at >= self.read_us);
         self.read_us = at.ok_or_else(|| Cut::new("clock"))?;
         Ok(self.read_us)
-    }
-
-    /// Holds each reading from here on to stand at `at_us` or behind it, a reading that a caller took of the clock itself.
-    pub(super) fn follows(&mut self, at_us: u64) {
-        self.read_us = self.read_us.max(at_us);
     }
 
     /// Whether the client's session opened. It says nothing of a session that is lost since.
