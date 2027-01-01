@@ -1682,8 +1682,10 @@ impl Host {
     /// its record by, and a start compares the record with: each is the
     /// kernel's text only where no mount covers it, by the calling thread's
     /// mount table. `None` where either file cannot be read, exceeds
-    /// `ID_BYTES` bytes or stands under a mount, and where the mount table
-    /// cannot be read or fails its check.
+    /// `ID_BYTES` bytes or stands under a mount, where the kernel's lookup of
+    /// the boot ID passes a link that leads to a held place or cannot be
+    /// checked for one, as on a kernel or under a system call policy without
+    /// `openat2`, and where the mount table cannot be read or fails its check.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
         self.read_instance_and_boot().ok()
     }

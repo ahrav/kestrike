@@ -2020,8 +2020,9 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
         KernelFault::ReleaseUnread { approved } => Slip::of(
             format!(
                 "the running kernel's release in /proc/sys/kernel/osrelease could not be read, a \
-                 mount covers it, or the mount table cannot be read or fails its check, so it is \
-                 not compared with kernel={approved} of {whose}"
+                 mount covers it, its lookup passes a link to a held place or cannot be checked, \
+                 or the mount table cannot be read or fails its check, so it is not compared with \
+                 kernel={approved} of {whose}"
             ),
             format!(
                 "run kestrike-bind in the host's own mount namespace, where \
@@ -4849,7 +4850,7 @@ mod tests {
                 &[
                     "/proc/sys/kernel/osrelease",
                     "kernel=6.1.0-wc of the manifest /etc/kestrike/wc.manifest",
-                    "could not be read, a mount covers it, or the mount table cannot be read or fails its check, so it is not compared with kernel=6.1.0-wc",
+                    "could not be read, a mount covers it, its lookup passes a link to a held place or cannot be checked, or the mount table cannot be read or fails its check, so it is not compared with kernel=6.1.0-wc",
                 ],
                 &[
                     "host's own mount namespace",

@@ -10291,9 +10291,9 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 /// refused behind one call. Each refusal is an error of a kind other than `NotFound`, so a caller that reads
 /// `NotFound` as absence reads none. The rule makes one `openat2` call for an entry that stands under `proc`, a
 /// second for one that both lookups find absent, and none for the asset tag, which reads under each answer: an
-/// entry under `sys` is not opened, for the reason `Host::shown` states. A name that is not absolute and is
-/// absent with each name above it passes behind three calls, the last for the working directory, where the
-/// probe's walk up such a name ends.
+/// entry under `sys` is not opened, for the reason `Host::shown` states. A name of two components that is not
+/// absolute and is absent with each name above it passes behind three calls, one for each component and the
+/// last for `.` from the working directory, where the probe's walk up such a name ends.
 ///
 /// The rows of a refusing answer on the boot ID cannot tell that answer from an absence, since the plain lookup
 /// finds the boot ID under either reading. So each such answer is also given for an absent name, on the rule's
@@ -10311,7 +10311,7 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
         "bind::identity_tests::an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered",
         CHILD_DEADLINE,
         || {
-            use std::os::unix::fs::MetadataExt;
+            use std::os::unix::fs::{FileExt, MetadataExt};
             const COVERED: &str = "a mount covers the entry";
             type Answer = Option<Result<i64, libc::c_int>>;
             type Shown = Result<Option<String>, io::ErrorKind>;
@@ -10458,20 +10458,25 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                 fs::symlink_metadata(nowhere.parent().unwrap()).is_err(),
                 "premise: the working directory holds no entry of the first name"
             );
-            let mut asked = 0;
+            let memory = File::open("/proc/self/mem").unwrap();
+            let here = (Word::from(libc::AT_FDCWD).cast_unsigned(), *b".\0");
+            let (mut asked, mut last) = (0, (0, [0; 2]));
             let probed = super::fixture::answered(
                 &filter,
                 || Host::unheld(nowhere).map_err(|refused| refused.kind()),
-                |_call| {
+                |call| {
                     asked += 1;
+                    // The call's directory and the two bytes at its path, which hold a name of one byte whole.
+                    last.0 = call.args[0];
+                    memory.read_exact_at(&mut last.1, call.args[1]).unwrap();
                     None
                 },
             );
             assert_eq!(
-                (probed, asked),
-                (Ok(()), 3),
-                "the probe of a name that is not absolute and is absent with each name above it, and its \
-                 calls of openat2, each left to the kernel: the two names and the working directory"
+                (probed, asked, last),
+                (Ok(()), 3, here),
+                "the probe of a name that is not absolute and is absent with each name above it: its calls of \
+                 openat2, each left to the kernel, and the directory and the path of the last, `.` from here"
             );
             for (answer, what) in [
                 (Err(libc::ELOOP), "ELOOP"),
