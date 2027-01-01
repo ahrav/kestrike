@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 192 |
+| Revision | 193 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -1566,11 +1566,11 @@ What the read does not see:
     neither a record published nor one missing. That attempt at the record
     asks the process for no memory, since a refused request would end the process while the device can still
     write its memory, and it bounds no step: where the state directory's file system never answers a step,
-    the polling thread stands in that step with its custody and this line stays unwritten.
-    That record names the stage that refused as `failed` and the stage the release is held at
+    the polling thread stands in that step with its custody, this line stays unwritten, and the starter's
+    line stands. That record names the stage that refused as `failed` and the stage the release is held at
     as `held`, and reads `ready=false`, `third=unread` and `ok=false`. An attempt that failed behind the
     record's rename leaves a whole record all the same, which need not outlast a crash of the host, and one
-    that failed ahead of the rename can leave a staged file `end.tmp`.
+    that failed ahead of the rename can leave a staged file `end.tmp`; the custody is the same in each.
     A start that did not come up and whose network function is not in reach parks
     nowhere: it publishes its `end` record, which can name a held stage and then refuses the next start
     of its state directory, and its process ends. So a missing record shows no attempt or a failed
@@ -1642,9 +1642,9 @@ What the read does not see:
     The mark refuses the starts that name this directory alone, so a host with clients under two such
     directories stays under the operator's rule: the host is rebooted before a further start.
     A client that was contained ahead of coming up attempts its `end` record ahead of its park, so behind
-    its end the line of a record that names a held stage refuses every start over its state directory.
-    That record names no held stage where the client's release ran to
-    its end, as behind a failed initialization of the environment: the record
+    its end the line of a record that names a held stage refuses every start over its state directory,
+    under any mappings and in any boot. That record names no held stage where the client's release ran to
+    its end, as behind a failed initialization of the environment: no port stands then, and the record
     reads `held=none`. Behind the end of that client, and of one whose attempt left no record, the mark
     alone refuses a start, and the mark has two limits. The mark refuses a start that names this directory's mappings and no
     other: a start under that client's state directory that names the mappings of another directory is
@@ -5265,8 +5265,9 @@ statements, and what does not:
   start refuses mappings that record a storage controller, that a park follows at most one attempt
   at its line, that the second line follows an attempt at the `end` record where the client came up and its
   starter did not unwind, that a client whose start returned without coming up over a function not shown
-  stopped attempts its record on its polling thread with no
-  memory asked of the process, and parks both its threads, that
+  stopped attempts its record on its polling thread, behind its word to the containment and with no
+  memory asked of the process, and parks both its threads, that such a record refuses a later start only
+  where it names a held stage, that
   the mark refuses a start over the same mappings' directory in the same boot alone, that a
   `kestrike-client` start which returns with its release held ends its process with status 1, that
   the first line does not show a device that failed to prove its stop and that the second does not

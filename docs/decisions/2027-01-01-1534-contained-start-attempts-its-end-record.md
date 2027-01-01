@@ -35,8 +35,14 @@ directory in the same boot.
 answers no: a start that did not come up is contained and publishes no
 end record": its statement that such a start publishes no `end` record,
 its paragraph on what changes for an operator, its ground that the
-record's attempt cannot be had on that road, and its paragraph on the way
-back, which this change is. What that section says of the containment
+record's attempt cannot be had on that road, and its paragraph "The
+sentence this replaces", which names this writer as owed. The sentence
+that paragraph replaced, of the entry of 2026-12-27 in
+`docs/DECISIONS.md`, holds again for a start whose record's rename was
+made: "A start that parks on these arms keeps its arena mapped and its
+registration standing where one was made, and its `end` record names
+`PortStop` as held, so a later start in that state directory is refused
+until the record is removed". What that section says of the containment
 itself stands: the polling thread tells the containment through the shell
 and parks with the line of a function in reach, the starter reads the
 notice and parks, and from the function's answer to the park the start
@@ -159,7 +165,16 @@ record stands. The mark keeps its place behind the record's read: once
 the owner of the host's containment has removed the record, the mark
 refuses a start over the same mappings' directory in the same boot.
 
-**Two losses stay, and the bind runbook and the client host's page say
+The entry named above pinned, by a case, the admissions over another
+mappings' directory and in a later boot behind a contained start, and
+named them a known loss that this writer owes. Behind a start whose
+release is held they are refused now, and that case holds them so
+(`native::hosted_tests::boot_mark::a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_its_end_record_where_that_names_a_held_stage`);
+behind a release that ran to its end they stay, and the same case pins
+them.
+
+**Two losses stay, and the case, the bind runbook and the client host's
+page say
 so.** A start whose release ran to its end leaves a record that reads
 `held=none`, as the next section states, and a start whose attempt left
 no record under the record's name leaves none. Behind the end of either

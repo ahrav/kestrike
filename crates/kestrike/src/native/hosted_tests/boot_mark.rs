@@ -46,9 +46,10 @@ const LIFTED: &str = "native::hosted_tests::boot_mark::a_start_whose_stop_is_pro
 const HELD: &str = "native::hosted_tests::boot_mark::a_start_whose_release_holds_at_its_receive_pool_keeps_its_mark";
 const CONTAINED: &str = "native::hosted_tests::boot_mark::a_start_contained_at_its_port_s_refused_stop_parks_with_its_mark_and_no_end_record";
 const PARKED: &str = "native::hosted_tests::boot_mark::a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end";
-const SECOND_START: &str = "native::hosted_tests::boot_mark::a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark_of_its_mappings_and_its_boot_alone";
-/// The variable under which a process of the case [`SECOND_START`] is a child of that case, with the child's part as its value: `contained` for the process of the contained start, and `marks` for the one that marks its roots.
-const CONTAINED_PROCESS: &str = "KESTRIKE_CONTAINED_START";
+const SECOND_START: &str = "native::hosted_tests::boot_mark::a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_its_end_record_where_that_names_a_held_stage";
+const ENDED_AHEAD: &str = "native::hosted_tests::boot_mark::a_start_ended_ahead_of_its_containment_leaves_no_record_and_the_next_boot_s_start_is_admitted";
+/// The variable under which a process of the case [`SECOND_START`] or of the case [`ENDED_AHEAD`] is a child of that case, with the child's part as its value: `attach` and `initialization` for the process of a contained start, `marks` for the one that marks its roots, and `ended` for the one that is ended ahead of its containment.
+const FIRST_PROCESS: &str = "KESTRIKE_FIRST_START";
 /// The variables under which the parent of such a child names the two roots it made for it.
 const CLIENT_ROOT: &str = "KESTRIKE_CONTAINED_CLIENT";
 const HOST_ROOT: &str = "KESTRIKE_CONTAINED_HOST";
@@ -684,18 +685,62 @@ fn given_roots() -> [PathBuf; 2] {
 /// The word a child of the case reports once it has done its part in the roots it was given. It names no path: the parent reads the roots by its own values alone.
 const READY: &str = "ready";
 
-/// The process of a contained start, for the case of a start behind its end. It builds its site within the two roots its parent made and named in its environment. Its `start-fail` is refused at its port's attach, over a function that no port of the start holds and that reads bus mastering on: the release asks the function inside its port's stop stage and is held there, so the start gives no arena back, is contained and parks both its threads. The process then reports that it is ready and stays until its parent ends it by a signal, as a service manager's stop timeout ends a parked client.
-fn contained_until_ended() {
+/// The arm of a start that did not come up and is contained, by what its release reads where the start parks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arm {
+    /// A port's attach is refused over a function that no port of the start holds and that reads bus mastering on. The release asks the function inside its port's stop stage and is held there, so the start gives no arena back and its `end` record names `PortStop` as held.
+    RefusedAttach,
+    /// The environment's initialization fails over a function whose clear is not shown. No port stands, the release runs to its end and gives the arena back, and the start's `end` record reads `held=none`.
+    FailedInitialization,
+}
+
+impl Arm {
+    /// The part a child of the case runs for this arm, as the child's environment names it.
+    const fn part(self) -> &'static str {
+        match self {
+            Self::RefusedAttach => "attach",
+            Self::FailedInitialization => "initialization",
+        }
+    }
+
+    /// The stage the start's `end` record names as refused and the stage it names as held.
+    const fn named(self) -> [&'static str; 2] {
+        match self {
+            Self::RefusedAttach => ["PortAttach", "PortStop"],
+            Self::FailedInitialization => ["Environment", "none"],
+        }
+    }
+}
+
+/// The process of a contained start, for the case of a start behind its end. It builds its site within the two roots its parent made and named in its environment. Its `start-fail` is one of `arm`: it is contained, publishes its `end` record and parks both its threads. The process then reports that it is ready and stays until its parent ends it by a signal, as a service manager's stop timeout ends a parked client.
+fn contained_until_ended(arm: Arm) {
     let [client, host] = given_roots();
-    let identity = Some(Plant::Attach(PortError::Identity));
-    let refused = (Stage::PortAttach, identity);
-    let (parks, given_back) = parked_in_reach(Site::within(client, host), refused, None);
+    let (script, function, unmapped) = match arm {
+        Arm::RefusedAttach => {
+            let identity = Some(Plant::Attach(PortError::Identity));
+            ((Stage::PortAttach, identity), None, 0)
+        }
+        Arm::FailedInitialization => ((Stage::Environment, None), Some(0), 1),
+    };
+    let site = Site::within(client, host);
+    let (parks, given_back, named) = parked_in_reach(site, script, function);
     assert_eq!(parks, parked_with_the_mark(), "the start is contained");
-    assert_eq!(given_back, 0, "the release is held at the port's stop");
+    assert_eq!(given_back, unmapped, "the arenas its release gave back");
+    assert_eq!(named, arm.named(), "the stages its record names");
     crate::exact_child::report(READY);
     loop {
         std::thread::park();
     }
+}
+
+/// [`contained_until_ended`] for a refused attach.
+fn contained_at_its_attach() {
+    contained_until_ended(Arm::RefusedAttach);
+}
+
+/// [`contained_until_ended`] for a failed initialization.
+fn contained_at_its_initialization() {
+    contained_until_ended(Arm::FailedInitialization);
 }
 
 /// The process of the case's row of a root whose name holds a line feed: it writes one file into each of the two roots it was given and reports that it is ready.
@@ -727,21 +772,22 @@ fn own_roots(under: Option<&str>) -> [PathBuf; 2] {
     }
 }
 
-/// Runs a child of the case over `roots`, which this process made and owns, in the part `part` names, until the child reports that it is ready, and ends it by `SIGKILL` where `kill` says so; else waits for its own end. The child is given the roots in its environment, byte for byte, and reports no path.
-fn child_over(roots: &[PathBuf; 2], part: &str, kill: bool) {
+/// Runs a child of the case `id` over `roots`, which this process made and owns, in the part `part` names, until the child reports that it is ready, and ends it by `SIGKILL` where `kill` says so; else waits for its own end. The child is given the roots in its environment, byte for byte, and reports no path.
+fn child_over(id: &str, roots: &[PathBuf; 2], part: &str, kill: bool) {
     use crate::exact_child::{ExactChild, Outcome};
     let [client, host] = roots;
     let given = [
-        (CONTAINED_PROCESS, std::ffi::OsStr::new(part)),
+        (FIRST_PROCESS, std::ffi::OsStr::new(part)),
         (CLIENT_ROOT, client.as_os_str()),
         (HOST_ROOT, host.as_os_str()),
     ];
-    let child = ExactChild::spawn(SECOND_START, &given);
+    let child = ExactChild::spawn(id, &given);
     let mut child = child.expect("the case's child starts");
     let until = std::time::Instant::now() + DEADLINE;
     loop {
-        let report = child.next_report(until);
-        let report = report.expect("the child reports that it is ready");
+        let Some(report) = child.next_report(until) else {
+            panic!("the child ended ahead of its report: {:?}", child.kill());
+        };
         if report == READY {
             break;
         }
@@ -758,10 +804,10 @@ fn child_over(roots: &[PathBuf; 2], part: &str, kill: bool) {
     assert!(as_asked, "the child's end: {ended:?}");
 }
 
-/// The site a contained start left behind the end of its process. This process makes the site's two roots, a child of the case runs [`contained_until_ended`] within them and is ended by `SIGKILL` once it is ready, and the site is read over this process's own two values. Asserts what such a start leaves: the mark of the boot in its mappings' directory, and a state directory that holds no record.
-fn left_by_a_contained_start() -> Site {
+/// The site a contained start of `arm` left behind the end of its process, the one file its state directory holds, and the line by which a later start over that directory is refused where the record names a held stage. This process makes the site's two roots, a child of the case runs [`contained_until_ended`] within them and is ended by `SIGKILL` once it is ready, and the site is read over this process's own two values. Asserts what such a start leaves: the mark of the boot in its mappings' directory, and a state directory that holds its `end` record and nothing else, whole, with the stage that refused and the stage held as `arm` names them.
+fn left_by_a_contained_start(arm: Arm) -> (Site, Vec<(String, Vec<u8>)>, String) {
     let roots = own_roots(None);
-    child_over(&roots, "contained", true);
+    child_over(SECOND_START, &roots, arm.part(), true);
     let [client, host] = roots;
     let site = Site::over(client, host);
     assert_eq!(
@@ -769,44 +815,114 @@ fn left_by_a_contained_start() -> Site {
         laid(),
         "premise: the mark stands behind the process's end"
     );
-    let records = kept_files(&site.client.state);
-    assert_eq!(records, [], "premise: the state directory holds no record");
-    site
+    let kept = kept_files(&site.client.state);
+    let names: Vec<_> = kept.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["end"], "premise: the record and no staged file");
+    let published = record(&site.client.state, "end");
+    let read = |key: &str| value(&published, key);
+    assert_eq!(
+        [read("failed"), read("held")],
+        arm.named(),
+        "premise: the stage the record names as refused and the stage it names as held"
+    );
+    assert_eq!(
+        [read("ready"), read("third"), read("ok")],
+        ["false", "unread", "false"],
+        "premise: a start that did not come up, with no third count and no verdict of its own"
+    );
+    let [_, held] = arm.named();
+    let line = format!(
+        "the state directory: its end record names run={}, whose release held at {held}: that stop is unresolved, and a start begins here only once that record is gone",
+        read("run")
+    );
+    (site, kept, line)
 }
 
-/// Behind the end of a contained start's process, the mark of the boot alone holds a later start off, and only over the same mappings' directory in the same boot. A start that did not come up and whose function is not shown stopped is contained and publishes no `end` record, so once its process is gone, by a signal or by its unit's timeouts, nothing in its state directory refuses a start. The first start of each row is one whose port's attach is refused and whose release is held at its port's stop, the stage `PortStop`: the stage its `end` record would name as held, were one published. Each row makes the two roots of that start's site, runs the start within them in a process of its own, which is ended by `SIGKILL` behind both parks, and then runs a second `start-fail` through the program's own admission:
+/// The words of a start over `site`'s state directory and the mappings of another directory, which this makes under the client's root with an inventory of its own; and that directory.
+fn over_other_mappings(site: &Site) -> (Start, PathBuf) {
+    let other = site.client.root.join("other");
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&other).expect("the case's own directory");
+    let inventory = mappings(false).write(&other.join("mappings"));
+    inventory.expect("the case writes its own inventory");
+    let words = Start {
+        mappings: other.join("mappings"),
+        ..site.client.start.clone()
+    };
+    (words, other)
+}
+
+/// A `start-fail` over `site` in a later boot: the host its admission reads and the host its stages claim over show the same boot ID, another than the one the first start ran in.
+fn in_a_later_boot(site: &Site) -> Exited {
+    site.boots(Some(OTHER_BOOT));
+    let scene = Scene {
+        built: Mutex::new(Some(Box::new(|process: &Process| {
+            process.boots(OTHER_BOOT)
+        }))),
+        ..Scene::default()
+    };
+    let script = (Stage::Stations, None);
+    started_over(site, &site.client.start, scene, script, Vec::new())
+}
+
+/// Writes the inventory of `site`'s mappings' directory again as a bind in the later boot writes it.
+fn bound_in_the_later_boot(site: &Site) {
+    let inventory = site.client.bound.join("mappings");
+    std::fs::remove_file(&inventory).expect("the earlier boot's inventory");
+    let current = crate::bind::Mappings {
+        boot: OTHER_BOOT.into(),
+        ..mappings(false)
+    };
+    current
+        .write(&inventory)
+        .expect("the later boot's inventory");
+}
+
+/// Behind the end of a contained start's process, its `end` record holds a later start off wherever that record names a held stage, and the mark of the boot keeps its place behind the record's read. A start that did not come up and whose function is not shown stopped is contained and attempts its `end` record ahead of its park, so once its process is gone, by a signal or by its unit's timeouts, the record stands in its state directory. Each first start runs within two roots the case makes, in a process of its own, which is ended by `SIGKILL` behind both parks; each row is then a second `start-fail` through the program's own admission.
 ///
-/// - over the same mappings' directory in the same boot, the second start is refused by the mark, ahead of its sweep, of the removal of the earlier records, of its counts and of its stages;
+/// Behind a start whose port's attach was refused and whose release is held at its port's stop, the record names `PortStop` as held, and the second start is refused by the record's line, ahead of the mark's read, of its sweep, of its counts and of its stages, with nothing removed:
+///
+/// - over the same mappings' directory in the same boot;
+/// - over the same state directory and another mappings' directory in the same boot, where it lays no mark;
+/// - over the same two directories in a later boot, under the inventory the first boot wrote, where the first start's mark stands as well, since the refusal stands ahead of the mark's read;
+/// - over the same two directories in a later boot, under an inventory of that boot, as a bind there writes it;
+/// - and once that record is removed, as the owner of the host's containment removes it, over the same mappings' directory in the same boot the mark refuses the start.
+///
+/// Behind a start whose environment's initialization failed, no port stands and the release ran to its end, so the record reads `held=none` and refuses no start. The mark alone holds a later start off, and only over the same mappings' directory in the same boot:
+///
+/// - over the same mappings' directory in the same boot, the second start is refused by the mark, and the record stands;
 /// - over the same state directory and another mappings' directory in the same boot, it is admitted: it calls its stages and ends at 0, with the first start's mark standing in the first directory throughout;
 /// - over the same two directories in a later boot, under the inventory the first boot wrote, its admission removes the first start's mark as stale, and its claim then refuses the inventory, which names another boot than the host shows: it calls no stage and lays no mark. This row is the control of the next: in a later boot the files of the first do not start a client;
-/// - over the same two directories in a later boot, under an inventory of that boot, as a bind there writes it, it is admitted: it calls its stages, lays a mark that holds the later boot's ID, lifts it and ends at 0.
+/// - over the same two directories in a later boot, under an inventory of that boot, it is admitted: it calls its stages, lays a mark that holds the later boot's ID, lifts it and ends at 0.
 ///
-/// In both rows of a later boot, the host the admission reads and the host the stages claim over show the same boot ID.
+/// In each row of a later boot, the host the admission reads and the host the stages claim over show the same boot ID.
 ///
-/// THE TWO ADMISSIONS ARE A KNOWN LOSS. The first start's network function was not shown stopped, and no stop of it was proven since. In the same boot it can still write the memory it was given, and the second admitted start takes memory on that host. A later boot that a platform reset began finds the device reset, and loses only the record's word of the run and the stage; a later boot that a kexec began resets no device, and the mark reads stale there all the same. An `end` record that names `PortStop` as held would refuse both rows, whichever boot wrote it. That bar is owed: a writer of the record that asks the allocator for nothing publishes it where the start is contained. It turns these two rows to refusals, and with them two premises here: the state directory then holds that record behind the first start's end, and the first row's start is refused by the record, which the admission reads ahead of the mark. Until the writer lands, the operator's rule of the bind runbook stands alone in the bar's place: nothing is started on a host whose client parked, whatever the program admits.
+/// THE TWO ADMISSIONS BEHIND A FAILED INITIALIZATION ARE A KNOWN LOSS. That start's network function was not shown stopped, and no stop of it was proven since. In the same boot it can still write the memory it was given, and the second admitted start takes memory on that host. A later boot that a platform reset began finds the device reset; a later boot that a kexec began resets no device, and the mark reads stale there all the same. The record cannot bar these rows as it stands: it names the stage a release is held at, and this release ran to its end. A start whose attempt at its record left none under the record's name leaves the same two admissions. The operator's rule of the bind runbook stands alone in the bar's place: nothing is started on a host whose client parked, whatever the program admits.
 ///
 /// The roots are this case's own. The parent makes each row's two roots, hands them to its child in the child's environment and reads the site over its own two values; the child reports that it is ready and no path. A first row shows the handoff keeps a root byte for byte: a child is given two roots under a directory whose name holds a line feed and writes a file into each, which the parent finds in its own directories.
 ///
-/// The case rejects an admission that ignores the mark, whose first row is admitted. Its two admitted rows pin the loss as it is: a change that turns either without the record's bar, as a mark read across mappings' directories or across boots would, changes what the mark promises and is to be ruled first. It rejects a removal that is armed on a path a child reported, which a line feed in the base's name would cut short.
+/// The case rejects a contained start that publishes no record and one whose record the program's reader does not take as whole, each of which admits a row the record refuses; an admission that reads the mark ahead of the record, whose rows of a later boot remove the mark as stale; and an admission that ignores the mark, whose row behind the record's removal and whose first row behind a failed initialization are admitted. The two admitted rows pin the loss as it is: a change that turns either, as a record that names a held stage where the release ran to its end would, or a mark read across mappings' directories or across boots, changes what the record or the mark promises and is to be ruled first.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark_of_its_mappings_and_its_boot_alone()
+fn a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_its_end_record_where_that_names_a_held_stage()
  {
-    if let Some(part) = std::env::var_os(CONTAINED_PROCESS) {
+    if let Some(part) = std::env::var_os(FIRST_PROCESS) {
         let part = match part.to_str() {
-            Some("contained") => contained_until_ended,
+            Some("attach") => contained_at_its_attach,
+            Some("initialization") => contained_at_its_initialization,
             Some("marks") => marks_its_roots,
             other => panic!("no part of the case's child is {other:?}"),
         };
         return run_in_scratch(SECOND_START, DEADLINE, part);
     }
-    run_in_scratch(SECOND_START, 6 * DEADLINE, || {
+    run_in_scratch(SECOND_START, 10 * DEADLINE, || {
         // A root under a directory whose name holds a line feed reaches the child byte for byte: the child's files stand in this process's own two directories, and no path comes back.
         let roots = own_roots(Some("line\nfeed"));
-        child_over(&roots, "marks", false);
+        child_over(SECOND_START, &roots, "marks", false);
         for root in &roots {
             let seen = std::fs::read(root.join(SEEN));
             assert_eq!(seen.ok().as_deref(), Some(&b"seen"[..]), "{root:?}");
@@ -814,22 +930,38 @@ fn a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark
         let base = roots[0].parent().expect("the roots' own directory");
         std::fs::remove_dir_all(base).expect("the case's own directory");
 
-        let site = left_by_a_contained_start();
+        // Behind a refused attach the record names the port's stop as held, and each row is refused by its line.
+        let (site, stood, line) = left_by_a_contained_start(Arm::RefusedAttach);
+        let ran = started(&site, &site.client.start, None, Vec::new());
+        refused(&site, &site.client.start, &ran, &stood, BOOT, &line);
+        let (words, other) = over_other_mappings(&site);
+        let ran = started(&site, &words, None, Vec::new());
+        refused(&site, &words, &ran, &stood, BOOT, &line);
+        assert_eq!(
+            held_at(&other.join(MARK)),
+            None,
+            "the other mappings' directory: no mark is laid there"
+        );
+        // The record removed, as the owner of the host's containment removes it: the mark refuses.
+        let end = site.client.state.join("end");
+        std::fs::remove_file(end).expect("the case's own directory");
         let ran = started(&site, &site.client.start, None, Vec::new());
         refused(&site, &site.client.start, &ran, &[], BOOT, CURRENT_LINE);
         drop(site);
 
-        let site = left_by_a_contained_start();
-        let other = site.client.root.join("other");
-        let mut private = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-        private.create(&other).expect("the case's own directory");
-        let inventory = mappings(false).write(&other.join("mappings"));
-        inventory.expect("the case writes its own inventory");
-        let words = Start {
-            mappings: other.join("mappings"),
-            ..site.client.start.clone()
-        };
+        let (site, stood, line) = left_by_a_contained_start(Arm::RefusedAttach);
+        let ran = in_a_later_boot(&site);
+        refused(&site, &site.client.start, &ran, &stood, BOOT, &line);
+        bound_in_the_later_boot(&site);
+        let ran = in_a_later_boot(&site);
+        refused(&site, &site.client.start, &ran, &stood, BOOT, &line);
+        drop(site);
+
+        // Behind a failed initialization the record names no stage as held, and the mark alone refuses.
+        let (site, stood, _) = left_by_a_contained_start(Arm::FailedInitialization);
+        let ran = started(&site, &site.client.start, None, Vec::new());
+        refused(&site, &site.client.start, &ran, &stood, BOOT, CURRENT_LINE);
+        let (words, other) = over_other_mappings(&site);
         let ran = started(&site, &words, None, Vec::new());
         let row = "the same state directory over another mappings' directory";
         assert_eq!(ran.status, 0, "{row}: {:?} {:?}", ran.heard, ran.said);
@@ -846,20 +978,8 @@ fn a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark
         );
         drop(site);
 
-        // A later boot: the admission's host and the host the stages claim over show the same boot ID, another than the one the first start ran in.
-        let later = |site: &Site| {
-            site.boots(Some(OTHER_BOOT));
-            let scene = Scene {
-                built: Mutex::new(Some(Box::new(|process: &Process| {
-                    process.boots(OTHER_BOOT)
-                }))),
-                ..Scene::default()
-            };
-            let script = (Stage::Stations, None);
-            started_over(site, &site.client.start, scene, script, Vec::new())
-        };
-        let site = left_by_a_contained_start();
-        let ran = later(&site);
+        let (site, _, _) = left_by_a_contained_start(Arm::FailedInitialization);
+        let ran = in_a_later_boot(&site);
         let row = "the same directories behind another boot's ID, under the first boot's inventory";
         assert_eq!(ran.status, 1, "{row}: {:?} {:?}", ran.heard, ran.said);
         let stale = "the boot identity the record names differs from the one this host reads now";
@@ -871,17 +991,9 @@ fn a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark
         assert_eq!(held_at(&site.entry()), None, "{row}: no mark behind it");
         drop(site);
 
-        let site = left_by_a_contained_start();
-        let inventory = site.client.bound.join("mappings");
-        std::fs::remove_file(&inventory).expect("the earlier boot's inventory");
-        let current = crate::bind::Mappings {
-            boot: OTHER_BOOT.into(),
-            ..mappings(false)
-        };
-        current
-            .write(&inventory)
-            .expect("the later boot's inventory");
-        let ran = later(&site);
+        let (site, _, _) = left_by_a_contained_start(Arm::FailedInitialization);
+        bound_in_the_later_boot(&site);
+        let ran = in_a_later_boot(&site);
         let row = "the same directories behind another boot's ID, under that boot's inventory";
         assert_eq!(ran.status, 0, "{row}: {:?} {:?}", ran.heard, ran.said);
         assert!(ran.stages.0 > 0, "{row}: the start called its stages");
@@ -889,6 +1001,59 @@ fn a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark
         let marks = [None, own(), own(), own(), own(), None];
         assert_eq!(ran.marks, marks, "{row}: the mark at each count");
         assert_eq!(held_at(&site.entry()), None, "{row}: no mark behind it");
+    });
+}
+
+/// The process of a start that is ended ahead of its containment, for the case [`ENDED_AHEAD`]: a `start-fail` within the two roots its parent made, whose count behind its environment's stage never answers. By then its record is set aside, its mark is laid, and its arena and its environment stand. The thread that reads the count reports that the process is ready and stays until the process's parent ends the process by a signal.
+fn ended_ahead_of_its_containment() {
+    let [client, host] = given_roots();
+    let site = Site::within(client, host);
+    let (mut next, mut reads) = (scripted(&served_counts()), 0);
+    let read = reader(move || {
+        reads += 1;
+        // The third read is the count behind the environment's stage, as [`lifted`] lists the reads.
+        if reads == 3 {
+            crate::exact_child::report(READY);
+            loop {
+                std::thread::park();
+            }
+        }
+        next()
+    });
+    let (stations, counts) = ((Stage::Stations, None), (read, Marks::default()));
+    let words = &site.client.start;
+    started_counting(&site, words, Scene::default(), stations, Vec::new(), counts);
+    unreachable!("the count behind the environment's stage answered");
+}
+
+/// What a start sets aside of its `end` record ahead of its stages bars nothing. A start that is ended ahead of its containment leaves a state directory with no record and no staged file, and the next boot's start over its two directories, under an inventory of that boot, is admitted. The first start runs within two roots the case makes, in a process of its own, which is ended by `SIGKILL` inside the count behind its environment's stage: its record is set aside, its mark is laid, and no stage has refused. The second `start-fail` removes the first start's mark as stale, lays and lifts its own, and ends at 0.
+///
+/// The case rejects a record that is set aside as a file of the state directory, and one that is staged there as the start goes on: the end of the first start's process would leave it, as a staged file or as a record that a later start reads.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_ended_ahead_of_its_containment_leaves_no_record_and_the_next_boot_s_start_is_admitted() {
+    if std::env::var_os(FIRST_PROCESS).is_some() {
+        return run_in_scratch(ENDED_AHEAD, DEADLINE, ended_ahead_of_its_containment);
+    }
+    run_in_scratch(ENDED_AHEAD, 2 * DEADLINE, || {
+        let roots = own_roots(None);
+        child_over(ENDED_AHEAD, &roots, "ended", true);
+        let [client, host] = roots;
+        let site = Site::over(client, host);
+        assert_eq!(held_at(&site.entry()), laid(), "premise: the mark stands");
+        let kept = kept_files(&site.client.state);
+        assert_eq!(kept, [], "no record and no staged file stand");
+        bound_in_the_later_boot(&site);
+        let ran = in_a_later_boot(&site);
+        assert_eq!(ran.status, 0, "{:?} {:?}", ran.heard, ran.said);
+        assert!(ran.stages.0 > 0, "the start called its stages");
+        let own = || Some(OTHER_BOOT.as_bytes().to_vec());
+        let marks = [None, own(), own(), own(), own(), None];
+        assert_eq!(ran.marks, marks, "the mark at each count");
+        assert_eq!(held_at(&site.entry()), None, "no mark behind it");
     });
 }
 
@@ -941,6 +1106,8 @@ enum Unwritten {
     Step(RecordStep, i32),
     /// The process's file size limit, which the case sets to no byte where the function has answered the asking, so the record's write meets the limit itself. The polling thread blocks the limit's signal from its first act on.
     FileSizeLimit,
+    /// A state directory that is gone: the case removes the directory with what it holds where the polling thread has built its process, ahead of every stage. The start's descriptors still hold the directory, which takes no name from there on.
+    Gone,
     /// A sync of the record's file that never returns: the polling thread waits for good where that step begins.
     Stuck,
 }
@@ -1010,6 +1177,7 @@ fn parks_under_a_refusal(
     // The start's thread parks for good, so its handle is kept and never joined.
     let start = std::thread::spawn(move || {
         let starter = Arc::clone(&left);
+        let gone = given.client.state.clone();
         PARK.set(Some(Box::new(move |why: &str| {
             starter.refused.store(refusals(), ORDER);
             starter.starter.store(notice(why), ORDER);
@@ -1018,6 +1186,9 @@ fn parks_under_a_refusal(
             let _ = left.steps.set(Arc::clone(&process.script.counted));
             // No port of the start's environment stands at the recorded address, at each reading: the start is shown to control no function, and its register reads as the probe left it, with bus mastering on.
             process.script.unheld.set(true);
+            if matches!(unwritten, Some(Unwritten::Gone)) {
+                std::fs::remove_dir_all(&gone).expect("the case's own directory");
+            }
             let set = Arc::clone(&left);
             let refuse = Box::new(move || {
                 refuse_behind(0);
@@ -1167,6 +1338,17 @@ fn parks_under_a_refusal(
             assert_eq!(last(1), [refused], "no step behind the one that refused");
             matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync)
         }
+        Some(Unwritten::Gone) => {
+            // A removed directory takes no name. Where its file system still gives it an unnamed file, the write goes on to its link, which is the first step that names an entry.
+            let refused = last(1);
+            let made = [RecordStep::Create, RecordStep::Link].map(|step| vec![(step, None)]);
+            assert!(
+                made.contains(&refused),
+                "the create or the link: {refused:?}"
+            );
+            assert!(!site.client.state.exists(), "the directory is gone");
+            false
+        }
         Some(Unwritten::FileSizeLimit) => {
             let limited = [(RecordStep::Create, None), (RecordStep::Write, None)];
             assert_eq!(last(2), limited, "no step behind the write at the limit");
@@ -1307,9 +1489,9 @@ fn a_serve_whose_attach_is_refused_over_a_live_function_publishes_its_end_record
     });
 }
 
-/// What the publication of a contained start's `end` record meets, a row for each: a full file system at the staging file's create and at the write, a failed sync of the file, a failed link, a failed rename, a failed open and a failed sync of the directory, the process's file size limit, and a sync of the file that never returns.
+/// What the publication of a contained start's `end` record meets, a row for each: a full file system at the staging file's create and at the write, a failed sync of the file, a failed link, a failed rename, a failed open and a failed sync of the directory, a state directory that is gone, the process's file size limit, and a sync of the file that never returns.
 #[cfg(all(debug_assertions, not(loom)))]
-const UNWRITTEN: [(&str, Unwritten); 9] = [
+const UNWRITTEN: [(&str, Unwritten); 10] = [
     (
         "a full file system at the staging file's create",
         Unwritten::Step(RecordStep::Create, libc::ENOSPC),
@@ -1338,6 +1520,7 @@ const UNWRITTEN: [(&str, Unwritten); 9] = [
         "a failed sync of the directory",
         Unwritten::Step(RecordStep::DirectorySync, libc::EIO),
     ),
+    ("a state directory that is gone", Unwritten::Gone),
     ("the process's file size limit", Unwritten::FileSizeLimit),
     ("a sync of the file that never returns", Unwritten::Stuck),
 ];
@@ -1346,7 +1529,7 @@ const UNWRITTEN: [(&str, Unwritten); 9] = [
 #[cfg(all(debug_assertions, not(loom)))]
 const ROW: &str = "KESTRIKE_CASE_ROW";
 
-/// Runs the case `id` once for each of `rows` rows, a row in a child process of its own over a scratch base of its own, as [`run_in_scratch`] runs a case of one row: a start that parks holds its process, so no second start runs beside it. The case's thread calls this in the parent and in each child. In a child it runs `row` with the number the child reads from [`ROW`]. In the parent it starts a child for each number in turn, waits for it inside `deadline`, and removes the child's scratch base once the child is reaped.
+/// Runs the case `id` once for each of `rows` rows, a row in a child process of its own over a scratch base and a home of its own, as [`run_in_scratch`] runs a case of one row: a start that parks holds its process, so no second start runs beside it. The case's thread calls this in the parent and in each child. In a child it runs `row` with the number the child reads from [`ROW`]. In the parent it starts a child for each number in turn, waits for it inside `deadline`, and removes the child's two directories once the child is reaped.
 ///
 /// # Panics
 ///
@@ -1365,8 +1548,22 @@ fn each_row_in_scratch(id: &str, rows: usize, deadline: Duration, row: impl FnOn
     for number in 0..rows {
         let base = crate::bind::fixture::temp_base();
         let root = crate::scratch::own_dir(&base, "child-scratch", 0o700);
+        // The child's two bases, as [`run_in_scratch`] gives a case of one row: its scratch base and its home, under which the client program's cases make their private directories.
+        let [scratch, home] = ["tmp", "home"].map(|name| {
+            let dir = root.join(name);
+            let mut private = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+            private
+                .create(&dir)
+                .expect("a directory of the child's own");
+            dir
+        });
         let word = number.to_string();
-        let given = [("TMPDIR", root.as_os_str()), (ROW, word.as_ref())];
+        let given = [
+            ("TMPDIR", scratch.as_os_str()),
+            ("HOME", home.as_os_str()),
+            (ROW, word.as_ref()),
+        ];
         let started = ExactChild::spawn(id, &given);
         let child = started.unwrap_or_else(|error| panic!("spawn {id}, row {number}: {error}"));
         let outcome = child.finish(std::time::Instant::now() + deadline);
@@ -1434,10 +1631,14 @@ fn a_case_whose_start_parks_leaves_no_directory_in_its_parent_s_scratch_base() {
             found
         };
         let stood = stands();
-        let cases: [(&str, fn()); 10] = [
+        let cases: [(&str, fn()); 11] = [
             (
                 SECOND_START,
-                a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark_of_its_mappings_and_its_boot_alone,
+                a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_its_end_record_where_that_names_a_held_stage,
+            ),
+            (
+                ENDED_AHEAD,
+                a_start_ended_ahead_of_its_containment_leaves_no_record_and_the_next_boot_s_start_is_admitted,
             ),
             (
                 PARKED,
