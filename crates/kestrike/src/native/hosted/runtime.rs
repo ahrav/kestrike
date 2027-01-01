@@ -630,7 +630,7 @@ pub(crate) trait Observer {
     /// Behind each acquisition stage of the bring-up that completed, in the start's order, behind the read of that stage's time and ahead of the clock read the next stage's time runs from.
     fn completed(&mut self, _stage: bringup::Stage) {}
 
-    /// Where the release begins, with everything the start acquired still held; only a start that got behind the caller's attach is told.
+    /// Where the release begins, with everything the start acquired still held; only a start that got behind the caller's attach is told. A start that came up is told ahead of its port's stop. One that did not is told directly behind that stop, where it ran to its end, and is not told where it did not: an observer may ask the allocator here, and a start that did not come up has its function in reach of memory until that stop.
     fn release_begins(&mut self) {}
 
     /// Between the bring-up's finish and the arena's release, with every release stage of the start run but the arena's and the teardown watchdog ended, or, where the environment's stage refused ahead of its native initialization's call, behind no finish and no watchdog: `view` says whether the start made a receive view, which the finish dropped. Only a start whose release got that far is told: one refused at its arena's stage or ahead of it is not, and neither is one whose release held at the environment's finish or ahead of it. A start whose environment's stage refused at or behind that call, with no finish behind it, is not told either: the place stands ahead of the asking that start owes its network function, where what an observer does could ask the allocator for memory and end the process on its refusal.

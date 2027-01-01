@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::{
-    DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, RESET_IN_PROGRESS, Register, kernel_reset_behind,
-    reset_behind, reset_shown,
+    DEV_RESET, DeviceRegisters, Kernel, QUEUE_ADDRESSES, RESET_IN_PROGRESS, Register,
+    kernel_reset_behind, reset_behind, reset_shown,
 };
 use crate::native::ReleaseStage;
 use crate::native::pci::{Command, Function};
@@ -326,7 +326,7 @@ fn a_port_s_stop_that_meets_a_standing_reset_is_refused_with_nothing_written() {
 }
 
 /// The kernel's own reset over a function file whose bus-master bit reads `command`, on a card that reads all ones `ones` times behind it.
-fn kernel_reset(command: u16, ones: usize) -> (io::Result<()>, bool) {
+fn kernel_reset(command: u16, ones: usize) -> (Result<(), Kernel>, bool) {
     let files = Dir::new(command, Some(true));
     let dir = files.path();
     let card = Card::default();

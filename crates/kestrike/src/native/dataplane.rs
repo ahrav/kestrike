@@ -689,6 +689,7 @@ pub(crate) fn stop_functions<'a, R: DeviceRegisters>(
             Stop::Reset(registers) => {
                 shown_stopped(&command, true)?;
                 reset_behind(&command, &registers)
+                    .map_err(|why| io::Error::other(format!("{why:#}")))
             }
         });
         if let Err(why) = stopped {

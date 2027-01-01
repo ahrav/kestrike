@@ -49,8 +49,12 @@
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
-//!   runtime up and no release step run; where the release begins for every
-//!   other start that got behind the caller's attach), between the
+//!   runtime up and no release step run; behind the port's stop, the
+//!   release's first step that stops the network function, for every
+//!   other start that got behind the caller's attach, and at no place
+//!   where that stop is not shown: the read asks the allocator, and ahead
+//!   of that stop a refused allocation would end the process with the
+//!   function in reach of memory), between the
 //!   bring-up's finish and the arena's release (view: behind the view's
 //!   drop, where the start made a view, and ahead of the arena's unmap,
 //!   with every release step run but that one), and behind the
@@ -58,7 +62,7 @@
 //!   starter's thread reads the first count, the second of a start that
 //!   came up and the third. The polling thread of the start's runtime,
 //!   which runs the stages, reads the count behind the arena's and the
-//!   environment's stage, the second where the release begins, and the
+//!   environment's stage, the second behind the port's stop, and the
 //!   count ahead of the arena's release. The
 //!   starter is inside the start's call or the stop's whenever the polling
 //!   thread reads, so the reads stand in one order.
@@ -1868,8 +1872,10 @@ fn second_count(seen: &Mutex<Seen>, counts: &Counts) -> Option<Free> {
 
 /// The program's observer of its start, on the polling thread. It reads
 /// the start's clock behind each acquisition stage, the count behind the
-/// arena's and the environment's stage, the second count where the
-/// release begins, for a start whose starter read none, and one count
+/// arena's and the environment's stage, the second count where it is
+/// told that the release begins, which the runtime tells a start that
+/// did not come up behind its port's stop, for a start whose starter read
+/// none, and one count
 /// between the finish and the arena's release, for a start whose release
 /// got that far. That last count shows what is still out with every
 /// release stage run but the arena's unmap; it is one observation, and no
@@ -1894,7 +1900,7 @@ impl Observer for Probe {
         *read = Some(count(&self.counts));
     }
 
-    /// Where the release begins, everything the start acquired is still held.
+    /// Where the runtime tells that the release begins, the release has given nothing back: everything the start acquired is still held.
     fn release_begins(&mut self) {
         second_count(&self.seen, &self.counts);
     }

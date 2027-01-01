@@ -91,11 +91,13 @@ use spdk_sys as sys;
 use super::arrivals::Arrivals;
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
 use super::egress::EgressRead;
-use super::ena_reset::{DeviceRegisters, PortRegisters, kernel_reset_behind, reset_behind};
+use super::ena_reset::{
+    DeviceRegisters, Kernel, PortRegisters, Why, kernel_reset_behind, reset_behind,
+};
 use super::env::{Environment, LOST, Registrations, capture_copy, echo};
 use super::handoff::Handoff;
 use super::mempool::PacketMempool;
-use super::pci::{BUS_MASTER, Function};
+use super::pci::{BUS_MASTER, Function, Unowned};
 use super::registration::{
     ArenaRegistration, DeviceLease, DeviceStopped, RegistrationId, Unregistered,
 };
@@ -1220,15 +1222,15 @@ fn offered(mut lines: &Handoff, line: fmt::Arguments<'_>) {
     };
 }
 
-/// An I/O error as a line shows it where the line may ask the allocator for nothing: an error of the operating system as its kind and its code, since the standard library's own text of such an error is an owned string, and every other error as it reads.
-pub(super) struct Unowned<'e>(pub(super) &'e io::Error);
+/// Why neither reset of a port's function is shown: the refusal of the device's own reset, and the refusal of the kernel's behind it, each held with nothing owned.
+struct Unreset {
+    device: Why,
+    kernel: Kernel,
+}
 
-impl fmt::Display for Unowned<'_> {
+impl fmt::Display for Unreset {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.raw_os_error() {
-            Some(code) => write!(f, "{} (os error {code})", self.0.kind()),
-            None => fmt::Display::fmt(self.0, f),
-        }
+        write!(f, "{}; the kernel's reset: {}", self.device, self.kernel)
     }
 }
 
@@ -1589,17 +1591,16 @@ impl EnaPort<'_> {
         }
     }
 
-    fn reset_device(&self) -> io::Result<()> {
+    /// Resets the stopped function through its device registers and, where that reset is not shown, through the kernel. NOTHING IS ASKED OF THE ALLOCATOR FOR A RESET THAT IS NOT SHOWN ([`Why`]): the two refusals go to the port's line as they are.
+    fn reset_device(&self) -> Result<(), Unreset> {
         let command = self.pci.register();
         let registers: &dyn DeviceRegisters = match &self.driver {
             Driver::Native => &PortRegisters(self.id),
             #[cfg(test)]
             Driver::Scripted { registers, .. } => &**registers,
         };
-        reset_behind(command, registers).or_else(|error| {
-            kernel_reset_behind(&self.pci, registers).map_err(|kernel| {
-                io::Error::other(format!("{error}; the kernel's reset: {kernel}"))
-            })
+        reset_behind(command, registers).or_else(|device| {
+            kernel_reset_behind(&self.pci, registers).map_err(|kernel| Unreset { device, kernel })
         })
     }
 

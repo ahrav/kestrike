@@ -15,14 +15,14 @@ use super::dataplane::{StopFailure, stop_port, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
-    RESET_CAUSES, Unclosed, Unowned, Written, all_found, counted, each_found, errno_of,
-    holds_frame, llq, named, on_reset, qualify, received, reset_due, resolved, rx_ring_for,
-    uncertain, unkept, unmarked, unreset,
+    RESET_CAUSES, Unclosed, Written, all_found, counted, each_found, errno_of, holds_frame, llq,
+    named, on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain, unkept,
+    unmarked, unreset,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role, entries};
 use super::mock;
-use super::pci::Function;
+use super::pci::{Function, Unowned};
 use super::pci_tests::Dir;
 use super::recovery::RecoveryWatch;
 use super::registration::ArenaRegistration;

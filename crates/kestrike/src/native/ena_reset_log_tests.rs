@@ -457,3 +457,120 @@ fn a_failed_restart_whose_second_clear_fails_asks_its_containment_with_every_all
         );
     });
 }
+
+#[cfg(all(debug_assertions, not(loom)))]
+const UNRESET: &str = "native::ena_reset_log_tests::\
+     a_stop_whose_reset_leaves_the_function_in_reach_asks_its_containment_with_every_allocation_refused";
+
+/// A port's stop resets its function behind the clear of its bus mastering, and a reset can leave the
+/// command register other than the clear left it: the clear that stands ahead of the reset is no proof
+/// behind it. Where neither the device's own reset nor the kernel's is shown, the port is lost and asks
+/// its supervisor to contain, and from a reset that left the function in reach to that request the stop
+/// allocates nothing that can end the process. In a child process of the case's own, a configured port
+/// over a file-backed function and a scripted device, which claims an address, shares its environment's
+/// registrations and was lent a writer, is stopped twice over, once a row.
+///
+/// In the first row the device never shows its own reset, so the stop goes on to the kernel's. The
+/// clear of the bus mastering behind the kernel's reset fails: between its write and its read-back the
+/// command register is made to read all zeroes, and the test allocator refuses every allocation of the
+/// process from there on. In the second row the device's own reset runs, and where the stop ends it the
+/// command register is made to read bus mastering on, as a reset that restored it would leave it, and
+/// the refusal is set; the read-back finds bus mastering set, and the kernel's reset finds no queue
+/// address standing.
+///
+/// Each stop ends unproven with one containment asked and no proof, the environment names a lost port
+/// by the words it keeps where the address's copy was refused, and the writer counts one line refused
+/// and none taken behind the case's own: the line of the stop that is not shown.
+///
+/// The case rejects a refusal of either reset that is an owned text, at the register it names, at the
+/// clear's error or where the two refusals are joined: each meets the allocator's refusal, which ends
+/// the child with the function in reach and no containment asked.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_stop_whose_reset_leaves_the_function_in_reach_asks_its_containment_with_every_allocation_refused()
+ {
+    use std::cell::Cell;
+    use std::os::unix::fs::FileExt;
+    use std::rc::Rc;
+
+    use super::burst::{Port, Unproven};
+    use super::ena_reset::tests::{Act, Card};
+    use super::env::UNNAMED;
+    use crate::instrument::refuse_every;
+    exact_child::run(UNRESET, 2 * DEADLINE, || {
+        super::env::init_tests::harness_waits();
+        dpdk_lines_leave_standard_error();
+        for kernel in [true, false] {
+            let row = if kernel {
+                "a clear that fails behind the kernel's reset"
+            } else {
+                "bus mastering found on behind the device's reset"
+            };
+            let (env, packets) = (Environment::detached(), mock::arena());
+            let mut registration = ready(&env, packets);
+            // Memory decoding and bus mastering on, with a capability list that states the function-level reset.
+            let dir = Dir::new(0x0406, Some(true));
+            let supervisor = Arc::new(Recorder::new());
+            let lines = Handoff::over(Kept::default(), "refused-reset", 16, 4096).unwrap();
+            // The premise of a refusal that covers the process: the writer's thread has started and stands in its wait for a line.
+            (&lines).write_all(b"the case's own line\n").unwrap();
+            let waits = super::hosted_tests::reaches(|| lines.tally().written == 1);
+            assert!(waits, "{row}: the premise: the writer's thread waits");
+            let config = File::options()
+                .write(true)
+                .open(dir.path().join("config"))
+                .unwrap();
+            let card = Rc::new(Card::default());
+            card.reserve(8);
+            let port = restartable(&dir, &mut registration, false, Arc::clone(&supervisor));
+            let port = if kernel {
+                // The device's own reset is never shown, and the kernel's is the write of the function's `reset`.
+                card.resets.set(false);
+                *card.kernel.borrow_mut() = Some(dir.path().join("reset"));
+                port.driver_stop(move |function| {
+                    let config = config.try_clone().unwrap();
+                    function.stall_before_readback(move || {
+                        config.write_all_at(&[0, 0], 4).unwrap();
+                        refuse_every(true);
+                    });
+                    0
+                })
+            } else {
+                let ended = Cell::new(false);
+                *card.observer.borrow_mut() = Some(Box::new(move |act| {
+                    if act == Act::Control(0) && !ended.replace(true) {
+                        config.write_all_at(&0x0406u16.to_le_bytes(), 4).unwrap();
+                        refuse_every(true);
+                    }
+                }));
+                port
+            };
+            let address = if kernel {
+                "0000:00:1b.0"
+            } else {
+                "0000:00:1c.0"
+            };
+            let port = port
+                .device(Rc::clone(&card))
+                .claiming(address)
+                .sharing(env.registrations());
+            let mut port = handed(port, &lines);
+            let stopped = Port::stop(&mut port);
+            refuse_every(false);
+            assert_eq!(stopped, Err(Unproven), "{row}");
+            assert_eq!(supervisor.requests(), 1, "{row}: one containment was asked");
+            assert!(
+                port.stop_proof().is_none(),
+                "{row}: a lost port gives no proof"
+            );
+            assert_eq!(env.registrations().lost_port(), Some(UNNAMED), "{row}");
+            assert_eq!(
+                lines.tally(),
+                tally(1, 1, 1, 0),
+                "{row}: the line of the stop that is not shown, refused"
+            );
+            let live = dir.command() & 0x0004 != 0;
+            assert_eq!(live, !kernel, "{row}: the register as the row left it");
+        }
+    });
+}

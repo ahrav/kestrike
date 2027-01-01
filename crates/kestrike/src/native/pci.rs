@@ -375,31 +375,105 @@ impl Command {
     }
 }
 
-pub(crate) fn quiet_command(read: io::Result<u16>) -> Result<u16, String> {
-    let command = match read {
-        Ok(command) => command,
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            return Err("the command register reads all zeroes".to_owned());
+/// An I/O error as a text shows it where the text may ask the allocator for nothing: an error of the operating system as its kind's words and its code, since the standard library's own text of such an error is an owned string, and every other error as it reads. Under the alternate flag (`{:#}`) every error reads as the standard library shows it: the form for a caller that returns an owned text and keeps the operating system's own words.
+pub(crate) struct Unowned<'e>(pub(crate) &'e io::Error);
+
+impl std::fmt::Display for Unowned<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.raw_os_error() {
+            Some(code) if !f.alternate() => write!(f, "{} (os error {code})", self.0.kind()),
+            _ => std::fmt::Display::fmt(self.0, f),
         }
-        Err(error) => return Err(format!("the command register: {error}")),
-    };
-    let why = if command == u16::MAX {
-        "the command register reads all ones"
-    } else if command & MEMORY == 0 {
-        "memory decoding reads clear"
-    } else if command & BUS_MASTER != 0 {
-        "bus mastering reads set"
-    } else {
-        return Ok(command);
-    };
-    Err(why.to_owned())
+    }
 }
 
-pub(crate) fn nothing_pending(read: io::Result<()>) -> Result<(), String> {
+/// Why a command register does not read quiet, held with nothing owned: a function whose register reads bus mastering set can still reach memory, so what is said of it is formed where it is written and asks the allocator for nothing. Its text is the one [`quiet_command`] gives; the alternate flag is [`Unowned`]'s.
+#[derive(Debug)]
+pub(crate) enum Unquiet {
+    /// The register reads all zeroes.
+    Zeroes,
+    /// The register's read failed.
+    Unread(io::Error),
+    /// The register reads all ones.
+    Ones,
+    /// Memory decoding reads clear.
+    Undecoded,
+    /// Bus mastering reads set.
+    Mastering,
+}
+
+impl std::fmt::Display for Unquiet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Zeroes => f.write_str("the command register reads all zeroes"),
+            Self::Unread(error) if f.alternate() => {
+                write!(f, "the command register: {:#}", Unowned(error))
+            }
+            Self::Unread(error) => write!(f, "the command register: {}", Unowned(error)),
+            Self::Ones => f.write_str("the command register reads all ones"),
+            Self::Undecoded => f.write_str("memory decoding reads clear"),
+            Self::Mastering => f.write_str("bus mastering reads set"),
+        }
+    }
+}
+
+/// The command register `read` gave, where it reads quiet: decoded, with bus mastering clear, and neither all zeroes nor all ones.
+pub(crate) fn unquiet(read: io::Result<u16>) -> Result<u16, Unquiet> {
+    let command = match read {
+        Ok(command) => command,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(Unquiet::Zeroes),
+        Err(error) => return Err(Unquiet::Unread(error)),
+    };
+    if command == u16::MAX {
+        Err(Unquiet::Ones)
+    } else if command & MEMORY == 0 {
+        Err(Unquiet::Undecoded)
+    } else if command & BUS_MASTER != 0 {
+        Err(Unquiet::Mastering)
+    } else {
+        Ok(command)
+    }
+}
+
+/// [`unquiet`] with its refusal as an owned text. The storage side's proof of a quiet device calls it, which the cases, the measuring build and the lab build hold.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+pub(crate) fn quiet_command(read: io::Result<u16>) -> Result<u16, String> {
+    unquiet(read).map_err(|why| format!("{why:#}"))
+}
+
+/// Why a function does not show its requests settled, held with nothing owned, as [`Unquiet`] is. Its text is the one [`nothing_pending`] gives; the alternate flag is [`Unowned`]'s.
+#[derive(Debug)]
+pub(crate) enum Unsettled {
+    /// Transactions Pending stayed set through its wait.
+    Stayed,
+    /// The read of Transactions Pending failed.
+    Unread(io::Error),
+}
+
+impl std::fmt::Display for Unsettled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stayed => f.write_str("Transactions Pending stayed set through its wait"),
+            Self::Unread(error) if f.alternate() => {
+                write!(f, "Transactions Pending: {:#}", Unowned(error))
+            }
+            Self::Unread(error) => write!(f, "Transactions Pending: {}", Unowned(error)),
+        }
+    }
+}
+
+/// `read`, the wait for a function's pending requests, as a refusal held with nothing owned.
+pub(crate) fn unsettled(read: io::Result<()>) -> Result<(), Unsettled> {
     read.map_err(|error| match error.kind() {
-        io::ErrorKind::TimedOut => "Transactions Pending stayed set through its wait".to_owned(),
-        _ => format!("Transactions Pending: {error}"),
+        io::ErrorKind::TimedOut => Unsettled::Stayed,
+        _ => Unsettled::Unread(error),
     })
+}
+
+/// [`unsettled`] with its refusal as an owned text. The storage side's proof of a quiet device calls it, which the cases, the measuring build and the lab build hold.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+pub(crate) fn nothing_pending(read: io::Result<()>) -> Result<(), String> {
+    unsettled(read).map_err(|why| format!("{why:#}"))
 }
 
 fn read_u16(config: &File, at: u64) -> io::Result<u16> {
