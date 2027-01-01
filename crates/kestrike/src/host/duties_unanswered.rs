@@ -39,8 +39,10 @@
 //! command sent, and the count: the send itself waits for no status turn. So a held command stays short of
 //! both while each status turn's pick delivers a completion or has no room. A command
 //! short of its count at the tenure's end stays uncounted; the tenure's last status takes a sighting as each
-//! other does and counts a command that qualifies on it. The count never comes ahead of that second. A counted
-//! command may still be answered.
+//! other does and counts a command that qualifies on it. A command answered behind its thirtieth second and
+//! ahead of a status turn that qualifies to count it has left the table by that turn and is never counted, so a
+//! count of zero does not show that no command went longer than [`HELD_US`] with no answer. The count never
+//! comes ahead of that second. A counted command may still be answered.
 //! The duties take a sighting at each status they build: the first, each periodic one, one at a change of phase,
 //! the one that ends the tenure, and the one built again behind a status the held cell refused.
 
