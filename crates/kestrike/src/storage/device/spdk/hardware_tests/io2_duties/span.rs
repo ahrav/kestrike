@@ -280,7 +280,7 @@ impl Spanned {
             "target": id(kind, self.row),
             "selected": printed.is_ok(),
             "withheld": printed.as_ref().err(),
-            "why": why.map(|why| clipped(why)),
+            "why": why.map(clipped),
             "samples_sha256": samples_sha256,
             "phase": PHASE,
             "judge_output_sha256": output,
