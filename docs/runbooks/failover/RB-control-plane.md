@@ -2127,7 +2127,8 @@
     `{reconciler_host}`, and escalate to `{escalation_owner}`. Where the unit reads
     `activating (auto-restart)` behind that exit, its installed unit file leaves 126 out of
     `RestartPreventExitStatus` and starts the file again every 75 s: stop the unit
-    (`sudo systemctl stop kestrike-reconciler`) ahead of the record. The remedy that needs no build is the
+    (`sudo systemctl stop kestrike-reconciler`) ahead of the record, but over a known write of the watermark
+    send no stop. The remedy that needs no build is the
     service on a host whose CPU has the features the line names. The other is an executable built for
     this host's CPU, installed in the order that
     [the reconciler guide](../../agents/reconciler.md#deployment) gives for another file at that path, with the
@@ -2177,7 +2178,8 @@
   The restore of a directory file keeps `{directory_lock}` past this Timeout, until the restore's own edit ends.
 - **Deviation:** it exits again with the same status, or two runs in a row, as the Action's rule reads a row,
   end by exit 1, by another status
-  outside 2 to 4 and 126 or by a signal, whether or not the two match: stop the unit
+  outside 2 to 4 and 126 or by a signal, whether or not the two match: over a known write of the watermark send
+  no stop, follow the Action's paragraph on it and escalate to `{escalation_owner}`; otherwise stop the unit
   (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`. A run that ended by exit 1
   on a `store table ...: DescribeTable` line is not stopped here, whatever its `stage` reads and however
   many such runs stand in a row: RB-store-degraded step 1 stops nothing for a failed open, its party holds the line, and a stopped
@@ -2192,8 +2194,9 @@
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
   gates an install and holds no start. Behind the start, read the run's `status_schema=` line as step 1 reads
   it and take the running-file record where none names the file that runs: that entry states the record with its access, its evidence and its unread outcome.
-- **Rollback or roll-forward:** `sudo systemctl stop kestrike-reconciler`; after a repair, also the file as
-  found put back (`{config}`), the previous content at a higher version (the directory file) or the owner as
+- **Rollback or roll-forward:** `sudo systemctl stop kestrike-reconciler`, but over a known write of the
+  watermark no stop, as the Action's paragraph on it states; after a repair, also the file as found put back
+  (`{config}`), the previous content at a higher version (the directory file) or the owner as
   found (the status key file and the state directory). A mode that granted the group or others a permission of a key file is never put
   back. A removed name of the watermark file is taken again as a copy, by the command and the reads of the
   branch of a second hard link, never as a link.

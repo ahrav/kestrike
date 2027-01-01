@@ -122,7 +122,7 @@
     "The run ended by an exit that the unit does not restart (`RestartPreventExitStatus=2 3 4 126`).",
     "126 with the ended run's line `kestrike-reconciler: refused: this host's CPU lacks ...`",
     "This step has no repair for it and issues no start",
-    "Where the unit reads `activating (auto-restart)` behind that exit, its installed unit file leaves 126 out of `RestartPreventExitStatus` and starts the file again every 75 s: stop the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record",
+    "Where the unit reads `activating (auto-restart)` behind that exit, its installed unit file leaves 126 out of `RestartPreventExitStatus` and starts the file again every 75 s: stop the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record, but over a known write of the watermark send no stop",
     "The remedy that needs no build is the service on a host whose CPU has the features the line names. The other is an executable built for this host's CPU",
     "The tree holds AArch64 install records for the cores `neoverse-v1` and `neoverse-v2` alone",
     "the kernel or the hypervisor hides the feature, and no build made on this host helps",
