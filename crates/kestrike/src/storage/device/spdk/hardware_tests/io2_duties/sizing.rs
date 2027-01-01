@@ -375,7 +375,7 @@ impl Plan {
     ///
     /// The text names the shape's member or the count that no layout holds, a class that no request of a front can name, a
     /// load of no request, resident counts that are not the shape's, the host's refusal of the shape at the rates of `asked`,
-    /// a load that passes the flights that the client has places for, whose fills the owner would
+    /// a load that passes the flights that the client has places for over the shape's classes, whose fills the owner would
     /// refuse for want of one, or the payload that the residents fill past the low mark.
     pub(super) fn over(
         shape: &Shape,
@@ -411,7 +411,7 @@ impl Plan {
         if host.flights < load {
             let (most, large, small) = (host.flights, places.client_large, places.client_small);
             return Err(format!(
-                "rates: a load of {load} passes the {most} requests that the client has places for, {large} large and {small} small"
+                "rates: a load of {load} passes the {most} requests that the client has places for over these classes, of its {large} large and {small} small"
             ));
         }
         let (puts, marks) = (u64::from(host.owner.put.puts), host.marks);

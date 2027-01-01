@@ -74,7 +74,7 @@ mod deployed {
     use crate::host::config::{Client, Config};
     use crate::host::plan::Plan;
     use crate::storage::owner_fixture::TestPlatform;
-    use crate::storage::{CpuSet, Decision};
+    use crate::storage::{CpuSet, Decision, IO_UNIT, PutClass};
 
     /// The proof that a [`Host`] comes from [`host`]: its member is private to this module.
     pub(in super::super) struct Seal(());
@@ -279,13 +279,19 @@ mod deployed {
         let record = Record::selected(KIND.name(), Some(&rated))?.ok_or("the cell's record")?;
         runs(&plan, &record)?;
         let (data, storage) = (plan.dataplane(), plan.storage(TestPlatform::heap(4096))?);
+        let mut classes = [false; 2];
         for class in &shape.classes {
-            let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
-            if !matches!(decision, Decision::Admit(_)) {
-                return Err(format!(
-                    "classes: the storage of the host's plan answers {decision:?} to {class:?}"
-                ));
-            }
+            let admitted = match storage.decide_admission(Some(class.metadata), Some(class.body)) {
+                Decision::Admit(admitted) => admitted,
+                refused => {
+                    return Err(format!(
+                        "classes: the storage of the host's plan answers {refused:?} to {class:?}"
+                    ));
+                }
+            };
+            // The owner's own sort of a fill, by the units that its storage admits it at.
+            let small = PutClass::of(admitted.units() * IO_UNIT as u64) == PutClass::Small;
+            classes[usize::from(small)] = true;
         }
         let marks = storage.floor_terms().and_then(|terms| terms.marks);
         let marks = marks.ok_or("the storage of the host's plan answers no maintenance marks")?;
@@ -298,11 +304,13 @@ mod deployed {
             client_small: put.peer_small_puts,
         };
         // A fill that the owner takes for a small one goes to a small place alone: where the client's share of those is
-        // full the owner refuses it and lends it no large one. So the lesser share holds, and the large one alone where the
-        // owner sets no small place apart.
-        let flights = match places.small {
-            0 => places.client_large,
-            _ => places.client_large.min(places.client_small),
+        // full the owner refuses it and lends it no large one. So the client's flights are held to its share of the
+        // places that the shape's fills go to: the small share counts where a class of the shape is a small fill, and the
+        // large one where a class is a large fill. An owner that sets no small place apart counts every fill as large.
+        let flights = match (places.small, classes) {
+            (0, _) | (_, [_, false]) => places.client_large,
+            (_, [false, true]) => places.client_small,
+            (_, [true, true]) => places.client_large.min(places.client_small),
         };
         let shape = Shape {
             record: Some(record),
@@ -352,9 +360,9 @@ mod deployed {
 /// - The marks of the storage: the low units, the free slots, the retired allowance, the units apart, the units of a read
 ///   and the spare rights, all six as that same storage holds them, which `watermarked` of `host/plan.rs` made. The
 ///   tenure's own storage carries them whole and its layout is made for them ([`Plan::over`](super::sizing::Plan::over)).
-/// - Whether the owner takes a class: `decide_admission` of that storage. The flights that the client has places for are
-///   the lesser of its two shares of the endpoint's places, and the large share alone where the owner sets no small place
-///   apart.
+/// - Whether the owner takes a class, and for a small place or a large one: `decide_admission` of that storage and
+///   `PutClass::of`, as the owner's PREPARE sorts a fill. The flights that the client has places for follow from it: its
+///   share of the places that the fills of the shape's classes go to, and the lesser share where the shape has both.
 /// - The owner's CPU and node, the CPUs of the recovery helpers and those of the threads that check bodies:
 ///   `bind::OwnerBudgets::enter`, the seating of a start, over the table that `asked` states, and `Plan::seated` with its
 ///   answer. At the rates of the kind's workload the host starts one such thread.
@@ -1069,7 +1077,38 @@ mod deployed_tests {
         assert_eq!(share, 4, "premise: half of eight");
         assert!(planned(share).is_ok());
         let why = planned(share + 1).expect_err("a load past the share");
-        let named = "rates: a load of 5 passes the 4 requests that the client has places for, 4 large and 0 small";
+        let named = "rates: a load of 5 passes the 4 requests that the client has places for over these classes, of its 4 large and 0 small";
+        assert_eq!(why, named);
+    }
+
+    /// The flights that the one client keeps are held to its share of the places that the fills of the shape's classes go
+    /// to. 73,664 keys on 8 GiB at the case's rates leave the owner 23 large places and 4 small ones, 11 and 2 of them the
+    /// client's. A fill of 32 KiB takes a large place, so over such bodies alone no fill can want a small one, and a load of
+    /// 8 is planned: a plan that held every shape to the lesser share refuses it at 2. With a class of 8 KiB beside it, whose
+    /// fills go to a small place alone, 2 flights are the most, and a load of 3 is refused with both shares: a plan that
+    /// held every shape to the large share takes it. The largest body is the same in both shapes, so the host's plan and its
+    /// places are one.
+    #[test]
+    fn a_client_s_flights_are_held_to_its_share_of_the_places_that_the_shape_s_fills_take() {
+        let planned = |sizes: &[(usize, usize)], residents: &[u64], load| {
+            let shape = Shape {
+                bytes: 8 << 30,
+                concurrency: load,
+                ..small(73_664, sizes, RECORD).unwrap()
+            };
+            Plan::new(&shape, residents, 73_664, 8).map(|plan| {
+                let places = plan.host().places;
+                let shares = (places.client_large, places.client_small);
+                ((places.large, places.small), shares, plan.flights())
+            })
+        };
+        let large = planned(&[(48, 32_768)], &[73_664], 8);
+        assert_eq!(large, Ok(((23, 4), (11, 2), 11)));
+        let both = [(48, 32_768), (0, 8076)];
+        let halves = [36_832, 36_832];
+        assert_eq!(planned(&both, &halves, 2), Ok(((23, 4), (11, 2), 2)));
+        let why = planned(&both, &halves, 3).expect_err("a load past the small share");
+        let named = "rates: a load of 3 passes the 2 requests that the client has places for over these classes, of its 11 large and 2 small";
         assert_eq!(why, named);
     }
 
