@@ -1729,17 +1729,19 @@
     [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file), which restores a lost file
     or one the service did not last write, holds an act for it. Where the lines name one `<table>` and
     `<endpoint>` under two `<id>`s, the table was made again or restored between those runs.
-    Where they name one `<table>`, one `<id>` and one `<path>`, read the last `status.json` of the stopped run, where
-    step 1's Action allows that read. That reading counts only on a document of the tick that withdrew: where the
+    Where they name one `<table>`, one `<id>` and no second `<path>`, also where a line gives no `state`, read the last
+    `status.json` of the stopped run, where step 1's Action allows that read. That reading counts only on a document of
+    the tick that withdrew: where the
     publish of that tick failed, the document can be of an earlier one. The `ClientWithdrawn:` line names no tick. The
     run's status line for that tick does, as `tick=<n>` at its head with `client=ClientWithdrawn(<alarm>)` at its end,
     and the service prints it only once that tick's publish completed
     ([the reconciler guide](../../agents/reconciler.md#status-output)). The document
-    is of that tick where its `run.invocation` is the stopped run's `InvocationID` and its `tick` is that `<n>`. Where
-    either differs or is not read, or the run printed no such line, the reading failed: it shows neither a later
+    is of that tick where its `run.invocation` is the stopped run's `InvocationID`, its `tick` is that `<n>`, its
+    `client` reads `ClientWithdrawn` and its `store_alarm` is that line's `<alarm>`. Where one of the four differs or is
+    not read, or the run printed no such line, the reading failed: it shows neither a later
     format nor that there is none. Keep the unit stopped, open no step of the store restore on the label, and escalate to
-    `{escalation_store}` with the label, the document's `run.invocation`, `tick` and `observed_at_us` as read or the
-    words that no document was read, and that status line or the words that none was found.
+    `{escalation_store}` with the label, the document's `run.invocation`, `tick`, `client`, `store_alarm` and
+    `observed_at_us` as read or the words that no document was read, and that status line or the words that none was found.
     A shard row whose `error` reads `Regression(Value(Shard(...)))` can stand for a record of a later format
     than that run's build reads, at the version that the watermark holds, as behind a way back of the
     executable. Read that shard's record with the decoder of `main`'s head ([reading a store
@@ -1752,7 +1754,9 @@
     by the status reader entry of [RB-activation step
     11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) over the same
     state directory.
-    In every other case of one table and one `<id>`, under two `<id>`s, and where the journal holds no such line, follow
+    Where the journal holds no `opened` line at all, the table of no run was read: keep the unit stopped, open no step
+    of the store restore on the label, and escalate to `{escalation_store}` with the label and the words that no such
+    line was found. Where that reading was made and shows no later format, and under two `<id>`s, follow
     [RB-store-degraded](RB-store-degraded.md#store-restore).
     `Log`: first read the line `the watermark did not record: <error>` among the same lines. A run prints it
     once, for the watermark write whose failure withdrew its client, and `<error>` is that write's own error,
@@ -1770,13 +1774,18 @@
     limit that an open of the service meets, repair no disk, and escalate to `{escalation_owner}`
     with the line and the reply. The case comes back from that contact only by its record, which names the run whose
     line it answers, the higher limit, the time of that change behind that run's end and a start that the contact gave
-    behind the change. A later run that prints this line is a case of its own and needs a record of its own. Ahead of
+    behind the change, and which says that this step may start the unit again. A later run that prints this line is a
+    case of its own and needs a record of its own. Ahead of
     the start that this step then intends, the journal has to print the `Started` line of the contact's start behind the
     time of the change, and the same command a `LimitNOFILESoft` no lower than the limit that the record names and no
     lower than the one that [the reconciler guide](../../agents/reconciler.md#deployment) tells a site to keep: the
     guide's limit leaves room above the
     guide's count of a run for the two files that such a raise opens, its staging file and its directory. The reads that
-    follow and the three conditions below hold for this line as for every `Log` withdrawal. With all of it shown, the
+    follow and the three conditions below hold for this line as for every `Log` withdrawal. A `watermark` that a
+    run of this unit replaced whole behind that line is the file that the service last wrote, and that replacement is no
+    rename of the second condition. This excepts the service's own write alone: the second condition still asks that no
+    restore, no snapshot and no rename by another hand touched the file from the start of the run that printed the line
+    to this reading. With all of it shown, the
     higher limit is the repair that this line asks. Where the record is missing, or a reading is open or failed, the
     case stays with the contact and no start follows. `the watermark file has more than one hard link` and
     `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`: the branch below for exit 4 with the same

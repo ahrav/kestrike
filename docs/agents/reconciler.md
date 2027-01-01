@@ -4306,7 +4306,11 @@ gains a second name during a run fails the next raise that writes in place:
 the store client withdraws under `Log`, the run exits 3, and the next start
 exits 4 with the line above. The refused file decodes and holds every raise
 the service recorded, so keep it and restore nothing: remove the file's
-other names, and start once `stat -c %h` on the file prints 1.
+other names by the branch for exit 4 of
+[step 3 of the control-plane runbook](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
+and start only where that step's start rule permits it. A count of 1 from
+`stat -c %h` on the file is one condition of that start and does not permit
+it alone.
 `find <mount point> -xdev -samefile <state>/watermark` lists the names on
 the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a

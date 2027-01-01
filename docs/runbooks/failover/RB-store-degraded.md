@@ -242,7 +242,7 @@
   journal that was not read leaves the fault unread beyond the row's `error`, and an empty reply of
   `journalctl` shows no absence of a line. The unit does not restart after
   exit 3, and a unit that stopped on exit 3 withdrew its store client whatever `client` reads: a withdrawing tick
-  whose publish failed leaves the document of the tick before it. Read the hosts' `entries.store.unknown`,
+  whose publish failed can leave the document of the tick before it. Read the hosts' `entries.store.unknown`,
   `entries.store.unavailable`, `entries.store.refused`, `entries.invalidations`, `entries.withheld` and
   `entries.watermark` ([reading a host report](README.md#reading-a-host-report)). Compare each counter across
   reports of one tenure, as step 3 does. A rise of `entries.store.refused` shows refused writes of any kind: a
@@ -345,11 +345,12 @@
       `{escalation_store}` with that record. This read stops no unit, and a unit that starts again by
       itself still does so. The stop of a held unit is an act of
       [step R1](#step-r1-stop-the-reconciler-before-the-restore): one that is not stopped may run on until a run of
-      that step or the restore's contacts act. Where a unit of this case runs and its journal line names
-      `AccessDeniedException`, the case above for a unit that runs and whose line names a code does not take it: also
-      escalate to `{escalation_owner}`, the contact that the case above names for a denial, with the line and what was
-      read of the holds and, where another run holds the lock, with the listing of its holder that step R1's Action
-      gives. This changes nothing on the unit.
+      that step or the restore's contacts act. Where a unit of this case runs and its journal line names a
+      code, or a lost call that reads `stage: Credentials`, the case above for such a unit does not take it, and the
+      contact of that fault would hear nothing: also make each escalation that the case above gives for that line, to
+      the contact and with the readings that it names there, and add what was read of the holds and, where another run
+      holds the lock, the listing of its holder that step R1's Action gives, or the words that it was not read. This
+      changes nothing on the unit.
       The branches below apply to a unit that no hold holds.
     - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Connect` or `stage: Exchange` in the
       line: the start asked for the table twice, one call right behind the other, and the second call, which the
@@ -454,9 +455,10 @@
   a branch made them; for each hold reported under the Deviation's four-state rule, the hold's lines, the unit's
   `is-enabled` and `is-active` words, the time of that read and the escalation; for a file that stands as a hold, what was read,
   the words that step R1's disposition of the unit is unknown and the escalation; and,
-  where the unit runs, a tick's line for the store's failed reads or the record that none was found. For a denial that
-  the journal line of a running held unit names, what was read of the holds, the listing of the lock's holder where
-  another run holds it, and the escalation to `{escalation_owner}`.
+  where the unit runs, a tick's line for the store's failed reads or the record that none was found. For a code
+  or a lost call at `stage: Credentials` that the journal line of a running held unit names, what was read of the
+  holds, the listing of the lock's holder where another run holds it, and each escalation that the case for that line
+  gives.
 
 ### Step 2: Wait and observe
 

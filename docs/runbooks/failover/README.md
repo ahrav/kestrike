@@ -724,7 +724,7 @@ The read role's one sudo rule allows exactly `/usr/bin/dd if={state_dir}/status.
 as `{reconciler_user}`; the directory file, the status key file and `watermark`
 stay unreadable to it. Judge liveness by whether new documents keep arriving:
 `status.json` stays after the service stops, and after a tick whose publish
-failed it still holds the previous tick. The alarm evaluator reads the sealed status under the
+failed it can still hold the previous tick. The alarm evaluator reads the sealed status under the
 labels of `crates/kestrike/src/failover/report/status_contract.json`
 (`zones.blockers.<label>`, `zones.flags.<flag>`). `status.json` holds the zone part
 the same tick seals as its member `part`, under those field names and
