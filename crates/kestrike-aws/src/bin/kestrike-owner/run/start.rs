@@ -51,9 +51,15 @@
 //!   table reads the status of a refusal as its last end, and the unit does not restart on it. A file
 //!   changed in any other value starts the child, which plans from the file as it stands; a serving
 //!   owner's reread judges the table, the Region and the clock source ahead of a roll
-//!   (`tenure::reread`), and the supervisor holds none of them. A run that was handed nothing, as one
-//!   that no supervisor started, loads as every run did. The rule compares the directory by its path as
-//!   the two loads hold it: a directory exchanged under one path is not seen, as for the owner lock.
+//!   (`tenure::reread`), and the supervisor holds none of them. The rule compares the directory by its
+//!   path as the two loads hold it: a directory exchanged under one path is not seen, as for the owner
+//!   lock. A supervisor and its child are of one form: the five values stand behind the one form with
+//!   the status descriptor, or neither stands. A run that names a descriptor and none of the values was
+//!   started by a supervisor that holds its child to nothing, one of a build ahead of the values, and a
+//!   run that names the values and no descriptor by no supervisor: each ends with the status of a
+//!   refusal and one line that says so, right behind the admission of the configuration's places, ahead
+//!   of its key file and its plan. A run that names neither was started by no supervisor and is held to
+//!   none of the five.
 //! - BUDGETS-HELD: the start checks the host's available memory after planning and before initializing the
 //!   storage, its first budgeted allocation. A failed reading, or a reading below `Plan::budgets`, ends the
 //!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
@@ -1099,6 +1105,22 @@ impl<S: Store + Send> Start<'_, S> {
                 return self.ended(End::Refused, line);
             }
         };
+        // A child and its supervisor are of one form: a status descriptor and the five handed values
+        // stand together or not at all (HELD-TO-ITS-SUPERVISOR).
+        if status.is_some() != words.handed.is_some() {
+            let line = match status {
+                Some(_) => {
+                    "refused: this run names a status descriptor and none of the values a supervisor \
+                     hands its child: a supervisor of another build started it, and a unit is restarted \
+                     behind a replaced executable"
+                }
+                None => {
+                    "refused: this run names the values a supervisor hands its child and no status \
+                     descriptor: a supervisor hands both"
+                }
+            };
+            return self.ended(End::Refused, line);
+        }
         // HELD-TO-ITS-SUPERVISOR: this load names the values the supervisor holds, the state directory
         // first, or nothing of its directory is read past the admission of the configuration's places.
         let moved = words.handed.as_ref();

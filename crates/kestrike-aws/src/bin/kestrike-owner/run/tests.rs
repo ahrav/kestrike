@@ -86,8 +86,8 @@ use super::start::{
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading, reread};
 use crate::lab_tests::{
-    SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_layout, seed_table,
-    seed_volume, served, simulated, snapshot, spawning, state_dir, tabled, verified,
+    INSTANCE, SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_layout,
+    seed_table, seed_volume, served, simulated, snapshot, spawning, state_dir, tabled, verified,
 };
 
 /// The usage text, whole.
@@ -104,8 +104,9 @@ const USAGE: &str = concat!(
     "  1  the start ended short behind an accepted configuration and key file: the run's line says where, ",
     "and says what the next start does where a device was left in reach of memory\n",
     "  2  the command line, the configuration, the key file or a value the start is planned from is ",
-    "refused, the configuration or the mappings name another value than the supervisor that started ",
-    "the run holds, or another host built this program\n",
+    "refused, the run names a status descriptor without the values a supervisor hands its child or the ",
+    "values without a descriptor, the configuration or the mappings name another value than the ",
+    "supervisor that started the run holds, or another host built this program\n",
     "  3  the incarnation ended, or left its park, for a cause the next one resolves from the records\n",
     "  4  the sequence holds at the shard record's last known tenure, or the bring-up ended short of ",
     "serving, as on a stop request\n",
@@ -821,13 +822,18 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
 /// record holds no start: the run goes on to where the same run ends over a state directory with no
 /// record, under the owner lock at the assignment. The rows are no record, a record that a reset emptied,
 /// an end of another exit, a refusal's exit, an end by the signal whose number is the cycle's status, a
-/// cycle's end behind which a later end stands, and a cycle's end that a write left in part. A run that
-/// names a status descriptor was started by a supervisor, which read the record under its lock: it reads
-/// none, and goes on over the cycle's record as well. A record that stands and does not read, as a
-/// directory at its name, ends the run with status 1 and the record's line, with no lock taken. A run that
-/// read no record would take the lock over the cycle's end; one that refused behind
-/// every end its supervisor starts no child behind would end the refusal's row with status 9; and one
-/// that read a wait's number whatever its kind would end the signal's row so.
+/// cycle's end behind which a later end stands, and a cycle's end that a write left in part. A record that
+/// stands and does not read, as a directory at its name, ends the run with status 1 and the record's
+/// line, with no lock taken. A supervised start is of one form, a status
+/// descriptor with the five handed values: a run that names a descriptor and none of the values, as a
+/// supervisor of an older build starts its child, and one that names the values and no descriptor each
+/// end with status 2 and the line that says so, ahead of the key file, over the cycle's record as
+/// well. A run of both was started by a supervisor of this build, which read the record under its lock:
+/// it reads none and goes on over the cycle's record. A run that read no record would take the lock
+/// over the cycle's end; one that refused behind every end its supervisor starts no child behind would
+/// end the refusal's row with status 9; one that read a wait's number whatever its kind would end the
+/// signal's row so; and one that took a status descriptor as the sign of a supervisor's read would go on
+/// over the cycle's record under a descriptor alone.
 #[test]
 fn a_run_alone_behind_a_cycle_s_end_in_the_supervisor_s_record_starts_nothing_and_ends_with_status_9()
  {
@@ -870,10 +876,29 @@ fn a_run_alone_behind_a_cycle_s_end_in_the_supervisor_s_record_starts_nothing_an
         private(&record, &bytes);
         assert_eq!(ran(&alone), today, "{row}");
     }
+    // One form of a supervised start, over the cycle's record.
     private(&record, &cycle);
     let (_read, theirs) = frames::pipe().expect("a status pipe");
     let number = theirs.as_raw_fd().to_string();
-    let supervised = [&alone[..], &["--status-fd", number.as_str()][..]].concat();
+    let descriptor = ["--status-fd", number.as_str()];
+    let directory = state.display().to_string();
+    let volume = ["--volume", "vol-0123456789abcdef0", "--host", "7"];
+    let values = [
+        &["--state", directory.as_str()][..],
+        &volume[..],
+        &["--attachment", INSTANCE, "--owners", "1"][..],
+    ]
+    .concat();
+    let older = "kestrike-owner: run: refused: this run names a status descriptor and none of the values a \
+                 supervisor hands its child: a supervisor of another build started it, and a unit is \
+                 restarted behind a replaced executable\n";
+    let piped = [&alone[..], &descriptor[..]].concat();
+    assert_eq!(kept(dirs, &piped), (2, older.to_owned()));
+    let lone = "kestrike-owner: run: refused: this run names the values a supervisor hands its child and \
+                no status descriptor: a supervisor hands both\n";
+    let unpiped = [&alone[..], &values[..]].concat();
+    assert_eq!(kept(dirs, &unpiped), (2, lone.to_owned()));
+    let supervised = [&unpiped[..], &descriptor[..]].concat();
     assert_eq!(ran(&supervised), today, "a supervised run reads no record");
     removed([files, state]);
 }

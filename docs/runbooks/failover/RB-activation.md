@@ -69,7 +69,7 @@ A lab host starts, stops and restarts its owner by the unit
 the lab build at `/usr/local/bin/kestrike-owner` over the configuration `/etc/kestrike-owner/NAME.conf`, the file that
 `init` reads. The binary holds the native libraries it was linked with, so a host that runs it needs no native install. A start that prints `the linked ENA driver lacks ena_start_and_stop_keep_held_queues` serves, over a driver whose stop can free a ring that the card still addresses: on the host that builds the binary, run `crates/spdk-sys/native/install.sh build PREFIX`, build the binary over that install, and start the owner from it.
 
-Stop the unit before its configuration is changed or its volume is bound anew, and start it behind the change. A supervisor holds five values from its start to its end: the state directory of the configuration it loaded, the volume that directory's mappings recorded, the host's number, the instance of the host's own attachment and the count of the drive's owners. It hands the five to each owner it starts, and an owner serves under them or does not serve. An owner whose own load of the file names another state directory, host, instance or count of owners ends with status 2 and the line `kestrike-owner: run: the configuration is refused: it names <the file's value>, and the supervisor that started this run was started over <the supervisor's value>: the file changed under a running unit, and a unit is stopped before its configuration is changed`, which names the first of the four that differs. An owner whose mappings record another volume ends with status 2 and the line `kestrike-owner: run: the mappings are refused: they record the volume <the record's volume>, and the supervisor that started this run was started over the volume <the supervisor's volume>: the volume was bound anew under a running unit, and a unit is stopped before its volume is bound`. Either stands ahead of the owner lock: that owner took no lock and wrote nothing, and nothing of another state directory was read past the admission of the file's places. The supervisor starts no owner behind it and ends with status 2, which waits for an operator: the unit then reads `failed`, so put the file or the binding as it is to stand and start the unit. A file changed in any other value starts the owner, which plans from the file as it stands; ahead of a roll a serving owner judges the file's table, Region and clock source by itself.
+Stop the unit before its configuration is changed or its volume is bound anew, and start it behind the change. A supervisor holds five values from its start to its end: the state directory of the configuration it loaded, the volume that directory's mappings recorded, the host's number, the instance of the host's own attachment and the count of the drive's owners. It hands the five to each owner it starts, and an owner serves under them or does not serve. An owner whose own load of the file names another state directory, host, instance or count of owners ends with status 2 and the line `kestrike-owner: run: the configuration is refused: it names <the file's value>, and the supervisor that started this run was started over <the supervisor's value>: the file changed under a running unit, and a unit is stopped before its configuration is changed`, which names the first of the four that differs. An owner whose mappings record another volume ends with status 2 and the line `kestrike-owner: run: the mappings are refused: they record the volume <the record's volume>, and the supervisor that started this run was started over the volume <the supervisor's volume>: the volume was bound anew under a running unit, and a unit is stopped before its volume is bound`. Either stands ahead of the owner lock: that owner took no lock and wrote nothing, and nothing of another state directory was read past the admission of the file's places. The supervisor starts no owner behind it and ends with status 2, which waits for an operator: the unit then reads `failed`, so put the file or the binding as it is to stand and start the unit. A file changed in any other value starts the owner, which plans from the file as it stands; ahead of a roll a serving owner judges the file's table, Region and clock source by itself. A supervisor and the owner it starts are of one build where two builds differ in those five values: an owner that a supervisor of a build ahead of them starts ends with status 2 and the line `kestrike-owner: run: refused: this run names a status descriptor and none of the values a supervisor hands its child: a supervisor of another build started it, and a unit is restarted behind a replaced executable`, and an owner of such a build under a supervisor that hands the values ends with status 2 at the words it does not take. So restart the unit behind a replaced executable ([RB-blocker](RB-blocker.md#step-b1-put-the-earlier-build-in-the-file-that-the-hosts-owner-units-start)).
 
 `systemctl start kestrike-owner@NAME` returns once the supervisor runs, ahead of any serving. The file `open` in the
 owner's state directory holds the newest line of an open, such as `opened fresh` or `opened warm`, and the unit's journal holds none, since the supervisor takes the owner's standard output; until a start of
@@ -267,47 +267,47 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Step 1's receipt times | Step 1 | 350 | the instrument that reads the host agent's receipt times of two statuses |
-| Step 4's refusal age | Step 4 | 764 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
-| Steps 7, 9 and 10's conditions | Step 7 | 1122 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 1433 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
-| Steps 7, 9 and 10's conditions | Step 9 | 1440 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 1514 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 1132 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 1141 | the read of the send the bound counts from |
+| Step 1's receipt times | Step 1 | 352 | the instrument that reads the host agent's receipt times of two statuses |
+| Step 4's refusal age | Step 4 | 766 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
+| Steps 7, 9 and 10's conditions | Step 7 | 1124 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 1435 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
+| Steps 7, 9 and 10's conditions | Step 9 | 1442 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 1516 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 1134 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 1143 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Required access | 12 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
-| Step 11's launch records | Step 11 | 1564 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 1566 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables, each build's `kestrike-inspect` file and the command that prints a release's listed sets, with their access |
 | Step 11's format sets | Required access | 12 | the declared set of a build whose program answers no word `format-set` |
-| Step 11's format sets | Step 11 | 1733 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set; `build-record write` binds the outputs of a build it made to their digests and their prints, and this mark still waits for a recorded run of it and of `kestrike-inspect formats built` on a deployment |
+| Step 11's format sets | Step 11 | 1735 | the read of a release's listed sets, the read of the declared set of a build whose program answers no word `format-set`, and the read that binds an entry's digest to the build whose program printed a set; `build-record write` binds the outputs of a build it made to their digests and their prints, and this mark still waits for a recorded run of it and of `kestrike-inspect formats built` on a deployment |
 | Step 11's reconciler builds | Required access | 12 | the reconciler service's running build and the executables its deployment can start, and the read of a report-sealing build's revision, with their access; the first two wait for a recorded run of `kestrike-reconciler running-file` on a deployment and for a list of kept files that rests on the operator's naming |
-| Step 11's reconciler builds | Step 11 | 1567 | the read of which build each zone's reconciler service runs, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment |
-| Step 11's reconciler builds | Step 11 | 1633 | the read of which build the reconciler service runs and of the executables its deployment can start, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment and for a list of kept files that rests on the operator's naming |
-| Step 11's gate and controller evidence | Step 11 | 1794 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1821 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1848 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1856 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1858 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1865 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1807 | the read that binds a deployed build's digest to its source revision; a build record names the commit of the build it records with each output's digest, and this mark still waits for a recorded run of `build-record write` and of `kestrike-inspect formats built` on a deployment |
-| Step 11's executables | Step 11 | 1657 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1869 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1982 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 2186 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 1569 | the read of which build each zone's reconciler service runs, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment |
+| Step 11's reconciler builds | Step 11 | 1635 | the read of which build the reconciler service runs and of the executables its deployment can start, which waits for a recorded run of `kestrike-reconciler running-file` on a deployment and for a list of kept files that rests on the operator's naming |
+| Step 11's gate and controller evidence | Step 11 | 1796 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1823 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1850 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1858 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1860 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1867 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1809 | the read that binds a deployed build's digest to its source revision; a build record names the commit of the build it records with each output's digest, and this mark still waits for a recorded run of `build-record write` and of `kestrike-inspect formats built` on a deployment |
+| Step 11's executables | Step 11 | 1659 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1871 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1984 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 2188 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 2179 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 2180 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 2201 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 2218 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 2236 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 2129 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's clock contract | Step 12 | 2181 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 2182 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 2203 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 2220 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 2238 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 2131 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 2248 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 2265 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 2323 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 5's switch | Step 5 | 899 | the act of a switch of the evaluator's build or of the catalog's SHA-256, with the one publication bound to both checked identities |
+| Step 12's owner hosts | Step 12 | 2250 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 2267 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 2325 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 5's switch | Step 5 | 901 | the act of a switch of the evaluator's build or of the catalog's SHA-256, with the one publication bound to both checked identities |
 
 ### Step 1: The supervisor backs off and keeps retrying
 

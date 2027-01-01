@@ -819,7 +819,10 @@ fn a_child_of_a_configuration_changed_under_its_supervisor_ends_with_status_2_an
 /// anew with another, as a bind under the running unit leaves them. A `run` under the words the
 /// supervisor gave its child ends with status 2 and the one line that names both volumes, ahead of the
 /// store's open and of the owner lock, which the case holds: it leaves every entry of the two
-/// directories as it stood.
+/// directories as it stood, and the table's count of opens stands where it stood. The road of a drive
+/// of several owners reads the mappings by the same call: under a file and handed words that both name
+/// two owners, so that the count is no cause, the run ends with the same status and line and opens no
+/// store.
 fn rebound() {
     let (files, state, config) = keyed_host("supervise-rebound");
     let loaded = Config::load(&config).expect("the configuration");
@@ -838,14 +841,31 @@ fn rebound() {
          and the supervisor that started this run was started over the volume {VOLUME}: the volume was \
          bound anew under a running unit, and a unit is stopped before its volume is bound\n"
     );
-    assert_eq!(ran_over([&files, &state], &words), (2, refused, true));
+    let table = crate::lab_tests::tabled(&state);
+    let opens = table.opens();
+    assert_eq!(
+        ran_over([&files, &state], &words),
+        (2, refused.clone(), true)
+    );
+    let text = std::fs::read_to_string(&config).expect("the configuration's text");
+    private(
+        &config,
+        &text.replace("port=4000\n", "port=4000\nowners=2\n"),
+    );
+    let count = words.iter().position(|word| word == "--owners");
+    let mut several = words.clone();
+    "2".clone_into(&mut several[count.expect("the handed count") + 1]);
+    assert_eq!(ran_over([&files, &state], &several), (2, refused, true));
+    assert_eq!(table.opens(), opens, "a refusal ahead of the store's open");
     drop(held);
     removed([files, state]);
 }
 
 /// A child is held to the volume its supervisor was started over ([`rebound`]). A `run` that served
-/// whatever volume its own read of the mappings names would go on to its plan and end at the lock the
-/// case holds, with status 1.
+/// whatever volume its own read of the mappings names would go on to its plan, which opens the store and
+/// finds no record of that volume in the table: it would end with status 2 as well, so its line and the
+/// count of opens tell it from the refusal, and the status does not. A `run` that held the read of one
+/// owner's road alone would plan the two owners' ranges over the other volume.
 #[test]
 fn a_child_of_a_volume_bound_anew_under_its_supervisor_ends_with_status_2_and_takes_no_lock() {
     let deadline = Duration::from_secs(60);
@@ -3339,4 +3359,56 @@ fn ranged() {
 #[test]
 fn the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name() {
     child::run_through(alone, RANGES_CASE, Duration::from_secs(60), ranged);
+}
+
+/// The case whose child supervises a stub that takes the words of an older build's child alone.
+const OLDER_CHILD_CASE: &str = "supervise_tests::a_supervisor_over_a_child_that_takes_the_older_words_alone_ends_behind_its_usage_error";
+
+/// A supervisor over an owner of an older build, in a process that runs this case alone. The stub stands
+/// for the owner ahead of the handed values: it takes `run`, the eight words of that form and the two of
+/// its status descriptor, writes the count of the words it was given, and ends every other count with
+/// status 2, its usage error. The supervisor hands it the ten words of the five values as well, so the
+/// child ends with status 2: the supervisor starts no second child, records the end as `exit=2` and ends
+/// with status 2 and the refusal's line, the status a unit does not restart on.
+fn older_child() {
+    let (files, state, config) = lab_host("supervise-older-child", None);
+    let loaded = Config::load(&config).expect("the configuration");
+    let program = files.join("older");
+    let script = "#!/bin/sh\necho \"$#\" >> \"$0.counts\"\n[ \"$#\" -eq 11 ] || exit 2\nexit 0\n";
+    std::fs::write(&program, script).expect("the stub");
+    let mode = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&program, mode).expect("the stub's mode");
+    let (stop, mut err) = (AtomicBool::new(false), Vec::new());
+    let word = Supervise {
+        program: &program,
+        stop: &stop,
+        err: &mut err,
+    };
+    let ended = word.run(&config, &loaded);
+    let said = String::from_utf8(err).expect("a line of text");
+    let refused = "kestrike-owner: supervise: the child ended with status 2, a refusal";
+    assert!(ended == 2 && said.contains(refused), "{ended}: {said}");
+    let counts = format!("{}.counts", program.display());
+    let counts = std::fs::read_to_string(counts).expect("the stub's counts");
+    assert_eq!(
+        counts, "21\n",
+        "one child, under the older words and ten more"
+    );
+    let record = std::fs::read_to_string(state.join(RECORD_NAME)).expect("the record");
+    let ends: Vec<&str> = (record.lines().filter(|line| line.starts_with("end "))).collect();
+    assert!(
+        ends.len() == 1 && ends[0].ends_with(" exit=2 label=none"),
+        "{record}"
+    );
+    removed([files, state]);
+}
+
+/// The two builds do not mix under one running unit ([`older_child`]): a supervisor of this build over
+/// an owner that takes the older words alone ends behind that owner's usage error. A supervisor that
+/// handed its child nothing would be taken by the stub, whose count would read 11, and would start a
+/// second child behind the first one's status 0.
+#[test]
+fn a_supervisor_over_a_child_that_takes_the_older_words_alone_ends_behind_its_usage_error() {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, OLDER_CHILD_CASE, deadline, older_child);
 }

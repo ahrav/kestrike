@@ -7,7 +7,7 @@ of the host's own attachment and the count of the drive's owners. A configuratio
 unit, or a volume bound anew under it, moved the next child to other values with no line and no status to
 show it, while the supervisor went on with its own: its record, its lock and its one read in the first
 directory, its agent's seals under the first host's number, its one check of the assignment against the
-first instance, and the statuses of the first ranges alone. Three choices close it.
+first instance, and the statuses of the first ranges alone. Four choices close it.
 
 **The supervisor hands over the five values it holds, and the child refuses where its own load differs.**
 The supervisor writes them into each child's command line, as
@@ -36,9 +36,24 @@ reads it as its last end and starts no child behind it, its record holds the chi
 (`RestartPreventExitStatus=2 9`). Reason: no restart changes the file or the mappings back, so the next
 start is an operator's, which is what status 2 says of every refused configuration.
 
+**A supervisor and its child are of one form, so of one build across this change.** The five values stand
+in a child's command line with its status descriptor, or neither stands. A run that names a descriptor
+and none of the values was started by a supervisor of a build ahead of the values, which holds its child
+to nothing: it ends with status 2 and one line that says so, right behind the admission of its
+configuration's places and ahead of its key file and its plan. A run that names the values and no
+descriptor ends the same way. An owner of a build ahead of the values that a supervisor of this build
+starts ends at its usage error, with status 2, under the ten words it does not take. Reason: a
+descriptor says that a supervisor started the run and not that the supervisor checked anything for it, so
+a run that took the descriptor alone as its supervisor's word would check neither the values nor the
+record. What the unit does behind each refusal, by its restart settings: the supervisor reads status 2
+as its last end and ends with it, `RestartPreventExitStatus=2 9` bars the restart that `Restart=always`
+would make, and the unit stays stopped until an operator starts it. So a file of the other build renamed
+under a running unit stops that unit at its owner's next end, and the unit is restarted behind such a
+rename; the recovery runbook's step on the owner's file says so.
+
 What stays as it was: a child under a configuration and mappings that did not change in one of the five; a
 child under a file changed in any other value, which starts and plans from the file as it stands; and a
-`run` that no supervisor started, whose command line hands it nothing.
+`run` that no supervisor started, whose command line names neither the values nor a descriptor.
 
 Limits. The directory is compared by its path as the two loads hold it, by its components. A directory
 exchanged under one path is not seen, as for the owner lock of the lab's other words.

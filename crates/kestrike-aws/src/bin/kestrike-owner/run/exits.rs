@@ -86,8 +86,9 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Refused,
         End::Refused.status(),
         "the command line, the configuration, the key file or a value the start is planned from is refused, \
-         the configuration or the mappings name another value than the supervisor that started the run \
-         holds, or another host built this program",
+         the run names a status descriptor without the values a supervisor hands its child or the values \
+         without a descriptor, the configuration or the mappings name another value than the supervisor \
+         that started the run holds, or another host built this program",
     ),
     (
         End::Rerun,

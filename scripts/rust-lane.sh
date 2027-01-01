@@ -350,6 +350,7 @@ LAB_CASES=(
   supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report
   supervise_tests::page_prints_its_answer_s_lines_alone_and_ends_with_status_1_where_no_answer_comes
   supervise_tests::the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name
+  supervise_tests::a_supervisor_over_a_child_that_takes_the_older_words_alone_ends_behind_its_usage_error
 )
 readonly LAB_CASES
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the

@@ -17,7 +17,9 @@
 //!    of the file names another state directory, host, instance or count of owners, it ends right
 //!    behind step 2's admission of the configuration's places with status 2 and one line that names
 //!    both values, and where the mappings record another volume, right behind their read, ahead of
-//!    the table's open.
+//!    the table's open. The descriptor and the five values stand together or not at all: a run that
+//!    names one without the other, as a supervisor of a build ahead of the values starts its child,
+//!    ends right behind that admission with status 2 and one line that says so.
 //! 2. The configuration at `FILE` is loaded and its places are admitted, as for `init` and `reset`
 //!    (`lab_provision`): its state directory is private to its user, and neither the configuration nor the key
 //!    file stands under a name that a record write, the owner lock's sweep or the mark of the boot takes. Then
