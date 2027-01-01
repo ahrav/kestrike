@@ -143,6 +143,20 @@ fn settled_release(cell: &mut Cell, reserved: Entry, wait: Option<Wait>) -> (Sur
     }
 }
 
+/// [`settled_release`] for one row of a case: where the helper fails, the row's name leads its message.
+fn settled_release_of(cell: &mut Cell, reserved: Entry, row: &str) -> (Survey, Vec<Outcome>) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let run = catch_unwind(AssertUnwindSafe(|| settled_release(cell, reserved, None)));
+    run.unwrap_or_else(|payload| {
+        let text = payload.downcast_ref::<String>().map(String::as_str);
+        let text = text.or_else(|| payload.downcast_ref::<&str>().copied());
+        panic!(
+            "{row}: {}",
+            text.unwrap_or("the helper's failure holds no text")
+        )
+    })
+}
+
 /// The slot stays on the candidate through three ticks of each wait and through the tick that sends the detach.
 /// The listings from the next survey on omit the instance, and the slot leaves behind two settled ones of them.
 #[test]
@@ -267,7 +281,6 @@ fn one_listing_that_omits_an_attached_instance_keeps_the_slot_and_its_detach_is_
 /// survey that shows it alone, and under another shard's name it holds no step on another host's entry.
 #[test]
 fn a_read_between_two_surveys_that_omit_the_instance_starts_the_count_again() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     for read in ["shown", "unread", "none listed"] {
         let (mut cell, candidate, reserved) = relisted_behind_the_gone_mark();
         let release = release_of(reserved);
@@ -287,10 +300,7 @@ fn a_read_between_two_surveys_that_omit_the_instance_starts_the_count_again() {
             _ => cell.zone.none_listed(),
         }
         (cell.fixture.world).detach(volume(1), shown);
-        let run = catch_unwind(AssertUnwindSafe(|| {
-            settled_release(&mut cell, reserved, None)
-        }));
-        let (_, outcomes) = run.unwrap_or_else(|_| panic!("the release behind the read {read:?}"));
+        let (_, outcomes) = settled_release_of(&mut cell, reserved, read);
         let released = Some((Verdict::Advance, None));
         assert_eq!(ran(&outcomes, release), released, "{read}");
         assert_eq!(slot(&cell, 1), None, "{read}");
@@ -313,37 +323,34 @@ fn the_survey_behind_the_loop_s_own_gone_write_releases_the_slot() {
     cell.clean();
 }
 
-/// A survey that reads a new entry of a gone instance drops the count of the earlier gone entry. A new entry of
-/// the candidate binds the instance on two surveys whose listings omit it, live on the first and ended on the
-/// second, and each drops the settled count of the first gone entry. Another writer then marks the new entry
-/// gone: the slot leaves behind two settled omissions counted from that mark, where the first entry's count
-/// releases it on the next survey and a count kept through the ended entry releases it one survey early.
+/// A survey that reads a new entry of a gone instance drops the count of the earlier gone entry. In a scene of
+/// its own for each kind, a new entry of the candidate binds the instance, live or ended, on one survey whose
+/// listing omits it, and that survey drops the settled count of the first gone entry. Another writer then
+/// marks the new entry gone: the slot leaves behind two settled omissions counted from that mark, where the
+/// first entry's count, left standing, releases it on the next survey.
 #[test]
 fn a_settled_count_does_not_outlive_a_new_entry_of_its_instance() {
-    let (mut cell, candidate, reserved) = behind_the_gone_mark();
-    let release = release_of(reserved);
-    plant_volume(&cell, 1, |held| {
-        held.push(EventKind::Attach, candidate, ERA).unwrap();
-        held.events.last_mut().unwrap().instance = Some(instance(candidate.get()));
-    });
-    let reads = |cell: &Cell, kind: EventKind| {
-        plant_volume(cell, 1, |held| {
-            let (seq, _) = held.latest_entry(candidate).unwrap();
-            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
-            entry.unwrap().kind = kind;
+    for (bound, row) in [(EventKind::Attach, "attach"), (EventKind::Ended, "ended")] {
+        let (mut cell, candidate, reserved) = behind_the_gone_mark();
+        let release = release_of(reserved);
+        plant_volume(&cell, 1, |held| {
+            held.push(bound, candidate, ERA).unwrap();
+            held.events.last_mut().unwrap().instance = Some(instance(candidate.get()));
         });
-    };
-    for bound in [EventKind::Attach, EventKind::Ended] {
-        reads(&cell, bound);
         let (survey, _) = round(&mut cell, None);
         let steps = &survey.plan().steps;
-        assert!(!steps.contains(&release), "{bound:?}: {steps:?}");
-        assert!(!shows(&cell, candidate), "{bound:?}");
+        assert!(!steps.contains(&release), "{row}: {steps:?}");
+        assert!(!shows(&cell, candidate), "{row}");
+        plant_volume(&cell, 1, |held| {
+            let (seq, _) = held.latest_entry(candidate).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().kind = EventKind::Gone;
+        });
+        let (_, outcomes) = settled_release_of(&mut cell, reserved, row);
+        let released = Some((Verdict::Advance, None));
+        assert_eq!(ran(&outcomes, release), released, "{row}");
+        assert_eq!(slot(&cell, 1), None, "{row}");
     }
-    reads(&cell, EventKind::Gone);
-    let (_, outcomes) = settled_release(&mut cell, reserved, None);
-    assert_eq!(ran(&outcomes, release), Some((Verdict::Advance, None)));
-    assert_eq!(slot(&cell, 1), None);
 }
 
 /// A successor loop starts with an empty request memory. Three surveys read the candidate lost and still list

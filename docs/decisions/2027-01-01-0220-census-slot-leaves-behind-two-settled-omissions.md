@@ -90,7 +90,10 @@ Limits:
   before: the release reads the survey.
 - A new entry of a gone instance that no survey read live or ended,
   since another writer marked it gone between two surveys, leaves the
-  count of the earlier gone entry standing.
+  count of the earlier gone entry standing. The slot can then leave at
+  the first survey behind the new entry's gone mark, on one omission
+  behind that mark and one older than the new entry, and no listing that
+  the loop read showed the instance between them.
 
 The cases stand in
 `crates/kestrike/src/failover/zone_loop_tests/relisted_slot.rs`:
