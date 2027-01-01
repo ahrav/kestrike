@@ -18,6 +18,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::failover::attachments::InstanceId;
 use crate::failover::evidence::Pair;
 use crate::failover::records::{ERA, EventKind, Host, RecordedPair, VolumeId, attachment_key};
 use crate::failover::report::Gauge;
@@ -1462,8 +1463,8 @@ struct TickRead {
     steps: usize,
     /// The shard and the host of each entry of shards 1 to 4 that the plan ends.
     ends: Vec<(u32, Host)>,
-    /// The tick of the last attach request for a slot in flight of shards 1 to 4.
-    requested: Option<usize>,
+    /// The attach calls that the zone double takes in the tick's actuation, by volume and instance.
+    calls: Vec<(VolumeId, InstanceId)>,
     fifth: (ShardState, Option<Blocker>),
     /// Whether the plan reserves a host for shard 5.
     reserves_fifth: bool,
@@ -1485,6 +1486,23 @@ impl Silence {
     /// When every tick reads the owner live.
     fn behind(&self) -> &[TickRead] {
         &self.ticks[self.unread_at.expect("the owner's silence is read")..]
+    }
+
+    /// The tick in which the zone double took the last attach call for each slot that the first tick of
+    /// [`Silence::behind`] reads, by the volume of the slot's entry and the instance of its host; `None` where it took
+    /// none for any of the four.
+    ///
+    /// # Panics
+    ///
+    /// When the four calls stand in different ticks.
+    fn called(&self) -> Option<usize> {
+        let called = self.behind()[0].slots.map(|slot| {
+            let (host, entry) = slot?;
+            let call = (entry?.0, instance(host.get()));
+            (self.ticks.iter()).rposition(|read| read.calls.contains(&call))
+        });
+        assert_eq!(called, [called[0]; 4], "one tick calls all four attaches");
+        called[0]
     }
 }
 
@@ -1540,7 +1558,6 @@ fn silence(departure: Departure) -> Silence {
         }
         Attaching::NeverEnrolls => cell.unenrolled = (1..=24).collect(),
     }
-    let from_us = cell.now_us;
     let (mut ticks, mut unread_at, mut fifth_at) = (Vec::new(), None, None);
     for tick in 0..RECORDED_TICKS {
         if departure.silent_from == Some(tick) {
@@ -1556,7 +1573,7 @@ fn silence(departure: Departure) -> Silence {
             }
         }
         let survey = cell.survey();
-        let read = read_tick(&mut cell, &survey, owner, from_us);
+        let mut read = read_tick(&mut cell, &survey, owner);
         if !read.live && unread_at.is_none() {
             unread_at = Some(tick);
         }
@@ -1564,8 +1581,10 @@ fn silence(departure: Departure) -> Silence {
         if fifth_at.is_none() && (unread_at.is_some() || reserved) {
             fifth_at = Some(tick + 1);
         }
-        ticks.push(read);
+        let ahead = cell.attach_calls().len();
         cell.actuate(&survey);
+        read.calls = cell.attach_calls().split_off(ahead);
+        ticks.push(read);
         cell.after_actuate();
     }
     cell.clean();
@@ -1577,8 +1596,8 @@ fn silence(departure: Departure) -> Silence {
     Silence { ticks, unread_at }
 }
 
-/// Reads `survey` and the store ahead of the tick's actuation; `from_us` is the time of tick 0.
-fn read_tick(cell: &mut Cell, survey: &Survey, owner: Host, from_us: u64) -> TickRead {
+/// Reads `survey` and the store ahead of the tick's actuation, and no attach call.
+fn read_tick(cell: &mut Cell, survey: &Survey, owner: Host) -> TickRead {
     let plan = survey.plan();
     let hosts = &survey
         .observation()
@@ -1600,10 +1619,6 @@ fn read_tick(cell: &mut Cell, survey: &Survey, owner: Host, from_us: u64) -> Tic
     });
     let ended = ended.collect();
     let stuck = cell.zone.stuck(survey.observation(), cell.now_us);
-    let requests = entries
-        .iter()
-        .filter_map(|entry| cell.zone.requests.get(entry));
-    let last_us = requests.map(|request| request.last_us).max();
     let own = || (plan.steps.iter()).filter(|step| step.shard().get() <= 4);
     TickRead {
         live: seen.is_some_and(|seen| seen.verdict == HostEvidence::Live),
@@ -1627,7 +1642,7 @@ fn read_tick(cell: &mut Cell, survey: &Survey, owner: Host, from_us: u64) -> Tic
                 _ => None,
             })
             .collect(),
-        requested: last_us.map(|at| (at.saturating_sub(from_us) / (10 * S)) as usize),
+        calls: Vec::new(),
         fifth: (plan.shards[4].state, plan.shards[4].blocker),
         reserves_fifth: (plan.steps.iter())
             .any(|step| matches!(step, Step::Reserve { shard: at, .. } if *at == shard(5))),
@@ -1697,13 +1712,12 @@ fn keeps_the_slots(tick: usize, ticks: &[TickRead]) {
 }
 
 /// Holds that the four entries of each run of `start` stand in their slots through the silence until they enter the
-/// stuck set together, [`STUCK_TICKS`] ticks behind their last request, and that the plan of that tick ends all four
-/// by their hosts. One tick on, the records hold the four entries ended, and no slot stands at `start` from there on.
+/// stuck set together, [`STUCK_TICKS`] ticks behind the tick in which the zone double took the last attach call of
+/// each, and that the plan of that tick ends all four by their hosts. One tick on, the records hold the four entries ended, and no slot stands at `start` from there on.
 fn all_end_at_the_bound(runs: &[(usize, Silence)], start: Start) {
     for &(tick, ref run) in of_class(runs, start) {
         leaves_the_units(tick, run, Need::Standby);
-        let requested = run.behind()[0].requested.expect("a requested entry");
-        let bound = requested + STUCK_TICKS;
+        let bound = run.called().expect("a requested entry") + STUCK_TICKS;
         assert_eq!(
             first_stuck(run),
             Some((bound, 4)),
@@ -1773,13 +1787,13 @@ fn four_starts_of_an_owner_that_falls_silent_stand_still_and_leave_their_units_t
                 (ShardState::Protected, None),
                 "silent from tick {tick}"
             );
-            let requested = run.behind()[0].requested;
+            let called = run.called();
             assert_eq!(
-                requested.is_some(),
+                called.is_some(),
                 start == Start::Enrolled,
                 "silent from tick {tick}"
             );
-            let stuck = requested.map(|requested| (requested + STUCK_TICKS, 4));
+            let stuck = called.map(|called| (called + STUCK_TICKS, 4));
             assert_eq!(first_stuck(run), stuck, "silent from tick {tick}");
         }
     }
