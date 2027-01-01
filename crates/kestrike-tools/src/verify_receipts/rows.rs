@@ -330,7 +330,7 @@ pub fn disagreement_gaps(row: &Object) -> Vec<Text> {
     }
     let holds = row.get("holds");
     if holds.is_some_and(|holds| !nonblank(holds)) {
-        gaps.push("holds, when present, states the owner's answer".into());
+        gaps.push("holds, when present, states the decision".into());
     }
     if holds.is_some() && !matches!(row.get("corrected"), Some(Value::Bool(true))) {
         gaps.push("holds and no corrected that reads true".into());
@@ -414,7 +414,7 @@ pub fn exclusion_gaps(name: &Text, exclusion: &Object, rows: &Files) -> Vec<Text
         .get("approval")
         .is_some_and(|approval| !nonblank(approval))
     {
-        gaps.push("approval, when present, cites the owner's approval".into());
+        gaps.push("approval, when present, cites the approval".into());
     }
     gaps
 }

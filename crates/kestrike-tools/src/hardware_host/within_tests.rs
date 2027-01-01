@@ -1,5 +1,6 @@
 //! A bound on a probe that blocks when the rule it tests breaks, so such a case fails at the bound
-//! where it would hang the run.
+//! where it would hang the run, and a count of the bytes that a probe's reads took, so a case holds a
+//! bounded read to its length.
 
 use std::ffi::CString;
 use std::fs::File;
@@ -12,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// The bound: long enough that a probe that does not block ends within it on a loaded host.
-pub(super) const BOUND: Duration = Duration::from_secs(10);
+pub(crate) const BOUND: Duration = Duration::from_secs(10);
 
 /// Runs `probe` on a thread of its own and gives its result, failing the case with `what` when the
 /// probe has not ended within [`BOUND`]. A blocked `probe` retains the descriptors and locks it still
@@ -91,6 +92,50 @@ pub(crate) fn partner(path: &Path) {
         }
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Runs `probe` on the calling thread and gives its result with the bytes that read calls
+/// returned to this thread while it ran: the growth of `rchar` in `/proc/thread-self/io`, the
+/// count that a Linux kernel built with task I/O accounting keeps for each thread, less the
+/// length of the record read ahead of `probe`, which the kernel adds to the count once that read
+/// returns. A case holds a bounded read to the bytes it took with this count: a read to the
+/// file's end that turns the file down by its length afterwards gives each caller the same
+/// answer, and is counted here. `None` on a system other than Linux, which keeps no such record.
+///
+/// # Panics
+///
+/// On Linux, where the record cannot be read or holds no `rchar`: the case needs a kernel that
+/// keeps the count.
+pub(crate) fn returned_during<T>(probe: impl FnOnce() -> T) -> (T, Option<u64>) {
+    let before = returned();
+    let result = probe();
+    let read = before
+        .zip(returned())
+        .map(|((start, record), (end, _))| end - start - record);
+    (result, read)
+}
+
+/// The room that a case leaves, beside the bytes of the one file it holds a read to, for the
+/// other reads of the same call: a boot identity or a short record, and the one byte that the C
+/// library's allocator reads of a kernel setting once in a process.
+pub(crate) const BESIDE: u64 = 4096;
+
+/// The calling thread's `rchar` and the length of the record read for it, or none off Linux.
+fn returned() -> Option<(u64, u64)> {
+    const RECORD: &str = "/proc/thread-self/io";
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let record = std::fs::read_to_string(RECORD).unwrap_or_else(|error| {
+        panic!("{RECORD} reads on a Linux kernel with task I/O accounting: {error}")
+    });
+    let count = record
+        .lines()
+        .find_map(|line| line.strip_prefix("rchar: "))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or_else(|| panic!("{RECORD} holds rchar: {record:?}"));
+    let length = u64::try_from(record.len()).expect("a length fits 64 bits");
+    Some((count, length))
 }
 
 /// The probe blocks in its read-only open of the FIFO until a writer opens it, so its result

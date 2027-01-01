@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use super::{CustodyError, boot_id, held_custody, held_custody_strict};
 use crate::hardware_host::probe::{Reaped, alone, chosen, fill_table, finished};
-use crate::hardware_host::within::{fifo, partner, released};
+use crate::hardware_host::within::{BESIDE, fifo, partner, released, returned_during};
 use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -1166,6 +1166,11 @@ fn a_fifo_at_a_marker_s_name_holds_the_host_as_unreadable_and_its_open_waits_for
 /// takes the longer one for its record: the case fails there for the missing bound and not for
 /// what the file holds. A marker of exactly the bound still reads as its record, which a bound
 /// that refuses its own length fails.
+///
+/// A marker of twice the bound holds the read to its length, which no answer of the census
+/// shows: the reads of that census return the bound and one byte of the marker to the thread,
+/// with [`BESIDE`] for the boot identity. A read to the file's end that turns the marker down by
+/// its length afterwards gives the same line and fails there.
 #[test]
 fn a_marker_is_read_within_its_bound_and_one_byte_past_it_holds_the_host_as_unreadable() {
     let bound = 1 << 20;
@@ -1177,17 +1182,30 @@ fn a_marker_is_read_within_its_bound_and_one_byte_past_it_holds_the_host_as_unre
         bytes.resize(length, b' ');
         crate::hit_gate::test_support::fitting(&marker, length);
         fs::write(&marker, bytes).expect("the marker is written");
-        let held = one.judged().expect("judged");
+        let (held, read) = returned_during(|| one.judged().expect("judged"));
         assert!(one.stands(), "{length}: the marker stays");
-        (held, one.marker())
+        (held, one.marker(), read)
     };
-    let (held, marker) = judged(bound);
+    let (held, marker, _) = judged(bound);
     let durable = format!("p/r (episode e): c; remove {marker} once the hazard is confirmed over");
     assert_eq!(held, [Text::from(durable)], "a marker of the bound");
-    let (held, marker) = judged(bound + 1);
+    let (held, marker, _) = judged(bound + 1);
     assert_eq!(
         held,
         [Text::from(format!("{marker} (unreadable)"))],
         "a marker one byte past the bound"
     );
+    let (held, marker, read) = judged(2 * bound);
+    assert_eq!(
+        held,
+        [Text::from(format!("{marker} (unreadable)"))],
+        "a marker of twice the bound"
+    );
+    if let Some(read) = read {
+        let bound = u64::try_from(bound).expect("the bound fits 64 bits");
+        assert!(
+            bound < read && read <= bound + 1 + BESIDE,
+            "the census's reads returned {read} bytes beside a marker of twice the bound"
+        );
+    }
 }

@@ -1645,14 +1645,17 @@ pub fn held_status(
 /// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
 /// a read, a `collided` or `metadata-failed` load with no account, beside a refusal or a cause, or beside a
 /// `recovery` that reads `refused` or `running` or names a check, a next step or a store class, an `unloadable`
-/// load with no refusal, any other label, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a
-/// target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
+/// load with no refusal or beside a `recovery` that reads `refused`, any other label, a load whose cause and class do
+/// not pair ([`VolumeEntry::classed`]), and a target at `E = 0`.
 ///
 /// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
 /// owner it returns in custody ([`Unbrought::refused_load`](super::serve::Unbrought::refused_load)), takes
 /// `recovery` as [`recover`] or [`stand_by`] left it for the sequence that acquired the tenure, and hands the
-/// status over with [`hand_over`] before it returns, so before its caller tears the owner down. The supervisor
+/// status over with [`hand_over`] before it returns, so before its caller tears the owner down. Where the cold
+/// fallback's verdict is a drop it withholds the status instead: [`fall_back`](super::fallback::fall_back) gives it
+/// to the supervisor only where its result establishes that the clear did not commit and cannot, so a clear that
+/// commits and one whose outcome stays unknown publish none. The supervisor
 /// finishes or abandons a hand-over that failed
 /// ([`Unbrought::unpublished`](super::serve::Unbrought::unpublished)) before the volume's next incarnation starts,
 /// as for [`held_status`].

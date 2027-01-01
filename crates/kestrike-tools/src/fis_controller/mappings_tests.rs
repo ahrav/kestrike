@@ -534,9 +534,10 @@ fn a_read_that_ends_ahead_of_the_reported_size_is_refused() {
         .write(true)
         .open(&path)
         .expect("the mappings file opens");
-    large
-        .set_len(u64::try_from(length).expect("a length fits 64 bits"))
-        .expect("the mappings file grows");
+    crate::hit_gate::test_support::sparse(
+        &large,
+        u64::try_from(length).expect("a length fits 64 bits"),
+    );
     let whole = vec![b'x'; MAPPINGS_BYTES + 1];
     assert_eq!(
         read_passes(&path, &[&whole, &whole]).map(|read| read.len()),
