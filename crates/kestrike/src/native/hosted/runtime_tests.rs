@@ -70,6 +70,7 @@ use crate::storage::{
 mod boot_mark;
 mod contained;
 mod further_counts;
+mod mappings_kinds;
 mod peer_turns;
 mod port_counts;
 mod rekeys;
