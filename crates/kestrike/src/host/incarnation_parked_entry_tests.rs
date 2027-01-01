@@ -289,12 +289,36 @@ enum Road {
     /// A tenure served under duties that hold no status link is retired by their poll, and the park publishes
     /// the `Starting` status as parked.
     NoLink,
+    /// A restart whose bump ends with an unknown reply holds (`held_status`).
+    BumpUnknown,
+    /// A restart whose bump the client did not send holds (`held_status`).
+    BumpUnsent,
+    /// A restart whose first Report fails holds (`held_status`).
+    FirstReport,
+    /// A restart whose second reservation command fails holds behind its bump (`held_status`).
+    SecondCommand,
+    /// A bring-up whose warm load is refused holds. The shard record moves ahead of its fallback, so the
+    /// fallback drops no checkpoint and the final status is handed over (`held_load_status`).
+    RefusedLoad,
 }
 
 /// Runs the incarnation of `road` with its host's agent on the link: the agent turns in each of a park's four
 /// calls and three times behind the incarnation's end.
 fn unserved(road: Road) -> (Ending<Recorder, MemLog, (), ()>, Vec<Read>) {
     let warm = || World::warm(false);
+    let bump = |arm| {
+        let world = warm();
+        for _ in 0..5 {
+            world.store.schedule(Arm::Pass);
+        }
+        world.store.schedule(arm);
+        world
+    };
+    let budget = |commands| {
+        let world = warm();
+        world.registry.borrow_mut().budget = Some(commands);
+        world
+    };
     let world = match road {
         Road::FreshRequest => World::fresh(),
         Road::ForeignFormat => {
@@ -327,6 +351,11 @@ fn unserved(road: Road) -> (Ending<Recorder, MemLog, (), ()>, Vec<Read>) {
             }
         }
         Road::WithdrawnRise | Road::NoLink => warm(),
+        Road::BumpUnknown => bump(Arm::Timeout { commit: false }),
+        Road::BumpUnsent => bump(Arm::Unsent),
+        Road::FirstReport => budget(0),
+        Road::SecondCommand => budget(1),
+        Road::RefusedLoad => World::warm(true),
     };
     let link: &'static Link = Box::leak(Box::default());
     let holder = *inputs().holder();
@@ -339,7 +368,7 @@ fn unserved(road: Road) -> (Ending<Recorder, MemLog, (), ()>, Vec<Read>) {
         park_calls: 2,
         ..Drive::plain()
     };
-    let registry = world.registry.clone();
+    let (registry, store) = (world.registry.clone(), world.store.clone());
     let drive = match road {
         Road::FreshRequest => Drive {
             refused: Some(SpdkAttachError::Connect),
@@ -362,6 +391,10 @@ fn unserved(road: Road) -> (Ending<Recorder, MemLog, (), ()>, Vec<Read>) {
                 status_us: None,
                 ..retiring()
             },
+            ..drive
+        },
+        Road::RefusedLoad => Drive {
+            short: Box::new(move || rewrite(&store, |record| record)),
             ..drive
         },
         _ => drive,
@@ -421,5 +454,49 @@ fn a_park_with_no_served_tenure_behind_it_publishes_no_entry_that_reads_serving(
         let entries = turns.iter().flat_map(|(_, sealed)| sealed);
         let named = entries.filter(|entry| serves_under_a_park_or_a_hold(entry));
         assert_eq!(named.count(), 0, "{road:?}: an entry serves under the park");
+    }
+}
+
+/// An incarnation that ends held hands over one final status with the phase `Held`: a restart held behind its
+/// bump or at a reservation command, whose status `held_status` builds, and a bring-up held on a refused warm
+/// load, whose status `held_load_status` builds. Neither builder reads an authority, so the entry carries no
+/// serving state. The agent takes that status behind the incarnation's end, and each report it seals from
+/// then on holds the entry under the phase `Held` with no serving state.
+#[test]
+fn a_held_status_reaches_its_host_s_report_with_no_serving_state() {
+    let rows = [
+        (Road::BumpUnknown, false),
+        (Road::BumpUnsent, false),
+        (Road::FirstReport, false),
+        (Road::SecondCommand, false),
+        (Road::RefusedLoad, true),
+    ];
+    for (road, load) in rows {
+        let (ending, turns) = unserved(road);
+        let exit = &ending.exit;
+        assert!(matches!(exit, Exit::Held { .. }), "{road:?}: {exit:?}");
+        assert_eq!(ending.left, None, "{road:?}: a hold parks nothing");
+        let statuses = turns.iter().flat_map(|(took, _)| took);
+        let held: Vec<&Status> = statuses
+            .filter(|status| status.phase == Phase::Held)
+            .collect();
+        assert_eq!(held.len(), 1, "{road:?}: the one final status");
+        let entry = held[0].entry.expect("the final status carries its entry");
+        assert_eq!(
+            (entry.phase, entry.serving),
+            (Some(Phase::Held), None),
+            "{road:?}: the status's entry"
+        );
+        assert!(entry.held_shape().is_some(), "{road:?}: a held shape");
+        assert_eq!(entry.held_load(), load, "{road:?}: the builder's shape");
+        let reported = reported(&turns);
+        assert!(reported.len() >= 2, "{road:?}: {reported:?}");
+        for (step, reading) in reported.iter().enumerate() {
+            let expected = (Some(Phase::Held), None);
+            assert_eq!(*reading, expected, "{road:?}: report {step}");
+        }
+        let entries = turns.iter().flat_map(|(_, sealed)| sealed);
+        let named = entries.filter(|entry| serves_under_a_park_or_a_hold(entry));
+        assert_eq!(named.count(), 0, "{road:?}: an entry serves under the hold");
     }
 }
