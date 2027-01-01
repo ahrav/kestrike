@@ -747,8 +747,9 @@
 //! the end of this section says.
 //!
 //! A start that ends at or behind its environment's native initialization
-//! with no stop of its port proven has its network function shown
-//! stopped, once, on its polling thread: its bus mastering cleared and read
+//! with no stop of its port proven is asked to show its network function
+//! stopped, once, on its polling thread, but for a stop that its release
+//! did not admit: its bus mastering cleared and read
 //! back where the start is shown to control that function, by a port of
 //! its environment at the recorded address, and read, with nothing
 //! written, where it is not, and behind either no request of the
@@ -808,7 +809,16 @@
 //! none, and `check:release` only where no reason ahead of it is the
 //! answer. A start that proved its port's stop, and one that did not
 //! enter its environment's native initialization, ask nothing of the
-//! function. Where the release of such a start held, it ends at 1 and
+//! function. Neither does a start refused at its registration, or whose
+//! environment a refused page hold left live and not ready, whose release
+//! did not admit the stop, nor one refused at its port's attach, whose
+//! release begins at the caller's stop and did not admit that: where the
+//! teardown's deadline had passed by the return of the release's ask for
+//! its watchdog, no stop is called, the function stands as the probe
+//! left it, the release's watchdog asks the client to contain, and the
+//! client parks as a client asked to contain does, with no `end` record.
+//! Where the release of a start that proved its port's stop or did not
+//! enter that initialization held, it ends at 1 and
 //! `held` names the stage; else its word's own criterion, the record's
 //! publication and the lift of its mark of the boot decide its status.
 //!
@@ -855,12 +865,14 @@
 //! the second count,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
-//! all of which run before the release begins. Then the
-//! port's stop, which waits about a second at most for the function's
+//! all of which run before the release begins. Then the release, under
+//! the `--teardown-ms` deadline, which is armed ahead of its first stage
+//! where its watchdog's thread starts:
+//! the port's stop, which waits about a second at most for the function's
 //! pending requests, then waits out the device's own admin timeout and, where
-//! a reset of the port is pending, the reset's register-read timeouts, and
-//! the pools' release, none under a deadline of the program; the
-//! `--teardown-ms` deadline, which is armed only behind those; up to two
+//! a reset of the port is pending, the reset's register-read timeouts,
+//! the pools' release, and the stages behind them through the
+//! checkpoint of the environment's finish; up to two
 //! seconds, behind that deadline's disarm, for the native libraries'
 //! queued log lines; the count
 //! ahead of the arena's release, under no deadline of the program; the
@@ -873,7 +885,7 @@
 //! host to schedule the process and on its I/O to make progress, the four
 //! seconds bound the start's two waits on its readers and no other step,
 //! and the
-//! stop timeout is no fence for a stop the device does not prove. The counts are the host's free hugepages,
+//! stop timeout is no fence for a stop the device does not prove. By the sums of the source's constants, which are no readings of a run, the pauses the port's stop asks for sum to 8.19 s on the road where the function's own reset is shown behind every pause of its waits, and to 30.17 s on the longest road counted, where that reset is not shown once its read-back's wait has run out and the kernel's reset follows with every pause of its clear, of its 21 read-backs and between them; its driver's native calls, the kernel's write of the reset and the caller's stop come on top, and a `--teardown-ms` is set above them. The counts are the host's free hugepages,
 //! not pages this process owns: they show this start's release only while
 //! no other user of hugepages takes, returns or reserves a page between the
 //! first read and the `check`, and on a host whose pools hold and allow no

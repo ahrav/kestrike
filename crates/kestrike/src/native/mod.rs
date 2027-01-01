@@ -58,10 +58,13 @@
 //!   release that asks or waits so does not return. One held
 //!   where a start that claimed no function and attached no port could not
 //!   prove the stop of a
-//!   function its environment was allowed asks nothing and returns, and
+//!   function its environment was allowed asks nothing and returns with
+//!   the teardown's deadline not passed, and
 //!   so does one held where a start whose caller claimed its network
 //!   function attached no port and that claim's stop, or the function's
-//!   reset behind it, was not shown. A
+//!   reset behind it, was not shown. Behind
+//!   the deadline the teardown watchdog asks for each of the two as well,
+//!   and under a supervisor that parks that release does not return. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
 //!   client through [`hosted::start`]'s own path over that composition,
@@ -130,7 +133,14 @@
 //!     buffer of up to [`FRAME`] bytes.
 //! - Teardown runs under a [`Watchdog`]. Its expiry asks the [`Supervisor`]
 //!   to contain the devices and host, and every later step is skipped, so the
-//!   mapped memory stays held in the parked process.
+//!   mapped memory stays held in the parked process. The bring-up's release
+//!   asks for it once, ahead of its first stage. Where its thread starts, a
+//!   stop of the port that does not return is contained as a stalled undo
+//!   is, and a hold whose stage asked nothing has the supervisor asked all
+//!   the same where the release passed its deadline by then. Where it
+//!   cannot start, the release makes its stops with no watch and, where no
+//!   earlier stage refused, is held at the undo, or at the environment's
+//!   finish where it made no registration.
 //! - The environment's probe of a network function turns its bus mastering
 //!   on and programs three pieces of the environment's own hugepage memory
 //!   into it that the device writes: the admin completion queue, the event
@@ -164,15 +174,30 @@
 //!   accept this limitation explicitly. The order at an exit is read in the
 //!   pinned native sources and in the kernel's stable tree at v6.12.120; the
 //!   distribution's kernel is not read. A hosted start claims its network
-//!   function ahead of its bring-up and has the function's bus mastering
-//!   shown off with no request of its own pending, once where its bring-up
-//!   returns. Where its
+//!   function ahead of its bring-up and is asked to show the function's bus
+//!   mastering off with no request of its own pending, once where its
+//!   bring-up returns, but for a stop that its release did not admit. Where
+//!   its
 //!   registration or its port's attach refuses, and where a refused page
 //!   hold left its environment live and not ready, the bring-up's release
 //!   asks that at its port's stop stage, and the function's reset read
 //!   back behind it, ahead of everything it gives
-//!   back, and is held there where either is not shown, as where no port
-//!   of its environment holds the function. At every other end the
+//!   back, and is held there as unproven where the stop was attempted and
+//!   either is not shown, as where no port
+//!   of its environment holds the function. Where the teardown's deadline
+//!   has passed by the return
+//!   of the release's ask for its watchdog, the release's first stage is
+//!   not admitted and its watchdog asks the supervisor; which stage that
+//!   is follows the refusal. Behind a refused registration, and behind an
+//!   environment left live and not ready, it is the port's stop: the
+//!   stop is not called, the release is held there as expired, and a
+//!   start whose bring-up returns
+//!   counts the function as in reach with nothing asked of it. Behind a
+//!   refused port's attach the caller's stage attached, so it is the
+//!   caller's stop: the release is held there as expired with nothing run,
+//!   ahead of the port's stop stage, and a start whose bring-up returns
+//!   asks the function's stop itself, as at every other end. At every
+//!   other end the
 //!   start asks it where its bring-up
 //!   returns at or behind its call's entry into native initialization with
 //!   no stop of its port proven. Where its bring-up unwinds behind a stage

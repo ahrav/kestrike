@@ -109,7 +109,7 @@ fn a_reset_that_is_not_shown_keeps_the_memory_and_names_the_next_act() {
 /// it can write, which is every release stage but the burst's hand-back,
 /// the caller's stop and the port's stop; the script was called for
 /// nothing behind the ask, the arena made no unmap call and stays mapped,
-/// and no teardown watchdog was armed. The supervisor was asked nothing, so
+/// and one teardown watchdog was armed. The supervisor was asked nothing, so
 /// the start's caller reads the hold. `writes` is what the card's control
 /// register took.
 fn a_claimed_start_is_held_with_nothing_given_back(prepare: impl Fn(&Process), writes: &[Act]) {
@@ -144,7 +144,7 @@ fn a_claimed_start_is_held_with_nothing_given_back(prepare: impl Fn(&Process), w
         assert_eq!(card.acts(), acts, "{stage:?}: the writes of the reset");
         assert_eq!(process.unmaps(), 0, "{stage:?}: no unmap call");
         assert_eq!(process.mapped(), 1, "{stage:?}: the arena stays mapped");
-        assert_eq!(process.stages.armed, 0, "{stage:?}: no teardown watchdog");
+        assert_eq!(process.stages.armed, 1, "{stage:?}: one teardown watchdog");
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
     }
 }
@@ -274,7 +274,7 @@ fn an_unready_environment_s_release_resets_the_claimed_function_ahead_of_its_fin
                 assert_eq!(card.acts(), [Act::Control(1)]);
                 assert_eq!(process.unmaps(), 0, "no unmap call");
                 assert_eq!(process.mapped(), 1, "the arena stays mapped");
-                assert_eq!(process.stages.armed, 0, "no teardown watchdog");
+                assert_eq!(process.stages.armed, 1, "one teardown watchdog");
             }
             assert_eq!(process.supervisor.requests(), 0, "resets {resets}");
         }

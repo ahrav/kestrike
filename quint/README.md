@@ -18098,11 +18098,14 @@ Abstractions:
   no proven stop contains the shell itself and keeps that release in its
   report.
 - The model checks no liveness. That a polling side stalled in a recovery of
-  the port or in a watched step of the release, from the registration's undo
-  to the environment's finish, is contained is that watchdog's deadline,
-  which the model leaves out. The release's stop of the port and its pools'
-  release stand ahead of the teardown watchdog: a stall there has no
-  watchdog, and each waiting caller returns at its own deadline.
+  the port or, where the teardown watchdog's thread started, in a stage of
+  the release, from its first through the checkpoint of the environment's
+  finish, the port's stop among them, is contained is that watchdog's
+  deadline, which the model leaves out. A stall outside those, as in a turn
+  of the request driver, in the stop by which the body's hand-back settles a
+  quarantined chain, in the stops of a release whose watchdog could not
+  start, or behind the finish's checkpoint, has no watchdog, and each waiting
+  caller returns at its own deadline.
 - `writes`, `answered` and `ended` are history the invariants read, and `ev`
   records the last action with its outcome; production keeps none of them.
 

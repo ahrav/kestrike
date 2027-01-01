@@ -28,8 +28,9 @@ The release judges two shapes (`Custody::reset`):
 
 So under a claim no release goes on from that stage without a reset
 read back. A release held at `PortStop` undoes, finishes and unmaps
-nothing, arms no
-teardown watchdog and asks nothing of the supervisor. The start's
+nothing and, with the teardown's deadline not passed, asks nothing of
+the supervisor; the release's one teardown watchdog is asked for once,
+ahead of the stage, and watches the stage where its thread starts. The start's
 caller reads the hold, as it reads a claim's stop that is not shown.
 
 The invariant: no memory that a device can still write is given back.

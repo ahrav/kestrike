@@ -644,6 +644,26 @@ typedef struct kestrike_slot {
  * neither behind the call; a read or a write the channel refuses is a
  * lost channel. The initializer's zero in the two names
  * descriptor 0, so a record that names the controller writes both.
+ *
+ * `teardown_us` is the deadline of the release's watched steps, which
+ * stands from the release's first stage where its watchdog's thread
+ * starts. By the sums of the source's constants, which are no readings
+ * of a run, the pauses the stop of the port asks for sum to 8.19 s on
+ * the road where the function's own reset is shown behind every pause
+ * of its waits, and to 30.17 s on the longest road counted, where that
+ * reset is not shown once its read-back's wait has run out and the
+ * kernel's reset follows with every pause of its clear, of its 21
+ * read-backs and between them. The driver's native calls, the kernel's
+ * write of the reset and the caller's stop come on top, and the value
+ * is set above them. Behind a refused start, whose release resets the
+ * claimed network function, that reset stands under the same deadline:
+ * each of its two waits pauses, while status reads succeed, until the
+ * device's status reads as the
+ * wait wants or its pauses reach or pass the reset timeout the device
+ * states, so the pauses of one wait can sum to a little more than that
+ * timeout, by less than its last pause. The value is sized for that
+ * whole stage, the stop of the function and both waits with the reads
+ * around them. The library holds the value to no such minimum.
  */
 typedef struct kestrike_config {
 	uint32_t size;
@@ -1047,7 +1067,15 @@ uint32_t kestrike_version(void);
  * start ends at or behind the
  * environment's native initialization with no stop of a port proven, and the
  * network function is not shown stopped: its bus mastering off and, read
- * behind that, no request of its own pending. Where a port of the
+ * behind that, no request of its own pending. A start that its
+ * registration refused, or whose environment a refused page hold left
+ * live and not ready, and whose release was
+ * held at the port's stop ahead of its look at the function, its teardown
+ * deadline passed
+ * where the release asked for its watchdog, counts as not shown stopped
+ * with nothing read and nothing written. A start that its port's attach
+ * refused is held so at the caller's stop, with nothing run, and, where
+ * its release returns, is looked at as every other is. For every other, where a port of the
  * start's environment holds the function, the library clears its bus
  * mastering through the function's command register, once, and reads the
  * clear back; where none does, it writes nothing and reads that register
