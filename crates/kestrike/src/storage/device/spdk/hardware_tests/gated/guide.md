@@ -3692,17 +3692,17 @@ variables of the cell's `start` and one of their own:
 
 ### damage
 
-The step reads the shard record and the volume record from the cycle's store under the owner lock. The volume that the
-shard record names active, the cycle's identity record and the probed device have to state one serial: the step refuses
-another one, so the device that it writes is the volume that its record names. It takes the seed,
-the key count and the workload that the cycle's fill wrote into `cell-pattern` and no others, since it knows a key on
-the device by the pattern alone. It asks that the ledger holds every act of that pattern: over a checkpoint with no
-entry a later start would serve the fills it took itself, and a pass would show no recovery. It reaches the
-device as a `start` and a `stop` do: it probes and binds the device, starts the environment, connects the cell's
-own driver, and hands the device back. A bind of its own takes the admission of the state directory to the kernel's
-node first, as a gated start's does, and refuses beside another holder of it. The step attaches no volume and commits
-no record of the store. Of the standing files of the program that way changes the two module lists and the list of the
-module's cases alone.
+The step reads the shard record and the volume record from the cycle's store under the owner lock. The volume that
+the shard record names active, the cycle's identity record and the probed device have to state one serial: the step
+refuses another one, so the device that it writes is the volume that its record names. It takes the seed, the key
+count and the workload that the cycle's fill wrote into `cell-pattern` and no others, since it knows a key on the
+device by the pattern alone. It asks that the ledger holds every act of that pattern: over a checkpoint with no entry
+a later start would serve the fills it took itself, and a pass would show no recovery. It reaches the device as a
+`start` and a `stop` do: it probes and binds the device, starts the environment, connects the cell's own driver,
+and hands the device back. A bind of its own takes the admission of the state directory to the kernel's node first,
+as a gated start's does, and refuses beside another holder of it. The step attaches no volume and commits no record
+of the store. Of the standing files of the program that way changes the two module lists and the list of the module's
+cases alone.
 
 **The disable.** The step's driver connects ahead of its first command, and its connect disables a controller that
 it finds enabled. Behind a kill on a host with no IOMMU the custody mark stands. The step then reuses the standing
@@ -3717,9 +3717,8 @@ record, no earlier start and no mark as showing a disable.
 load replays, with the cache's own decoders. It refuses a volume record whose slots or journal end past the metadata
 prefix, so every unit that it reads or writes is one of that prefix and no payload unit. It refuses a root pair over
 which the next start's warm attach does not reach its load. Under a journal word it also refuses one that the cold
-open behind the drop would not write over: over such a
-pair the cold fallback holds the checkpoint, and the cycle would show no drop. Both are the cache's own decisions under
-the record's label. It reads the two root slots and no
+open behind the drop would not write over: over such a pair the cold fallback holds the checkpoint, and the cycle
+would show no drop. Both are the cache's own decisions under the record's label. It reads the two root slots and no
 other block of the root area. Ahead of its driver it refuses a shard record whose attempts or generation leave the
 starts behind it none.
 
@@ -3769,17 +3768,14 @@ The step links the record whole under its name, behind the driver's proven stop 
 that was cut ahead of that leaves no record. One that was cut behind it, or whose line could not be written, leaves
 a whole record with no exit 0. No step leaves a part of one.
 
-It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}` or `{"lsn": N}`) and `class`,
-the last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a
-held owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a
-cycle with an event, a peer or an instant, a cycle of a takeover, a cycle whose last start left no accepted open of
-the gated owner, one that holds a record of the step, a control's among them, one that holds an attempt and one that a
-wipe
-left in part; for a store
-that names another volume active than the cycle's device; and for a store or a state directory that it cannot take. It
-exits 1 with no record where the units do not list, where the
-attempt does not stand and where a step on the device failed. It exits 1 as well where the record or the line cannot
-be written.
+It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}` or `{"lsn": N}`) and `class`, the
+last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a held
+owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a cycle
+with an event, a peer or an instant, a cycle of a takeover, a cycle whose last start left no accepted open of the
+gated owner, one that holds a record of the step, a control's among them, one that holds an attempt and one that a
+wipe left in part; for a store that names another volume active than the cycle's device; and for a store or a state
+directory that it cannot take. It exits 1 with no record where the units do not list, where the attempt does not
+stand and where a step on the device failed. It exits 1 as well where the record or the line cannot be written.
 
 "Nothing written" speaks of the device and of the step's two records. The host can hold other traces of a refused
 step: the file of the lifecycle lock or of the admission above, and behind the store's read the client's watermark,
@@ -3787,9 +3783,10 @@ which that read can seed or raise.
 
 The step tries to hand the device back on every way out but three, which leave the binding for `stop`: a bind that
 left no record, a driver whose stop is not proven, and a mark that the proof did not lift. Behind the unproven stop it
-writes the custody mark, waits until the mark stands and holds the owner lock to its end. A hand-back that is refused
-leaves the binding too: the step then exits 1 and names that refusal beside the failure ahead of it, where there was
-one. An exit 0 stands behind a hand-back that was made.
+writes the custody mark, waits until the mark stands and holds the owner lock to its end. A hand-back that fails is
+not confirmed, and says nothing more: the device can be restored already, where the read of its node met the limit, or
+stand bound. The step then exits 1 and names that failure beside the ones ahead of it, the environment's teardown
+among them; run `stop` until it ends with 0. An exit 0 stands behind a hand-back that was confirmed.
 
 ### The record `cell-damage`
 
@@ -3851,32 +3848,30 @@ fails where it states a count that its own load rules out: inserts of a suffix d
 suffix, and, for a refused load, entries that it installed.
 
 **The refused start's account.** Behind a drop that the store committed, the refused start's status holds the phase
-`Starting` and no entry of the volume. The refusal, its cause and the drop stand in that start's open record, and
-the next start's entry states no refusal. Beside such a status, ended, of the phase `Starting`, with no entry and with
-no tenure, shard record or ending stated,
-the open record stands for the entry where it states `refused`, the reason code above and `dropped`, and the second
-start's entry states no refusal and no warm load. All of that is evidence: where a part of it lacks, the cycle gets no
-verdict, and the reason names the part. Two failures stand beside such a status all the same: another `fallback` word
-than `dropped`, which the
-store's answer to the drop can leave there, and a second start that is not cold. A cycle that passes on this road reads
-`open record, counts unread` as the report's `account`: that the damage was one block is the step's word alone.
-`account` is null for every other cycle, one that
-fails on that road among them. Where the refused start's status holds an entry, that entry has to state the metadata
-`Unloadable`, the refusal, its cause, one damaged suffix and none of the other losses above, and the second start's
-entry has to state the cold fallback: open metadata, that refusal and that cause, and no warm load. On either road
-the second start's entry states no bindings that it restored (`retained_us`). The cache records a fallback in the
-entry of the attach that opened cold behind it (`fell_back` in `crates/kestrike/src/failover/report.rs` asks for
+`Starting` and no entry of the volume. The refusal, its cause and the drop stand in that start's open record, and the
+next start's entry states no refusal. Beside such a status, ended, of the phase `Starting`, with no entry and with
+no tenure, shard record or ending stated, the open record stands for the entry where it states `refused`, the reason
+code above and `dropped`, and the second start's entry states no refusal and no warm load. All of that is evidence:
+where a part of it lacks, the cycle gets no verdict, and the reason names the part. Two failures stand beside such a
+status all the same: another `fallback` word than `dropped`, which the store's answer to the drop can leave there,
+and a second start that is not cold. A cycle that passes on this road reads `open record, counts unread` as the
+report's `account`: that the damage was one block is the step's word alone. `account` is null for every other cycle,
+one that fails on that road among them. Where the refused start's status holds an entry, that entry has to state the
+metadata `Unloadable`, the refusal, its cause, one damaged suffix and none of the other losses above, and the second
+start's entry has to state the cold fallback: open metadata, that refusal and that cause, and no warm load. On either
+road the second start's entry states no bindings that it restored (`retained_us`). The cache records a fallback in
+the entry of the attach that opened cold behind it (`fell_back` in `crates/kestrike/src/failover/report.rs` asks for
 open metadata), so it is the second start's.
 
 **No verdict.** The check exits 2, prints no `RESULT` and publishes no report where the damage is not shown for the
 starts it judges:
 
-- the step's record is absent, is not the program's rendering, holds members that the step does not write
-  together, or is of another run, cycle, start or word than the check's. The check holds the members to each other
-  and to the pattern: a target of the word, a range of one whole unit at or behind the slots' first, two different
-  sums of 64 lower-case digits, and lists of the pattern's fills in the form that the table above gives. A damaged unit
-  also needs a second data unit in the slot, and a refill of one a suffix. It cannot
-  hold the range to the device's layout, or the lists to the device;
+- the step's record is absent, is not the program's rendering, holds members that the step does not write together,
+  or is of another run, cycle, start or word than the check's. The check holds the members to each other and to
+  the pattern: a target of the word, a range of one whole unit at or behind the slots' first, two different sums
+  of 64 lower-case digits, and lists of the pattern's fills in the form that the table above gives. A damaged unit
+  also needs a second data unit in the slot, and a refill of one a suffix. It cannot hold the range to the device's
+  layout, or the lists to the device;
 - an attempt stands beside a record of `none`, or another attempt than its own beside a record of damage: the check
   reads the attempt and holds its word, target and range to the record's;
 - the cycle has an event or a peer, is a takeover's, or holds the armed record of a start or a writes record, which a
@@ -3884,11 +3879,11 @@ starts it judges:
 - the cycle holds another record of the step, too few starts for the word, a start ahead of the step that opened
   nothing as the cache's owner, or another launch of that start than the one that the step's record names;
 - a judged start's status is absent, does not decode or holds no entry of the volume, but for a refused start's
-  status that is bare, with all that stands for its entry or one of the two failures beside it, as above. A status or
-  an entry of another shard or volume than the step's record names is none,
-  and so is an entry of another tenure than the start's, and one that is not its status's own by the host agent's rule
-  (`own_entry` in `crates/kestrike/src/host/agent.rs`). An accepted open names its session. The refused start's
-  tenure is the one behind the accepted open ahead of the step;
+  status that is bare, with all that stands for its entry or one of the two failures beside it, as above. A
+  status or an entry of another shard or volume than the step's record names is none, and so is an entry of
+  another tenure than the start's, and one that is not its status's own by the host agent's rule (`own_entry` in
+  `crates/kestrike/src/host/agent.rs`). An accepted open names its session. The refused start's tenure is the one
+  behind the accepted open ahead of the step;
 - the last start's session leaves a tenure between it and the accepted open ahead of the step that no judged start
   took: which one was the refused start's is then not told;
 - a judged start's gated record does not read or does not go with its open record. An accepted open needs one, and a
@@ -3957,8 +3952,9 @@ last acknowledged fill, missed each key with a row on the damaged unit that no r
 no other key whose last ledger line is a fill, and recorded one failed unit.
 
 Behind a journal word a pass shows that the owner refused the damaged history and dropped it, and that the start
-behind it answered no key with a fill of that history. It does not show that an operator or a later start can read
-why the cache came up cold: the refused start's open record alone holds that.
+behind it answered no key with a fill of that history. Where the refused start's status holds no entry, that start's
+open record alone tells why the cache came up cold; where it holds one, the second start's entry states the cold
+fallback with that refusal and that cause too. No pass shows that an operator or a later start can read either.
 
 A pass shows nothing of a unit or a block that the device cannot read, of damage to a root block, to an activation
 record or to an older suffix, and nothing of the unflushed tail.
@@ -3968,7 +3964,7 @@ record or to an older suffix, and nothing of the unflushed tail.
 The judgment of a damage cycle runs through the files below, as a coverage run of the check over one passed cycle
 of each word on the fixture rig named them, with `cell/channel.rs` added for the connection. A gate of one of the
 three exercises states them as its judge files. Those cycles take the road of a refused start with no entry. By
-reading, the check's other branches add the last item of the list.
+reading, the check's other branches, its later rules and its constants add the last two items of the list.
 
 - Of `crates/kestrike/src/storage/device/spdk/hardware_tests/gated/`: `commands.rs`, `damage.rs`, `check.rs`,
   `crash.rs`, `instants.rs`, `returned.rs` and `status.rs`.
@@ -3978,7 +3974,7 @@ reading, the check's other branches add the last item of the list.
   `tools.rs` and `units.rs`.
 - The cache's decoder of a status and of its entry: `crates/kestrike/src/host/link.rs`, with the hook of
   `crates/kestrike/src/host/link_tests.rs`, and `failover/report.rs`, `failover/records.rs` and
-  `failover/identity.rs` of `crates/kestrike/src/`, with the rule on an entry of a status in `host/agent.rs`.
+  `failover/identity.rs` of `crates/kestrike/src/`.
 - The other files of `crates/kestrike/src/` that the check's inputs, its hold of the state directory and the
   sizing of the pattern enter: `instrument.rs`, `index/geometry.rs` and `net/ownership.rs`; of `bind/`,
   `behind_open.rs`, `binder.rs`, `held_directory.rs`, `host.rs`, `identity.rs`, `kind.rs`, `mappings.rs`,
@@ -3987,9 +3983,14 @@ reading, the check's other branches add the last item of the list.
   `image.rs`, `init.rs`, `kept.rs`, `layout.rs`, `ledger.rs`, `os.rs`, `placement.rs`, `portable/contract.rs`,
   `record/arithmetic.rs`, `record/layout.rs`, `recovery/session.rs`, `seeded.rs`, `tables.rs`,
   `volume/config.rs`, `volume/cpus.rs` and `volume/open.rs`.
-- For the words of a refusal and its cause, `crates/kestrike/src/storage/recovery/load_guard.rs`, and for the refusal
-  of a cycle or a command with an instant or a takeover, `hold.rs`, `takeover/mod.rs`, `takeover/commands.rs` and
-  `takeover/form.rs` of the gated directory.
+- For the words of a refusal and its cause, `crates/kestrike/src/storage/recovery/load_guard.rs`, for the rule
+  on an entry of a status, `crates/kestrike/src/host/agent.rs`, for the digest of a start's record, `reading.rs`
+  of the gated directory, and for the refusal of a cycle or a command with an instant or a takeover, `hold.rs`,
+  `takeover/mod.rs`, `takeover/commands.rs` and `takeover/form.rs` of the gated directory.
+- For a constant that the judgment compares, which no coverage run names: the version of the root encoding that an open
+  record states, `crates/kestrike/src/storage/recovery/block.rs`; the device directory that a state path may not
+  overlap, `cell/device.rs`; the unit of a record's range, `cell/medium.rs`; and the bound of the root blocks in the
+  pattern's sizing, `crates/kestrike/src/storage/blocks.rs`.
 
 The step shows the damage and the check takes its record. The step's own files are `gated/damage.rs` and
 `cell/medium.rs`, over the bind of a gated start with its admission (`gated/commands.rs` and `gated/reading.rs`), the

@@ -51,8 +51,8 @@ use super::super::cell::exercise::{
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Ledger};
 use super::super::cell::measure::{
-    MARK_PAUSE, Stopped, Tenures, Untenured, bind_by, carried, clock_us, device_started, fitted,
-    held_to, kernel_read, mark_written, reused_under, tagged, tenures_by, unrecorded_read,
+    MARK_PAUSE, Stopped, Tenures, Untenured, bind_by, carried, clock_us, concluded, device_started,
+    fitted, held_to, kernel_read, mark_written, reused_under, tagged, tenures_by, unrecorded_read,
 };
 use super::super::cell::medium::{Medium, UNIT};
 use super::super::cell::ops::{Op, Request, key_bytes};
@@ -1027,19 +1027,21 @@ impl Reading<'_> {
 }
 
 /// `struck` starts a driver of `rig`, reads what `stored` names, writes the damage of `word`, shows it by a second
-/// read of all it read, and stops the driver on every way out. It calls `attempt` with the target and its device
-/// bytes ahead of the write, and writes only behind its success.
+/// read of the slot and the suffixes, and stops the driver on every way out. It reads the root pair once, and under
+/// the word `none` the slot and the suffixes once as well: there it returns behind the first read, with no target
+/// shown to fail. It calls `attempt` with the target and its device bytes ahead of the write, and writes only behind
+/// its success.
 ///
 /// # Errors
 ///
-/// [`Unstruck::Refused`] with nothing written: for a shard record whose counters leave the starts behind the step no room
-/// ([`Stored::next`]), ahead of the driver, for one with no checkpoint, a layout whose slots or journal
-/// end past the metadata prefix ([`Stored::slot`]), a root pair that the starts behind the step do not go over as the
-/// word asks ([`Stored::rooted`]), a slot or a journal that the next load does not install whole ahead of the step, a journal
-/// that states no whole history ([`Walk`]) and a device that holds no target of the word. [`Unstruck::Failed`] for a
-/// driver that did not start, a command that failed, a decode of the slot or a replay of the journal that did not end,
-/// an attempt that did not stand, a read behind the write that shows another damage than the word's, and a stop that is
-/// not proven.
+/// [`Unstruck::Refused`] with nothing written: for a shard record whose counters leave the starts behind the
+/// step no room ([`Stored::next`]), ahead of the driver, for one with no checkpoint, a layout whose slots or
+/// journal end past the metadata prefix ([`Stored::slot`]), a root pair that the starts behind the step do not
+/// go over as the word asks ([`Stored::rooted`]), a slot or a journal that the next load does not install whole
+/// ahead of the step, a journal that states no whole history ([`Walk`]) and a device that holds no target of the
+/// word. [`Unstruck::Failed`] for a driver that did not start, a command that failed, a decode of the slot or a
+/// replay of the journal that did not end, an attempt that did not stand, a read behind the write that shows another
+/// damage than the word's, and a stop that is not proven.
 pub(super) fn struck<'a, R: CellRig<'a>>(
     rig: &mut R,
     stored: &Stored,
@@ -1498,7 +1500,8 @@ pub(super) fn binder(host: Host, dir: &Path) -> Cased {
 ///
 /// It tries to release the device on every way out behind the bind but three, which leave it bound for `stop`: a bind
 /// that left no record of what it bound, a driver whose stop is unproven, behind which it writes the custody mark, and
-/// a mark that the proof did not lift. A release that is refused leaves it bound as well, and the step then fails.
+/// a mark that the proof did not lift. A release that fails is none that is confirmed: the device can be restored
+/// already, where the read of its node met the limit, or stand bound. The step then fails, and `stop` settles which.
 fn reached(stepping: &Stepping<'_>, lock: OwnerLock) -> Result<Found, Unstruck> {
     let base = &stepping.exercise.base;
     let dir = base.state.as_path();
@@ -1534,7 +1537,7 @@ fn reached(stepping: &Stepping<'_>, lock: OwnerLock) -> Result<Found, Unstruck> 
         settled
             .0
             .1
-            .map_err(|why| format!("the device's release: {why}"))
+            .map_err(|why| format!("the device's release is not confirmed: {why}"))
     };
     let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok()).cloned();
     let custody = || reused_under(carried(dir, &device.boot)?, device.clone()).map(drop);
@@ -1573,10 +1576,19 @@ fn reached(stepping: &Stepping<'_>, lock: OwnerLock) -> Result<Found, Unstruck> 
         }
         Ok((found, Stopped::Unfinished(why))) => (found, Err(why)),
         Ok((found, Stopped::Clean)) => (found, Ok(())),
-        Err(refused) if refused.is_marked() => {
-            return Err(Unstruck::Failed(refused.why().to_owned()));
+        Err(refused) => {
+            let marked = refused.is_marked();
+            // A refusal can hold the failure of the environment's teardown behind it, which `concluded` gives beside it.
+            let refused = concluded(Err(refused), || {
+                Err("the step releases behind this".to_owned())
+            });
+            let whys = refused.ran.err().into_iter().chain(refused.teardown);
+            let why = Unstruck::Failed(whys.collect::<Vec<_>>().join("; "));
+            if marked {
+                return Err(why);
+            }
+            (Err(why), Ok(()))
         }
-        Err(refused) => (Err(Unstruck::Failed(refused.why().to_owned())), Ok(())),
     };
     // The release is tried whatever the end was, and each failure is told beside the ones ahead of it.
     let ends = [ended, release(&binding)]
@@ -2205,9 +2217,9 @@ impl Judging<'_> {
 /// The reason why the cycle gets no verdict: a cycle that is not [`plain`], too few starts for the word, a start ahead
 /// of the step with no [`accepted`] open, a record of the step that is absent, that [`Damaged::read`] refuses or that
 /// does not stand ahead of the starts its word asks for, another record of the step in the cycle, an attempt of the
-/// step other than the one that its record states, a start whose open record does not read or whose gated record does not
-/// go with it, a last start that leaves a tenure between it and the start ahead of the step that no judged start took, and
-/// a warm start over a reading of the clock by which the cache holds no entry of an earlier process.
+/// step other than the one that its record states, a start whose open record does not read or whose gated record does
+/// not go with it, a last start that leaves a tenure between it and the start ahead of the step that no judged start
+/// took, and a warm start over a reading of the clock by which the cache holds no entry of an earlier process.
 fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     plain(exercise)?;
@@ -2362,9 +2374,11 @@ pub(super) fn checking<C: Call>(
 /// finished.
 ///
 /// A hit with other bytes fails the cycle ahead of every other rule and ahead of a missing account. The standing
-/// check's own failure stands ahead of the word's rule, but for its rule 3 behind damage: that rule asks for a warm
-/// start that answers every fill, and the word's rule takes its place. It is the last rule that the standing check
-/// asks of a plain cycle, so no other failure stands behind it.
+/// check's own failure stands ahead of the word's rule, but for its rule 3 behind damage. Behind a clean stop that rule
+/// asks for a warm start that answers every fill of the ledger but one that a cut act excuses. Behind a kill it asks for
+/// a warm start at the most, where the shard record named a checkpoint or nothing tells, and admits a cold one over a
+/// record that named none. Damage rules such a start out, and the word's rule takes its place. It is the last rule that
+/// the standing check asks of a plain cycle, so no other failure stands behind it.
 ///
 /// # Errors
 ///

@@ -1,11 +1,12 @@
 //! The damage exercise's cases on the fixture rig: a first tenure and its fill, the step over the same medium, the
 //! starts behind it, and the check.
 //!
-//! A case of a recovery judges its cycle twice over: once by the check beside its serving owner, and then, for each
-//! thing that a wrong recovery or a wrong record has to fail, over the records that the owner left with one of them
-//! changed, by a connection that answers what the case states ([`Served`]). The cases of the step alone read the medium,
-//! the records and the exits, and judge no recovery. The case of the variable's words ends ahead of every other input,
-//! and the case of the guide's pattern reads the pattern and its sizing.
+//! A case of the check's rules judges its cycle twice over: once by the check beside its serving owner, and then, for
+//! each thing that a wrong recovery or a wrong record has to fail, over the records that the owner left with one of them
+//! changed, by a connection that answers what the case states ([`Served`]). The case of the step behind a kill judges
+//! its last start beside the serving owner alone. The cases of the step read the medium, the records, the exits and the
+//! error stream, and judge no recovery. The case of the bind asks its admission on a scratch host. The case of the
+//! variable's words ends ahead of every other input, and the case of the guide's pattern reads the pattern and its sizing.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -797,25 +798,23 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
     }
 }
 
-/// The step reads what each record of the journal does to the pattern. A removal ends the incarnation that it names and
-/// no newer one of its key, and it names its fill by itself where it states the whole identity: a whole removal of
-/// another version under the same allocation and session ends nothing. A removal that names no
-/// entry leaves the lists short of what a replay does, and the step refuses it, but an entry of a key that the pattern
-/// lacks is known and in no list. The lists hold fills that the pattern makes, as the check asks of a record: the step
-/// refuses a version that the pattern does not fill, and a refill older than the fill that it follows. Behind the hole
-/// of an unflushed tail a
-/// load takes nothing, so a record there refills no key of a damaged unit, and it stands in the list of a damaged block.
-/// The list of a damaged unit rests on the rows that a written slot holds a unit, so the step refuses a slot of the
-/// compact form, which the cache reads and packs more rows into.
-/// The records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on, in a
-/// range that the case gives the suffix: how much of it the tenure reserved, and the count of the pattern's own records
-/// there, hang on the tenure's last capture.
+/// The step reads what each record of the journal does to the pattern. A removal ends the incarnation that it names
+/// and no newer one of its key, and it names its fill by itself where it states the whole identity: a whole removal
+/// of another version under the same allocation and session ends nothing. A removal that names no entry leaves the
+/// lists short of what a replay does, and the step refuses it, but an entry of a key that the pattern lacks is known
+/// and in no list. The lists hold fills that the pattern makes, as the check asks of a record: the step refuses a
+/// version that the pattern does not fill, and a refill older than the fill that it follows. Behind the hole of an
+/// unflushed tail a load takes nothing, so a record there refills no key of a damaged unit, and it stands in the list
+/// of a damaged block. The list of a damaged unit rests on the rows that a written slot holds a unit, so the step
+/// refuses a slot of the compact form, which the cache reads and packs more rows into. The records are written by
+/// hand, one a block, and so are the lists. They stand from the checkpoint's cut on, in a range that the case gives
+/// the suffix: how much of it the tenure reserved, and the count of the pattern's own records there, hang on the
+/// tenure's last capture.
 ///
-/// Rejects a step that takes a late removal for the end of the key's newer fill, one that takes a whole removal by its
-/// name alone, one that leaves out a removal of an
-/// entry that it never read, one that writes for a list which the check then refuses, one that takes a record behind a
-/// tail's hole for a refill, and one that writes beside a
-/// hole ahead of a later command.
+/// Rejects a step that takes a late removal for the end of the key's newer fill, one that takes a whole removal by
+/// its name alone, one that leaves out a removal of an entry that it never read, one that writes for a list which the
+/// check then refuses, one that takes a record behind a tail's hole for a refill, and one that writes beside a hole
+/// ahead of a later command.
 #[test]
 fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     use Word::{CheckpointUnit, JournalCertified};
@@ -1148,11 +1147,10 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
 /// record, and the report says so. The control is the same cycle under `none`.
 ///
 /// Rejects a check that passes a warm open that applied the records behind the damaged one, a cold start behind a
-/// start that recorded no refusal, any refused open whose status holds no entry, a refused open over a record that named
-/// no checkpoint, a cold start that lost a checkpoint
-/// which its shard record still named, one that serves or opens under the session of the start ahead of the step, one
-/// that serves an earlier start's refill which the step's record does not count, and one that acknowledges a fill of
-/// the check and loses it.
+/// start that recorded no refusal, any refused open whose status holds no entry, a refused open over a record that
+/// named no checkpoint, a cold start that lost a checkpoint which its shard record still named, one that serves or
+/// opens under the session of the start ahead of the step, one that serves an earlier start's refill which the step's
+/// record does not count, and one that acknowledges a fill of the check and loses it.
 #[test]
 fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
     let refused = |change: fn(&mut Value)| move |text: &str| edited(text, change);
@@ -1637,18 +1635,18 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
 /// P-DM-4, the step's part, with the refusals of the other two targets. The step takes a block above the certified
 /// end only where a block of a later command stands behind it, and refuses with the device as it stood. A later block of
 /// the target's own command is none, and a target needs no record of the pattern at or behind it. Under a journal word
-/// the step refuses a root pair of two formats too, over which no cold open can follow a drop, and it takes that pair
-/// under the control, which drops nothing. Over a pair that bars a warm attach from its load it refuses each word. Ahead
-/// of its driver it refuses a shard record whose counters leave the starts behind it no attempt.
+/// the step refuses a root pair of two formats too, over which no cold open can follow a drop, and it takes that
+/// pair under the control, which drops nothing. Over a pair that bars a warm attach from its load it refuses each
+/// word. Ahead of its driver it refuses a shard record whose counters leave the starts behind it no attempt.
 ///
 /// Under every word it refuses a journal that the next load does not install whole ahead of the step: a hole below the
 /// certified end with no block behind it, and a block that passes its checks and holds an invalid record ahead of a
 /// removal. A recovery that ignores the step's damage and refuses that one would pass. An unflushed tail is no damage,
 /// also where a block of the hole's own command landed.
 ///
-/// Rejects a step that damages the suffix's last command under the word `journal-uncertified`, one that takes any later
-/// block for a later command's, one that counts whole roots alone, one that writes beside damage that stood ahead of it,
-/// and one that takes a tail for damage.
+/// Rejects a step that damages the suffix's last command under the word `journal-uncertified`, one that takes any
+/// later block for a later command's, one that counts whole roots alone, one that writes beside damage that stood
+/// ahead of it, and one that takes a tail for damage.
 #[test]
 fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
     let arena = Left::Suffix.arena();
@@ -1965,8 +1963,8 @@ fn a_cycle_whose_last_start_has_the_last_ordinal_is_judged() {
 
 /// P-DM-5. A record that names the cycle and its start gives no verdict where no step writes its members together, and
 /// none where the step's attempt is not the one that such a step leaves: an absent one, one that states nothing, and one
-/// of another word, target or range. A record is of the one start that the step went behind, so one that a wipe left and
-/// that another launch of the same ordinals meets gives none.
+/// of another word, target or range. A record is of the one start that the step went behind, so one that a wipe left
+/// and that another launch of the same ordinals meets gives none.
 ///
 /// Rejects a check that takes a record by its rendering, its scope and its word alone, one that takes an attempt by
 /// its name, and one that takes the start ahead of the step by its ordinal.
@@ -1976,6 +1974,7 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
     let unformed = |behind: &Behind, what: &str, edit: &dyn Fn(&mut Damaged)| {
         let mut record = behind.record.clone();
         edit(&mut record);
+        assert_ne!(record, behind.record, "premise: {what}");
         let text = line(&record);
         let judged = behind.changed(&[("damage", 2, &|_| Some(text.clone()))], &behind.served);
         assert_eq!(judged, (2, None), "{:?}: {what}", behind.word);
@@ -1993,7 +1992,7 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
             damage.before = "before".to_owned();
         }),
         ("a sum of other digits behind the write", |damage| {
-            damage.after.make_ascii_uppercase();
+            damage.after = "A".repeat(64);
         }),
         ("no fill taken", |damage| damage.takes.clear()),
         ("a key that the pattern lacks", |damage| {
@@ -2142,11 +2141,11 @@ fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
 /// The step's own refusals and failures. Each leaves no record of the step and no line, and the device part runs in
 /// the last ones alone. A step that failed behind its attempt leaves the cycle to no later step, whatever its word.
 ///
-/// Rejects a step that writes a second damage beside one that no record shows, one that writes behind a control of the
-/// same cycle, whose record then bars each verdict, one that lists what its damage takes by
-/// another pattern than the cycle's fill sent, one ahead of the fill's end, behind which a later start would serve
-/// fills of its own as the recovery's, one that writes the cycle's device and names another volume in its record, one that
-/// sizes its rig by a second read of the workload, and one that states its damage without the read behind its write.
+/// Rejects a step that writes a second damage beside one that no record shows, and one that writes behind a control of
+/// the same cycle, whose record then bars each verdict. Rejects one that lists what its damage takes by another pattern
+/// than the cycle's fill sent, and one ahead of the fill's end, behind which a later start would serve fills of its own
+/// as the recovery's. Rejects one that writes the cycle's device and names another volume in its record, one that sizes
+/// its rig by a second read of the workload, and one that states its damage without a read behind its write.
 #[test]
 fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_record() {
     let arena = Left::Suffix.arena();
@@ -2327,7 +2326,7 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     ended(failing, 1, "a device step that failed");
     let media = std::rc::Rc::clone(&cell.rig.media);
     let beside = |stepping: &Stepping<'_>, rig: &mut Sim<'_>| {
-        // Another byte of the journal changes with the step's write, as a write that lands in two places leaves it.
+        // A write that lands in a second place as well: the block behind the target changes with it.
         let attempt = |target: Target, range: [u64; 2]| {
             (stepping.attempt)(target, range)?;
             media.borrow_mut()[range[1] as usize + 200] ^= 1;
