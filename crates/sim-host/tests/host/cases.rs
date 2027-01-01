@@ -3846,7 +3846,19 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     fs::write(case.dir.join("git.head"), &head).expect("the head");
     let publisher = publish(&case);
     case.wait_for("current.json", |case| published(case, &head));
-    std::thread::sleep(Duration::from_millis(3_500));
+    // A pass that finds the head's commit record stored ends with the
+    // outcome `current`, and the publisher stores that pass's record
+    // behind it. Once the log holds such a record, a pass has read the
+    // unchanged head again, so the counts below are of a publisher that
+    // rechecked its head.
+    case.wait_for(
+        "the record of a pass that found the head published",
+        |case| {
+            publisher_records(case)
+                .iter()
+                .any(|(_, record)| record["outcome"] == "current" && record["head"] == head)
+        },
+    );
     let build = sim_host::file::sha256(fake::build_record(&case.dir, &head).as_bytes());
     let first = case
         .object(&format!("commits/{head}.json"))
@@ -3925,7 +3937,8 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     // and so behind the removal of its work directory, which follows the
     // put of `current.json`; during the pass it stores `running` records
     // alone. The fake reads that directory while it stores the record of
-    // the outcome, ahead of the next pass, whose start removes it too.
+    // the outcome, ahead of the next pass, whose start makes the
+    // directory again and leaves it empty where the head is published.
     case.wait_for("the record of the next head's publication", |case| {
         publisher_records(case)
             .iter()
@@ -3938,9 +3951,9 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
         .into_iter()
         .find(|stored| stored["body"]["outcome"] == "published" && stored["body"]["head"] == next)
         .expect("the record of the next head's publication");
-    assert!(
-        stored["work"] == "absent" || stored["work"] == "empty",
-        "the pass that published left its work directory: {stored}"
+    assert_eq!(
+        stored["work"], "absent",
+        "the pass that published removed its work directory: {stored}"
     );
     assert_eq!(calls(&case, "cargo").len(), 2);
     assert_eq!(puts(&case, "current.json"), 2);
@@ -3959,7 +3972,7 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     assert!(
         fs::read_dir(case.dir.join("publisher/publish"))
             .map_or(true, |mut dir| dir.next().is_none()),
-        "the publisher leaves no work directory"
+        "the stopped publisher's work directory holds no entry"
     );
 }
 
@@ -5736,9 +5749,23 @@ fn a_cut_after_the_commit_record_is_repaired_without_a_rebuild() {
     assert!(case.object("current.json").is_none());
     fs::remove_file(case.dir.join("aws.fail.put-object.current.json")).expect("the put works");
     case.wait_for("the repaired pointer", |case| published(case, &head));
-    assert!(
-        fs::read_dir(case.dir.join("publisher/publish")).is_ok_and(|mut dir| dir.next().is_none()),
-        "the repair pass leaves no work directory"
+    // The pass that repairs the pointer finds the commit record stored and
+    // ends with the outcome `current`. A pass makes its work directory at
+    // its start and removes it behind a publication alone, so the fake
+    // reads an empty directory as it stores that pass's record, ahead of
+    // the next pass, which removes the directory and makes it again.
+    let repair = |case: &Case| {
+        case.events("aws", "stored")
+            .into_iter()
+            .find(|stored| stored["body"]["outcome"] == "current" && stored["body"]["head"] == head)
+    };
+    case.wait_for("the record of the repair pass", |case| {
+        repair(case).is_some()
+    });
+    let repaired = repair(&case).expect("the record of the repair pass");
+    assert_eq!(
+        repaired["work"], "empty",
+        "the repair pass leaves an empty work directory: {repaired}"
     );
     stop(publisher);
     assert_eq!(calls(&case, "cargo").len(), 1, "the head is built once");

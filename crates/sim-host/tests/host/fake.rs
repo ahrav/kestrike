@@ -742,21 +742,22 @@ fn aws(case: &Path, args: &[String]) -> u64 {
                 std::thread::sleep(Duration::from_secs(600));
             }
             if key == sim_host::publish::RECORD {
-                // `work` is what the publisher's work directory, `publish`
-                // beside the record's own file, holds while the record is
-                // put. The publisher starts no further pass until this put
-                // has answered, so the reading is of the pass that the
-                // record names.
-                let work = flag(args, "--body").map_or("unnamed", |record| {
-                    match fs::read_dir(Path::new(&record).with_file_name("publish")) {
-                        Ok(mut entries) => match entries.next() {
-                            Some(_) => "entries",
-                            None => "empty",
-                        },
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent",
-                        Err(_) => "unread",
-                    }
-                });
+                // `work` is what the work directory of the case's
+                // publisher, `publisher/publish` under the case's
+                // directory, holds while the record is put: the fixture's
+                // own path, whatever file the publisher names as the
+                // record's body. The publisher starts no further pass
+                // until this put has answered, so the reading is of the
+                // pass that the record names.
+                let work = match fs::read_dir(case.join("publisher/publish")) {
+                    Ok(mut entries) => match entries.next() {
+                        Some(Ok(_)) => "entries",
+                        Some(Err(_)) => "unread",
+                        None => "empty",
+                    },
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent",
+                    Err(_) => "unread",
+                };
                 log(
                     case,
                     &json!({"event": "stored", "command": "aws", "key": key, "t": now_ms(),
