@@ -194,8 +194,8 @@ use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, DEVICE_LOCKS, DISPLACED_SUFFIX, Family,
     HOST_KEY_NAME, HeldDirectory, Host, KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings,
     MappingsError, NvmeBinding, OwnerBudgets, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken,
-    Trusted, UNCONFIRMED_PREFIX, Unlent, check_record_name, identity_reach,
-    private_canonical_outside_proc, sweep,
+    Trusted, UNCONFIRMED_PREFIX, Unlent, check_record_name, identity_reach, private_canonical,
+    sweep,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
@@ -425,8 +425,8 @@ fn held(dir: &Path) -> io::Result<(HeldDirectory, Identity)> {
     Ok((held, (meta.dev(), meta.ino())))
 }
 
-/// The walk of the state-directory rule over `dir`, outside the `proc` file systems, as
-/// `private_canonical_outside_proc` makes it, with the directory it judged: the directory's canonical path
+/// The walk of the state-directory rule over `dir`, which refuses an entry of a `proc` file system, as
+/// `private_canonical` makes it, with the directory it judged: the directory's canonical path
 /// and a duplicate of the walk's own descriptor of it. What a caller looks up, creates and syncs through
 /// that descriptor is in the directory the walk judged, whatever its path names behind the walk.
 ///
@@ -435,7 +435,7 @@ fn held(dir: &Path) -> io::Result<(HeldDirectory, Identity)> {
 /// The first path the walk refused, and the canonical path where the walk's last entry is no directory.
 fn judged(dir: &Path, user: u32) -> Result<(PathBuf, HeldDirectory), PathBuf> {
     let trusted = Trusted::read(user).map_err(|_| dir.to_owned())?;
-    let walked = trusted.judged_outside_proc(dir);
+    let walked = trusted.judged(dir);
     let (path, walked) = walked.map_err(|refused| refused.path)?;
     match HeldDirectory::duplicate(walked.as_fd()) {
         Ok(held) => Ok((path, held)),
@@ -1028,8 +1028,7 @@ impl Provision {
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
-        let canonical =
-            private_canonical_outside_proc(&config.state, user).map_err(Unplaced::State)?;
+        let canonical = private_canonical(&config.state, user).map_err(Unplaced::State)?;
         // Both directories are read once, here, and held from here on: while a descriptor stands, the device
         // and inode numbers of its directory are given to no other, so the pair the lock is compared with
         // names the admitted state directory alone, and the pair a reset compares the store's name with

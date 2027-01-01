@@ -714,10 +714,9 @@ pub fn shell_word(path: &Path) -> Option<String> {
 /// Checks that only root or `owner` can write `state_dir` or any directory
 /// above it, or retarget a link on the way to it, so no other user can swap
 /// in a planted lock or mappings file between this check and the opens
-/// beneath the directory. Every component of `state_dir` as given and of its
-/// canonical form, and every entry the resolution of `state_dir` reads on
-/// the way, a link inside another link's target and the directories above
-/// it included, must be owned by root or `owner`, and every directory among
+/// beneath the directory. Every entry the resolution of `state_dir` opens,
+/// a link inside another link's target and the directories above it
+/// included, must be owned by root or `owner`, and every directory among
 /// them writable by neither group nor others. The kernel reports every owner
 /// that the caller's user namespace leaves unmapped as the overflow user ID
 /// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
@@ -725,36 +724,43 @@ pub fn shell_word(path: &Path) -> Option<String> {
 ///
 /// Each of those entries must also stand on a file system of a type that
 /// [`PathFault::FileSystem`] lists, read through the entry's own descriptor.
-/// A link is judged by the file system of the directory that holds it.
+/// A link is judged by the file system of the directory that holds it. An
+/// entry of a process file system is refused as [`PathFault::Proc`], ahead
+/// of its owner and its mode: such a path leads to another directory for
+/// another process.
+///
+/// The walk judges each entry on the descriptor it opened for that entry,
+/// before it opens anything below the entry or reads a link's text, so a
+/// refusal names the first entry on the way from the root, or from the
+/// working directory of a relative path, that fails the check, and the walk
+/// opens nothing behind that entry.
 ///
 /// # Errors
 ///
 /// Returns the path of the entry that fails the check, and `state_dir`
 /// itself where its resolution cannot be completed or the overflow user ID
-/// cannot be read.
+/// cannot be read. A component of `state_dir` is named as `state_dir`
+/// spells it, and every other entry by its resolved path.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
-    private_canonical(state_dir, owner).map(drop)
+    private_held(state_dir, owner).map(drop)
+}
+
+/// Checks `state_dir` as [`private_state_dir`] does and returns the descriptor of the entry its walk ended
+/// at: an `O_PATH` descriptor of the very entry the walk judged last, a directory or another entry that is
+/// no link. What a caller looks up below that descriptor stands in the judged entry, whatever `state_dir`
+/// names behind the walk.
+pub(crate) fn private_held(state_dir: &Path, owner: u32) -> Result<File, PathBuf> {
+    let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
+    let walked = trusted.judged(state_dir);
+    walked.map(|(_, held)| held).map_err(|refused| refused.path)
 }
 
 /// Checks `state_dir` as [`private_state_dir`] does and returns its
-/// canonical form. When `state_dir` is absolute, spelled exactly as its
-/// components with plain names, and the walk reads no link, it is its own
-/// canonical form; one walk then checks both chains and the path is returned
-/// as given.
+/// canonical form: the resolved path of the entry the walk ended at.
+#[cfg(any(test, kestrike_lab))]
 pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
     trusted.canonical(state_dir).map_err(|refused| refused.path)
-}
-
-/// The walk applies [`private_canonical`]'s checks to `state_dir`.
-/// If it encounters a path at or below `/proc`, it returns that path as an error before checking its owner or mode.
-#[cfg(any(test, kestrike_lab))]
-pub(crate) fn private_canonical_outside_proc(
-    state_dir: &Path,
-    owner: u32,
-) -> Result<PathBuf, PathBuf> {
-    let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
-    (trusted.canonical_outside_proc(state_dir)).map_err(|refused| refused.path)
 }
 
 /// The owners the state-directory rule trusts: root and `owner`, each only
@@ -773,25 +779,13 @@ impl Trusted {
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
     pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
-        canonical_where(state_dir, |component, opened| {
-            self.private(component, opened)
-        })
-        .map(|(path, _)| path)
+        self.judged(state_dir).map(|(path, _)| path)
     }
 
-    /// The walk applies [`canonical`](Self::canonical)'s checks but rejects paths at or below `/proc` by name before checking their owner or mode.
-    pub(crate) fn canonical_outside_proc(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
-        self.judged_outside_proc(state_dir).map(|(path, _)| path)
-    }
-
-    pub(crate) fn judged_outside_proc(
-        self,
-        state_dir: &Path,
-    ) -> Result<(PathBuf, File), Untrusted> {
-        canonical_where(state_dir, |component, opened| {
-            if component.starts_with("/proc") {
-                return Err(Untrusted::at(component, PathFault::Proc));
-            }
+    /// The walk of [`private_state_dir`] over `state_dir`: the resolved path of the entry it ended at, and the
+    /// descriptor the walk opened for that entry and judged.
+    pub(crate) fn judged(self, state_dir: &Path) -> Result<(PathBuf, File), Untrusted> {
+        judged_walk(state_dir, |component, opened| {
             self.private(component, opened)
         })
     }
@@ -800,9 +794,21 @@ impl Trusted {
     /// names `component`, a symlink included, so both checks examine the same object even if the
     /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
     /// file system of the directory that holds the link.
+    ///
+    /// An entry of a process file system is refused ahead of its owner and its mode. It is told by the type
+    /// its descriptor reports and, where that type reads otherwise, by the text `/proc` at the head of its
+    /// name or of its resolved path.
     fn private(self, component: &Path, opened: Result<&Entry, Untrusted>) -> Result<(), Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
-        let Entry { meta, kind, .. } = opened?;
+        if component.starts_with("/proc") {
+            return Err(refused(PathFault::Proc));
+        }
+        let Entry {
+            path, meta, kind, ..
+        } = opened?;
+        if *kind == libc::PROC_SUPER_MAGIC || path.starts_with("/proc") {
+            return Err(refused(PathFault::Proc));
+        }
         if !local_fs::local(*kind) {
             return Err(refused(PathFault::FileSystem(*kind)));
         }
@@ -956,9 +962,9 @@ pub enum PathFault {
     /// directory or a link's target, or passed more links than the kernel
     /// follows.
     Unresolved,
-    /// `Proc` names an entry at or below `/proc`, which
-    /// `Trusted::canonical_outside_proc` refuses. [`prepare_state_dir`] walks
-    /// with `Trusted::canonical`.
+    /// `Proc` names an entry of a process file system, which the walk refuses ahead of the entry's owner
+    /// and mode: an entry whose descriptor reports that file system's type, or one whose name or resolved
+    /// path begins with `/proc`.
     Proc,
 }
 
@@ -1122,13 +1128,13 @@ fn examined<T>(answer: io::Result<T>) -> io::Result<T> {
 }
 
 /// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
-/// reads `meta` and `kind` from the descriptor it opened for the entry. For a link, the walk reads `target` from
-/// that same descriptor.
+/// reads `meta` and `kind` from the descriptor it opened for the entry. `link` holds that descriptor of a link
+/// until the walk reads the link's text from it.
 struct Entry {
     path: PathBuf,
     meta: fs::Metadata,
     kind: local_fs::Magic,
-    target: Option<io::Result<PathBuf>>,
+    link: Option<File>,
 }
 
 /// `opened` holds every entry one walk opened, in order. `chain` indexes the resolved entries from the root to
@@ -1202,13 +1208,9 @@ impl Resolution {
         #[cfg(test)]
         OPENED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(&path)));
         let kind = examined(opened.read("fstatfs", || file_system_type(held.as_fd())))?;
-        let mut target = None;
+        let mut link = None;
         if meta.file_type().is_symlink() {
-            self.links += 1;
-            target = Some(match self.links > LINKS_FOLLOWED {
-                true => Err(io::Error::from_raw_os_error(libc::ELOOP)),
-                false => examined(opened.read("readlink", || link_target(&held))),
-            });
+            link = Some(held);
         } else {
             self.chain.push(self.opened.len());
             self.current = Some(held);
@@ -1217,19 +1219,39 @@ impl Resolution {
             path,
             meta,
             kind,
-            target,
+            link,
         });
         Ok(self.opened.len() - 1)
     }
+
+    /// The text of the link at `at`, read once from the descriptor the walk opened for the link, and `None`
+    /// for an entry that is no link or whose text the walk has read. A link past the
+    /// [`LINKS_FOLLOWED`] the kernel follows answers `ELOOP` with no read.
+    fn target(&mut self, at: usize) -> Option<io::Result<PathBuf>> {
+        let link = self.opened[at].link.take()?;
+        self.links += 1;
+        if self.links > LINKS_FOLLOWED {
+            return Some(Err(io::Error::from_raw_os_error(libc::ELOOP)));
+        }
+        let opened = Opened::Named(self.opened[at].path.as_os_str());
+        Some(examined(opened.read("readlink", || link_target(&link))))
+    }
 }
 
-/// `canonical_where` returns the canonical form of `state_dir` and the descriptor its resolution ends at, when
-/// `check` admits every entry the walk reads.
+/// `judged_walk` returns the canonical form of `state_dir` and the descriptor its resolution ends at, when
+/// `check` admits every entry the walk opens.
 ///
-/// The walk opens each named child through its resolved parent's descriptor and reads each link's target through
-/// the link's descriptor. `check` judges each entry by what the walk read from the descriptor it opened for that
-/// entry, so the returned descriptor ends the chain `check` admitted.
-fn canonical_where(
+/// The walk opens each named child through its resolved parent's descriptor, with no link followed, and has
+/// `check` judge the entry by what the walk read from that descriptor before it takes another step: before it
+/// opens a child of the entry, and before it reads the text of an entry that is a link, which it reads through
+/// the link's own descriptor and walks itself. A refusal therefore names the first entry on the way that
+/// `check` refuses, and the returned descriptor ends the chain `check` admitted.
+///
+/// `check` is given a component of `state_dir` under the spelling `state_dir` gives it, the path up to and
+/// including that component, and every other entry, a component of the working directory or of a link's
+/// text, under its resolved path. Where a step fails, `check` is asked of `state_dir` with the step's error
+/// while a component of `state_dir` is still unopened.
+fn judged_walk(
     state_dir: &Path,
     check: impl Fn(&Path, Result<&Entry, Untrusted>) -> Result<(), Untrusted>,
 ) -> Result<(PathBuf, File), Untrusted> {
@@ -1242,6 +1264,10 @@ fn canonical_where(
     let spelled: Vec<&OsStr> = state_dir.components().map(Component::as_os_str).collect();
     let last = spelled.last().ok_or_else(unresolved)?;
     let trailing = !state_dir.as_os_str().as_bytes().ends_with(last.as_bytes());
+    // `given[n]` is `state_dir` up to and including its component `n`, as `state_dir` spells it.
+    let mut given: Vec<&Path> = state_dir.ancestors().collect();
+    given.retain(|ancestor| !ancestor.as_os_str().is_empty());
+    given.reverse();
     let mut pending: Vec<(OsString, bool)> = Vec::new();
     pending.extend(trailing.then(|| (OsString::from("."), true)));
     pending.extend(spelled.iter().rev().map(|name| ((*name).to_owned(), true)));
@@ -1250,9 +1276,18 @@ fn canonical_where(
             .map_err(|error| unexamined(PathFault::Unresolved, error))?;
         pending.extend(unfollowed(&start));
     }
+    let count = spelled.len() + usize::from(trailing);
+    // A step that failed behind the last component of `state_dir` is returned as it is; an earlier one is
+    // `check`'s to name.
+    let stopped = |stopped: Untrusted, taken: usize| match taken == count {
+        true => stopped,
+        false => check(state_dir, Err(stopped))
+            .err()
+            .unwrap_or_else(unresolved),
+    };
     let mut walk = Resolution::default();
-    let mut named = Vec::with_capacity(pending.len());
-    let mut stopped = None;
+    let mut taken = 0;
+    let mut judged = Vec::new();
     while let Some((name, marked)) = pending.pop() {
         let at = match walk.take(&name) {
             Ok(at) => at,
@@ -1261,46 +1296,24 @@ fn canonical_where(
                     true => PathFault::Unread,
                     false => PathFault::Unresolved,
                 };
-                stopped = Some(unexamined(fault, error));
-                break;
+                return Err(stopped(unexamined(fault, error), taken));
             }
         };
-        named.extend(marked.then_some(at));
-        match walk.opened[at].target.take() {
+        taken += usize::from(marked);
+        judged.resize(walk.opened.len(), false);
+        // `.` names the entry the walk stands at, which `check` has judged.
+        if !std::mem::replace(&mut judged[at], true) {
+            let entry = &walk.opened[at];
+            let spelling = marked.then(|| given[(taken - 1).min(given.len() - 1)]);
+            check(spelling.unwrap_or(&entry.path), Ok(entry))?;
+        }
+        match walk.target(at) {
             Some(Ok(target)) => pending.extend(unfollowed(&target)),
             Some(Err(error)) => {
-                stopped = Some(unexamined(PathFault::Unresolved, error));
-                break;
+                return Err(stopped(unexamined(PathFault::Unresolved, error), taken));
             }
             None => {}
         }
-    }
-    let count = spelled.len() + usize::from(trailing);
-    let (true, Some(own)) = (named.len() == count, named.last().copied()) else {
-        let stopped = stopped.unwrap_or_else(unresolved);
-        return Err(check(state_dir, Err(stopped))
-            .err()
-            .unwrap_or_else(unresolved));
-    };
-    let mut judged = vec![false; walk.opened.len()];
-    let mut judge = |path: Option<&Path>, at: usize| {
-        let entry = &walk.opened[at];
-        let path = path.unwrap_or(&entry.path);
-        if path == entry.path && std::mem::replace(&mut judged[at], true) {
-            return Ok(());
-        }
-        check(path, Ok(entry))
-    };
-    judge(Some(state_dir), own)?;
-    let above = state_dir.ancestors().skip(1);
-    for ancestor in above.filter(|ancestor| !ancestor.as_os_str().is_empty()) {
-        judge(Some(ancestor), named[ancestor.components().count() - 1])?;
-    }
-    if let Some(stopped) = stopped {
-        return Err(stopped);
-    }
-    for at in walk.chain.iter().rev().copied().chain(0..walk.opened.len()) {
-        judge(None, at)?;
     }
     let (Some(end), Some(held)) = (walk.chain.last(), walk.current) else {
         return Err(unresolved());
@@ -1312,7 +1325,7 @@ fn canonical_where(
 
 pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
     let opened = |_: &Path, opened: Result<&Entry, Untrusted>| opened.map(drop);
-    canonical_where(path, opened).map_err(|refused| {
+    judged_walk(path, opened).map_err(|refused| {
         let unnamed = || io::Error::from_raw_os_error(libc::ENOENT);
         refused.cause.unwrap_or_else(unnamed)
     })

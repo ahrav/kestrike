@@ -3847,11 +3847,14 @@ fn preparing_a_state_dir_creates_nothing_through_a_shared_directory() {
     );
 }
 
+/// The first entry on the way from the root to `path` that `owner` owns: the one the walk refuses where it
+/// trusts no entry of `owner`.
 fn carrier(path: &Path, owner: u32) -> &Path {
     use std::os::unix::fs::MetadataExt;
-    path.ancestors()
-        .find(|entry| fs::symlink_metadata(entry).unwrap().uid() == owner)
-        .unwrap()
+    let mut entries: Vec<&Path> = path.ancestors().collect();
+    entries.reverse();
+    let owned = |entry: &&Path| fs::symlink_metadata(entry).unwrap().uid() == owner;
+    entries.into_iter().find(owned).unwrap()
 }
 
 fn aliased(owner: u32) -> Vec<u32> {
@@ -3965,9 +3968,10 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
     if owner != 0 {
         let other = owner.wrapping_add(1);
+        let carried = carrier(&state, owner).to_owned();
         assert_eq!(
             refused(&state, other),
-            (denied, state.clone(), Ok(PathFault::Owner(owner)))
+            (denied, carried, Ok(PathFault::Owner(owner)))
         );
     } else if std::os::unix::fs::chown(&state, Some(1), None).is_ok() {
         let answer = refused(&state, 0);
@@ -3983,20 +3987,34 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
         );
     }
     let unanswered = |errno| io::Error::from_raw_os_error(errno).kind();
-    for (reader, kind, fault) in [
+    // A type the rule refuses is read at the root, the first entry the walk opens; a read that fails
+    // stops the walk there, which names the path it was given.
+    let slash = Path::new("/");
+    for (reader, kind, at, fault) in [
         (
             nfs as super::binder::TypeReader,
             denied,
+            slash,
             PathFault::FileSystem(0x6969),
         ),
-        (ramfs, denied, PathFault::FileSystem(RAMFS_MAGIC)),
-        (unreadable_type, unanswered(libc::EIO), PathFault::Unread),
-        (vanished_type, io::ErrorKind::Other, PathFault::Unread),
+        (ramfs, denied, slash, PathFault::FileSystem(RAMFS_MAGIC)),
+        (
+            unreadable_type,
+            unanswered(libc::EIO),
+            state.as_path(),
+            PathFault::Unread,
+        ),
+        (
+            vanished_type,
+            io::ErrorKind::Other,
+            state.as_path(),
+            PathFault::Unread,
+        ),
     ] {
         super::binder::STAND_IN_TYPE.set(Some(reader));
         let answer = refused(&state, owner);
         super::binder::STAND_IN_TYPE.set(None);
-        assert_eq!(answer, (kind, state.clone(), Ok(fault)));
+        assert_eq!(answer, (kind, at.to_owned(), Ok(fault)));
     }
     let (one, two) = (root.join("one"), root.join("two"));
     symlink(&two, &one).unwrap();
@@ -4047,11 +4065,11 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     );
     let inside = Path::new("/proc/self/cwd");
     let trusted = super::binder::Trusted::read(owner).unwrap();
-    let walked = trusted.canonical_outside_proc(inside);
+    let walked = trusted.canonical(inside);
     let refusal = walked.expect_err("the walk refuses an entry below /proc");
     assert_eq!(
         (refusal.path.as_path(), refusal.fault),
-        (inside, PathFault::Proc)
+        (Path::new("/proc"), PathFault::Proc)
     );
     let shown = prepare_state_dir(&file, owner).unwrap_err().to_string();
     assert_eq!(
@@ -4125,9 +4143,9 @@ fn a_preparation_whose_call_answers_eio_is_refused_with_the_entry_and_that_error
     }
 }
 
-/// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
-/// with that UID, starting at the directory. `prepare_state_dir` returns `PermissionDenied` naming that entry. With
-/// [`UNBORNE`] as the ID, all four admit the directory.
+/// When the overflow UID equals the effective UID or 0, the two path-returning checks report the first path entry
+/// with that UID, starting at the root. `prepare_state_dir` returns `PermissionDenied` naming that entry. With
+/// [`UNBORNE`] as the ID, all three admit the directory.
 #[test]
 fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -4140,14 +4158,13 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         (
             private_state_dir(&state, owner),
             super::binder::private_canonical(&state, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&state, owner).map(drop),
             prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string())),
         )
     };
     assert_eq!(
         judged(UNBORNE),
-        (Ok(()), Ok(()), Ok(()), Ok(())),
-        "the control: (private_state_dir, private_canonical, private_canonical_outside_proc, \
+        (Ok(()), Ok(()), Ok(())),
+        "the control: (private_state_dir, private_canonical, \
          prepare_state_dir) with an overflow user ID no file carries"
     );
     for overflow in aliased(owner) {
@@ -4155,7 +4172,6 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         assert_eq!(
             judged(overflow),
             (
-                Err(refused.clone()),
                 Err(refused.clone()),
                 Err(refused.clone()),
                 Err((
@@ -4166,7 +4182,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
                     )
                 ))
             ),
-            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) with \
+            "(private_state_dir, private_canonical, prepare_state_dir) with \
              the overflow user ID {overflow}"
         );
     }
@@ -4183,11 +4199,10 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         (
             private_state_dir(slash, rooted),
             super::binder::private_canonical(slash, rooted).map(drop),
-            super::binder::private_canonical_outside_proc(slash, rooted).map(drop),
             prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
         ),
-        (Ok(()), Ok(()), Ok(()), Ok(())),
-        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) of root's / \
+        (Ok(()), Ok(()), Ok(())),
+        "(private_state_dir, private_canonical, prepare_state_dir) of root's / \
          with an expected owner equal to the overflow user ID"
     );
 }
@@ -4237,7 +4252,7 @@ fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates
     );
 }
 
-/// When the overflow UID file is absent or malformed, the three path-returning checks report the directory itself,
+/// When the overflow UID file is absent or malformed, the two path-returning checks report the directory itself,
 /// and `prepare_state_dir` returns the read's error kind and leaves the state directory's nearest existing ancestor
 /// empty.
 #[test]
@@ -4252,7 +4267,6 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
         let judged = (
             private_state_dir(&base, owner),
             super::binder::private_canonical(&base, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&base, owner).map(drop),
             prepare_state_dir(&state, owner).map_err(|error| {
                 (
                     error.kind(),
@@ -4270,11 +4284,10 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
         (
             refused(),
             refused(),
-            refused(),
             Err((io::ErrorKind::NotFound, true)),
             0
         ),
-        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the entries \
+        "(private_state_dir, private_canonical, prepare_state_dir, the entries \
          of the preparation's nearest existing ancestor) with an absent overflow user ID file"
     );
     for text in ["", "65534", "65534\n\n", " 65534\n", "-1\n", "4294967296\n"] {
@@ -4283,11 +4296,10 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
             (
                 refused(),
                 refused(),
-                refused(),
                 Err((io::ErrorKind::InvalidData, true)),
                 0
             ),
-            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the \
+            "(private_state_dir, private_canonical, prepare_state_dir, the \
              entries of the preparation's nearest existing ancestor) with the overflow user ID text {text:?}"
         );
     }

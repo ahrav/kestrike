@@ -84,7 +84,7 @@ fn followed(directory: &Path) -> std::io::Result<()> {
 /// The walk rejects proc file system entries because paths such as `/proc/self/cwd` can resolve to different directories for different processes.
 /// It reads each entry's file system type from the descriptor it opened for that entry.
 pub(super) fn private(directory: &Path, trusted: Trusted) -> Result<Admitted, String> {
-    let admitted = trusted.judged_outside_proc(directory);
+    let admitted = trusted.judged(directory);
     let admitted = admitted.map(|(path, judged)| Admitted {
         path,
         held: followed(directory).and_then(|()| HeldDirectory::duplicate(judged.as_fd())),

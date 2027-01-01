@@ -3880,7 +3880,7 @@ fn the_owner_lock_refuses_a_supplied_path_through_a_link_under_proc() {
     );
     std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
     for (path, read) in [
-        (through.join("mappings"), through.as_path()),
+        (through.join("mappings"), Path::new("/proc")),
         (base.join("link/mappings"), Path::new("/proc")),
     ] {
         assert_eq!(
@@ -3970,7 +3970,7 @@ fn through_a_proc_mount(base: &Path) {
     row.extend_from_slice(b" rw,relatime - proc proc rw\n");
     let (plain, mounted) = (host(own.to_vec()), host([&own[..], &row].concat()));
     for (path, read) in [
-        (through.join("mappings"), through.as_path()),
+        (through.join("mappings"), mount.as_path()),
         (base.join("link/mappings"), mount.as_path()),
     ] {
         crate::bind::STAND_IN_TYPE.set(Some(proc_below_the_mount));
@@ -4106,11 +4106,16 @@ fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_us
         }
         (locked, listed)
     };
+    // The walk refuses the first entry on the way from the root that this user owns.
+    let mut above: Vec<&Path> = state.ancestors().collect();
+    above.reverse();
+    let own = |entry: &&Path| std::fs::symlink_metadata(entry).unwrap().uid() == owner;
+    let carrier = above.into_iter().find(own).unwrap();
     assert_eq!(
         [locked(owner), locked(u32::MAX)],
         [
             (
-                Err(format!("{RULE}: {state:?}")),
+                Err(format!("{RULE}: {carrier:?}")),
                 vec!["mappings".to_owned()]
             ),
             (

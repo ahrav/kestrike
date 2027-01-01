@@ -44,7 +44,7 @@ fn walked(
         }
     })));
     let trusted = Trusted::read(euid()).unwrap();
-    let walked = trusted.judged_outside_proc(path);
+    let walked = trusted.judged(path);
     OPENED.set(None);
     walked
         .map(|(canonical, held)| (canonical, place(&held.metadata().unwrap())))
@@ -59,8 +59,9 @@ fn swap(shared: &Path, private: &Path, aside: &Path) -> impl FnOnce() + 'static 
     }
 }
 
-/// A world-writable directory holds the last entry when the walk opens it. A private directory takes its name
-/// before the ancestors are judged. After the swap, the opened ancestor's `0o777` mode determines the refusal.
+/// A world-writable directory is the last entry the walk opens: the walk judges it on the descriptor of that
+/// open and opens nothing below it. A private directory takes its name behind that open and ahead of the
+/// judgment. The opened directory's `0o777` mode determines the refusal.
 #[test]
 fn a_directory_swapped_behind_the_last_entry_s_open_is_judged_as_the_walk_reached_it() {
     let scratch = scratch("walk-plain");
@@ -68,23 +69,25 @@ fn a_directory_swapped_behind_the_last_entry_s_open_is_judged_as_the_walk_reache
     let (shared, private, aside) = (root.join("at"), root.join("private"), root.join("aside"));
     let (state, _) = (tree(&shared), tree(&private));
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
-    let refused = walked(&state, &state, swap(&shared, &private, &aside));
+    let refused = walked(&state, &shared, swap(&shared, &private, &aside));
     assert!(aside.join("state").is_dir(), "the swap ran");
     assert_eq!(refused, Err((shared, PathFault::Writable(0o777))));
 }
 
-/// The path reaches the world-writable directory through a link, and the swap runs after the walk opens the
-/// entry below the link's target. The opened target's `0o777` mode determines the refusal.
+/// The path reaches the world-writable directory through a link, and the swap runs behind the walk's open of
+/// the link's target, the last entry the walk opens. The opened target's `0o777` mode determines the refusal.
 #[test]
 fn a_link_s_target_swapped_behind_the_last_entry_s_open_is_judged_as_the_walk_reached_it() {
     let scratch = scratch("walk-linked");
     let root = fs::canonicalize(scratch.path()).unwrap();
     let (shared, private, aside) = (root.join("at"), root.join("private"), root.join("aside"));
-    let (below, _) = (tree(&shared), tree(&private));
+    for directory in [&shared, &private] {
+        tree(directory);
+    }
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
     let hop = root.join("hop");
     symlink(&shared, &hop).unwrap();
-    let refused = walked(&hop.join("state"), &below, swap(&shared, &private, &aside));
+    let refused = walked(&hop.join("state"), &shared, swap(&shared, &private, &aside));
     assert!(aside.join("state").is_dir(), "the swap ran");
     assert_eq!(refused, Err((shared, PathFault::Writable(0o777))));
 }

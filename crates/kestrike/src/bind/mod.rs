@@ -607,7 +607,7 @@ pub(crate) use behind_open::Opened;
 pub(crate) use behind_open::STAND_IN_READ;
 pub use binder::SESSION_SPAN;
 #[cfg(any(test, kestrike_lab))]
-pub(crate) use binder::private_canonical_outside_proc;
+pub(crate) use binder::private_canonical;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, Left,
     OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
