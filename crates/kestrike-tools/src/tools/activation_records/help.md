@@ -171,9 +171,11 @@ runbook that one of the two commits lacks, as behind a rename, is not compared. 
 base gives no number, every number at the head stands above it. Both commits are read from Git's
 object store as `check` reads one.
 
-The word has three limits: it reserves no number among open branches, so two of them can hold one
-number until the second is joined; it recovers no undercount that the base holds; and it judges
-nothing of a runbook beyond that row of its header table.
+The word has four limits: it reserves no number among open branches, so two of them can hold one
+number until the second is joined; it recovers no undercount that the base holds; it judges
+nothing of a runbook beyond that row of its header table; and it compares the head with the one
+base it is given, so a join that stands above the commit it lands on passes whatever number the
+branch that came in holds.
 
 Its exit 0 prints one line on standard output: the count of the runbooks it compared, 0 among them,
 and the base's commit. Its exit 1 prints one line on standard error for each runbook whose row at
