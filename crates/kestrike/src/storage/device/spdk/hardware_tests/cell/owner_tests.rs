@@ -8611,6 +8611,37 @@ fn a_live_store_that_is_a_mount_point_refuses_a_draw_s_read_of_the_marker() {
     }
 }
 
+/// A file bound over the retirement marker covers the line that a removal published, so a draw's read hands the opened marker to the mount reader ahead of the marker's line. Under a reader that reads the marker as a mount point the read returns `the retirement marker is a mount point`, and under one that fails for the marker it returns `soak-store Unsupported`. Both hold beside a live store of another identity than the line's, which the line alone reads as unnamed, and with no store, where the line alone has the read remove the marker. Each refusal leaves every entry as it stood, with no store at the live name where none stood. Under a reader that reads no entry as a mount point, the same read of the same directory returns `Ok(false)`.
+#[test]
+fn a_draw_s_read_refuses_a_retirement_marker_that_is_a_mount_point_and_changes_no_entry() {
+    use std::os::unix::fs::MetadataExt;
+    for stored in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        if stored {
+            store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        }
+        state::publish(&scratch.anchored(), RETIRING, b"7 11\n").unwrap();
+        let marker = dir.join(RETIRING);
+        let inode = std::fs::metadata(&marker).unwrap().ino();
+        let unread = |entry: &std::fs::File| match entry.metadata()?.ino() == inode {
+            true => Err(std::io::ErrorKind::Unsupported.into()),
+            false => Ok(false),
+        };
+        let before = standing(dir);
+        let read = owner::condemned_at_draw_with(dir, &mount_at(&marker, true));
+        let refused = Cut::new("the retirement marker is a mount point");
+        assert_eq!(read, Err(refused), "mounted, a store {stored}");
+        assert_eq!(standing(dir), before, "mounted, a store {stored}");
+        let read = owner::condemned_at_draw_with(dir, &unread);
+        let refused = Cut::new("soak-store Unsupported");
+        assert_eq!(read, Err(refused), "unread, a store {stored}");
+        assert_eq!(standing(dir), before, "unread, a store {stored}");
+        let read = owner::condemned_at_draw_with(dir, &mount_at(&marker, false));
+        assert_eq!(read, Ok(false), "no mount, a store {stored}");
+    }
+}
+
 /// A removal beside a retirement marker that names the live store, with no store at the staging name, leaves that marker in place until the store has left the live name. At every record step of a removal cut at any directory sync, and behind the removal, the store reads condemned or stands at the live name no longer.
 #[test]
 fn a_removal_cut_at_any_sync_keeps_the_marker_that_names_the_live_store_while_it_stands() {
