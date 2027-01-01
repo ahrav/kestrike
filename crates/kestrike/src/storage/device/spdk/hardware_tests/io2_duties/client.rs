@@ -22,8 +22,10 @@
 //!   so is each turn behind an opening of the session that failed: no such turn polls, so an answer of the owner that comes
 //!   late opens no session. So is each turn up to the deadline of a request that the
 //!   client refuses for good. A turn fixes the end of each flight that its poll ended, with the reading behind that poll,
-//!   ahead of the first cut that can follow. The ends that a cut keeps it from handing out go to the next turn as they were
-//!   fixed. A turn whose second reading fails has no time for what its poll read, so each such end is an error at the
+//!   ahead of the first cut that can follow, the one that names a failed call of that same poll among them: a poll takes
+//!   its batch from the link ahead of its sends, so a send can fail behind an answer. The ends that a cut keeps a turn from
+//!   handing out go to the next turn that no cut ends ahead of them, as they were fixed.
+//!   A turn whose second reading fails has no time for what its poll read, so each such end is an error at the
 //!   reading that opened the turn. The product's client expires a get that is undecided at the reading that opens a turn, so
 //!   a get that it read whole in a turn opened ahead of the deadline is a hit, also where that turn's poll returned behind
 //!   the deadline or a later turn hands the get out. A fill is held to the reading that ends its sample: at its deadline
@@ -647,7 +649,7 @@ impl<'m> TapeClient<'m> {
     ///
     /// The cut names a clock that [`read`](Self::read) refuses, a link that failed, a session that the owner did not
     /// open, or a request, a fill's PREPARE or a fragment that the product's client refused for good, or it is `ended`'s
-    /// own.
+    /// own. Where the poll ran, each end that it read is fixed ahead of the cut, for a later turn to hand out.
     pub(super) fn turn(
         &mut self,
         clock: &mut dyn FnMut() -> Option<u64>,
@@ -670,10 +672,7 @@ impl<'m> TapeClient<'m> {
             flight.offered(client, now_us, held)?;
             held |= flight.id.is_some();
         }
-        if let Some(error) = client.poll(now_us).failed {
-            return Err(Cut::new(format!("client: the link failed, {error:?}")));
-        }
-        self.unfailed()?;
+        let failed = client.poll(now_us).failed;
         let read = self.read(clock);
         let end_us = *read.as_ref().unwrap_or(&now_us);
         let mut cut = None;
@@ -688,6 +687,10 @@ impl<'m> TapeClient<'m> {
                 Err(refused) => cut = cut.or(Some(refused)),
             }
         }
+        if let Some(error) = failed {
+            return Err(Cut::new(format!("client: the link failed, {error:?}")));
+        }
+        self.unfailed()?;
         read?;
         if let Some(cut) = cut {
             return Err(cut);

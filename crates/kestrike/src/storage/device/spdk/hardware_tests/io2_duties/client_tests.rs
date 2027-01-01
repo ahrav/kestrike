@@ -688,6 +688,39 @@ fn an_end_that_a_cut_left_keeps_the_reading_of_the_poll_that_read_it() {
     });
 }
 
+/// A poll takes its batch from the link and then sends, so a send of it can fail behind the answers that it read. Here one
+/// poll reads the acknowledgments of two fills a microsecond ahead of their deadline, and the frame of a get that was started
+/// meanwhile fails at the link. The turn is a cut that names the link's error and hands nothing out. The next turn, which
+/// opens behind the deadline over a link that carries again, hands both fills out as acknowledged, each at the reading behind
+/// the poll that read it, and not as fills whose end came late.
+#[test]
+fn an_end_that_a_poll_read_ahead_of_its_failed_send_keeps_the_reading_of_that_poll() {
+    two_results(&mut |client, deadline, objects| {
+        let begin = (deadline - 2, deadline - 2);
+        client.start(begin, request(Op::Get, 0), objects).unwrap();
+        let failing = Faults {
+            error: 100,
+            ..Faults::default()
+        };
+        let why = format!("client: the link failed, {:?}", Some(libc::EIO));
+        let mut ends = Vec::new();
+        for (faults, readings, turned, stand) in [
+            (failing, [deadline - 2, deadline - 1], Err(Cut::new(why)), 3),
+            (Faults::default(), [deadline + 5; 2], Ok(()), 1),
+        ] {
+            client.net.borrow_mut().set_faults(1, faults);
+            let end = &mut |flight: Flight, outcome, end_us| {
+                ends.push((flight.request.key, outcome, end_us));
+                Ok(())
+            };
+            let mut readings = readings.into_iter();
+            assert_eq!(client.turn(&mut || readings.next(), end), turned);
+            assert_eq!(client.in_flight(), stand);
+        }
+        assert_eq!(ends, [3, 7].map(|key| (key, Outcome::Acked, deadline - 1)));
+    });
+}
+
 /// A turn whose second reading fails has no time for the end that its poll read. That end is an error in the next turn, at
 /// the reading that opened the turn which read it: here a get whose miss stood in the link, which would else be a miss at a
 /// reading behind which the owner served once more.
