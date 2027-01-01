@@ -63,8 +63,10 @@ const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
 /// `built`, each held to that path and not to the other, or where the revision is another than
 /// the case's. It notes the words of each start that it takes. For a build it then lays the
 /// programs that `--bin` names as the case's state directory holds them, with the rows beside
-/// them, runs the case's one step `during`, and prints a library's artifact message and one for
-/// each named program.
+/// them, the program that the state `deep` names under `release/deps/` with the rows beside it
+/// there and nothing at `release/<name>`, runs the case's one step `during`, and prints a
+/// library's artifact message and one for each named program, which names the path the program
+/// was laid at.
 const CARGO: &str = r#"#!/bin/bash
 root=${0%/bin/cargo}
 state=$root/state
@@ -100,6 +102,11 @@ message() {
 message lib kestrike "$directory/release/libkestrike.rlib" null false
 for name in "${names[@]}"; do
     laid=$directory/release/$name
+    if said deep "$name"; then
+        mkdir "$directory/release/deps"
+        cp "$state"/programs/rows* "$directory/release/deps/"
+        laid=$directory/release/deps/$name
+    fi
     if [ -d "$state/programs/$name" ]; then
         mkdir "$laid"
     elif [ -e "$state/programs/$name" ]; then
@@ -650,6 +657,36 @@ fn an_output_that_is_not_this_build_s_one_file_of_its_program_is_refused() {
             "{state}"
         );
     }
+}
+
+/// An output is taken at the path that Cargo's message names for it inside the build's directory,
+/// and at no path that the program's name gives: the stand-in lays the recorder's program at
+/// `release/deps/kestrike-record`, with the rows beside it and nothing at
+/// `release/kestrike-record`, and names that path in its message. The run writes the fixture's
+/// record byte for byte, as the whole run does. A writer that took each output at
+/// `release/<name>` below the directory would find no file of the recorder there and write no
+/// record.
+#[test]
+fn an_output_is_taken_at_the_path_of_cargo_s_message_with_nothing_at_the_path_of_its_name() {
+    let case = Case::new("deep");
+    case.write("state/deep", "kestrike-record\n");
+    let record = fixture().join("record");
+    let built = case.text("built");
+    let line = format!(
+        "build-record-sha256={} path={built}/build-record\n",
+        sha256sum(&record)
+    );
+    assert_eq!(case.written(), (Some(0), line, String::new()));
+    let expected = fs::read(&record).expect("the fixture's record reads");
+    assert_eq!(case.record(), Some(expected));
+    assert!(
+        case.path("built/release/deps/kestrike-record").is_file(),
+        "premise: the program stands at the path of the message"
+    );
+    assert!(
+        !case.path("built/release/kestrike-record").exists(),
+        "premise: nothing stands at the path of the name"
+    );
 }
 
 /// A run whose command line, directory or environment is refused ends 2 with nothing on
