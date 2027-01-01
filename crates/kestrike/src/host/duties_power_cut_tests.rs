@@ -72,7 +72,8 @@ struct InBlocks {
     /// Below the first block, from that durable end on, that does not stand whole on the medium of the cut. A restart
     /// owes these changes, whether or not the tenure saw their blocks complete.
     whole: usize,
-    /// Whether `whole` counts a change that `read` does not, and the last such change is an INVALIDATE.
+    /// Whether `whole` counts a change that `read` does not, and the last such change is an INVALIDATE whose block the
+    /// cut itself landed: a block that stood on the medium ahead of the cut is no credit of the cut's.
     removed: bool,
 }
 
@@ -793,6 +794,8 @@ fn landed_by_blocks(
 struct CutVolume {
     store: Shared,
     media: Media,
+    /// The Publishes that the store was asked for by the cut. One whose write the cut stands ahead of has no reply.
+    publishes: Vec<Asked>,
     image: Vec<u8>,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
@@ -804,6 +807,7 @@ struct CutVolume {
 /// that the store parked.
 fn cut_power(
     (store, media): (&Shared, &Media),
+    publishes: &RefCell<Vec<Asked>>,
     control: &crate::storage::device::sim::SimControl,
     shape: Shape,
     (turn, seed): (u64, u64),
@@ -841,6 +845,7 @@ fn cut_power(
     Ok(CutVolume {
         store: kept,
         media: copied_media(media),
+        publishes: publishes.borrow().clone(),
         image: image_of(media, &waiting),
         waiting,
         landed,
@@ -1008,7 +1013,7 @@ fn tenure_or_cut(
                 }
                 record
             };
-            let held_by_blocks = |media: &Media| {
+            let held_by_blocks = |kept: &CutVolume| {
                 let acked = acked.borrow();
                 if acked.is_empty() {
                     return Some(InBlocks::default());
@@ -1016,9 +1021,14 @@ fn tenure_or_cut(
                 let (session, durable) = read.get()?;
                 let ends: Vec<u64> = ends.borrow().iter().copied().collect::<Option<_>>()?;
                 let below = |hole: u64| ends.iter().take_while(|end| **end <= hole).count();
-                let hole = later_walk_tests::first_hole(media, session, durable);
+                let hole = later_walk_tests::first_hole(&kept.media, session, durable);
                 let (read, whole) = (below(durable), below(hole));
-                let removed = matches!(acked[read..whole].last(), Some(Mutation::Invalidate(_)));
+                let landed = |end: u64| {
+                    let unit = crate::storage::warm_sim::block_unit(end - 1);
+                    kept.landed.contains(&u64::from(unit))
+                };
+                let removed = matches!(acked[read..whole].last(), Some(Mutation::Invalidate(_)))
+                    && landed(ends[whole - 1]);
                 Some(InBlocks {
                     read,
                     whole,
@@ -1026,7 +1036,7 @@ fn tenure_or_cut(
                 })
             };
             let left_by = |kept: CutVolume, within: Within, turn: u64| {
-                let ((durable, certified), held) = (floors.get(), held_by_blocks(&kept.media));
+                let ((durable, certified), held) = (floors.get(), held_by_blocks(&kept));
                 Left {
                     record: stored_record(&kept.store),
                     paged: paged_in(&kept.store),
@@ -1046,7 +1056,7 @@ fn tenure_or_cut(
                     window: windowed.get().unwrap_or(turn),
                     released: kept.released,
                     publications: publications.get(),
-                    publishes: publishes.borrow().clone(),
+                    publishes: kept.publishes,
                     reads: kept.reads,
                     within,
                     covers: covers.borrow().clone(),
@@ -1087,7 +1097,8 @@ fn tenure_or_cut(
                         && !dead.get()
                         && failure.borrow().is_none()
                     {
-                        let kept = cut_power((&store, &media), &rounds.control, shape, (turn, seed));
+                        let volume = (&store, &media);
+                        let kept = cut_power(volume, &publishes, &rounds.control, shape, (turn, seed));
                         ends_by(kept, Within::default(), turn);
                     }
                     if blocked && ended.get() && failure.borrow().is_none() {
@@ -1124,7 +1135,11 @@ fn tenure_or_cut(
                             // The duties' turn makes no change of the ledger, so what is noted here holds at the cut.
                             let named = noted(owner.tenure().get()).checkpoint;
                             let (volume, control) = ((store.clone(), media.clone()), control.clone());
-                            let cuts = move || cut_power((&volume.0, &volume.1), &control, shape, (turn, seed));
+                            let asked = Rc::clone(&publishes);
+                            let cuts = move || {
+                                let volume = (&volume.0, &volume.1);
+                                cut_power(volume, &asked, &control, shape, (turn, seed))
+                            };
                             let (exit, cut) = struck(at, cuts, || duties.turn(owner, now));
                             if let Some((kept, mut ahead)) = cut {
                                 ahead.named = named;
