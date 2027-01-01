@@ -1648,8 +1648,9 @@ these:
 - a file in the GenMC row of
   [the table of readers](#sources-read-from-another-crate), whose own run
   neither gate holds
-- [the landed format table](#the-landed-format-table), since its scan
-  refuses a plain revert
+- [the landed format table](#the-landed-format-table) or the log in
+  `verification/measurement/revisions.json`, since their checks refuse a
+  plain revert
 - a class that the build lead has not enabled
 
 There are two classes: the sources under `crates/kestrike/src/storage/` and
@@ -1710,7 +1711,8 @@ fails its full gate. The driver does it and waits for nobody.
 3. For any other failure, repeat each failed command once, alone. If they
    all pass, open an issue for each failed case that has none and run the
    full gate again on the same tip. The batch counts as pending again and
-   pushes resume. If that gate fails on any case, go to step 4.
+   pushes resume. A pass of that gate is the recorded resolution of the
+   first failure. If it fails on any case, go to step 4.
 4. Run the failing command on the base of the batch and on each of its
    merges, side by side on the free hosts. If the base fails through a merge
    that is already being reverted, link that record and open no new hold. If
@@ -1718,29 +1720,41 @@ fails its full gate. The driver does it and waits for nobody.
    find the cause as [above](#publishing-and-catching-up). Otherwise the
    first merge that fails is the one to revert. If none is named in fifteen
    minutes, revert every merge of the batch.
+
+   One run settles nothing for a case that was known as intermittent or has
+   passed once on this tip. Run its command on the base as many times as on
+   all the merges together. If the base fails once, the batch is not the
+   cause. If no merge is named, revert nothing, keep the hold and follow
+   [the lane evidence rules](#lane-evidence-and-flaky-tests).
 5. On the tip of `main` run `git revert -m 1` on the merge, and on each later
    merge that depends on it, newest first. If a revert conflicts, start again
    from the tip and revert every merge down to the faulty one, newest first.
    That gives back the tree from before it. The driver then lands the good
    merges among them again, by reverting their reverts in the next batch.
-   Where any merge to revert changes a frozen path or the landed format
-   table, revert nothing. Keep the hold and repair the fault in a reviewed
-   change, and leave a frozen path to
+   Where any merge to revert changes a frozen path, the landed format table
+   or the measurement log, revert nothing. Keep the hold and repair the
+   fault in a reviewed change, and leave a frozen path to
    [its own route](../DECISIONS.md#guidance).
-6. Run the quick check and the command that failed on the reverted tip,
-   with two differences. Run `bash scripts/tool.sh verify-receipts admit`
-   without `--base` for a revert: with a base it refuses an invariant that
-   goes back to its earlier text, since no new row names it. Where the scan
-   for weakened tests names a change that only undoes the reverted merge,
-   put its `Weakens-Test` line into the revert's commit message. Also run
-   each check that [Source pushes](#source-pushes) selects for the files
-   that the revert changes. Publish the tip ahead of the queue through the
-   push lock. It needs no review, since it only takes reviewed changes back.
+6. Run the quick check and the command that failed on the reverted tip.
+   Two of its checks ask for a record of what the revert takes back. Put
+   each into the revert's own commit:
+   - `verify-receipts admit` refuses an invariant that goes back to its
+     earlier text. Add one [intake row](#intake) for each record it names, as
+     `contract-change-<record>-back-to-its-earlier-text`, with the
+     `property_action` `none` and the failed gate as the reason.
+   - The scan for weakened tests names a change that only undoes the
+     reverted merge. Add its `Weakens-Test` line to the commit message.
+
+   Also run each check that [Source pushes](#source-pushes) selects for the
+   files that the revert changes. Publish the tip ahead of the queue through
+   the push lock. It needs no review, since it only takes reviewed changes
+   back.
 7. Resume ordinary pushes once the revert is on `main`. Stop the full gates
    still running on tips between the faulty merge and the revert, since each
    holds the fault. Run the full gate on the revert's tip. Its pass is the
-   recorded resolution for the failed batch and for each tip whose gate you
-   stopped, and `verified` moves to the revert's tip.
+   recorded resolution for the failed batch and for each tip between the
+   faulty merge and the revert, whether its gate failed on that fault or you
+   stopped it. `verified` moves to the revert's tip.
 8. Tell the author. To land the change again, branch from `main`, revert the
    revert and add the repair in a new pull request. Merging the old branch
    again brings nothing back, since its commits are in the history of `main`.
@@ -1750,9 +1764,9 @@ fails its full gate. The driver does it and waits for nobody.
 
 Each batch is built on the proposed tip of the batch ahead. A failure
 ahead spoils the runs behind it only when a change in the failed batch
-caused it. When a gate, full or short, fails before publication, publish
-nothing from that batch or behind it. Let the runs behind it go on, and
-take the step that fits the cause:
+caused it. When a full gate, a short gate or a quick check fails before
+publication, publish nothing from that batch or behind it. Let the runs
+behind it go on, and take the step that fits the cause:
 
 - **A known intermittent test** is the only failure. Repeat it as above.
   New batches may start behind it meanwhile. If it passes, publish the
