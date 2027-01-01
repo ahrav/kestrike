@@ -152,6 +152,8 @@ thread_local! {
     pub(crate) static CLOSE_AT_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AT_FLUSH: std::cell::RefCell<Option<Box<dyn FnMut() -> bool>>> = const { std::cell::RefCell::new(None) };
+    /// `Witnesses::served` as the thread's last poll ahead of a close left it.
+    pub(crate) static SERVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AT_READ_BACK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AT_QUIESCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AT_EXPIRY: std::cell::RefCell<Option<AtExpiry>> = const { std::cell::RefCell::new(None) };
@@ -1423,6 +1425,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         if !self.closing {
             self.witnesses.served |=
                 self.volume.authority_state() == crate::failover::serving::State::Serving;
+            #[cfg(test)]
+            SERVED.set(self.witnesses.served);
         }
     }
 

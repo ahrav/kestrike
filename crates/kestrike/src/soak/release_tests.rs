@@ -7,7 +7,7 @@ use super::bound::{
 };
 use super::bound_tests::marked_tests::{HELD_ACT, Place};
 use super::release::{Releasing, released};
-use super::{AT_FLUSH, FillCause, SMOKE, SoakConfig, SoakFailure};
+use super::{AT_FLUSH, FillCause, SERVED, SMOKE, SoakConfig, SoakFailure};
 use crate::bind::{DeviceKind, HeldStart};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant};
@@ -795,9 +795,8 @@ fn the_owner_lock_is_taken_ahead_of_the_attach_and_held_until_the_run_returns_be
 const REPORT_US: u64 = 1_000_000;
 const PERIOD: Duration = Duration::from_millis(100);
 const LATE_POLLS: usize = 500;
-/// Each run's first line waits in its receipt for this many polls, which take the volume to serving ahead of the
-/// loop.
-const SERVING_POLLS: u32 = 1_000;
+/// The count of polls of a Report that the device never answers.
+const NEVER: usize = usize::MAX;
 
 struct Soaked {
     address: &'static str,
@@ -820,7 +819,12 @@ struct Ended {
 }
 
 fn soaked(soak: &Soaked) -> Ended {
-    let bounds = limits(REPORT_US, 20_000_000);
+    // The deadline of a Report passes in the one case whose device never answers it.
+    let report_us = match soak.late {
+        Some(NEVER) => REPORT_US,
+        _ => 20_000_000,
+    };
+    let bounds = limits(report_us, 20_000_000);
     let env = Environment::detached();
     let arena = arena_with(
         TestPlatform::heap(4096),
@@ -850,16 +854,17 @@ fn soaked(soak: &Soaked) -> Ended {
     let host = soak.device_applies_commands;
     let host = host.then(|| (own.exhid.bytes(), 0));
     scripted_registrants(host, encode_report(2, &[row(own, true)]));
-    let (mut flushes, late) = (0, soak.late);
+    let (mut begun, mut late) = (false, soak.late);
+    SERVED.set(false);
     AT_FLUSH.set(Some(Box::new(move || {
-        flushes += 1;
-        if flushes <= SERVING_POLLS {
+        // The run's first line waits in its receipt until a poll has seen the volume serve.
+        if !SERVED.get() {
             return true;
         }
         // One flush lets the first line go. The next is the first of the close's cut, since the loop's one step
         // cuts no window.
-        if flushes == SERVING_POLLS + 2
-            && let Some(polls) = late
+        if std::mem::replace(&mut begun, true)
+            && let Some(polls) = late.take()
         {
             // The next poll finds the period past and sends a Report.
             std::thread::sleep(PERIOD);
@@ -869,7 +874,7 @@ fn soaked(soak: &Soaked) -> Ended {
         false
     })));
     let period = u64::try_from(PERIOD.as_micros()).unwrap();
-    let serving = Bounds::new(3, 1, 100_000_000, REPORT_US, period, 0).unwrap();
+    let serving = Bounds::new(3, 1, 100_000_000, report_us, period, 0).unwrap();
     let bound = BoundConfig {
         run: Duration::ZERO,
         clock_wait: Duration::ZERO,
@@ -1015,7 +1020,7 @@ fn a_clean_end_whose_renewal_report_has_no_answer_stops_the_controller_and_exits
         || {
             let ended = soaked(&Soaked {
                 address: "scripted:soak-run-silent",
-                late: Some(usize::MAX),
+                late: Some(NEVER),
                 ..CLEAN
             });
             let stopped = line(ended.own, UNSENT, STOPPED);
