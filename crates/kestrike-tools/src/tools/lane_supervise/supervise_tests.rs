@@ -414,12 +414,14 @@ impl Order {
     /// The pauses ahead of the KILL that stand behind the end of the grace: behind a TERM that
     /// the kernel refused, or behind the first pass that answered that no member runs. A stop
     /// that waits on behind either makes such a pause, however long the host takes for a call.
-    fn pauses_behind_the_end_of_the_grace(&self) -> usize {
+    /// `None` says that neither stands ahead of the KILL, so the order shows no end of the grace
+    /// to count from: a grace that pauses to its bound and makes no such pass reads so.
+    fn pauses_behind_the_end_of_the_grace(&self) -> Option<usize> {
         let killed = |step: &&Step| matches!(step, Step::Signal(libc::SIGKILL, _));
         let ends = |step: &&Step| matches!(step, Step::Live(true) | Step::Signal(_, false));
-        let ahead = self.0.iter().take_while(|step| !killed(step));
-        let behind = ahead.skip_while(|step| !ends(step));
-        behind.filter(|step| **step == Step::Pause).count()
+        let mut ahead = self.0.iter().take_while(|step| !killed(step));
+        ahead.find(ends)?;
+        Some(ahead.filter(|step| **step == Step::Pause).count())
     }
 }
 
@@ -470,9 +472,11 @@ struct Outlasted {
     /// The lines, with the command's ID replaced.
     lines: Vec<String>,
     /// The pauses between the first line that ends in `; stopping it` and the first `SIGTERM`
-    /// attempt, and `None` for a run that lacks either.
+    /// attempt, and `None` for a run that lacks either or that first said such a line behind a
+    /// signal attempt.
     pauses_between_the_line_and_the_term: Option<usize>,
-    pauses_behind_the_end_of_the_grace: usize,
+    /// [`Order::pauses_behind_the_end_of_the_grace`] of the run.
+    pauses_behind_the_end_of_the_grace: Option<usize>,
     /// The passes that began `REAP` or more behind the first state reading that follows the
     /// `SIGKILL` attempt, and each pass behind that attempt where no such reading followed. The
     /// tool reads the clock for its wait ahead of that reading, so its bound stands no later.
@@ -487,6 +491,12 @@ struct Outlasted {
 
 /// Before the first `SIGKILL`, `live` reports `Ok(false)` so the grace period ends when the
 /// command exits. `pass` controls the post-`SIGKILL` liveness check.
+///
+/// `outlasted` counts the pauses of the run that follow a line that ends in `; stopping it` while
+/// the run has attempted no signal. Such a line counts only where the run said it ahead of its
+/// first signal attempt, so a run that first says it behind its TERM gives `None` for that count,
+/// as a run with no such line does. The pauses behind the end of the grace are those of the
+/// recorded [`Order`], whose `None` says that the order shows no end of the grace.
 fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlasted {
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let (group, killed, read) = (Cell::new(0), Cell::new(None), Cell::new(None));
@@ -527,7 +537,8 @@ fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlas
         (Kernel::REAL.pause)(time)
     };
     let say = |line: String| {
-        stopping.set(stopping.get() || line.ends_with("; stopping it"));
+        let stops = line.ends_with("; stopping it") && sends.borrow().is_empty();
+        stopping.set(stopping.get() || stops);
         lines.borrow_mut().push(line);
     };
     let kernel = Kernel {
@@ -573,10 +584,15 @@ fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlas
 /// running member or fails. The stop returns `TIMED_OUT` when the pass behind the SIGKILL returns
 /// `Ok(false)`.
 ///
-/// What each row waited is read from the calls it made. A stop at the limit sends its SIGTERM
-/// with no pause behind its line. The grace ends with no pause behind a refused SIGTERM or
-/// behind the first pass that finds no member. The wait behind the SIGKILL lasts `REAP` where it
-/// runs to its bound and takes at most two passes that began at or behind that bound.
+/// What each row waited is read from the calls it made. A stop at the limit says its line ahead
+/// of its first signal and sends its SIGTERM with no pause behind that line. The count of those
+/// pauses reads `None` for a row that said no such line ahead of its first signal: the case
+/// requires that of the drain's row, whose stop says no such line, and refuses it in each other
+/// row. The grace ends with no pause behind a refused SIGTERM or behind the first pass that
+/// finds no member. The count of those pauses reads `None` for a row whose calls show neither
+/// ahead of the KILL, as a grace that pauses to its bound with no such pass does, and every row
+/// requires `Some(0)`. The wait behind the SIGKILL lasts `REAP` where it runs to its bound and
+/// takes at most two passes that began at or behind that bound.
 #[test]
 fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit() {
     let rows: [(&[&str], bool, bool, Pass); 4] = [
@@ -638,7 +654,8 @@ fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit()
             "pauses from the line of the stop to the first SIGTERM: {said:?}"
         );
         assert_eq!(
-            left.pauses_behind_the_end_of_the_grace, 0,
+            left.pauses_behind_the_end_of_the_grace,
+            Some(0),
             "pauses ahead of the KILL, behind a refused TERM or the first pass that found no \
              member: {said:?}"
         );
@@ -906,6 +923,9 @@ fn a_refused_state_reading_starts_no_command() {
     assert!(mark.exists(), "the command of the control ran");
 }
 
+/// A TERM that the kernel refuses holds no grace: the stop makes no pause between the refused
+/// TERM and its KILL, which it still sends, and reaps the leader. The count of those pauses
+/// reads `None` only where no refused signal stands ahead of the KILL.
 #[test]
 fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
     for refusal in [libc::EPERM, libc::ECHILD, libc::ESRCH] {
@@ -927,7 +947,7 @@ fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
         assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL], "{refusal}");
         assert_eq!(
             order.pauses_behind_the_end_of_the_grace(),
-            0,
+            Some(0),
             "a refused TERM holds no grace: {refusal}"
         );
         let said = format!(
@@ -1305,7 +1325,9 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
 /// The probe's pauses are the tool's own. The first reading of the command answers that it runs,
 /// so the wait pauses, and each pause from then on fails with `EPERM`. The tool says so, stops the
 /// group with both signals, reaps the command and returns `UNREAD`. The grace of that stop ends
-/// at the first pass that finds no member, with no further pause ahead of the KILL.
+/// at the first pass that finds no member, with no further pause ahead of the KILL. The count of
+/// those pauses reads `None` for a run whose calls show no such pass and no refused signal ahead
+/// of the KILL, as a grace that makes no pass gives, and the case requires `Some(0)`.
 #[test]
 fn a_failed_pause_of_the_wait_stops_the_command_and_gives_the_code_of_an_unread_exit() {
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
@@ -1354,7 +1376,7 @@ fn a_failed_pause_of_the_wait_stops_the_command_and_gives_the_code_of_an_unread_
     assert_eq!(left, Some(Held::Gone), "the command stays unreaped");
     assert_eq!(
         order.pauses_behind_the_end_of_the_grace(),
-        0,
+        Some(0),
         "pauses ahead of the KILL, behind the first pass that found no member"
     );
 }
@@ -1392,7 +1414,9 @@ fn a_failed_pause_of_the_probe_refuses_the_start_and_reaps_the_probe_s_child() {
 /// The thread's filter answers each `clock_nanosleep` with `EINTR`, for the tool and for the
 /// command it starts. The probe admits the start, the wait ends at its limit of one second and the
 /// stop completes with `TIMED_OUT`: its grace ends at the first pass that finds no member, with
-/// no further pause ahead of the KILL.
+/// no further pause ahead of the KILL. The count of those pauses reads `None` for a run whose
+/// calls show no such pass and no refused signal ahead of the KILL, as a grace that makes no pass
+/// gives, and the case requires `Some(0)`.
 #[test]
 fn a_pause_interrupted_at_every_call_holds_neither_the_probe_nor_the_limit() {
     let filtered = thread::spawn(|| {
@@ -1422,7 +1446,8 @@ fn a_pause_interrupted_at_every_call_holds_neither_the_probe_nor_the_limit() {
     );
     assert!(took >= Duration::from_secs(1), "{took:?}");
     assert_eq!(
-        pauses, 0,
+        pauses,
+        Some(0),
         "pauses ahead of the KILL, behind the first pass that found no member"
     );
 }
