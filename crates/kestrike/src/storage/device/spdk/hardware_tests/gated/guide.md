@@ -2241,7 +2241,8 @@ ended in success, with its bytes in hex as `raw`, its instant `at`, its reservat
 which names the gate, `opened` and `why`; `capacity`, the device's byte count by the driver's geometry;
 `write`, with `byte`, `len`, `line`, `sha256`, `at`, `outcome` (`ended`, `refused`, `outstanding`), raw
 `status`, `ended` and `why`; `driver_stopped`; `handed_back`; and `note`. A status holds `nvme`, the raw word,
-with its `type` and `code`, or `kernel`. An instant holds `boot_us` and `wall_us`.
+with its `type` and `code`, or `kernel`, or `unsent` for a command that
+the driver took in part. An instant holds `boot_us` and `wall_us`.
 
 A record passes where the open reads `refused` with `Exit::Retire restart::Check::NotHolding`; the tenure
 before equals the tenure after; the commands are one Report that ended in success; both counts of `barred` are
@@ -2253,8 +2254,11 @@ checks of the line, the digest and the instants show that a record agrees with i
 true where the tenure's stop reads clean and the environment's teardown succeeded.
 
 A Report whose completion the tenure took and whose time it could not read stands as `ended` with its status and
-its bytes, and both members of its `at` are null. Such a record fails on the order of the two instants. Where that is
-its one fault, the cycle shows nothing of the device and is run again.
+its bytes. Where the reading unwound, both members of its `at` are null. Where one of the two clocks failed, that
+member alone is. Without `boot_us` the order of the Report and the write cannot be checked, and the record fails on
+it. A null `wall_us` fails nothing. Where that order is the record's one fault, the cycle shows nothing of the device
+and is run again. Any other fault beside it stands and is looked into. The record states the Report's instant twice,
+at its command and in `report`. The judge reads the one in `report` and does not compare the two.
 
 `handed_back` states whether the owner's own parting handed the device back. It reads false on a sound
 cycle: the parting's read of the block node is a read under the successor's reservation, which the device
@@ -3790,7 +3794,8 @@ held apart. Every word is written through a shared mapping, so the file keeps wh
   queue deletion, or that reads the device lost, is the shut-out: the ring states its entry and the status,
   takes no entry behind it, and that poll runs neither `end_fulls` nor `tell`.
 - A poll in which the driver's pick unwinds has its entry, or is the shut-out. It counts as no full poll and runs
-  neither `end_fulls` nor `tell`, so no kill ends the owner inside a failed pick.
+  neither `end_fulls` nor `tell`, so no kill ends the owner inside a failed pick. Below the full load it counts
+  against the 80 us of a stretch as every other poll does.
 
 **The hold.** With `hold` the driver's wrapper stops ahead of the submit of the successor's first Register, so the
 volume lists no registration of the successor while the former owner fills its table:

@@ -194,7 +194,7 @@ fn the_judge_of_a_history_past_the_end_finds_an_admission_between_the_computed_e
     assert_eq!(held.first_refusal, None);
     assert_eq!(held.last_admission, Some((9_999_000, 9_999_500)));
     assert_eq!(held.first_behind, Some((9_999_600, 13_001_200)));
-    let behind = "admitted behind the computed end";
+    let uncovered = "admitted where no Report can have given a window";
     for planted in [
         asked(10_050_000, 10_050_300, "hit"),
         asked(9_999_600, 10_100_500, "hit"),
@@ -203,10 +203,19 @@ fn the_judge_of_a_history_past_the_end_finds_an_admission_between_the_computed_e
         requests.insert(1, planted);
         assert_eq!(
             findings(History::Past, &lines, &requests),
-            [behind],
+            [uncovered],
             "a judge that counts the window from the first late Report ends it at 10,100,000"
         );
     }
+    let mut again = lines.clone();
+    again.push(report(5, 13_100_000, 13_400_000));
+    let mut stale = requests.clone();
+    stale.push(asked(23_050_000, 23_050_300, "hit"));
+    assert_eq!(
+        findings(History::Past, &again, &stale),
+        [uncovered],
+        "the window of the Report in time behind the late ones ends at 23,000,000"
+    );
     let mut early = requests.clone();
     early.insert(0, asked(9_000_000, 9_000_300, "error"));
     let refused = "refused while the window stood";
@@ -289,7 +298,8 @@ fn a_planned_release_and_a_handing_at_an_unread_time_are_no_late_report() {
     let why = "Report 8 was held for its plan and never reached the owner";
     let lines = [ahead, planned, late, back];
     assert_eq!(findings(History::One, &lines, &prompt), [why]);
-    let why = "Report 8 reached the owner at an unread time, so no reading shows the window's end";
+    let why =
+        "Report 8 reached the owner at an unread time, so no reading shows whether it was late";
     for lines in [
         [ahead, unread, late, back],
         [ahead, late, unread, back],
@@ -323,13 +333,103 @@ fn a_report_that_never_came_gives_the_window_no_later_end() {
     assert_eq!((held.last_timely_before_us, held.end_us), (0, 10_000_000));
     assert_eq!(
         findings(History::Past, &lines, &requests),
-        ["admitted behind the computed end"],
+        ["admitted where no Report can have given a window"],
         "a judge that counts from the submission of Report 7 ends the window at 10,100,000"
     );
     assert_eq!(
         findings(History::Past, &lines, &[served]),
         Vec::<String>::new()
     );
+}
+
+/// The window of Report 1 ends at 10,000 ms, and Report 3 is submitted at 10,200. A hit at 10,150 stands in the gap, where
+/// Report 4 is the first late one and Report 3 the last in time ahead of it. Report 2 cannot cover it: with an unread push
+/// its window ends at 10,100 at the latest, and it can cover a hit at 10,050. A judge that looks behind the computed end
+/// alone, which Report 3 puts at 20,200, finds nothing in the gap.
+#[test]
+fn a_hit_in_a_gap_ahead_of_the_last_report_in_time_is_found_where_no_earlier_report_can_cover_it() {
+    let unread = Line {
+        handed_us: None,
+        ..report(2, 100_000, 100_500)
+    };
+    let late_at =
+        "Report 2 reached the owner at an unread time, so no reading shows whether it was late";
+    let uncovered = "admitted where no Report can have given a window";
+    let prompt = asked(23_202_000, 23_202_300, "hit");
+    for (second, hit, found) in [
+        (unread, 10_150_000, vec![late_at, uncovered]),
+        (unread, 10_050_000, vec![late_at]),
+        (report(2, 100_000, 101_000), 10_150_000, vec![uncovered]),
+        (report(2, 100_000, 101_000), 10_050_000, vec![]),
+    ] {
+        let lines = [
+            report(1, 0, 1_000),
+            second,
+            report(3, 10_200_000, 10_201_000),
+            report(4, 10_300_000, 10_600_000),
+            report(5, 23_200_000, 23_201_000),
+        ];
+        let requests = [asked(hit, hit + 1_000, "hit"), prompt.clone()];
+        assert_eq!(
+            findings(History::Past, &lines, &requests),
+            found,
+            "{second:?} and a hit at {hit}"
+        );
+    }
+}
+
+/// The plan chose Report 2, whose push stands at an unread time, and Report 4 is late by itself. A judge that counts the
+/// late ones alone reads the one history that it asks for.
+#[test]
+fn a_history_of_one_late_report_holds_the_plan_s_and_no_other_that_can_have_been_late() {
+    let chosen = Line {
+        handed_us: None,
+        ..report(2, 100_000, 400_000)
+    };
+    let by_itself = Line {
+        release_us: None,
+        ..report(4, 600_000, 750_000)
+    };
+    let (ahead, between) = (report(1, 0, 1_000), report(3, 450_000, 451_000));
+    let back = report(5, 800_000, 801_000);
+    let prompt = [asked(802_000, 802_300, "hit")];
+    let unread =
+        "Report 2 reached the owner at an unread time, so no reading shows whether it was late";
+    let other = "Report 4 is late, and the plan did not choose it";
+    let lines = [ahead, chosen, between, by_itself, back];
+    assert_eq!(findings(History::One, &lines, &prompt), [unread, other]);
+    let lines = [ahead, by_itself, back];
+    assert_eq!(findings(History::One, &lines, &prompt), [other]);
+    assert_eq!(
+        findings(History::Short, &lines, &prompt),
+        Vec::<String>::new()
+    );
+}
+
+/// The owner refuses with `refused` or `error`. An answer whose bytes fail their check is no refusal, also where the
+/// window has closed, and a prompt hit behind the return does not make up for it.
+#[test]
+fn an_answer_that_fails_its_check_is_a_finding_in_a_closed_window_too() {
+    let (lines, requests) = past();
+    let neither = "answered as neither an admission nor a refusal";
+    for (answer, closed, open) in [
+        ("error", None, "refused while the window stood"),
+        ("refused", None, "refused while the window stood"),
+        ("hit-judged-error", Some(neither), neither),
+        ("mismatched", Some(neither), neither),
+        ("foreign", Some(neither), neither),
+        ("no reply", Some(neither), neither),
+    ] {
+        for (at, found) in [(10_050_000, closed), (9_000_000, Some(open))] {
+            let mut requests = requests.clone();
+            requests.insert(1, asked(at, at + 1_000, answer));
+            assert_eq!(
+                findings(History::Past, &lines, &requests),
+                Vec::from_iter(found),
+                "{answer} at {at}"
+            );
+        }
+    }
 }
 
 #[test]

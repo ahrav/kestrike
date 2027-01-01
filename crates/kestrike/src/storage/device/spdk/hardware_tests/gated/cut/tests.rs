@@ -1059,6 +1059,27 @@ fn a_pick_that_unwinds_under_the_full_load_stands_in_the_ring_and_fires_no_hook(
     assert_eq!(picked(&mut disk), (true, vec![1, 2]));
 }
 
+/// A pick that unwinds below the full load ends the standing stretch as one that returns does. The load is full at 1 us,
+/// one write short at 2 us by a pick that unwound, and full again at 301 us. The 299 us between are more than a stretch
+/// passes over, so the word of a 300 us stretch is due at 601 us. A ring that left the time of the failed poll out would
+/// send it at 301 us.
+#[test]
+fn a_failed_pick_below_the_full_load_ends_the_stretch_of_the_word() {
+    let (tell, told) = counting(300_000);
+    let (ring, path, _setup) = ring(full(), Some(tell), None);
+    for (token, kind) in [(1, Kind::Read), (2, Kind::Read), (3, Kind::Write)] {
+        ring.submitted(token, kind);
+    }
+    ring.looked(1_000, &[], false);
+    assert_eq!(ring.entered(2_000, &[ended(3, DONE)], false), None);
+    ring.submitted(4, Kind::Write);
+    ring.looked(301_000, &[], false);
+    assert_eq!(told.get(), 0, "a stretch that began at 301 us");
+    ring.looked(601_000, &[], false);
+    assert_eq!(told.get(), 1);
+    assert_eq!(stated(&path).told, Some((3, 601_000, full())));
+}
+
 /// A write list that the driver took is one open command of the ring, whatever its pieces: a payload write at or beyond
 /// the prefix, and a metadata command below it. One that the driver refuses counts as none.
 #[test]

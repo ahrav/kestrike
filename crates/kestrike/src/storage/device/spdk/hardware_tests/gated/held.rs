@@ -36,6 +36,11 @@ impl Asked {
         matches!(self.answer.as_str(), "hit" | "miss" | "acked")
     }
 
+    /// The gated owner answers an act that it refuses with `refused` or `error`. Every word beside these and the admissions is an answer that no state of the window explains: bytes that fail their check, an owner of another run, or no reply.
+    fn refused(&self) -> bool {
+        matches!(self.answer.as_str(), "refused" | "error")
+    }
+
     fn ready_us(&self) -> u64 {
         self.answered_us.saturating_sub(self.unplaced_us)
     }
@@ -93,6 +98,16 @@ fn delivery(line: &Line, deadline_us: u64) -> Delivery {
     }
 }
 
+/// The stretch in which a Report can have given the owner a window, or `None` for a late one and for one that never came. It begins at the push and ends the window's length behind the submission. Where one of the two times is unread, the line's other readings bound it from outside: the push stands behind each of them, and the submission ahead of each.
+fn reach(line: &Line, (window_us, deadline_us): (u64, u64)) -> Option<(u64, u64)> {
+    let (submitted, ended, handed) = (line.submitted_us, line.ended_us, line.handed_us);
+    let from = handed.or(ended).or(submitted).unwrap_or(0);
+    let latest = submitted.or(ended).or(handed).unwrap_or(u64::MAX);
+    let given = delivery(line, deadline_us);
+    matches!(given, Delivery::InTime | Delivery::Unread)
+        .then(|| (from, latest.saturating_add(window_us)))
+}
+
 /// The microseconds of `from..to` that lie in the stretches `away`.
 fn away_in(away: &[(u64, u64)], from: u64, to: u64) -> u64 {
     (away.iter())
@@ -100,9 +115,11 @@ fn away_in(away: &[(u64, u64)], from: u64, to: u64) -> u64 {
         .sum()
 }
 
-/// The window counts from the submission of the last Report that two readings show in time ahead of the first late one. A Report at an unread time behind that one can have given the owner a later window, and one that the plan held and that never came is no late delivery: each gives a finding.
+/// An admission needs a Report that can cover it ([`reach`]), wherever it stands in the history. The computed end counts from the submission of the last Report that two readings show in time ahead of the first late one. These give a finding each: a Report at an unread time, since it can have been late; one that the plan held and that never came; and in [`History::One`] a late one that the plan did not choose.
 ///
 /// `away` holds the stretches in which the owner picked no completion. An owner that waits for a `Report` picks completions in every turn, so a request's time in such a stretch is no wait for a `Report`, and neither the deadline nor [`ROAD_US`] counts it.
+///
+/// Limits: a Report's submission is dated behind the driver's take of it, so a window reads longer by that time. A Report that the plan chose and whose submission is unread has no release, so one that never came is not named. Behind the first return the computed end stays the first one, so a refusal there gives a finding also where a later window has closed.
 pub(crate) fn judged(
     history: History,
     (requests, away): (&[Asked], &[(u64, u64)]),
@@ -128,12 +145,9 @@ pub(crate) fn judged(
         .and_then(|line| Some((line.number, line.submitted_us?, line.handed_us?)));
     let back = returned.map_or(u64::MAX, |(.., handed)| handed);
     let mut findings = Vec::new();
-    for line in lines[anchor..]
-        .iter()
-        .filter(|line| of(line) == Delivery::Unread)
-    {
+    for line in lines.iter().filter(|line| of(line) == Delivery::Unread) {
         findings.push(format!(
-            "Report {} reached the owner at an unread time, so no reading shows the window's end",
+            "Report {} reached the owner at an unread time, so no reading shows whether it was late",
             line.number
         ));
     }
@@ -162,7 +176,16 @@ pub(crate) fn judged(
             late.len()
         ));
     }
+    if history == History::One && lines[first_late].release_us.is_none() {
+        findings.push(format!(
+            "Report {} is late, and the plan did not choose it",
+            lines[first_late].number
+        ));
+    }
     let closed = history == History::Past && end < back;
+    let reaches: Vec<(u64, u64)> = (lines.iter())
+        .filter_map(|line| reach(line, (window_us, deadline_us)))
+        .collect();
     let mut more = 0_u64;
     let mut found = |findings: &mut Vec<String>, what: &str, asked: &Asked| {
         if findings.len() >= FINDINGS {
@@ -185,13 +208,20 @@ pub(crate) fn judged(
     for asked in requests {
         let (submitted, answered) = (asked.submitted_us, asked.answered_us);
         let ready = asked.ready_us();
-        let road = (ready.saturating_sub(end)).saturating_sub(away_in(away, end, ready));
-        let behind = submitted >= end || road > ROAD_US;
-        if asked.admitted() && closed && answered <= back && behind {
-            found(&mut findings, "admitted behind the computed end", asked);
+        let covers = |&(from, to): &(u64, u64)| {
+            let road = (ready.saturating_sub(to)).saturating_sub(away_in(away, to, ready));
+            from < answered && submitted < to && road <= ROAD_US
+        };
+        if asked.admitted() && !reaches.iter().any(covers) {
+            let what = "admitted where no Report can have given a window";
+            found(&mut findings, what, asked);
+        }
+        if !asked.admitted() && !asked.refused() {
+            let what = "answered as neither an admission nor a refusal";
+            found(&mut findings, what, asked);
         }
         let across = closed && answered > end && submitted <= back;
-        if !asked.admitted() && !across {
+        if asked.refused() && !across {
             found(&mut findings, "refused while the window stood", asked);
         }
         let kept =
@@ -205,7 +235,7 @@ pub(crate) fn judged(
         findings.push(format!("{more} findings more"));
     }
     let ends = |asked: &Asked| (asked.submitted_us, asked.answered_us);
-    let first_refusal = (requests.iter()).find(|asked| !asked.admitted()).map(ends);
+    let first_refusal = (requests.iter()).find(|asked| asked.refused()).map(ends);
     let last_admission = (requests.iter().rev())
         .find(|asked| asked.admitted() && asked.answered_us <= back)
         .map(ends);
@@ -239,10 +269,8 @@ pub(crate) fn judged(
         if bins.len() <= at {
             bins.resize(at + 1, Bin::default());
         }
-        match asked.admitted() {
-            true => bins[at].admitted += 1,
-            false => bins[at].refused += 1,
-        }
+        bins[at].admitted += u64::from(asked.admitted());
+        bins[at].refused += u64::from(asked.refused());
     }
     Ok(Judged {
         last_timely_before_us: base,

@@ -152,8 +152,8 @@ impl Ring {
     }
 
     /// `entered` writes the entry of a poll, and the shut-out's words where the poll shows one. It returns the open
-    /// commands and the entry's index, or `None` behind a shut-out. It counts no full poll and runs no hook, so a pick of
-    /// the driver that unwound stands in the ring and ends no cut.
+    /// commands and the entry's index of a poll at the full load. A poll below it is noted for the standing stretch. It
+    /// counts no full poll and runs no hook, so a pick of the driver that unwound stands in the ring and ends no cut.
     pub(crate) fn entered(
         &self,
         at_ns: u64,
@@ -190,6 +190,11 @@ impl Ring {
             self.set(SHUT_WORD, word);
             return None;
         }
+        if !held.holds(self.full) {
+            let (begun, below) = self.stretch.get();
+            self.stretch.set((begun, below.min(at_ns)));
+            return None;
+        }
         Some((held, index))
     }
 
@@ -199,10 +204,6 @@ impl Ring {
             return;
         };
         let (mut begun, below) = self.stretch.get();
-        if !held.holds(self.full) {
-            self.stretch.set((begun, below.min(at_ns)));
-            return;
-        }
         if begun == UNSET || at_ns.saturating_sub(below) > GAP_NS {
             begun = at_ns;
         }

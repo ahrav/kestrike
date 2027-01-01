@@ -1188,6 +1188,9 @@ fn status_of(of: &Members, name: &str) -> Result<Option<DeviceStatus>, String> {
         return Ok(None);
     };
     let narrow = || format!("{name} holds no status");
+    if *stated == status_json(DeviceStatus::Unsent) {
+        return Ok(Some(DeviceStatus::Unsent));
+    }
     let status = match stated.get("nvme") {
         Some(raw) => {
             let raw = raw.as_u64().and_then(|raw| u16::try_from(raw).ok());
