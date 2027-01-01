@@ -1352,6 +1352,9 @@ struct Stand<'s> {
     opened: &'s [&'s str],
     /// The process IDs of the record's children whose processes do not run; each other child's does.
     gone: &'s [u32],
+    /// The count of looks at whether a child's process runs that find it as `gone` states; each look
+    /// behind them finds no process.
+    runs: usize,
     /// The instance and the boot the host reads as its own; `None` for a host whose two do not read.
     host: Option<(&'s str, &'s str)>,
     /// The reading of the host's boot clock, in microseconds; `None` for a clock that gives none.
@@ -1376,6 +1379,7 @@ const BOUND: Stand<'static> = Stand {
     appended: &[],
     opened: &[],
     gone: &[],
+    runs: usize::MAX,
     host: Some((INSTANCE, BOOT)),
     clock: Some(5_000),
     unasked: false,
@@ -1524,7 +1528,12 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
         waits.set(waits.get() + 1);
         Ok(())
     };
-    let running = |run: &Run| !stand.gone.contains(&run.start.pid);
+    let ran_looks = Cell::new(0_usize);
+    let running = |run: &Run| {
+        let look = ran_looks.get();
+        ran_looks.set(look.saturating_add(1));
+        look < stand.runs && !stand.gone.contains(&run.start.pid)
+    };
     let identity = || {
         stand
             .host
@@ -2385,7 +2394,9 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
 /// not run; a record that another user can write and one whose last start line reads as no child, which
 /// a word that read by the path would act on; a group with no events file and one that reads no
 /// process, which a word that never saw the group would take as gone behind the stop; a target that is
-/// not active; a refused want; a clock that gives no reading, behind the want; a unit with no
+/// not active; a refused want; a clock that gives no reading, behind the want; a held child that runs
+/// no longer at the look behind the clock's reading, whose end the record times behind that reading,
+/// which a word that held the end's time to the clock alone would prove; a unit with no
 /// invocation or no control group, and one that lacks one of
 /// the two alone, where a word that asked for one of them would stop a unit whose group or whose
 /// invocation it cannot name; and a first read that failed. Each of those lines says that the unit is
@@ -2651,6 +2662,17 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     };
     let line = format!("the boot clock gives no reading, {not_asked}");
     unasked(over(SERVED, 0o644, Some(full), clockless), &line, &asked);
+    // Behind the clock's reading the held child runs no longer: it ended by itself ahead of the
+    // request, and the supervisor's record times its end behind the reading.
+    let ended_ahead = Stand {
+        runs: 1,
+        states: &stopping,
+        appended: &[STOPPED_END],
+        emptied: Some(""),
+        ..quiet()
+    };
+    let line = format!("the record's newest child ended ahead of the stop's request, {not_asked}");
+    unasked(over(SERVED, 0o644, Some(full), ended_ahead), &line, &asked);
     let dropped = Stand {
         shown: &[DROPPED],
         ..BOUND

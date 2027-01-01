@@ -41,7 +41,8 @@
 //! - `stop-proven --config FILE`: it holds the record's newest child, which has no end and runs, reads
 //!   its unit's invocation and control group, that group's events with a process in it and [`KEPT`] as
 //!   active, names the unit under
-//!   [`KEPT`] for the running boot (LOADED-BEHIND-ITS-STOP), runs `stop`, and
+//!   [`KEPT`] for the running boot (LOADED-BEHIND-ITS-STOP), reads the boot clock and, behind that
+//!   reading, once more that the held child runs, runs `stop`, and
 //!   ends at 0 only with the proof of an orderly end (ORDERLY-BY-PROOF), which its line names. Behind
 //!   the stop it reads the record, then the mark of the boot in the state directory, under the volume's
 //!   owner lock, which it takes for that read alone, then the unit and the group. A read
@@ -258,9 +259,13 @@
 //!   the group is gone. No read shows that no process of the unit lives outside that group. The pin of
 //!   the child refuses a stop asked while the supervisor stands in its backoff, or inside the second
 //!   between a child's spawn and its `start` line: the record's newest child then has an end, or is not
-//!   in the record yet. One limit stays: the time of an `end` line is the supervisor's reading behind
-//!   its wait for the child, so a held child that ended by itself inside that wait's delay ahead of the
-//!   word's reading is timed behind the reading, and its end passes as the stop's. The state
+//!   in the record yet. The time of an `end` line is the supervisor's reading behind its wait for the
+//!   child, so a held child that ended by itself inside that wait's delay ahead of the word's reading
+//!   can be timed behind the reading. Behind the clock's reading and ahead of its request the word
+//!   therefore reads once more whether the held child runs, and ends with the unit not asked to stop
+//!   where it does not: that child ended ahead of the request. One limit stays, the one instant
+//!   between that look and the request: a held child that ends by itself there is timed behind the
+//!   reading, and its end passes as the stop's. The state
 //!   `inactive` alone is no proof,
 //!   since a unit reads so behind a forced
 //!   kill, and neither is the result alone: a unit that the service manager has dropped prints
@@ -471,9 +476,11 @@ with the unit not asked to stop where the clock gives no reading. An end line of
 time lies ahead of that reading is no proof: the child ended by itself ahead of the request. Neither \
 is an end line with a byte of the record behind it, of a whole line or of a part that a write left: a \
 later child whose start line left no whole line is no child for the reader, and its lines stand \
-behind the end of the child N. One limit: the time of an end line is the supervisor's reading behind \
-its wait, so a child that ended by itself inside that wait's delay ahead of the word's reading is \
-timed behind the reading, and its end passes as the stop's. No \
+behind the end of the child N. The time of an end line is the supervisor's reading behind its wait, \
+so behind the clock's reading the word reads once more whether the child N runs, and ends at status 1 \
+with the unit not asked to stop where it does not: the child ended ahead of the request. One limit: \
+a child that ends by itself in the one instant between that look and the request is timed behind the \
+reading, and its end passes as the stop's. No \
 read shows that no process of the unit lives outside the group G. Without the proof it ends at status \
 6 and names \
 what it read: the stop is no event of the exercise, and the host is held until its next boot. From its \
@@ -1338,6 +1345,15 @@ impl Exercise<'_> {
             let line = unasked("the boot clock gives no reading".to_owned());
             return self.ended(word, FAILED, line);
         };
+        // The time of an `end` line is the supervisor's reading behind its wait, so a child that ended
+        // by itself just ahead of the clock's reading can be timed behind it. Behind that reading the
+        // held child is therefore read once more as one that runs: a child that no longer runs is
+        // none that this request stops.
+        if !(self.running)(&held) {
+            let line =
+                unasked("the record's newest child ended ahead of the stop's request".to_owned());
+            return self.ended(word, FAILED, line);
+        }
         // From the request of `stop` on, the word ends with the proof or as a stop that is no event. A
         // read of the unit, of the record or of the mark that fails reads nothing, which is no proof.
         // The record is read ahead of the mark, and the mark ahead of the unit.
