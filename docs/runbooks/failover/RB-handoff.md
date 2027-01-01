@@ -1097,9 +1097,11 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   100 s with the timer defaults), the ordinary status row supplies the exit only while within its age limit from
   receipt and before a later accepted status for the same volume, even `Starting`, replaces it. The host agent can
   still report an ended tenure's last status when unsealed capture-refusal or read/write-failure counts retain it for
-  a seal, and can retain the exit as `entries.ended_exit` for a later process. Replacement of the ordinary status row
-  does not end these retained readings; do not use a missing exit by itself to rule out a fault or to judge the
-  transfer write's outcome. That gap stands for a former owner whose agent seals schema 9. An agent that seals schema
+  a seal, and can retain the exit as `entries.ended_exit` for a later process. The first `Starting` status of a later
+  process, which carries no exit, does not end these retained readings. A later process's status whose own
+  stamped entry for this volume encodes and reads `received` under another operation id takes the retained exit out in
+  the turn that accepts it, also ahead of any seal. Do not use a missing exit by itself to rule out a fault or to
+  judge the transfer write's outcome. That gap stands for a former owner whose agent seals schema 9. An agent that seals schema
   10 closes it where that agent seals the exit as `entries.ended_exit` in an entry of a later process of the volume
   and the gate reads condition 2 from that report while fresh, except where the gate's reading
   of the target (condition 6) came from a report of schema 9: beside that reading the gate counts
