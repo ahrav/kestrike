@@ -252,8 +252,9 @@ the magic is not the one the decoder reads for that value, or a volume
 record stands in format 3 where format 2 expresses it. Flag: a flag or
 enumeration byte is outside its values, or an absent part holds nonzero
 bytes. Field: a field breaks its rule, as a zero shard, a spare equal to the
-active volume, a standby equal to the owner or a page's fence with an epoch
-that no tenure activates.
+active volume, a standby equal to the owner or a page's fence that has an
+epoch above 0 and is, generation and epoch together, no session that a
+tenure activates.
 
 Behind that line the command prints two lines more, `kestrike-record:
 cause:` and `kestrike-record: remedy:`, where the value's own bytes show one

@@ -3,8 +3,10 @@
 //!
 //! Every value is big-endian at a fixed offset behind a 4-byte magic and a 2-byte format version. A decoder checks
 //! the length, the magic, the version, every flag byte and every typed field, and that the bytes of an absent part are
-//! zero; a value it accepts encodes back to the same bytes. [`Record::encode`] checks no field, so a value outside
-//! the rules encodes to bytes that its decoder refuses, and the store client's encoding refuses it ahead of a write.
+//! zero; a value it accepts encodes back to the same bytes. [`Record::encode`] checks no field. A value outside the
+//! rules encodes to bytes that its decoder refuses, or to bytes that decode to another value, as a shared-reach shard
+//! record that holds a binding does, whose layout has no place for one. The store client's encoding refuses the first
+//! ahead of a write, and compares a shard record with what its bytes decode to, so it refuses the second as well.
 //! The shard decoder accepts formats 2 to 7 and the
 //! volume decoder formats 2 to 5. Each later format's decoder accepts every earlier format a retained record may
 //! hold. Deploy all readers of a new format before its first writer so every retained record stays readable. A
