@@ -67,7 +67,9 @@ fn directory(environ: &Environ, commit: &str) -> Result<Vec<u8>, String> {
 
 /// `refusal` is the line that refuses the runbook `path`, whose header table reads `before` at the
 /// commit `base` and `after` at the head, or `None` where the head's revision stands above the
-/// base's. [`line`] cuts it here, so a long content of a row is held for one runbook at a time.
+/// base's. [`line`] cuts it here, so a long content of a row is held for one runbook at a time. The
+/// path is written with an escape for each quote, each backslash and each byte outside printable
+/// ASCII, so two paths give two texts.
 fn refusal(
     path: &[u8],
     base: &str,
@@ -86,7 +88,7 @@ fn refusal(
         Ok(number) => format!("`{REVISION}` reads {number}"),
         Err(reason) => reason,
     });
-    let path = String::from_utf8_lossy(path);
+    let path = path.escape_ascii();
     Some(line(&format!(
         "{path}: at the head {after}, and at the base {base} {before}; a changed runbook reads a \
          number above its base's"

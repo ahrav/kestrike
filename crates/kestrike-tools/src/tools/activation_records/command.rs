@@ -186,7 +186,7 @@ impl<'a> Entry<'a> {
     /// that fails.
     pub(super) fn blob(&self, environ: &Environ, commit: &str) -> Result<Vec<u8>, String> {
         let Self { object, .. } = self;
-        let path = String::from_utf8_lossy(self.path);
+        let path = self.path.escape_ascii();
         let absent = || Err(format!("the commit {commit} holds no text file {path}"));
         if self.kind != "blob" {
             return absent();

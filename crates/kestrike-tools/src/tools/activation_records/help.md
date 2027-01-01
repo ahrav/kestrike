@@ -182,7 +182,10 @@ exit 2 prints one line on standard error where the two commits give no compariso
 a colon or names no single commit, a head that does not reach the base and so is no result of a
 join onto it, a changed runbook whose entry at one of the two commits is no blob, such as a
 directory of its name, is absent from the store or holds more than 4194304 bytes, Git that fails,
-and a start with SIGCHLD or SIGXFSZ as above.
+and a start with SIGCHLD or SIGXFSZ as above. A name of the directory is its bytes, whatever they
+are: one that is no UTF-8, or that holds a line feed, is compared as any other. A line writes each
+quote, each backslash and each byte outside printable ASCII of a path as an escape, such as `\xff`
+or `\n`, so the lines of two runbooks never read alike.
 
 A refused command line prints the usage and the refusal with the same status. A line of standard
 error holds at most 1024 characters of its sentence and the count of those left out, so a long

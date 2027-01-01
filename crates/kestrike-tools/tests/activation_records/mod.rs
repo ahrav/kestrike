@@ -1245,6 +1245,32 @@ fn a_runbook_that_turns_into_a_directory_or_back_gives_no_comparison() {
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), back);
 }
 
+/// The tree holds a name as bytes, and the word compares a runbook whatever its bytes are. Each of the
+/// three names gets a line of its own, in which an escape stands for a byte that is no UTF-8 and for a
+/// line feed: one mark in the place of every such byte would give the last two the same line.
+#[test]
+fn a_runbook_s_name_is_compared_and_written_by_its_bytes() {
+    let repo = Repo::new("activation-records-names");
+    let folder = b"docs/runbooks/failover/";
+    let names = [&b"RB-a\nb.md"[..], b"RB-\xfe.md", b"RB-\xff.md"];
+    let names = names.map(|name| [&folder[..], name].concat());
+    let held = |revision: &str| {
+        let text = revised(revision);
+        repo.commit(&names.each_ref().map(|name| (name, &text)))
+    };
+    let base = held("42");
+    held("41");
+    let lines = [r"RB-a\nb.md", r"RB-\xfe.md", r"RB-\xff.md"].map(|name| {
+        format!(
+            "activation-records: docs/runbooks/failover/{name}: at the head `Revision` reads 41, and \
+             at the base {base} `Revision` reads 42; a changed runbook reads a number above its \
+             base's\n"
+        )
+    });
+    let said = refused(revisions(&repo, &["--base", &base]));
+    assert_eq!(said, lines.concat());
+}
+
 /// The word holds a changed runbook to the size bound of the word `check`, ahead of its read.
 #[test]
 fn a_changed_runbook_over_the_size_bound_is_unread_and_one_at_the_bound_is_compared() {
