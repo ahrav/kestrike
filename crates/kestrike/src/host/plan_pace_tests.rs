@@ -618,10 +618,10 @@ fn a_sizing_states_the_journal_blocks_a_second_that_a_pressed_pass_of_its_whole_
 /// for one pass: 3,676,157 objects are 89,664 units at 15,625 ns and 840 ns each, 4.48897 s, and two such passes fill
 /// 65,539 blocks at the 7,300 a second that the owner seals; 14,704,195 objects fill 262,147. On `nvme` a unit takes
 /// 20,480 ns and an object 4,250, and 5,749,423 of them fill 262,147 blocks at 4,800. One object more takes each below its
-/// rate. A block of 4,096 bytes holds 3,980 behind its header. An upload writes 96 of them for its own object and 73 for
-/// each that leaves, or 25 on `nvme`, and one of 253,888 bytes takes 63 units, which 11 of 2,500,000 equal objects hold on
-/// 60 GiB. A count
-/// that drops the walk of the slots, takes one pass for two, prices a local drive as a volume, lets uploads pass what the
+/// rate. A block of 4,096 bytes holds 3,970 of records behind its header of 116 and 10 of its own. An upload writes 96 of
+/// them for its own object and 73 for each that leaves, or 25 on `nvme`, and one of 253,888 bytes takes 63 units, which 11
+/// of 2,500,000 equal objects hold on 60 GiB. A count that leaves the 10 to the records, drops the walk of the slots,
+/// takes one pass for two, prices a local drive as a volume, lets uploads pass what the
 /// owner seals or evicts one object for each upload gives other figures.
 #[test]
 fn a_sizing_counts_what_an_owner_holds_apart_from_what_it_carries_at_the_most_blocks_that_it_seals()
@@ -638,19 +638,19 @@ fn a_sizing_counts_what_an_owner_holds_apart_from_what_it_carries_at_the_most_bl
     };
     assert_eq!(
         sizing(12_000_000, 60, 1_000, stated, None),
-        (true, 3_676_157, (2_236, 7_300), [52_658; 2])
+        (true, 3_676_157, (2_236, 7_300), [52_526; 2])
     );
     assert_eq!(
         sizing(12_000_000, 64, 1_000, stated, None),
-        (false, 14_704_195, (8_945, 7_300), [171_917; 2])
+        (false, 14_704_195, (8_945, 7_300), [171_485; 2])
     );
     assert_eq!(
         sizing(2_500_000, 60, 253_888, stated, None),
-        (false, 3_676_157, (10_734, 7_300), [171_917, 32_318])
+        (false, 3_676_157, (10_734, 7_300), [171_485, 32_236])
     );
     assert_eq!(
         sizing(3_000_000, 64, 1_000, None, nvme.as_ref()),
-        (false, 5_749_423, (9_199, 4_800), [157_884; 2])
+        (false, 5_749_423, (9_199, 4_800), [157_487; 2])
     );
 }
 

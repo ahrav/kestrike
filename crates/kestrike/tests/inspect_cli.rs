@@ -3396,8 +3396,8 @@ mod plan_word {
 
     /// By hand: two passes over 1,024 keys, 26 units at 30,518 ns and 840 ns a key each, fill 4,099 blocks at 1,239,396 a
     /// second. A volume of 1 GiB takes 16,387 blocks for 4,096 keys or more, which passes over 1,567,102 objects fill at
-    /// the 3,300 that an owner with no stated rate seals. Over the 4,099 they fill at 391,961 objects. A full block holds 3,980 bytes of records behind its header of 116,
-    /// and a put that evicts one object writes 169.
+    /// the 3,300 that an owner with no stated rate seals. Over the 4,099 they fill at 391,961 objects. A full block holds
+    /// 3,970 bytes of records behind its header of 116 and 10 of its own, and a put that evicts one object writes 169.
     #[test]
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
@@ -3406,7 +3406,7 @@ mod plan_word {
              engine charge_bytes={} budget_bytes=268435456 kept_places=1156 tails_lack_bytes=-\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
              rest held_objects=1024 carried_objects=1567102 placed_bytes=253952 fills_a_second=1000\n\
-             journal blocks_a_second=1239396 sealed_blocks_a_second=3300 small_puts_a_second=77715 largest_puts_a_second=77715\n\
+             journal blocks_a_second=1239396 sealed_blocks_a_second=3300 small_puts_a_second=77520 largest_puts_a_second=77520\n\
              arena pages=21 page_bytes=2097152 bytes=44040192\n",
             charge(1 << 30, 1024, 253_888)
         );
@@ -4005,7 +4005,7 @@ mod plan_word {
         let sizing = ["68719476736", "600000", "1024"];
         // By hand from the record: a pass over 600,000 keys writes 14,636 units, one each 8,192 bytes of the kind's
         // pressed rate, and walks each key in 840 ns, or in 4,250 on nvme. Two of them fill the record's 16,387 blocks.
-        // A put that evicts one object writes 169 of the 3,980 bytes of a full block, or 121 on nvme, at the lesser of
+        // A put that evicts one object writes 169 of the 3,970 bytes of a full block, or 121 on nvme, at the lesser of
         // the two rates.
         let journal = |text: &str| text.lines().nth(5).map(str::to_owned);
         let carries = |blocks: u64, sealed: u64, puts: u64| {
@@ -4014,11 +4014,11 @@ mod plan_word {
                  largest_puts_a_second={puts}"
             )
         };
-        assert_eq!(journal(&narrow.1), Some(carries(11_015, 7_300, 171_917)));
+        assert_eq!(journal(&narrow.1), Some(carries(11_015, 7_300, 171_485)));
         let record = "units 75628 slots 4 slot_units 14808 entries 607080";
         for (kind, blocks, sealed, puts) in [
-            ("nvme", 2_875, 4_800, 94_566),
-            ("hdd", 3_576, 5_818, 84_215),
+            ("nvme", 2_875, 4_800, 94_328),
+            ("hdd", 3_576, 5_818, 84_004),
         ] {
             let words = ["--kind", kind, "--layout", record];
             let (ended, printed, said) = stated(sizing, &words);

@@ -51,7 +51,7 @@ use super::sector::{self, WriteId};
 pub const PART_HEADER: usize = 16;
 
 /// The payload bytes before the first part.
-const PARTS_AT: usize = 10;
+pub(super) const PARTS_AT: usize = 10;
 
 /// The payload byte that holds the block's part count.
 const COUNT_AT: usize = 8;

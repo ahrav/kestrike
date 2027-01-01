@@ -10,7 +10,7 @@ use super::super::prefetch::hint_read;
 use super::super::tail_page::{Member, Shift};
 use super::checkpoint::LANDED_READS;
 use super::delta::{
-    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, Move, Name, PART_HEADER, Part,
+    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, Move, Name, PART_HEADER, PARTS_AT, Part,
     REMOVE_LEN, Removed, SHORT_LEN, UNIT_LEN, name_of, removes_a_block, room, span,
 };
 use super::delta_replay::{Bucketed, Exclusions, Listed, SuffixReport, Unlisted, Whole, replayed};
@@ -71,7 +71,7 @@ pub(crate) fn uploads_in(blocks: u64, evicted: u64, short: bool) -> u64 {
     let insert = (PART_HEADER + INSERT_FIXED + LOCATOR) as u64;
     let remove = if short { SHORT_LEN } else { REMOVE_LEN };
     let removes = evicted * (PART_HEADER + remove) as u64;
-    blocks * room() as u64 / (insert + removes)
+    blocks * (room() - PARTS_AT) as u64 / (insert + removes)
 }
 
 /// What the replay of a record's suffixes is charged for.
