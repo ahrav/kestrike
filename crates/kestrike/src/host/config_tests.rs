@@ -1241,6 +1241,24 @@ fn a_report_period_of_9_999_microseconds_is_refused_with_its_floor_and_one_of_10
     );
 }
 
+#[test]
+fn a_preempt_deadline_below_a_tenth_of_a_second_is_refused() {
+    for value in ["1", "200", "99999"] {
+        let read = parse(&with("preempt_deadline_us", value));
+        assert!(read.is_err(), "preempt_deadline_us={value} loads");
+    }
+    assert!(parse(&with("preempt_deadline_us", "100000")).is_ok());
+}
+
+#[test]
+fn a_report_deadline_below_a_tenth_of_a_second_is_refused() {
+    for value in ["1", "200", "99999"] {
+        let read = parse(&with("report_deadline_us", value));
+        assert!(read.is_err(), "report_deadline_us={value} loads");
+    }
+    assert!(VALID.contains("report_deadline_us=100000\n") && parse(VALID).is_ok());
+}
+
 /// The file's limits and bounds come from the same two keys, so the disagreement is reached through the check
 /// itself: limits and bounds that differ in the registrant bound or in the Report deadline.
 #[test]
