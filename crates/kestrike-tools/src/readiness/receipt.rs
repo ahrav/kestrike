@@ -787,4 +787,4 @@ fn grade_resolved(grade: &Value) -> bool {
 
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
-mod tests;
+pub(crate) mod tests;

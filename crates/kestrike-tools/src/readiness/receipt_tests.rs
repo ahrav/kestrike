@@ -357,7 +357,7 @@ fn lay(planted: &Planted, docs: &Object) {
     }
 }
 
-fn replaced(value: Value, from: &Text, to: &Text) -> Value {
+pub(crate) fn replaced(value: Value, from: &Text, to: &Text) -> Value {
     match value {
         Value::String(text) => Value::String(text.replace(from, to)),
         Value::Array(values) => {
@@ -676,6 +676,20 @@ fn replayed(row: &Object, planted: &Planted) -> Vec<Result<Value, Refusal>> {
         previous = Some(full);
     }
     outcomes
+}
+
+/// The record and the judge's outcome of the first judgment of the row whose gates are all lifted and
+/// whose items all pass, with its members of [`STEPPED`] as `edit` returns them.
+pub(crate) fn lifted(edit: &dyn Fn(Value) -> Value) -> (Object, Result<Value, Refusal>) {
+    let row = row("test_all_gates_lifted_and_every_item_passing_reads_ready");
+    let judgment = members(&items(row.get("judgments").expect("judgments"))[0]);
+    let full = edit(Value::Object(full(judgment, None)));
+    let full = members(&full);
+    let mut judges = StandIn::new(members(full.get("results").expect("results")).clone());
+    let owning = members(judgment.get("owning").unwrap_or_else(|| passing("owning")));
+    let again = &mut || Ok(owning.clone());
+    let got = ran_with(judgment, full, &planted(), &mut judges, again);
+    (members(full.get("record").expect("a record")).clone(), got)
 }
 
 fn case(name: &str) -> Vec<Result<Value, Refusal>> {

@@ -6,6 +6,10 @@ use crate::failover::rollout::print::entries;
 
 const START: &str = include_str!("../wave_decision_examples/start.txt");
 const ROLLBACK: &str = include_str!("../wave_decision_examples/rollback.txt");
+/// What `sha256sum` prints for the receipt that the two examples name, which a made record with every gate lifted gives
+/// under `readiness judge`, and for the text `[]` of its empty exception register.
+const RECEIPT_SHA256: &str = "76fa220167f19c1605fb7f89c46d5f5cc2acab4e8865ba42b78d3a551ca275b4";
+const REGISTER_SHA256: &str = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
 const ISSUED_S: u64 = 1_799_053_200;
 const ISSUED_US: u64 = 1_799_053_200_000_000;
 const COLOR: Wave = Wave {
@@ -53,8 +57,8 @@ fn releases() -> [(Release, String); 2] {
 
 #[test]
 fn the_committed_examples_read_under_the_digests_that_sha256sum_gives() {
-    let start = "d1155dff227b9a1e0e58715fb7a79e7f61ed9accce43278226c2d0b963551feb";
-    let rollback = "f9e43f99c02cf39cc562cbe4cf98fe928f85f3038b43e09cf57098dbe1d0b541";
+    let start = "69a0f2da13049778fcdd18b64be8f6e40a4a35974c85a2c8f004f74ac253845f";
+    let rollback = "654b5f9db22ce1ee4ef8f9a344c780594dc2bdc1b8bf9135f3240eb555f9e47c";
     let [(toward, forth), (former, back)] = releases();
     assert_eq!(
         (release_text(&toward), release_text(&former)),
@@ -110,7 +114,7 @@ fn a_decision_file_reads_in_its_one_form_alone() {
     let back = |from: &str, to: &str| ROLLBACK.replace(from, to);
     let long = |name: usize| turned("author=author", &format!("author={}", "a".repeat(name)));
     let padded = |bytes: usize| format!("{START}{}", "a".repeat(bytes - START.len()));
-    let way_back = "rollback=f9e43f99c02cf39cc562cbe4cf98fe928f85f3038b43e09cf57098dbe1d0b541\n";
+    let way_back = "rollback=654b5f9db22ce1ee4ef8f9a344c780594dc2bdc1b8bf9135f3240eb555f9e47c\n";
     let descriptor = "abfe6a5e7bcd453e194011ef1d55c1e7e81a19af495b0ca38c8da7cdf05eb1a3";
     let rows = [
         (
@@ -168,16 +172,16 @@ fn a_decision_file_reads_in_its_one_form_alone() {
         ),
         (
             "a short digest",
-            turned("receipt-sha256=5e", "receipt-sha256="),
+            turned("receipt-sha256=76", "receipt-sha256="),
             Line(9),
         ),
         (
             "a register that is no digest",
-            turned(&"e9".repeat(32), "none"),
+            turned(REGISTER_SHA256, "none"),
             Line(10),
         ),
         ("an absent line", turned(way_back, ""), Line(8)),
-        ("a value with no key", turned("rollback=f9", "f9"), Line(8)),
+        ("a value with no key", turned("rollback=65", "65"), Line(8)),
         (
             "a rollback that names a way back",
             back("rollback=none", &format!("rollback={}", "5e".repeat(32))),
@@ -241,8 +245,8 @@ fn the_tests_writer_writes_the_committed_form() {
     let written = |kind: Kind, release: &Release, rollback: Option<[u8; 32]>, life_s: u64| {
         Statement {
             rollback,
-            receipt: [0x5E; 32],
-            register: [0xE9; 32],
+            receipt: summed(RECEIPT_SHA256),
+            register: summed(REGISTER_SHA256),
             until_s: ISSUED_S + life_s,
             ..Statement::of(kind, release, COLOR, ISSUED_S)
         }

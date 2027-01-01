@@ -96,7 +96,10 @@ fn the_script_run_as_a_command_exits_with_the_status_of_its_check() {
         (help.status.code(), text(help.stderr)),
         (Some(0), String::new())
     );
-    assert!(text(help.stdout).starts_with("usage: readiness [-h] {check,judge,pin,digest} ...\n"));
+    assert!(
+        text(help.stdout)
+            .starts_with("usage: readiness [-h] {check,judge,pin,digest,decide} ...\n")
+    );
 }
 
 /// The root catches SIGXFSZ: under a soft file size limit of `LIMIT` bytes, with SIGXFSZ at its default

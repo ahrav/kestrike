@@ -38,6 +38,10 @@ mod record;
 
 #[cfg(target_os = "linux")]
 pub use command::{USAGE, answer, run};
+#[cfg(target_os = "linux")]
+pub(crate) use prints::rows;
+#[cfg(target_os = "linux")]
+pub(crate) use record::owner_line;
 
 /// The packages of a release with the programs each builds, a program by the name of its bin
 /// target. Each package is built by a command of its own, so each program gets the features
@@ -61,7 +65,7 @@ const PACKAGES: [(&str, &[&str]); 3] = [
 
 /// The program whose default build refuses every command line and so prints no set.
 #[cfg(target_os = "linux")]
-const OWNER: &str = "kestrike-owner";
+pub(crate) const OWNER: &str = "kestrike-owner";
 
 /// The program whose print stands in the record for the owner's file.
 #[cfg(target_os = "linux")]

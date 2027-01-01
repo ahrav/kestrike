@@ -1,8 +1,10 @@
-//! One library entry serves the readiness record's commands `check`, `judge`, `pin` and `digest`.
-//! [`command`] parses its arguments before any read. `check` reads and parses the record ahead of
-//! the committed context, then checks the record against that context; `judge` reads the owning
-//! judges' script files, the record, the context and the inputs file in that order, holds the
+//! One library entry serves the readiness record's commands `check`, `judge`, `decide`, `pin` and
+//! `digest`. [`command`] parses its arguments before any read. `check` reads and parses the record
+//! ahead of the committed context, then checks the record against that context; `judge` reads the
+//! owning judges' script files, the record, the context and the inputs file in that order, holds the
 //! checkout to the inputs' revision and writes the receipt to standard output or to `--output`;
+//! `decide` reads the files of a wave, judges the inputs as `judge` does and writes the wave's
+//! decision files, or refuses: it takes the record of the checkout alone and has no `--record`;
 //! `pin` reads the record at its resolved path, then the pinned files, and writes the record where a
 //! pin changed; `digest` prints the digest a rehearsal records for one runbook. Every path that a
 //! default or the context names stands under the root of the `Sources`. The entry writes each
@@ -14,14 +16,16 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::decide::{self, Asked, NAMES, decided, laid};
 use super::{
     Adapters, CONFIRMS, Caller, Committed, DEFERRED, GAMEDAY_JUDGES, INPUT_LIMIT, OwningJudges,
     PINS, RECORD_LIMIT, SUBJECT, check, checkout_commit, context, entry_digest, guard_output,
     modified_files, pinned, pinned_files, stored_bytes,
 };
 use crate::acceptance::{self, Digests, ExistingJudges, IMAGE, LANE_TIMEOUT, LaneAdapter, QUINT};
-use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
+use crate::args::{Check, Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
 use crate::hardware_lane::{profile_lane, registry_rows};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal, Watch};
@@ -79,12 +83,12 @@ pub const OWNING: OwningKeys = OwningKeys {
     tool: gameday_judge::NAME,
 };
 
-const USAGE: &str = "usage: readiness [-h] {check,judge,pin,digest} ...";
+const USAGE: &str = "usage: readiness [-h] {check,judge,pin,digest,decide} ...";
 const HELP: &str = concat!(
-    "usage: readiness [-h] {check,judge,pin,digest} ...\n\n",
+    "usage: readiness [-h] {check,judge,pin,digest,decide} ...\n\n",
     "Check the failover readiness record, judge its evidence and write its pins.\n\n",
     "positional arguments:\n",
-    "  {check,judge,pin,digest}\n\n",
+    "  {check,judge,pin,digest,decide}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
 );
@@ -121,6 +125,37 @@ const DIGEST_HELP: &str = concat!(
     "  -h, --help  show this help message and exit\n",
 );
 
+const DECIDE_USAGE: &str = concat!(
+    "usage: readiness decide [-h] --inputs INPUTS --receipt RECEIPT\n",
+    "                        --release RELEASE --build-record BUILD_RECORD\n",
+    "                        (--rollback-release RELEASE --rollback-until SECONDS | --no-way-back)\n",
+    "                        --zone ZONE --color COLOR --launch-agent NAME --change-author NAME\n",
+    "                        --until SECONDS --output DIRECTORY",
+);
+const DECIDE_HELP: &str = concat!(
+    "usage: readiness decide [-h] --inputs INPUTS --receipt RECEIPT\n",
+    "                        --release RELEASE --build-record BUILD_RECORD\n",
+    "                        (--rollback-release RELEASE --rollback-until SECONDS | --no-way-back)\n",
+    "                        --zone ZONE --color COLOR --launch-agent NAME --change-author NAME\n",
+    "                        --until SECONDS --output DIRECTORY\n\n",
+    "Judge the inputs again and write the wave's two decision files, or refuse and write none.\n\n",
+    "optional arguments:\n",
+    "  -h, --help                    show this help message and exit\n",
+    "  --inputs INPUTS               the inputs file of `judge`, of today's UTC date\n",
+    "  --receipt RECEIPT             the receipt that `judge` gave for these inputs today\n",
+    "  --release RELEASE             the text of the release that the wave starts\n",
+    "  --build-record BUILD_RECORD   the record that `build-record write` made of the release's build\n",
+    "  --rollback-release RELEASE    the text of the release that a rollback returns to\n",
+    "  --rollback-until SECONDS      the end of the rollback decision, in seconds since 1970\n",
+    "  --no-way-back                 the release has no way back, and the start decision says `none`\n",
+    "  --zone ZONE                   the number of the wave's zone\n",
+    "  --color COLOR                 the color that the wave starts\n",
+    "  --launch-agent NAME           who takes the decision, the record's launch role\n",
+    "  --change-author NAME          who wrote the change that the release brings\n",
+    "  --until SECONDS               the end of the start decision, in seconds since 1970\n",
+    "  --output DIRECTORY            where rollback.txt and start.txt are made; neither may stand\n",
+);
+
 const HELP_ROW: Opt = Opt {
     names: &["-h", "--help"],
     kind: Kind::Help,
@@ -130,14 +165,33 @@ const RECORDED: [Opt; 2] = [HELP_ROW, RECORD_ROW];
 const JUDGE: [Opt; 4] = [
     HELP_ROW,
     RECORD_ROW,
+    required(&["--inputs"], any),
+    optional(&["--output"]),
+];
+const DECIDE: [Opt; 14] = [
+    HELP_ROW,
+    required(&["--inputs"], any),
+    required(&["--receipt"], any),
+    required(&["--release"], any),
+    required(&["--build-record"], any),
+    optional(&["--rollback-release"]),
     Opt {
-        names: &["--inputs"],
+        names: &["--rollback-until"],
         kind: Kind::Value {
-            required: true,
-            check: any,
+            required: false,
+            check: decide::spelled::<u64>,
         },
     },
-    optional(&["--output"]),
+    Opt {
+        names: &["--no-way-back"],
+        kind: Kind::Flag,
+    },
+    required(&["--zone"], decide::spelled::<u16>),
+    required(&["--color"], decide::spelled::<u16>),
+    required(&["--launch-agent"], decide::named),
+    required(&["--change-author"], decide::named),
+    required(&["--until"], decide::spelled::<u64>),
+    required(&["--output"], any),
 ];
 const DIGEST: [Opt; 2] = [
     HELP_ROW,
@@ -157,6 +211,16 @@ const fn optional(names: &'static [&'static str]) -> Opt {
     }
 }
 
+const fn required(names: &'static [&'static str], check: Check) -> Opt {
+    Opt {
+        names,
+        kind: Kind::Value {
+            required: true,
+            check,
+        },
+    }
+}
+
 /// `run` builds the `Sources` of the checkout at `top` from the process's environment and runs
 /// [`command`] for `args`, the arguments behind the program's name, with the process's standard output
 /// and standard error. Where `top` does not resolve, `run` writes the refusal line to standard error
@@ -169,7 +233,8 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// children too, the tool `verify-receipts` of this process's image under [`LANE_TIMEOUT`], and
 /// Git's children of the checkout's commit and state and the rerun's child with no bound; it checks
 /// the hardware manifest's registry rows in the calling process. Where `--output` names a path,
-/// `judge` writes its receipt there, and the caller trusts each directory on that path. The caller
+/// `judge` writes its receipt there, and the caller trusts each directory on that path. `decide`
+/// starts what `judge` starts and makes its files in the directory that `--output` names. The caller
 /// also trusts
 /// the record that `--record` names and each directory on the path it resolves to, and keeps every
 /// other writer off that record while `pin` runs, since `pin` reads the record and, where a pin
@@ -180,6 +245,9 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays
 /// ignored.
 ///
+/// `run` takes the wall clock once, from [`wall`], and hands the number down: `decide` takes today
+/// and a decision's time of issue from it.
+///
 /// `run` returns 120 when a write to a standard stream returns an error. A write to a standard stream
 /// past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the handler of
 /// [`crate::stream::catch_file_size_signal`]; under SIGXFSZ's default action that write ends the
@@ -189,7 +257,13 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let (mut out, mut err) = (Unbuffered(stdout.as_fd()), Unbuffered(stderr.as_fd()));
     let environ = std::env::vars_os().collect();
-    started(top, args, environ, &mut out, &mut err)
+    started(top, args, environ, wall(), &mut out, &mut err)
+}
+
+/// The wall clock in whole seconds since 1970, or 0 where it stands ahead of that year.
+fn wall() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default().as_secs()
 }
 
 /// `started` builds the `Sources` of the checkout at `top` over `environ` and runs [`command`], or
@@ -198,23 +272,26 @@ fn started(
     top: &Path,
     args: &[OsString],
     environ: Environ,
+    now: u64,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
     match checkout_sources(top, environ) {
-        Ok(mut sources) => command(args, &mut sources, out, err),
+        Ok(mut sources) => command(args, &mut sources, now, out, err),
         Err(error) => refused(err, &unresolved(top, &error)),
     }
 }
 
 /// `command` parses `args` before any read and runs the command over `sources`, whose root holds the
-/// record where `--record` is absent and every file the context reads. A command's text reaches `out`
+/// record where `--record` is absent and every file the context reads. `now` is the wall clock in
+/// seconds since 1970, which `decide` alone reads. A command's text reaches `out`
 /// by one call of `written`, behind every read, check and write. `command` returns 0 behind help or the
 /// command's text, the exit of [`ready_exit`] behind a receipt of `judge`, 2 behind a usage text or the
 /// refusal line on `err`, and 120 where a write or a flush of `out` or `err` fails.
 fn command(
     args: &[OsString],
     sources: &mut Sources,
+    now: u64,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
@@ -236,13 +313,17 @@ fn command(
             word: "digest",
             reader: reader("readiness digest", DIGEST_USAGE, DIGEST_HELP, &DIGEST),
         },
+        Word {
+            word: "decide",
+            reader: reader("readiness decide", DECIDE_USAGE, DECIDE_HELP, &DECIDE),
+        },
     ];
     let (printed, exit) = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
         Parsed::Help(text) => (text, 0),
         Parsed::Refused { code, text } => {
             return written(err, &text).map_or(STREAM_FAILED, |()| code);
         }
-        Parsed::Run((word, values)) => match commanded(words[word].word, &values, sources) {
+        Parsed::Run((word, values)) => match commanded(words[word].word, &values, sources, now) {
             Ok(printed) => printed,
             Err(refusal) => return refused(err, &refusal),
         },
@@ -258,7 +339,12 @@ fn command(
 }
 
 /// `commanded` returns the output text for `word` with the command's exit.
-fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(String, u8), Refusal> {
+fn commanded(
+    word: &str,
+    values: &Values,
+    sources: &mut Sources,
+    now: u64,
+) -> Result<(String, u8), Refusal> {
     let root = sources.root().to_path_buf();
     let record = || {
         values
@@ -276,7 +362,15 @@ fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(Stri
             let digest = entry_digest(&Text::from_os(runbook), &root, sources)?;
             Ok(done(format!("{digest}\n")))
         }
-        "judge" => judged(values, &record(), &root, sources),
+        "judge" => judged(values, &record(), &root, sources, |judgment| {
+            answered(values, judgment)
+        }),
+        "decide" => {
+            let asked = Asked::read(values)?;
+            judged(values, &root.join(RECORD), &root, sources, |judgment| {
+                written_down(values, &asked, now, judgment).map(done)
+            })
+        }
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
 }
@@ -360,11 +454,25 @@ fn digests(owning: &Object) -> Digests {
     }
 }
 
+/// What [`judged`] hands the command that asked for the judgment.
+struct Judgment<'a> {
+    record: &'a Value,
+    receipt: &'a Value,
+    /// The receipt's text, as [`rendered`] lays it out.
+    text: String,
+    /// The record's path and the inputs file's.
+    named: [PathBuf; 2],
+    adapters: &'a Adapters<'a>,
+}
+
+/// `judged` judges the inputs that `values` name under the record at `record` and hands the receipt
+/// to `answer`, behind every check of the checkout.
 fn judged(
     values: &Values,
     record: &Path,
     root: &Path,
     sources: &mut Sources,
+    answer: impl FnOnce(Judgment<'_>) -> Result<(String, u8), Refusal>,
 ) -> Result<(String, u8), Refusal> {
     let watch = Watch::over(root);
     let owning = owning_map();
@@ -373,7 +481,7 @@ fn judged(
     let inputs_path = PathBuf::from(
         values
             .get("--inputs")
-            .expect("the reader requires the inputs of `judge`"),
+            .expect("the reader requires the inputs of a judgment"),
     );
     let (inputs, inputs_sha256) = document(&inputs_path, "inputs file", None)?;
     let environ = sources.environ().clone();
@@ -459,17 +567,51 @@ fn judged(
     );
     held(&watch)?;
     drop(watch);
-    let text = rendered(&receipt)?;
-    let exit = ready_exit(&receipt)?;
+    answer(Judgment {
+        record: &parsed,
+        receipt: &receipt,
+        text: rendered(&receipt)?,
+        named: [record.to_path_buf(), inputs_path],
+        adapters: judges.adapters(),
+    })
+}
+
+/// `answered` is the text and the exit of `judge`: the receipt, or no text behind its write to
+/// `--output`.
+fn answered(values: &Values, judgment: Judgment<'_>) -> Result<(String, u8), Refusal> {
+    let exit = ready_exit(judgment.receipt)?;
     let Some(output) = values
         .get("--output")
         .filter(|output| !output.is_empty() && *output != "--")
     else {
-        return Ok((text, exit));
+        return Ok((judgment.text, exit));
     };
-    let named = [record.to_path_buf(), inputs_path];
-    published(output, judges.adapters(), &named, &text)?;
+    published(output, judgment.adapters, &judgment.named, &judgment.text)?;
     Ok((String::new(), exit))
+}
+
+/// `written_down` makes the decision files of `asked` from `judgment` in the directory that
+/// `--output` names and returns their lines. [`guard_output`] keeps them out of the evidence.
+fn written_down(
+    values: &Values,
+    asked: &Asked,
+    now: u64,
+    judgment: Judgment<'_>,
+) -> Result<String, Refusal> {
+    let directory = values.get("--output");
+    let directory = Path::new(directory.expect("the reader requires the output of `decide`"));
+    for name in NAMES {
+        let path = Text::from_os(directory.join(name).as_os_str());
+        guard_output(&path, judgment.adapters, &judgment.named)?;
+    }
+    let (Value::Object(record), Value::Object(receipt)) = (judgment.record, judgment.receipt)
+    else {
+        unreachable!("the judge gives an object as the receipt of a record that is an object");
+    };
+    laid(
+        directory,
+        &decided(asked, record, receipt, &judgment.text, now)?,
+    )
 }
 
 /// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the

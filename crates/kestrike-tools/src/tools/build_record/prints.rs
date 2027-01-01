@@ -55,7 +55,7 @@ fn family(line: &str) -> Option<&str> {
 
 /// The rows of the print `text` under `digest`, each with its line feed, where the text is a
 /// print of PRINT-FORM whose digest line states `digest`.
-fn rows<'t>(text: &'t str, digest: &str) -> Option<&'t str> {
+pub(crate) fn rows<'t>(text: &'t str, digest: &str) -> Option<&'t str> {
     let rows = text.strip_prefix("format-set=1\nexecutable-sha256=")?;
     let rows = rows.strip_prefix(digest)?.strip_prefix('\n')?;
     let mut names = Vec::new();

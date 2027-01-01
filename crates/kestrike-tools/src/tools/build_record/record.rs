@@ -57,6 +57,18 @@ pub(super) fn text(commit: &str, outputs: &[Output], prints: &[(&str, String)]) 
     text
 }
 
+/// The revision that the record `text` states and the digest on the one line of its owner, each as
+/// written. None where the text does not open with the form's first two lines or holds no such
+/// line or several. No other line is read: `kestrike-inspect formats built` reads a record whole.
+pub(crate) fn owner_line(text: &str) -> Option<(&str, &str)> {
+    let stated = text.strip_prefix("build-record=1\nsource-revision=")?;
+    let (revision, lines) = stated.split_once('\n')?;
+    let opening = format!("output={OWNER} executable-sha256=");
+    let mut owners = (lines.lines()).filter_map(|line| line.strip_prefix(opening.as_str()));
+    let (digest, _) = owners.next()?.split_once(" set-printed-by=")?;
+    owners.next().is_none().then_some((revision, digest))
+}
+
 /// The name under which the record's text is written, beside the record's own name.
 const WRITING: &str = "build-record.writing";
 

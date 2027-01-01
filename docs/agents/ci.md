@@ -4428,6 +4428,63 @@ is the named human who authorizes each writable wave in a separate artifact.
 The module documentation of `crates/kestrike-tools/src/readiness/mod.rs` states the inputs and the
 grade rules.
 
+### The decision of a wave
+
+```sh
+bash scripts/tool.sh --fresh-build DIR readiness decide --inputs F --receipt F \
+  --release F --build-record F --rollback-release F --rollback-until SECONDS \
+  --zone N --color N --launch-agent NAME --change-author NAME --until SECONDS --output DIRECTORY
+```
+
+`readiness decide` turns a receipt of `readiness judge` into the two decision files of one deploy wave,
+`rollback.txt` and `start.txt` in DIRECTORY, or it refuses with exit 2 and one line, and writes neither. It
+prints the SHA-256 and the path of each file in the form that `sha256sum -c` reads. It writes no directory
+file: whoever holds the zone's directory names the two digests there
+([the two decisions](reconciler.md#the-zones-two-decisions)). It fills no role, budget, age or gate. On
+the committed record it refuses, since both authority roles are null and gates are open.
+
+Run it from the checkout that `judge` ran in, on the day that the inputs name. It takes no `--record`: a
+decision stands on the record of the revision, and a receipt of another record is refused. It judges the
+inputs again, with every check of `judge`, and then refuses at the first of these:
+
+1. The inputs' `date` is not today, by the UTC day of the wall clock, which the run reads once. That
+   reading is also the decisions' time of issue.
+2. The receipt differs in a byte from the one that this run gives.
+3. A gate is open, or the evidence contradicts a lifted one.
+4. An item is unresolved without an accepted exception, one past its age among them, or a failure class has
+   no row. The run reads neither `ready` nor `recommended_verdict`, and an accepted exception refuses
+   nothing.
+5. The launch agent is not the record's launch role, or is the change author, with letter case, a leading
+   `@` and surrounding space set aside. The record's check refuses a launch role that is the risk role.
+6. The release's `target` is not the `kestrike-owner` of the build record, or that record names another
+   commit than the receipt's `revision`.
+7. The release, or the one that a rollback returns to, does not order the color.
+8. The start decision's end is past, or lies behind the receipt's last day, `valid_until`, which counts
+   whole. A receipt that states none is refused. The rollback decision ends no earlier than the start's.
+
+A release with no way back takes `--no-way-back` in the place of the two rollback options. The run then
+makes `start.txt` alone, and that file reads `rollback=none`. An existing file is never replaced, and where
+the second file cannot be written the first is removed. A run that is killed between the two leaves
+`rollback.txt` alone: that file starts no wave, and the directory is the caller's to clear.
+
+A release file holds the text that `release_text` of `crates/kestrike/src/failover/rollout/decision.rs`
+gives for the release; no program writes it to a file yet. The build record is the file that
+[`build-record write`](tools.md#the-tool-build-record) makes.
+
+What a made file does not show:
+
+- That anybody with authority took the decision. Nothing proves who ran the command.
+- That the change author is who the command line says. The second agent's read of the change holds the name
+  against the history.
+- Who made the build record. It carries no signature, so the run holds what the record says. It holds the
+  rollback's target to no commit: the evidence for that release is that it ran.
+- That the zone's directory names the decision. The run makes no edit of that file.
+
+The two files of `crates/kestrike/src/failover/wave_decision_examples/` are what a made record with every
+gate lifted gives, and the cases of the gate's reader read the same two. They hold the digest of a made
+receipt, so a change of the receipt's form changes both files and the digests in
+`crates/kestrike/src/failover/rollout_tests/decision_file.rs`.
+
 ### The game-day judge
 
 `bash scripts/tool.sh gameday-judge --evidence DIR --record FILE`, the Rust

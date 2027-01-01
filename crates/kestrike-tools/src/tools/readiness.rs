@@ -1,4 +1,4 @@
-//! `run` serves the readiness record's commands `check`, `judge`, `pin` and `digest` through
+//! `run` serves the readiness record's commands `check`, `judge`, `pin`, `digest` and `decide` through
 //! [`crate::readiness::run`], with SIGXFSZ caught ahead of it, on a thread whose stack holds
 //! `STACK` bytes.
 

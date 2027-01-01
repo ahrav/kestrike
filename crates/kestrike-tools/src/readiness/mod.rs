@@ -1,9 +1,10 @@
-//! [`run`] serves the four commands of the failover readiness record. `check` validates the
+//! [`run`] serves the five commands of the failover readiness record. `check` validates the
 //! record: the gates that keep failover closed, the pins of the files `check` reads, each failure
 //! scenario's evidence by kind, the graded items and their floors, the wave plan and authority
 //! roles, and the runbook index against the alarm catalog. `judge` grades supplied evidence against
 //! the record to produce a readiness recommendation. `pin` writes the record's pins from the files
-//! they name, and `digest` prints the digest a rehearsal records for one runbook.
+//! they name, `digest` prints the digest a rehearsal records for one runbook, and `decide` makes
+//! the two decision files of a deploy wave from a receipt of `judge`, or refuses.
 //!
 //! # The record
 //!
@@ -696,6 +697,27 @@
 //!
 //! `digest RUNBOOK` prints [`entry_digest`] of the runbook under the checkout's root, the value an
 //! entry's `verified_sha256` records, and a line feed, and exits 0.
+//!
+//! # `decide`
+//!
+//! `decide` judges an inputs file again, as `judge` does, and writes `rollback.txt` and `start.txt`
+//! in the directory `--output` names, the decision files that the deploy gate reads. It judges under
+//! the checkout's own record and takes no other. It prints the
+//! SHA-256 and the path of each and exits 0. It exits 2 and writes neither file where the judgment
+//! refuses or one of its own rules does. The head of `decide.rs` states what a made file does not
+//! show, and `decided` there states the rules in their order.
+//!
+//! - The inputs are of today, by the UTC day of the one reading of the wall clock that [`run`] makes.
+//! - The receipt that `--receipt` names holds the bytes that this judgment gives.
+//! - No gate is open or contradicted, and no item is unresolved without an accepted exception:
+//!   `decide` asks [`verdict`] for the reasons that block, and reads neither `ready` nor
+//!   `recommended_verdict`. An accepted exception does not refuse a decision.
+//! - The launch agent is the record's launch role and is not the change author, by [`same_person`].
+//! - The release's target is the `kestrike-owner` of the build record that `--build-record` names,
+//!   and that record names the receipt's revision.
+//! - The start decision ends no later than the receipt's last day, which a receipt has to state.
+//! - The rollback decision is made in the same run. A release with no way back takes
+//!   `--no-way-back`, and its start decision reads `rollback=none`.
 
 mod adapters;
 mod check;
@@ -705,6 +727,9 @@ mod classes;
 mod command;
 mod committed;
 mod constants;
+mod decide;
+#[cfg(test)]
+pub(crate) mod decide_support;
 mod decode;
 #[cfg(test)]
 pub(crate) mod documents_support;
@@ -728,6 +753,7 @@ mod receipt;
 mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
+mod release;
 mod rerun;
 mod runbooks;
 mod scan;

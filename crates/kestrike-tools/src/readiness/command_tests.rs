@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 
 use super::{
     ACCEPTANCE, HIT_GATE, OWNING, RECORD, command, digests, owning_map, ready_exit, rendered,
-    started,
+    started, wall,
 };
 use crate::acceptance::{self, QUINT};
 use crate::environ::{get, set};
@@ -33,8 +33,9 @@ use crate::measurement_frame::frame_support::{Tree, written};
 use crate::measurement_frame::test_support::{Opens, shell_word};
 use crate::measurement_frame::tracked_tree::{commit, git, starts};
 use crate::measurement_frame::{RECORDS_PATH, Sources, checkout_sources};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
+use crate::readiness::decide_support::{BACK, BUILD, FORTH, NOW};
 use crate::readiness::runbooks::tests::{self as runbooks, expected, laid, opened, planted};
 use crate::readiness::sources::tests::built;
 use crate::readiness::{
@@ -99,9 +100,13 @@ fn row(name: &str) -> &'static Object {
 type Ran = (u8, String, String);
 
 fn ran(args: &[&str], sources: &mut Sources) -> Ran {
+    ran_at(0, args, sources)
+}
+
+fn ran_at(now: u64, args: &[&str], sources: &mut Sources) -> Ran {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = command(&args, sources, &mut out, &mut err);
+    let code = command(&args, sources, now, &mut out, &mut err);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the entry writes UTF-8");
     (code, text(out), text(err))
 }
@@ -111,7 +116,7 @@ fn ran(args: &[&str], sources: &mut Sources) -> Ran {
 fn ran_within(limit: usize, args: &[&str], sources: &mut Sources) -> Ran {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = crate::heap::limited(limit, || command(&args, sources, &mut out, &mut err));
+    let code = crate::heap::limited(limit, || command(&args, sources, 0, &mut out, &mut err));
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the entry writes UTF-8");
     (code, text(out), text(err))
 }
@@ -447,8 +452,11 @@ fn changed(before: &[(String, Vec<String>)], after: &[(String, Vec<String>)]) ->
     Value::Object(shown)
 }
 
+/// A recorded text under the entry's name, with the one word that the script lacks in each list.
 fn program(text: &str) -> String {
     text.replace("readiness.py", "readiness")
+        .replace(",digest}", ",digest,decide}")
+        .replace("'digest')", "'digest', 'decide')")
 }
 
 fn args_of(row: &Object, base: &Path) -> Vec<String> {
@@ -2018,7 +2026,7 @@ fn streamed(args: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let scratch = Scratch::new("readiness-streams");
     let mut sources = bare(&scratch.0, &scratch.0);
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    command(&args, &mut sources, out, err)
+    command(&args, &mut sources, 0, out, err)
 }
 
 #[test]
@@ -2118,7 +2126,10 @@ fn a_top_that_does_not_resolve_is_refused_ahead_of_the_parse() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let absent = scratch.0.join("loop");
     symlink(&absent, &absent).expect("the loop is made");
-    assert_eq!(started(&absent, &help, Vec::new(), &mut out, &mut err), 2);
+    assert_eq!(
+        started(&absent, &help, Vec::new(), 0, &mut out, &mut err),
+        2
+    );
     let err = String::from_utf8(err).expect("UTF-8");
     assert!(out.is_empty());
     assert!(
@@ -2132,7 +2143,7 @@ fn a_top_that_does_not_resolve_is_refused_ahead_of_the_parse() {
     assert_eq!(err.lines().count(), 1);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
-        started(&scratch.0, &help, Vec::new(), &mut out, &mut err),
+        started(&scratch.0, &help, Vec::new(), 0, &mut out, &mut err),
         0
     );
     assert!(err.is_empty());
@@ -2883,6 +2894,184 @@ fn judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision() {
     assert!(judging.probed(COMMIT_PROBE));
     assert!(judging.probed(STATUS_PROBE));
     assert!(judging.probed(HIDDEN_PROBE));
+}
+
+/// The words of `decide` over the files of `case`, with the ends of the two example files.
+fn deciding(case: &Case, output: &str) -> Vec<String> {
+    let mut words = vec!["decide".to_owned()];
+    for (option, name) in [
+        ("--inputs", "inputs.json"),
+        ("--receipt", "receipt.json"),
+        ("--release", "release"),
+        ("--build-record", "build-record"),
+        ("--rollback-release", "rollback-release"),
+    ] {
+        words.extend([option.to_owned(), case.path(name)]);
+    }
+    for (option, value) in [
+        ("--rollback-until", "1799658000"),
+        ("--zone", "7"),
+        ("--color", "2"),
+        ("--launch-agent", "launch"),
+        ("--change-author", "author"),
+        ("--until", "1799056800"),
+        ("--output", output),
+    ] {
+        words.extend([option.to_owned(), value.to_owned()]);
+    }
+    words
+}
+
+/// The whole command over the twin checkout, whose record opens gates: it judges the inputs again,
+/// takes today from the number that the entry hands down, and makes no file. The output directory of
+/// the last run lies in a lane's evidence.
+#[test]
+fn decide_judges_again_and_makes_no_file_under_a_receipt_that_it_refuses() {
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    let (output, lane) = (case.path("decisions"), case.path("lane"));
+    for directory in [&output, &lane] {
+        made(Path::new(directory), 0o700);
+    }
+    for (name, text) in [
+        ("release", FORTH),
+        ("rollback-release", BACK),
+        ("build-record", BUILD),
+    ] {
+        written(Path::new(&case.path(name)), text.as_bytes());
+    }
+    let head = judging.head.clone();
+    let inputs = format!(
+        r#"{{"revision": "{head}", "date": "2027-01-04",
+            "lanes": [{{"job": "workspace", "module": null, "evidence": "{lane}"}}]}}"#
+    );
+    let inputs = case.file("inputs.json", &json::parse(&inputs).expect("JSON"));
+    let given = case.path("receipt.json");
+    let (code, _, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &given]);
+    assert_eq!((code, err.as_str()), (1, ""));
+    let mut decide = |now: u64, output: &str| {
+        let words = deciding(&case, output);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        ran_at(now, &words, &mut judging.sources)
+    };
+    let (code, out, err) = decide(NOW, &output);
+    assert_eq!((code, out.as_str()), (2, ""));
+    let open = "readiness: refused: open gates, 19 in all: end-contract: ";
+    assert!(err.starts_with(open), "{err}");
+    let tomorrow = "the inputs are of the day 2027-01-04, and today is 2027-01-05";
+    let expected = (2, String::new(), refusal(tomorrow));
+    assert_eq!(decide(NOW + 86_400, &output), expected);
+    let whole = fs::read_to_string(&given).expect("the receipt reads");
+    let edited = whole.replace("\"ready\": false", "\"ready\": true");
+    assert_ne!(edited, whole);
+    fs::write(&given, edited).expect("the receipt is edited");
+    let other = "the receipt holds other bytes than the one that this run gives for the inputs";
+    let expected = (2, String::new(), refusal(other));
+    assert_eq!(decide(NOW, &output), expected);
+    let (code, _, err) = decide(NOW, &lane);
+    assert_eq!(code, 2);
+    assert!(err.contains("names evidence this run read"), "{err}");
+    for directory in [&output, &lane] {
+        assert_eq!(names_in(Path::new(directory)), [""; 0]);
+    }
+}
+
+/// The command line is refused ahead of every read: no file that it names stands.
+#[test]
+fn decide_takes_each_answer_in_its_one_form_and_one_answer_on_the_way_back() {
+    let case = Case::new();
+    let mut sources = bare(&case.scratch.0, &case.scratch.0);
+    let mut decide = |edit: &dyn Fn(&mut Vec<String>)| {
+        let mut words = deciding(&case, "decisions");
+        edit(&mut words);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let (code, out, err) = ran_at(NOW, &words, &mut sources);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        err.lines().last().expect("a refusal has a line").to_owned()
+    };
+    let value = |option: &str, value: &str| {
+        let (option, value) = (option.to_owned(), value.to_owned());
+        move |words: &mut Vec<String>| {
+            let at = words.iter().position(|word| *word == option);
+            words[at.expect("the option stands") + 1] = value.clone();
+        }
+    };
+    let number = "is no number in its one spelling, or is past the field's bound";
+    let name = "is not 1 to 128 printable ASCII characters with no space";
+    let long = "a".repeat(129);
+    for (option, given, rule) in [
+        ("--zone", "65536", number),
+        ("--color", "02", number),
+        ("--until", "+1", number),
+        ("--rollback-until", "1.5", number),
+        ("--launch-agent", "the agent", name),
+        ("--launch-agent", "", name),
+        ("--change-author", "\u{e4}", name),
+        ("--change-author", &long, name),
+    ] {
+        let expected = format!("readiness decide: error: argument {option}: '{given}' {rule}");
+        assert_eq!(decide(&value(option, given)), expected);
+    }
+    let absent = " is unreadable: No such file or directory";
+    let longest = decide(&value("--change-author", &"a".repeat(128)));
+    assert!(longest.ends_with(absent), "{longest}");
+    let (release, until, none) = ("--rollback-release", "--rollback-until", "--no-way-back");
+    for (dropped, added) in [
+        (&[release, until][..], None),
+        (&[until], None),
+        (&[release], None),
+        (&[], Some(none)),
+        (&[until], Some(none)),
+    ] {
+        let sentence = "a decision needs --rollback-release with --rollback-until, or \
+                        --no-way-back alone for a release that has no way back";
+        let refused = decide(&way_back(dropped, added));
+        assert_eq!(
+            format!("{refused}\n"),
+            refusal(sentence),
+            "{dropped:?} {added:?}"
+        );
+    }
+    let alone = decide(&way_back(&[release, until], Some(none)));
+    assert!(alone.ends_with(absent), "{alone}");
+    let another = |words: &mut Vec<String>| words.extend(["--record", "x"].map(str::to_owned));
+    let unknown = "readiness: error: unrecognized arguments: --record x";
+    assert_eq!(
+        decide(&another),
+        unknown,
+        "a decision takes no other record"
+    );
+}
+
+/// An edit of the words of [`deciding`]: each option of `dropped` goes with its value, and `added`
+/// stands behind the rest.
+fn way_back(dropped: &[&str], added: Option<&str>) -> impl Fn(&mut Vec<String>) {
+    move |words| {
+        for option in dropped {
+            let at = words.iter().position(|word| word == option);
+            let at = at.expect("the option stands");
+            words.drain(at..at + 2);
+        }
+        words.extend(added.map(str::to_owned));
+    }
+}
+
+/// The kernel stamps a file with the same clock, in whole seconds of its own count, which may stand
+/// a few milliseconds behind.
+#[test]
+fn the_wall_clock_of_a_run_counts_the_kernel_s_seconds() {
+    let scratch = Scratch::new("readiness-wall");
+    let stamped = |name: &str| {
+        let path = scratch.0.join(name);
+        fs::write(&path, "").expect("the file is written");
+        let seconds = fs::metadata(&path).expect("the file stands").mtime();
+        u64::try_from(seconds).expect("the clock stands behind 1970")
+    };
+    let (ahead, read, behind) = (stamped("ahead"), wall(), stamped("behind"));
+    assert!(
+        (ahead..=behind + 1).contains(&read),
+        "{ahead} {read} {behind}"
+    );
 }
 
 #[test]
