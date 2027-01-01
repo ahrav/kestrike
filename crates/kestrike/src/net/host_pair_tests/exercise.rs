@@ -4153,6 +4153,41 @@ fn release_words<'w>(state: &'w str, serving: &'w str) -> Option<Vec<&'w str>> {
     Some(vec!["--release", "--state-dir", state, "--volume", volume])
 }
 
+/// Whether `bind`, the words of a case's bind, name one state directory, as each case's release does:
+/// a bind that holds `--other-state-dir` consults a second one.
+fn one_release(bind: &[&str]) -> Result<(), &'static str> {
+    let two = "KESTRIKE_OWNER_BIND holds --other-state-dir, and the case's release consults one \
+               directory";
+    match bind.contains(&"--other-state-dir") {
+        true => Err(two),
+        false => Ok(()),
+    }
+}
+
+/// Holds the supervisor's record, as it reads behind a form's interval of service and ahead of its
+/// stop, to the child of `named`, the readiness line or the restart's: it is the record's newest, has
+/// no end and serves now ([`serves_now`]). A child that ended inside the interval still gives a stop
+/// at status 0 and a release. The error names the child, with what the record holds in its place.
+fn served_through(
+    runs: Option<&[crate::bind::supervise::Run]>,
+    named: &str,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+) -> Result<(), String> {
+    let child = word_of(named, "incarnation=").unwrap_or("unnamed");
+    let newest = runs.and_then(<[_]>::last);
+    let number = newest.map(|run| run.start.incarnation.get().to_string());
+    if number.as_deref() == Some(child) && newest.is_some_and(|run| serves_now(run, running)) {
+        return Ok(());
+    }
+    let end = newest.and_then(|run| run.end.as_ref());
+    let end = end.map_or("no end".to_owned(), |end| end.waited.to_string());
+    let number = number.as_deref().unwrap_or("none");
+    Err(format!(
+        "the child of the interval, incarnation={child}, does not serve ahead of the case's stop: the \
+         record's newest child is incarnation={number} with {end}"
+    ))
+}
+
 /// What one of the three owner-side cases does beside the start, the serve time, the stop and the release.
 #[derive(Clone, Copy)]
 enum Beside {
@@ -5095,8 +5130,13 @@ fn supervised(beside: Beside) {
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let serve = Duration::from_secs(seconds);
     let bind: Vec<&str> = bind.split(' ').collect();
+    one_release(&bind).unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
     let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
+    // stands behind it; the file's absence behind the release is then a change that the case saw. It
+    // is held ahead of the default build's probe, whose failure leaves no earlier run's file unseen.
+    assert!(absent(), "a mappings file stands ahead of `start`");
     if let Some(refusing) = refusing {
         let refusing = word(refusing);
         let (status, out) = ran(&refusing, &["start", "--config", &config, "--", bind[0]]);
@@ -5107,9 +5147,6 @@ fn supervised(beside: Beside) {
         );
         eprintln!("observe: default-build status 2 and nothing on standard output");
     }
-    // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
-    // stands behind it; the file's absence behind the release is then a change that the case saw.
-    assert!(absent(), "a mappings file stands ahead of `start`");
     // A kill form starts only over a state directory that holds this cycle's state alone and over a
     // volume that it read as zeros whole.
     let cleared = kill.then(|| {
@@ -5135,7 +5172,7 @@ fn supervised(beside: Beside) {
     eprintln!("owner supervised and serving: {serving}");
     let since = Instant::now();
     let directory = std::path::Path::new(&state);
-    let rest = if let Some(minute) = minute {
+    let (rest, through) = if let Some(minute) = minute {
         let cleared = cleared
             .as_ref()
             .expect("the kill form's read of its volume");
@@ -5190,8 +5227,9 @@ fn supervised(beside: Beside) {
         if let Err(what) = served {
             unmet(&what);
         }
-        Duration::ZERO
+        (Duration::ZERO, None)
     } else {
+        let mut through = serving.to_owned();
         if matches!(beside, Beside::Stop) {
             std::thread::sleep(serve / 2);
             let (status, proof) = ran(&binary, &["stop-proven", "--config", &config]);
@@ -5212,10 +5250,17 @@ fn supervised(beside: Beside) {
             };
             eprintln!("observe: {proof}");
             eprintln!("observe: {restart}");
+            through = restart.to_owned();
         }
-        serve.saturating_sub(since.elapsed())
+        (serve.saturating_sub(since.elapsed()), Some(through))
     };
     std::thread::sleep(rest);
+    // A form with no kill reads its interval behind it: the interval's child serves ahead of the stop.
+    if let Some(named) = &through {
+        let runs = recorded_whole(directory).ok();
+        let served = served_through(runs.as_deref(), named, &crate::bind::supervise::running);
+        served.unwrap_or_else(|ended| panic!("{ended}"));
+    }
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
     if kill && status != Some(0) {
         // Behind a kill, a stop that failed ends the cycle with its rows and no second stop.
@@ -7272,6 +7317,7 @@ fn succeeded(side: Side) {
     one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let bind: Vec<&str> = bind.split(' ').collect();
+    one_release(&bind).unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
     let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
@@ -7564,8 +7610,9 @@ fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), S
     match &newest.end {
         Some(end) if same && matches!(end.waited, Waited::Exit(0)) => {
             let (at, proven) = (end.at_us.to_string(), word_of(proof, "end_us="));
+            let read = proven.map_or("no end_us".to_owned(), |proven| format!("end_us={proven}"));
             let other = format!(
-                "the record's newest child behind the mask ended at {at} and the proof's at {proven:?}"
+                "the record's newest child behind the mask ended at_us={at} and the proof reads {read}"
             );
             (proven == Some(at.as_str())).then_some(()).ok_or(other)
         }
@@ -7597,8 +7644,11 @@ fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), S
 fn ended_behind(state: &std::path::Path, proof: &str) -> Result<(), String> {
     use std::os::unix::fs::FileExt;
     let named = |error: std::io::Error| {
-        let state = state.display();
-        format!("the supervisor's record behind the mask: {state}: {error}")
+        // An error that names the record's own path names the state's: the path stands once.
+        let (state, error) = (state.display().to_string(), error.to_string());
+        let place = [state.as_str(), ": "].concat();
+        let place = if error.contains(&state) { "" } else { &place };
+        format!("the supervisor's record behind the mask: {place}{error}")
     };
     let held = crate::bind::HeldDirectory::open(state).map_err(named)?;
     let read = crate::bind::supervise::reader::newest_run(&held, state).map_err(named)?;
@@ -7614,8 +7664,11 @@ fn ended_behind(state: &std::path::Path, proof: &str) -> Result<(), String> {
     let from = length - tail.len() as u64;
     record.read_exact_at(&mut tail, from).map_err(named)?;
     let (volume, child) = (newest.start.volume.as_str(), newest.start.incarnation.get());
-    let end = format!("end volume={volume} incarnation={child} ");
+    let at_us = newest.end.as_ref().map_or(0, |end| end.at_us);
+    let end = format!("end volume={volume} incarnation={child} at_us={at_us} exit=0 ");
     let whole = tail.strip_suffix(b"\n");
+    // A read that begins inside the file and holds one line feed alone holds no whole last line.
+    let whole = whole.filter(|whole| from == 0 || whole.contains(&b'\n'));
     let last = whole.and_then(|whole| whole.rsplit(|byte| *byte == b'\n').next());
     match last.is_some_and(|line| line.starts_with(end.as_bytes())) {
         true => Ok(()),
@@ -7927,13 +7980,14 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
     }
     let none = Err("the supervisor's record shows no child behind the mask".to_owned());
     assert_eq!(read(String::new()), none);
-    // The proof's end is the record's: a proof of another end than the `end` line's is another one,
-    // where a read that held the child and its exit alone passes it.
+    // The proof's end is the record's: a proof of another end than the `end` line's, and one with no
+    // `end_us`, is another one, where a read that held the child and its exit alone passes each.
     let whole = crate::bind::supervise::runs(format!("{served}{stopped}").as_bytes());
-    let other =
-        "the record's newest child behind the mask ended at 5200 and the proof's at Some(\"5201\")";
+    let other = "the record's newest child behind the mask ended at_us=5200 and the proof reads";
     let moved = ended_last(&whole, &proof.replace("end_us=5200", "end_us=5201"));
-    assert_eq!(moved, Err(other.to_owned()));
+    assert_eq!(moved, Err(format!("{other} end_us=5201")));
+    let unread = ended_last(&whole, &proof.replace(" end_us=5200", ""));
+    assert_eq!(unread, Err(format!("{other} no end_us")));
     // The read behind the mask is the kill's own, under the record's rule: a record that ends with
     // the proof's child at exit 0 and then a whole `start` line that reads as no child has no newest
     // child, where a read of the listed children takes the proof's child for it.
@@ -7950,22 +8004,65 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
     assert_eq!(ended_behind(&state, proof), Ok(()));
     // The half of the rule that stands in `ended_behind` alone. A later whole child is the record's
     // newest, which a read that dropped `ended_last` passes. A later child whose `start` write was
-    // cut and closed by a carriage return reads as no child, and the record's last bytes show it,
-    // where a read of the newest child alone passes. A record that its group can write is turned down
-    // by the rule of owner and mode, which a read with no such rule passes.
+    // cut reads as no child, and the record's last bytes show it in each form that the writer leaves:
+    // closed by a next write of two bytes; closed and followed by a whole line of that child, which a
+    // check of a last line's carriage return alone passes; and with no line feed behind it. A second
+    // `end` line of the proof's child, at another time and by a signal, is none of the newest child's
+    // own end, which a check of the line's first words passes, and a last line that begins ahead of
+    // the bytes read is no whole line. The `start` lines hold no digest field, as a line of an earlier
+    // build, which the reader takes with its digest unread: this read holds no digest.
     std::fs::write(&record, format!("{served}{stopped}{later}{went}")).unwrap();
     let newer = Err(format!("{newest} 3 of vol-0a with exit=0"));
     assert_eq!(ended_behind(&state, proof), newer);
-    std::fs::write(&record, format!("{served}{stopped}{}\r\n", &later[..30])).unwrap();
     let open = "the supervisor's record behind the mask does not end with the whole end line of \
                 the proof's child";
-    assert_eq!(ended_behind(&state, proof), Err(open.to_owned()));
+    let (cut, twice) = (
+        &later[..30],
+        stopped.replace("=5200 exit=0", "=7000 signal=15"),
+    );
+    let tails = [
+        format!("{cut}\r\n"),
+        format!("{cut}\r\nstatus volume=vol-0a incarnation=3 at_us=6100 phase=Serving\n"),
+        cut.to_owned(),
+        format!("{cut}\r\n{twice}"),
+        format!("x{:<4095}\n", stopped.trim_end()),
+    ];
+    for tail in tails {
+        std::fs::write(&record, format!("{served}{stopped}{tail}")).unwrap();
+        let ended = ended_behind(&state, proof);
+        assert_eq!(ended, Err(open.to_owned()), "{tail:.40}");
+    }
+    // A read that fails names the state's path once, a directory that is absent among them.
+    let once = |line: &str| line.matches(&*state.to_string_lossy()).count() == 1;
+    let unread = ended_behind(&state.join("none"), proof).expect_err("an absent directory");
+    assert!(once(&unread), "{unread}");
     std::fs::write(&record, format!("{served}{stopped}")).unwrap();
     let shared = std::os::unix::fs::PermissionsExt::from_mode(0o664);
     std::fs::set_permissions(&record, shared).unwrap();
     let exposed = ended_behind(&state, proof).expect_err("a record at mode 0664");
     let opens = exposed.starts_with("the supervisor's record behind the mask: ");
-    assert!(opens && exposed.contains("with mode 0664"), "{exposed}");
+    assert!(opens && once(&exposed), "{exposed}");
+    assert!(exposed.contains("with mode 0664"), "{exposed}");
+    // The interval of service is read behind it: a child that ended inside it ends the case ahead of
+    // its stop by a line that names it, where a form that slept its interval alone goes on to the stop.
+    let serves =
+        |child: u64| format!("status volume=vol-0a incarnation={child} at_us=9 phase=Serving\n");
+    let through = |record: String, named: &str| {
+        let runs = crate::bind::supervise::runs(record.as_bytes());
+        served_through(Some(&runs), named, &|_| true)
+    };
+    let ready = "start volume=vol-0a incarnation=2";
+    let restart = "start-kept incarnation=3";
+    assert_eq!(through(format!("{served}{}", serves(2)), ready), Ok(()));
+    let gone = format!("{served}{}{stopped}", serves(2));
+    let again = format!("{served}{stopped}{later}{}{went}", serves(3));
+    for (record, named, child) in [(gone, ready, 2), (again, restart, 3)] {
+        let ended = format!(
+            "the child of the interval, incarnation={child}, does not serve ahead of the case's \
+             stop: the record's newest child is incarnation={child} with exit=0"
+        );
+        assert_eq!(through(record, named), Err(ended));
+    }
     std::fs::remove_dir_all(&state).unwrap();
 }
 
@@ -10990,6 +11087,12 @@ fn the_release_names_the_volume_of_the_readiness_line() {
     assert_eq!(release_words(state, serving), Some(words.to_vec()));
     let unnamed = "start incarnation=2 serving_us=1150";
     assert_eq!(release_words(state, unnamed), None);
+    // The release consults the one directory it names: a bind of two is turned down ahead of the bind.
+    let words: Vec<&str> = "kestrike-bind --state-dir /s --other-state-dir /o"
+        .split(' ')
+        .collect();
+    assert!(one_release(&words).is_err_and(|line| line.ends_with("consults one directory")));
+    assert_eq!(one_release(&words[..3]), Ok(()));
 }
 
 /// The release's witness is the bind tool's verdict `released` on a line of its own. The tool's other
