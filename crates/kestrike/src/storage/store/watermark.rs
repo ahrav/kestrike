@@ -1159,7 +1159,8 @@ impl FileLog {
     /// the file must then hold as many bytes as the sweep wrote back, before the sweep unlinks the stage. Where
     /// either differs, as after another writer lengthened the log behind the sweep's read, the sweep retains the
     /// stage.
-    /// For a stage with marks, `beside` refuses a log file that has more than one hard link, and the sweep retains the stage.
+    /// For a stage with marks, `beside` refuses a log file that has more than one hard link or none left, ahead of any
+    /// write to it, and the sweep retains the stage.
     /// `swept` returns `(removed, kept)`: `removed` lists the staging entries the sweep unlinked, and `kept`
     /// includes the staging entries the sweep retains.
     #[must_use]
@@ -1264,10 +1265,14 @@ impl FileLog {
             return Err(refused(replaced(&held, &self.name)));
         }
         let own = crate::bind::Opened::Descriptor(&file).read("fstat", || file.metadata());
-        if own.map_err(refused)?.nlink() > 1 {
-            return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
+        match own.map_err(refused)?.nlink() {
+            1 => Ok((file, bytes, mark, slots)),
+            0 => {
+                let lost = io::ErrorKind::NotFound.into();
+                Err(self.keeping(lost, "lost its last name while it was read"))
+            }
+            _ => Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked))),
         }
-        Ok((file, bytes, mark, slots))
     }
 
     fn names(&self, directory: std::os::fd::BorrowedFd<'_>, live: &File) -> io::Result<()> {
@@ -1921,12 +1926,32 @@ pub(crate) fn unshared(
 /// it for a lost log; every other kind passes unchanged.
 pub(super) fn exact(file: &File, length: usize, look: Resized) -> io::Result<()> {
     let read = crate::bind::past_pin("metadata read of the opened log");
+    #[cfg(test)]
+    let file = &Sampled(file);
     let meta = file.metadata().map_err(read)?;
     match (meta.nlink(), look) {
         (0, _) => Err(io::ErrorKind::NotFound.into()),
         (2.., Resized::Ahead) => Err(io::Error::new(io::ErrorKind::InvalidData, Linked)),
         _ if meta.len() != length as u64 => Err(io::Error::new(io::ErrorKind::InvalidData, look)),
         _ => Ok(()),
+    }
+}
+
+/// The file that [`exact`] samples in a test build. A case's [`STAND_IN_READ`](crate::bind::STAND_IN_READ) is asked
+/// under the operation `sample`, and an error number that it gives fails the sample ahead of the file's own read.
+#[cfg(test)]
+struct Sampled<'a>(&'a File);
+
+#[cfg(test)]
+impl Sampled<'_> {
+    fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        let failed = crate::bind::STAND_IN_READ.with_borrow_mut(|reader| {
+            reader.as_mut()?("sample", &crate::bind::Opened::Descriptor(self.0))
+        });
+        match failed {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => self.0.metadata(),
+        }
     }
 }
 

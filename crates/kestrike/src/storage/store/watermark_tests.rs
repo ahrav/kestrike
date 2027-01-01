@@ -1426,8 +1426,9 @@ fn a_file_lengthened_inside_a_whole_record_refuses_a_load_and_the_next_raise_in_
 /// A `NotFound` that a metadata read of an open descriptor answers says nothing of the log's name. The reload reads
 /// the file it published behind its directory's sync, once for its owner and once, with its entry, for its name.
 /// The sweep reads the log beside a marked stage for its links, and its entry once more behind the write-back. Each
-/// read that fails so answers kind `Other` in the read's own words: no reload reports a lost log, no sweep a
-/// replaced one, and the sweep keeps the stage. The rows with no place run with no failed read.
+/// of the two then samples the links and the length of the file it wrote. Each read that fails so answers kind
+/// `Other` in the read's own words: no reload reports a lost log, no sweep a replaced one, and the sweep keeps the
+/// stage. The rows with no place run with no failed read.
 #[test]
 fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
     use std::cell::RefCell;
@@ -1450,7 +1451,7 @@ fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
     };
     let [file, entry] = ["fstat of descriptor N", "fstat of watermark"].map(failed);
     // The steps and reads a row's failed read ends, and what the reload or the sweep then says.
-    let rows: [(_, &[&str], _); 7] = [
+    let rows: [(_, &[&str], _); 9] = [
         ("reload", &[], "the marks".to_owned()),
         (
             "reload",
@@ -1479,6 +1480,20 @@ fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
             kept(&format!(
                 "could not be looked up behind the write-back: {entry}"
             )),
+        ),
+        (
+            "reload",
+            &["sample"],
+            "Other: the metadata read of the opened log found no entry: No such file or directory (os error 2)"
+                .to_owned(),
+        ),
+        (
+            "sweep",
+            &["sample"],
+            kept(
+                "does not show the length that the sweep wrote back: the metadata read of the opened log found no \
+                 entry: No such file or directory (os error 2)",
+            ),
         ),
     ];
     let mut seen = Vec::new();
@@ -1526,6 +1541,58 @@ fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
     std::fs::remove_dir_all(&directory).unwrap();
     let wanted = rows.map(|(call, place, said)| (said, call == "sweep" && !place.is_empty()));
     assert_eq!(seen, wanted, "(what each row says, whether a stage stands)");
+}
+
+/// The sweep looks at the log's name and then at its links, ahead of its write-back. Where the log's last name goes
+/// between the two looks, no name leads to the file that the sweep holds: the sweep writes nothing into that file
+/// and keeps the stage. The control takes no name, and the sweep writes the log back and removes the stage.
+#[test]
+fn a_log_that_loses_its_last_name_between_the_sweep_s_looks_gets_no_write_back_and_keeps_the_stage()
+{
+    use std::os::fd::AsFd;
+
+    use crate::bind::record_step::{RecordStep, scripted_run};
+    use crate::bind::{Opened, STAND_IN_READ};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-sweep-unlinked", 0o700);
+    let [path, stage] = ["mark", "mark.tmp"].map(|name| directory.join(name));
+    let held = std::fs::File::open(&directory).unwrap();
+    let mut seen = Vec::new();
+    for taken in [false, true] {
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let marks = marked(Key::Page(Shard::new(1).unwrap(), 0), 1);
+        log.record(&marks).unwrap();
+        std::fs::copy(&path, &stage).unwrap();
+        let (mut reads, from) = (Vec::new(), path.clone());
+        STAND_IN_READ.set(Some(Box::new(move |operation, opened| {
+            reads.push(match (operation, opened) {
+                ("fstat", Opened::Named(_)) => "entry",
+                ("fstat", Opened::Descriptor(_)) => "file",
+                _ => operation,
+            });
+            // The look at the name reads the entry and then the file, and the look at the links reads the file again.
+            if taken && reads.ends_with(&["entry", "file", "file"]) {
+                std::fs::remove_file(&from).unwrap();
+            }
+            None
+        })));
+        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()).1);
+        STAND_IN_READ.set(None);
+        let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+        let wrote = reached.iter().any(|(step, _)| *step == RecordStep::Write);
+        seen.push((kept, wrote, path.exists(), stage.exists()));
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let lost = "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the log \"mark\" beside it \
+                lost its last name while it was read: entity not found";
+    assert_eq!(
+        seen,
+        [
+            (Vec::new(), true, true, false),
+            (vec![lost.to_owned()], false, false, true)
+        ],
+        "(the reports, whether the sweep wrote to the log, whether the log's name stands, whether the stage does)"
+    );
 }
 
 /// The look at the log's length answers for the file's names first: a file with no name
