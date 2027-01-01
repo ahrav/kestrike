@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
 use super::layout;
 use super::panes::{
-    SELECTED, SELECTED_WIDTH, bound, columns, selection, table_rows, title, window_note,
+    SELECTED, SELECTED_WIDTH, columns, rows_of, selection, table_rows, title, window_note,
 };
 use super::{LEGEND, VARIANT_WIDTH};
 use crate::model::{MatrixRow, glyph};
@@ -204,23 +204,34 @@ pub(super) fn profiles(frame: &mut Frame, area: Rect, app: &App, d: &Derived, t:
         &mut state,
     );
     let inner = usize::from(detail.width.saturating_sub(2)).max(1);
-    let lines = match matrix.rows.get(app.selected()) {
+    let room = usize::from(detail.height.saturating_sub(2));
+    let mut lines = match matrix.rows.get(app.selected()) {
         Some(row) => workload(row, &summary.counts[app.selected()], snapshot, t),
         None => vec![Line::from("no jobs")],
     };
+    // A note on what is left out stands in the title: in a row of its own it
+    // would take the place of counts that fit.
+    let (mut counts, mut legend) = (None, None);
+    while lines.len() > 1 && rows_of(&lines, inner) > room {
+        let dropped = lines.pop().map_or(0, |line| line.width());
+        if lines.len() >= LEGEND_LINE {
+            legend = Some("? shows the glyph legend");
+        } else if dropped > 0 {
+            counts = Some("enlarge the terminal for all counts");
+        }
+    }
+    let notes = [Some("workload"), counts, legend];
+    let title = self::title(notes.into_iter().flatten().map(str::to_owned), detail.width);
     frame.render_widget(
-        Paragraph::new(bound(
-            lines,
-            usize::from(detail.height.saturating_sub(2)),
-            inner,
-            "? shows the glyph legend",
-            t,
-        ))
-        .wrap(Wrap { trim: true })
-        .block(Block::bordered().border_style(t.border).title(" workload ")),
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: true })
+            .block(Block::bordered().border_style(t.border).title(title)),
         detail,
     );
 }
+
+/// The line of [`workload`] at which the glyph legend starts.
+const LEGEND_LINE: usize = 3;
 
 /// The selected workload's identity, its outcome `counts`, its declared
 /// counts and the glyph legend, in the order a short pane keeps them.

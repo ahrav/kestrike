@@ -1268,6 +1268,65 @@ fn a_short_jobs_pane_counts_both_lists_it_cannot_show() {
     assert!(held.contains(" ? attempt(s); "), "{held}");
 }
 
+/// The identity of this workload takes three rows at 60 columns, and its five
+/// outcomes take two, which are all the rows of the pane at any height.
+/// Rejects a hint at the glyph legend that takes the place of the outcomes,
+/// and a pane that leaves out counts and does not say so.
+#[test]
+fn workload_outcome_counts_that_fit_are_kept_ahead_of_the_legend_hint() {
+    let classes = [
+        "engine-failure",
+        "incomplete",
+        "disagreement",
+        "rejected",
+        "pass",
+    ];
+    let pane = |more: usize, width: u16| {
+        let mut jobs: Vec<Value> = classes
+            .iter()
+            .enumerate()
+            .map(|(n, class)| job(n, "sequential-read-with-background-checkpoint", class))
+            .collect();
+        for n in 5..5 + more {
+            let mut row = job(
+                n,
+                "sequential-read-with-background-checkpoint",
+                "unsuccessful",
+            );
+            row["attempts"][0]["sim"] = json!({"unsuccessful": format!("{n}{}", "x".repeat(39))});
+            jobs.push(row);
+        }
+        for row in &mut jobs {
+            row["campaign"] = json!("daily-storage-recovery-baseline-evaluation");
+            row["build"] = json!("b".repeat(40));
+        }
+        let mut app = app(jobs, json!({}));
+        app.tab = Tab::Profiles;
+        let shown = screen(&app, width, 40);
+        shown[shown.find(" workload ").unwrap()..].to_owned()
+    };
+    let (hint, all) = (
+        "? shows the glyph legend",
+        "enlarge the terminal for all counts",
+    );
+    let wide = pane(0, 200);
+    assert!(wide.contains("k killed") && !wide.contains(hint), "{wide}");
+    for (width, noted, other) in [(120, hint, all), (60, all, hint)] {
+        let shown = pane(0, width);
+        for count in classes.map(|class| format!("{class} 1")) {
+            assert!(shown.contains(&count), "{width} lacks {count:?}: {shown}");
+        }
+        let (title, rows) = shown.split_once('\n').unwrap();
+        assert!(title.contains(noted) && !title.contains(other), "{shown}");
+        assert!(!rows.contains(noted), "{shown}");
+    }
+    let crowded = pane(3, 60);
+    assert!(
+        !crowded.contains("pass 1") && crowded.contains(all),
+        "{crowded}"
+    );
+}
+
 #[test]
 fn the_minimum_size_overview_keeps_whole_fact_counts() {
     let mut jobs: Vec<Value> = (0..12).map(|n| job(n, "get", "pass")).collect();
