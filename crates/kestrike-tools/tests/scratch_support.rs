@@ -126,20 +126,30 @@ fn private_under(member: &Path, overflow: Result<Option<u32>, String>) -> Result
     Err(refused(&shared))
 }
 
-/// `read_once` reads the status of `member` one time and judges that one status by the whole rule:
-/// it refuses an owner other than `user` and root, an [`unmapped`] owner under the overflow id
-/// `overflow` and a [`SHARED`] bit, sticky or not.
+/// `read_once` takes the owner and the mode of `member` from one call of `status`, the walk's
+/// [`owner_and_mode`], and judges that one answer by the whole rule: it refuses an owner other
+/// than `user` and root, an [`unmapped`] owner under the overflow id `overflow` and a [`SHARED`]
+/// bit, sticky or not.
 ///
 /// # Errors
 ///
 /// `member` is refused, or its status cannot be read, as that of an absent member.
-fn read_once(member: &Path, user: u32, overflow: Option<u32>) -> Result<(), String> {
-    let status = fs::metadata(member).map_err(|error| format!("{}: {error}", member.display()))?;
-    let owner = status.uid();
-    if ![user, 0].contains(&owner) || unmapped(owner, overflow) || status.mode() & SHARED != 0 {
+fn read_once(
+    member: &Path,
+    user: u32,
+    overflow: Option<u32>,
+    status: impl FnOnce(&Path) -> io::Result<(u32, u32)>,
+) -> Result<(), String> {
+    let (owner, mode) = status(member).map_err(|error| format!("{}: {error}", member.display()))?;
+    if ![user, 0].contains(&owner) || unmapped(owner, overflow) || mode & SHARED != 0 {
         return Err(refused(&[member.into()]));
     }
     Ok(())
+}
+
+/// `owner_and_mode` gives the owner and the mode of `path`, both of one status.
+fn owner_and_mode(path: &Path) -> io::Result<(u32, u32)> {
+    fs::metadata(path).map(|status| (status.uid(), status.mode()))
 }
 
 /// `refused` is the text with which the judgment refuses the directories `shared`.
@@ -313,7 +323,7 @@ fn judgment_between(root: &Path, between: &mut dyn FnMut(&Path)) -> Result<PathB
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         private(member)?;
-        read_once(member, user, overflow)?;
+        read_once(member, user, overflow, owner_and_mode)?;
         between(member);
     }
     let again = resolve(&resolved)?;
@@ -814,43 +824,58 @@ fn a_member_that_is_absent_at_its_turn_of_the_walk_is_refused_by_its_name() {
     assert_eq!(walked, Err(format!("{}: {missing}", leaf.display())));
 }
 
-/// [`read_once`] judges one status by the whole rule. This user's directory of mode 0755 passes
-/// beside another overflow id and on a host that has none. The same directory is refused by itself
-/// where its owner reads as the id, and where the run's user is another than its owner, unless root
-/// owns it. A directory that its group or others can write is refused, and so is an absent one, by
-/// its name and the error.
+/// [`read_once`] asks for the status of its member one time and judges that answer by the whole
+/// rule. Each row hands it an owner, a mode and an overflow id of its own, for the user 7 and a
+/// member that stands nowhere, so a second look at the member by its name fails, and the answers
+/// are counted. A private directory of this user or of root passes beside another overflow id and
+/// on a host that has none. It is refused where its owner is another account or reads as the id,
+/// and where its group or others can write it, sticky or not. An error in the status's place is
+/// returned behind the member's name. The walk's own status is this user and the mode 0700 for a
+/// directory that the case made so.
 #[test]
 fn one_read_of_a_member_judges_its_owner_its_mode_and_the_overflow_id() {
     let own = Own::new();
-    let shut = own.directory("shut", 0o755);
-    let group = own.directory("group", 0o775);
-    let others = own.directory("others", 0o757);
-    let absent = own.0.join("absent");
-    let missing = io::Error::from_raw_os_error(libc::ENOENT);
-    let missing = format!("{}: {missing}", absent.display());
-    let status = fs::metadata(&shut).expect("the directory's status reads");
-    let user = status.uid();
-    let foreign = if user == 0 {
-        Ok(())
-    } else {
-        Err(refusal(&shut))
+    let made = owner_and_mode(&own.0).expect("the directory's status reads");
+    assert_eq!(made, (user(), 0o40700));
+    let member = own.0.join("absent");
+    let judged = |answer: io::Result<(u32, u32)>, overflow| {
+        let mut asked = Vec::new();
+        let judged = read_once(&member, 7, overflow, |path| {
+            asked.push(path.to_path_buf());
+            answer
+        });
+        assert_eq!(
+            asked,
+            [&*member],
+            "the members asked for, overflow id {overflow:?}"
+        );
+        judged
     };
-    for (member, reader, overflow, judged) in [
-        (&shut, user, Some(user + 1), Ok(())),
-        (&shut, user, None, Ok(())),
-        (&shut, user, Some(user), Err(refusal(&shut))),
-        (&shut, user + 1, None, foreign),
-        (&group, user, None, Err(refusal(&group))),
-        (&others, user, None, Err(refusal(&others))),
-        (&absent, user, None, Err(missing)),
+    for (owner, mode, overflow, passes) in [
+        (7, 0o40755, Some(9), true),
+        (0, 0o40755, Some(9), true),
+        (7, 0o40755, None, true),
+        (0, 0o40755, None, true),
+        (8, 0o40755, None, false),
+        (7, 0o40755, Some(7), false),
+        (0, 0o40755, Some(0), false),
+        (7, 0o40775, None, false),
+        (7, 0o40757, None, false),
+        (0, 0o41777, None, false),
     ] {
         assert_eq!(
-            read_once(member, reader, overflow),
-            judged,
-            "{}, user {reader}, overflow id {overflow:?}",
-            member.display()
+            judged(Ok((owner, mode)), overflow),
+            if passes {
+                Ok(())
+            } else {
+                Err(refusal(&member))
+            },
+            "owner {owner}, mode {mode:o}, overflow id {overflow:?}"
         );
     }
+    let denied = || io::Error::from_raw_os_error(libc::EACCES);
+    let unread = format!("{}: {}", member.display(), denied());
+    assert_eq!(judged(Err(denied()), None), Err(unread));
 }
 
 /// A directory whose owner reads as the kernel's overflow id is refused, also where that id is
