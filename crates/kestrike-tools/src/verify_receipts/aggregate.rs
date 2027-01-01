@@ -303,8 +303,8 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
 /// read marked it, where it answered a scan, or where its name opens with
 /// `evidence-barriers-`, and it is no other lane's, whatever lane's prefix its name opens with.
-/// A selected lane with no other artifact by that prefix has no receipt attributable to it: the
-/// aggregate does not know whether that lane ran.
+/// A selected lane with no receipt and no artifact of its own, but with such an artifact by its
+/// prefix, has no receipt attributable to it: the aggregate does not know whether that lane ran.
 /// With such an artifact and no receipt for the lane, the lane
 /// `barriers` is incomplete with the first such artifact and its refusal. With such an
 /// artifact the job `barriers` gets no pending entry, so an unread barrier artifact never
@@ -484,7 +484,7 @@ pub fn aggregate(
             (Some(_), []) => {
                 let prefix = artifact_prefix(job, module.as_ref());
                 let mut named = refused.iter().filter(|(name, _)| name.starts_with(&prefix));
-                let barred = named.clone().next().is_some();
+                let given = named.clone().next().is_some();
                 let unsafe_tree = named.find(|(name, _)| selected || !marked.contains(name));
                 let held = unread.iter().find(|name| name.starts_with(&prefix));
                 Some(match (unsafe_tree, held) {
@@ -495,7 +495,7 @@ pub fn aggregate(
                         text!("the lane ran, and its artifact ", name, " holds no receipt")
                     }
                     // The mark says whose the refusal is and not whether this lane ran.
-                    (None, None) if barred => Text::from(
+                    (None, None) if given => Text::from(
                         "no receipt attributable to this lane: a refused artifact under its name is given to barriers",
                     ),
                     (None, None) => Text::from(

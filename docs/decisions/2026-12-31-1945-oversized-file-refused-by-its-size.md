@@ -35,7 +35,7 @@ takes a file that the reader refuses for one that is absent or changed, so
 credit answers `unbound-input` and says that the file "changed since the
 receipt or is missing". One ending changes. Where the buffer found no room
 below the limit, the reader ended an oversized file as "<n> more bytes do
-not fit in memory", which each caller keeps apart from a refusal of the file
+not fit in memory", which some callers keep apart from a refusal of the file
 and which ends some commands as a crash. The reader now ends it by the
 limit's sentence, and the caller by its answer to that: a refusal of the
 file, and for a file that a receipt binds the refusal `unbound-input` in the
