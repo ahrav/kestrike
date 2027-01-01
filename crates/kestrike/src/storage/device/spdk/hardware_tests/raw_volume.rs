@@ -1916,9 +1916,9 @@ fn fingerprint(mut file: &std::fs::File) -> Result<String, String> {
 /// path does and requires that the final name there is `file`. So the act fails where the path leads to another
 /// directory by then, whatever file stands there.
 ///
-/// The final name stands from the link on, while those two steps can still fail. Where the second name's removal
-/// fails with the entry still there, the file stands under that name: the final name is removed again and the
-/// directory synced once more, and the refusal says whether both were done. Where the second name is gone,
+/// The final name stands from the link on, while those steps can still fail. Where the second name's removal
+/// fails with the entry still there, the file stands under that name: [`withdrawn`] takes the final name back,
+/// the directory is synced once more, and the refusal says whether both were done. Where the second name is gone,
 /// by the removal or because the removal finds no entry, as behind another process that removed it, the
 /// final name is the file's one name: it is kept, so a run that passed does not lose its samples, and where
 /// the sync then fails the refusal says that the name stands with its directory not synced. A case that is
@@ -1928,7 +1928,7 @@ fn fingerprint(mut file: &std::fs::File) -> Result<String, String> {
 ///
 /// A directory that is not opened, a requirement that fails or is not read and a link that is not made, each
 /// with no entry made at `samples` and none removed. A removal that fails behind the link, with what became of
-/// the final name: removed again with the
+/// the final name: taken back with the
 /// directory synced, or possibly still there, with the error of the step that did not take it back. A sync
 /// that fails behind the removal, with the file at `samples` alone. A last look that does not find `file` at the
 /// samples path, with the file under its final name in `directory`.
@@ -1984,17 +1984,44 @@ fn named(
     };
     // The link stands beside the second name, whose removal failed: the final name is taken back, and the
     // refusal says whether it was.
-    let undone = removed(name).and_then(|()| synced(&readable));
+    let undone = withdrawn(directory, file, name).and_then(|()| synced(&readable));
     Err(match undone {
         Ok(()) => format!(
-            "the samples file's final name is not settled: {error}; the name is removed again and its \
+            "the samples file's final name is not settled: {error}; the name is taken back and its \
              directory synced"
         ),
         Err(kept) => format!(
             "the samples file's final name is not settled: {error}; the name may still stand, since its \
-             removal is not settled either: {kept}"
+             return is not settled either: {kept}"
         ),
     })
+}
+
+/// Takes the final name `name` in `directory` back from `file`, and removes no entry. One rename, which replaces
+/// nothing, moves what stands at the name aside, to `name` with `.withdrawn` and [`PENDING`] behind it, and only
+/// then is the moved entry read. Where it is `file`, it stays there, a second name that no reader takes. Where it
+/// is another file, which took the name behind the link, or is not read, it goes back to `name`.
+///
+/// # Errors
+///
+/// A rename that is refused, as where an entry stands at the name aside, and a moved entry that is another file
+/// than `file` or is not read, with where that entry stands.
+fn withdrawn(directory: &HeldDirectory, file: &std::fs::File, name: &OsStr) -> std::io::Result<()> {
+    let mut aside = name.to_owned();
+    aside.push(".withdrawn");
+    aside.push(PENDING);
+    directory.rename_noreplace(name, &aside)?;
+    let why = match directory.links(&aside, file) {
+        Ok(true) => return Ok(()),
+        Ok(false) => "it holds another file than the written one".to_owned(),
+        Err(unread) => format!("it is not read: {unread}"),
+    };
+    Err(std::io::Error::other(
+        match directory.rename_noreplace(&aside, name) {
+            Ok(()) => why,
+            Err(stuck) => format!("{why}, which now stands at {aside:?}: {stuck}"),
+        },
+    ))
 }
 
 /// The case's last act. Where `passed`, the case's verdict behind every check of it with the file its run

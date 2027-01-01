@@ -2809,69 +2809,91 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 }
 
 /// A step that fails behind the link takes the final name back, and the refusal says whether it did. The
-/// second name's removal is refused here, behind a link that was made: the final name is removed again, the
-/// file stands whole under its second name, and the sentence says that the name is removed and its directory
-/// synced. Where the final name's removal is refused as well, the name stands and the sentence says that it
-/// may. Where the directory's sync behind that removal fails, the sentence says that the removal is not
-/// settled. The removals are the case's own, which refuse an entry by its path, and so is the sync that
-/// fails; the link, the directory's handle and its other syncs are the file system's.
+/// second name's removal is refused here, behind a link that was made: the final name is moved aside, the
+/// file stands whole under its second name, and the sentence says that the name is taken back and its directory
+/// synced. Where the directory's sync behind that move fails, the sentence says that the name's return is not
+/// settled. Where an entry stands at the name aside, the final name stays and the sentence says that it may
+/// stand. The removal that fails is the case's own, and so is the sync that
+/// fails; the link, the moves, the directory's handle and its other syncs are the file system's.
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_it_did() {
     use std::io::Write;
     let dir = scratch("raw-volume-settled");
     let samples = dir.join("volume.samples");
+    let aside = dir.join("volume.samples.withdrawn.pending");
     let (directory, second) = placed_below(&samples, held_open).unwrap();
     let mut file = created(&directory, &second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
     let (kept, names) = ((&directory, &file), (&*second, &*samples));
-    let held = |name: &str| Err(std::io::Error::other(format!("the {name} name is held")));
-    // The second name's removal is refused, and the final name is removed as the case removes it.
-    let second_held = |entry: &OsStr| match second.ends_with(entry) {
-        true => held("second"),
-        false => directory.unlink(entry),
-    };
+    let second_held = |_: &OsStr| Err(std::io::Error::other("the second name is held"));
     let refused = named(kept, names, second_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
-        "the samples file's final name is not settled: the second name is held; the name is removed again \
-         and its directory synced"
+        "the samples file's final name is not settled: the second name is held; the name is taken back and \
+         its directory synced"
     );
     let named_again = samples.symlink_metadata();
     assert!(
         named_again.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
         "the final name is taken back"
     );
-    assert_eq!(
-        std::fs::read(&second).unwrap(),
-        b"a run's lines\n",
-        "the file keeps its second name"
-    );
-    // The same with a sync of the directory that fails behind the final name's removal: the refusal says
-    // that the removal is not settled.
+    for stands in [&second, &aside] {
+        let text = std::fs::read(stands).unwrap();
+        assert_eq!(text, b"a run's lines\n", "{stands:?}");
+    }
+    std::fs::remove_file(&aside).unwrap();
+    // The same with a sync of the directory that fails behind the move: the refusal says that the name's
+    // return is not settled. The entry that it leaves aside stands in the way of the next act's move.
     let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
     let refused = named(kept, names, second_held, unsynced).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name may still stand, \
-         since its removal is not settled either: the directory takes no sync"
+         since its return is not settled either: the directory takes no sync"
     );
-    // Both removals are refused: the link stands.
-    let both_held = |entry: &OsStr| match second.ends_with(entry) {
-        true => held("second"),
-        false => held("final"),
+    let refused = named(kept, names, second_held, std::fs::File::sync_all).unwrap_err();
+    let stuck = "the samples file's final name is not settled: the second name is held; the name may still \
+                 stand, since its return is not settled either: File exists";
+    assert!(refused.starts_with(stuck), "{refused}");
+    for stands in [&samples, &second, &aside] {
+        let text = std::fs::read(stands).unwrap();
+        assert_eq!(text, b"a run's lines\n", "{stands:?}");
+    }
+    cleared(&[&samples, &second, &aside], &[&dir]).unwrap();
+}
+
+/// The final name is taken back from the run's own file alone. Another run's file takes the name here between
+/// the link and the second name's removal, which fails: that file keeps the name and its bytes, and the refusal
+/// says that the name holds another file. A step that removed the final name by its name would remove the other
+/// run's file and report the name as its own, taken back.
+#[test]
+fn a_final_name_that_another_file_took_behind_the_link_stays_with_that_file() {
+    use std::io::Write;
+    let dir = scratch("raw-volume-taken");
+    let samples = dir.join("volume.samples");
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    let taken = |_: &OsStr| {
+        std::fs::remove_file(&samples)?;
+        std::fs::write(&samples, "another run's lines\n")?;
+        Err(std::io::Error::other("the second name is held"))
     };
-    let refused = named(kept, names, both_held, std::fs::File::sync_all).unwrap_err();
+    let (kept, names) = ((&directory, &file), (&*second, &*samples));
+    let refused = named(kept, names, taken, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name may still stand, \
-         since its removal is not settled either: the final name is held"
+         since its return is not settled either: it holds another file than the written one"
     );
+    let stands = |name: &str, text: &str| (name.to_owned(), text.to_owned());
     assert_eq!(
-        std::fs::read(&samples).unwrap(),
-        b"a run's lines\n",
-        "the final name stands"
+        held_in(&dir),
+        [
+            stands("volume.samples", "another run's lines\n"),
+            stands("volume.samples.pending", "a run's lines\n"),
+        ]
     );
-    assert_eq!(std::fs::read(&second).unwrap(), b"a run's lines\n");
     cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
