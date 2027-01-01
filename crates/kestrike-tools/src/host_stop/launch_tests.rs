@@ -1325,24 +1325,52 @@ fn the_pause_between_turns_stays_within_a_slice() {
     assert!(gone(child));
 }
 
-/// The child sleeps ten seconds with both pipes open, and the thread that calls `output` uses under
-/// one second of processor time over the whole call; a wait that blocks between its turns uses
-/// about 1 ms. The reading is the calling thread's processor time, which excludes its waits for a
-/// processor. A wait whose block returns at once runs whenever the host gives its thread a processor
-/// in those ten seconds, and the assertion fails once that comes to a tenth of them. The call also
-/// starts the child and two reader threads, and beside other cases a call whose wait blocks has
-/// cost its thread 113 ms, so the child sleeps ten seconds and the tenth is a second: it stands
-/// clear of such a start, where the tenth of a one-second sleep did not. The cut of 60 s ends a
-/// wait that misses the reply, and the case then fails at its result.
+/// The child of the case below. `turns` prints the count of voluntary context switches of the
+/// thread `$1` of the child's parent, which rises once for each sleep of that thread. The child
+/// holds both pipes of its call open until that count stands two above its first reading, and
+/// then for ten seconds more.
+const WATCHER: &str = r#"turns() {
+  while read -r name count; do
+    [ "$name" != voluntary_ctxt_switches: ] || printf '%s\n' "$count"
+  done < "/proc/$PPID/task/$1/status"
+}
+first=$(turns "$1")
+[ -n "$first" ] || exit 64
+until [ "$(turns "$1")" -ge "$((first + 2))" ]; do /bin/sleep 0.01; done
+exec /bin/sleep 10"#;
+
+/// `output` blocks between the turns of its wait: while its child holds both pipes open, the
+/// calling thread sleeps from one look to the next and uses next to no processor time.
+///
+/// The child, [`WATCHER`], sees the turns. It stays until the calling thread has gone to sleep
+/// twice while the child ran, which puts a look of the wait between two blocks of it. A wait
+/// whose block returns at once never sleeps, whatever share of a processor the host gives its
+/// thread, and a thread that the host holds off its processor does not sleep either: the child
+/// of such a call stays until the cut of 60 s ends the call, and the case fails at its result.
+///
+/// Behind the turns it saw, the child sleeps ten seconds with both pipes open, and the case
+/// reads the calling thread's processor time over the whole call against one second. The
+/// reading excludes the thread's waits for a processor. A wait that blocks uses a small part of
+/// a second in those ten, and a wait whose blocks end too early to rest its thread uses a
+/// processor for a large part of them. The call also starts the child and two reader threads on
+/// that thread's time, and the one second stands clear of such a start beside other cases.
 #[test]
 fn output_blocks_between_the_turns_of_its_wait() {
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
-    let mut command = Command::new("/bin/sleep");
-    command.arg("10").stdin(Stdio::null());
+    // SAFETY: `gettid` takes no argument and reads no memory of the caller.
+    let caller = unsafe { libc::gettid() }.to_string();
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", WATCHER, "sh", caller.as_str()])
+        .stdin(Stdio::null());
     let cut = Duration::from_secs(60);
-    let (ended, spent) = with_cpu_time(|| output(&mut record, command, &["sleep", "10"], cut));
-    assert_eq!(ended, Ok(String::new()));
+    let (ended, spent) = with_cpu_time(|| output(&mut record, command, &["watcher"], cut));
+    assert_eq!(
+        ended,
+        Ok(String::new()),
+        "the child saw no two sleeps of the calling thread, or the call missed its reply"
+    );
     assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
