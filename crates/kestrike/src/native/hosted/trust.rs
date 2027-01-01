@@ -14,8 +14,8 @@ pub(super) use super::super::bringup::client_inventory;
 use crate::bind::local_fs::{Magic, local};
 pub(super) use crate::bind::owned;
 use crate::bind::{
-    HeldDirectory, Mappings, MappingsError, OtherDirectory, OwnerLock, OwnerPlace, PathFault,
-    Trusted, Unruled, drive_above,
+    HeldDirectory, Last, Mappings, MappingsError, OtherDirectory, OwnerLock, OwnerPlace, PathFault,
+    Trusted, Unruled, drive_above, followed,
 };
 
 /// The mappings alone show the same devices for a client's interface and for one owner's below a shared drive,
@@ -66,28 +66,19 @@ thread_local! {
     /// After the walk, [`private`] passes `directory` to the calling thread's registered hook, even if the walk refused the path.
     pub(crate) static WALKED: std::cell::RefCell<Option<Walked>> =
         const { std::cell::RefCell::new(None) };
-    /// The next [`followed`] call on this thread returns this errno.
-    pub(crate) static UNFOLLOWED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
-}
-
-/// `followed` has the kernel resolve `directory` as spelled. The walk reads each link's text itself, so a link
-/// the kernel declines to follow, as on a `nosymfollow` mount, fails here with the lookup's error.
-fn followed(directory: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    if let Some(errno) = UNFOLLOWED.take() {
-        return Err(std::io::Error::from_raw_os_error(errno));
-    }
-    std::fs::metadata(directory).map(drop)
 }
 
 /// The walk requires that only owners admitted by `trusted` own or can write `directory` or any of its ancestors.
 /// The walk rejects proc file system entries because paths such as `/proc/self/cwd` can resolve to different directories for different processes.
 /// It reads each entry's file system type from the descriptor it opened for that entry.
+/// The kernel resolves `directory` as spelled as well ([`followed`]): the walk reads each link's text itself,
+/// so a link the kernel declines to follow, as on a `nosymfollow` mount, leaves `held` with the lookup's error.
 pub(super) fn private(directory: &Path, trusted: Trusted) -> Result<Admitted, String> {
     let admitted = trusted.judged(directory);
     let admitted = admitted.map(|(path, judged)| Admitted {
         path,
-        held: followed(directory).and_then(|()| HeldDirectory::duplicate(judged.as_fd())),
+        held: followed(directory, Last::Followed)
+            .and_then(|_| HeldDirectory::duplicate(judged.as_fd())),
     });
     #[cfg(test)]
     WALKED.with_borrow_mut(|walked| walked.iter_mut().for_each(|walked| walked(directory)));

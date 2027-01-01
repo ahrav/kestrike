@@ -515,6 +515,8 @@ mod words;
 #[cfg(test)]
 pub(crate) use words::ACCEPTS;
 
+#[cfg(test)]
+pub(crate) use crate::bind::UNFOLLOWED;
 pub use config::{
     Config, ConfigError, Controller, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision,
 };
@@ -528,7 +530,7 @@ pub use runtime::{
 };
 use runtime::{Observer, Rig, Wire};
 #[cfg(test)]
-pub(crate) use trust::{UNFOLLOWED, WALKED};
+pub(crate) use trust::WALKED;
 use trust::{client_record, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
 
 /// The usage line of every refused command line.
