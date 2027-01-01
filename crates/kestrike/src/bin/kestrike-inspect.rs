@@ -19,7 +19,10 @@
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
-//! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
+//! status. On a scan's command line, one whose first argument is no command word, that answer stands behind the
+//! check that holds the standard streams apart from each image the line names (`images`, `apart`), and a stream
+//! that check refuses ends the program at 2 with no answer. With neither option the first argument selects the
+//! command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for an owner's sizing values and its volume's two rates, or the bounds that
@@ -35,6 +38,16 @@
 //! a volume's objects stand under the volume's configured chunk length, and
 //! the checkpoint units and delta blocks of its metadata area under one I/O
 //! unit.
+//!
+//! A first scan needs no volume. From the repository's top,
+//! `kestrike-inspect --image crates/kestrike/src/storage/record/fixtures/body.rec`
+//! scans the one-record fixture, exits 0, and prints the line to look for,
+//! `scanned [0, 3116) read-only: 1 units, 1 records found, 1 valid, 0 failed`;
+//! with `--range 0:0` behind it the scan reads no unit, prints
+//! `scanned [0, 0) read-only: 0 units, 0 records found, 0 valid, 0 failed`
+//! and exits 1. The run shows one record's bytes verified under the chunk
+//! length its header states, and nothing of a volume: its `roots:` line says
+//! that the root slots were not read.
 //!
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
@@ -825,11 +838,22 @@ mod formats {
     use std::process::ExitCode;
 
     use kestrike::failover::rollout::Family;
-    use kestrike::failover::rollout::print::{self, Entry};
+    use kestrike::failover::rollout::print::{self, Entry, RowRefusal};
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
     use kestrike::version;
 
-    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...";
+    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...
+  each file of listed and compare and each --printed file of built holds sets as format-set prints them, none, one or several
+  listed prints each entry of its file
+  compare prints one verdict for each set of the printed file, behind that set's digest line: absent where no listed entry has the set's digest; equal only where each listed entry of that digest and the set hold every family of this inspector's build with the same row, and each further family that either names stands in both with the same row; and otherwise differs with the first unequal listed entry of that digest, its first differing family, taken over the families of this inspector's build in the build's order, then each further name in the listed rows and then in the printed rows, the side that holds it, listed, printed, both or neither, and the row on each side that holds it; a printed file of no set gets the one line absent: the printed file states no build; a listed entry whose digest no printed set states gets no line
+  compare says nothing of whether two builds' sets are compatible, which format-compare answers
+  built reads a build record, the file that the tool build-record writes of one build, and computes the SHA-256 of each --laid file; each --laid path has a last name, and no two --laid paths share one
+  built prints the record's SHA-256 and revision; each output's line of the record with one verdict, by the --laid file whose last name is the output's: equal where the SHA-256 of that file is the line's executable-sha256, differs with the digest computed, unread where the file cannot be opened as a regular file or is not read whole, each with the file's path, and missing where no --laid file has that name; unrecorded for each --laid file of no output's name; for each --printed file the lines that compare prints for it, with the record's sets as the listed entries; and the counts laid=, the outputs that read equal of all outputs, and printed=, the record's sets that an equal set of a --printed file states of all its sets
+  built says nothing of the record's source: a record carries no signature
+  with formats as the first argument, --version or -V at any later place, a file's place among them, is answered as a version request: no input of formats is opened, and the three statuses below are not its own
+  exit 0: listed printed its file, or compare printed equal for each set of a printed file that holds one or more; built printed equal for each output, unrecorded for no --laid file, and equal for each set of every --printed file, each of which holds one or more
+  exit 1: compare printed another verdict, or its printed file holds no set; built printed another verdict, the unread of a --laid file that it cannot read among them, which is no refusal at exit 2, or a --printed file holds no set
+  exit 2: an argument, a file of sets or a build record that cannot be read as text or that its reader refuses, or a report that cannot be written";
 
     /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
     /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
@@ -874,9 +898,35 @@ mod formats {
         }
     }
 
-    /// The entries of the file of sets at `path`.
+    /// The most bytes of a refused line that a refusal quotes whole. A line that `format-set` prints holds
+    /// fewer: its digest line holds 82, and a row holds the name of a family of its build and four numbers of
+    /// at most ten digits. A file's row may name any family, at any length.
+    const QUOTED: usize = 128;
+
+    /// The entries of the file of sets at `path`. A refusal names the file, states the reader's refusal as its
+    /// sentence and quotes the refused line as `Debug` escapes it, so a byte that a terminal does not show,
+    /// as a carriage return, stands in the sentence. A line of more than [`QUOTED`] bytes is quoted up to the
+    /// last character that ends within them, behind its length.
     fn entries(path: &Path) -> Result<Vec<Entry>, String> {
-        print::entries(&file(path)?).map_err(|refusal| format!("{path:?}: {refusal:?}"))
+        let text = file(path)?;
+        print::entries(&text).map_err(|refusal| {
+            let (RowRefusal::Line(number)
+            | RowRefusal::Range(number)
+            | RowRefusal::Repeated(number)) = refusal;
+            // The reader counts the lines of the same split from 1, and refuses a form line that ends the
+            // text at the line behind it, where no line stands.
+            match text.split_terminator('\n').nth(number - 1) {
+                None => format!("{path:?}: {refusal}; the text ends ahead of that line"),
+                Some(line) if line.len() <= QUOTED => {
+                    format!("{path:?}: {refusal}; the line reads {line:?}")
+                }
+                Some(line) => format!(
+                    "{path:?}: {refusal}; the line holds {} bytes and opens {:?}",
+                    line.len(),
+                    &line[..line.floor_char_boundary(QUOTED)]
+                ),
+            }
+        })
     }
 
     fn listed(path: &Path) -> Verdict {
@@ -991,8 +1041,9 @@ mod formats {
         //! output other than `kestrike-owner` that states a `because=`; a line of `kestrike-owner` that
         //! states none, or that names another digest than that of the output `kestrike-inspect`; a set
         //! with no row, a second set of one digest, and a set that is the print of no output, which is one
-        //! whose digest is no output's own with that output naming it as its print; and an output whose set
-        //! the record does not hold. The sets are read by `print::entries`, with its three refusals.
+        //! whose digest is no output's own with that output naming it as its print; an output whose set
+        //! the record does not hold; and a last line that no line feed ends. The sets are read by
+        //! `print::entries`, with its three refusals.
         //!
         //! BOUND-BY-DIGEST: the word computes the SHA-256 of each laid file itself and calls the file
         //! `equal` only where that digest is the record's for the output whose name is the last name of the
@@ -1077,10 +1128,18 @@ mod formats {
         ///
         /// # Errors
         ///
-        /// The sentence of the first fault of the record's form, with its line counted from 1.
+        /// The sentence of the first fault of the record's form, with its line counted from 1. A last line
+        /// that no line feed ends is that fault ahead of each line's own.
         fn record(text: &str) -> Result<(&str, Vec<Output<'_>>, Vec<Entry>), String> {
             let place =
                 |line: usize| format!("line {line} is no line of a build record in its place");
+            // The form ends each line by a line feed, and `print::entries` takes a last row that has
+            // none, so the text is held to its last line feed here, ahead of the sets. A text of no
+            // byte has no line: it is refused below as one that lacks its first.
+            if !text.is_empty() && !text.ends_with('\n') {
+                let last = text.lines().count();
+                return Err(format!("line {last} is not ended by a line feed"));
+            }
             let mut lines = text.split_terminator('\n');
             if lines.next() != Some("build-record=1") {
                 return Err(place(1));

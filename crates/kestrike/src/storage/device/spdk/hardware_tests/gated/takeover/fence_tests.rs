@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::super::super::cell::commands::{self, Seen, own_euid};
 use super::super::super::cell::exercise::{Ended, Exercise, end_record, record_name, start_record};
 use super::super::super::cell::inputs::Base;
+use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::pattern::Pattern;
@@ -25,7 +26,7 @@ use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
 use super::super::instants::{Given, LISTED, line};
 use super::super::owner_tests::{Doubled, shape};
 use super::super::successor::{Report, Row};
-use super::checks_tests::restated;
+use super::checks_tests::{OTHER, restated, untried};
 use super::commands::{overwrite, pending, readback, successor};
 use super::desk::Armed;
 use super::disk::{Kept, Recorder};
@@ -36,7 +37,7 @@ use super::disk_tests::{
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
 use super::form_tests::{accepted, enters};
-use super::records::{ASK, Act, Of, Overwrite, Pending, Raw, Readback};
+use super::records::{ASK, Act, Of, Overwrite, Pending, Raw, Readback, Reread};
 use super::verdict::{Taken, Taking};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::evidence::{Pair, Registrant};
@@ -516,7 +517,8 @@ fn two_reports_of_one_pick_each_keep_the_listing_of_their_own_buffer() {
 /// The fence of a takeover from a former that serves: a Report of the former's hold, the own Register, the
 /// Preempt-and-Abort that names the former's key, and a Report of the own hold alone. Each row takes one thing from it. A
 /// rule that read a restart's preempt, a preempt of any key or of a host with no registration, any holder ahead of it or
-/// a former that stays registered behind it would pass one of them. A first Report that lists the own pair already needs
+/// a former that stays registered behind it would pass one of them, and so would one that took a second change of the
+/// reservation between the two Reports. A first Report that lists the own pair already needs
 /// no Register. The sequence of a restart is none of this rule's, and this one none of a restart's.
 #[test]
 fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
@@ -550,8 +552,9 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
     let failed = |all: &mut Vec<Command>| all[1].status = Some(Raw::Nvme(262));
     let how = ": its command 2, Register, ended with Nvme(262)";
     assert_eq!(judged(&failed), refused(&format!("{unregistered}{how}")));
-    let changes: [(Change<'_>, &str); 18] = [
+    let changes: [(Change<'_>, &str); 19] = [
         (&|all| drop(all.remove(1)), unregistered),
+        (&|all| all[1].report = all[0].report.clone(), unregistered),
         (
             &|all| all[1].current = Some(own().key.encode()),
             unregistered,
@@ -619,6 +622,30 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
     ];
     for (at, (change, what)) in changes.into_iter().enumerate() {
         assert_eq!(judged(change), refused(what), "row {at}");
+    }
+    // Another granted change of the reservation on either side of the preempt is none of a takeover's, and one that the
+    // device refused changed nothing.
+    let others = [
+        (Kind::Acquire, (Some(own()), None)),
+        (Kind::PreemptAndAbort, (Some(own()), Some(own()))),
+        (Kind::PreemptEnded, (Some(own()), Some(foreign()))),
+        (Kind::Register, (Some(own()), Some(own()))),
+    ];
+    for (kind, keys) in others {
+        for at in [2, 3] {
+            let beside = |status: Raw| {
+                judged(&|all| {
+                    let mut other = command(kind, keys, None);
+                    other.status = Some(status);
+                    all.insert(at, other);
+                })
+            };
+            let why = format!(
+                "the fence of start 2 holds a granted {kind:?} beside its Preempt-and-Abort between the two Reports"
+            );
+            assert_eq!(beside(Raw::Nvme(0)), Err(why), "{kind:?} at {at}");
+            assert_eq!(beside(Raw::Nvme(262)), Ok(()), "{kind:?} at {at}");
+        }
     }
     // A registrant of a third host that holds nothing is no row of the former's.
     let third = Row {
@@ -813,9 +840,16 @@ pub(super) fn without<T>(
     done
 }
 
-/// `unequal` is the record `text` with its first equal extent stated as unequal.
-fn unequal(text: &str) -> Option<String> {
-    Some(text.replacen("\"equal\":true", "\"equal\":false", 1))
+/// `unequal` is the record `text` with another byte read in its first extent.
+pub(super) fn unequal(text: &str) -> Option<String> {
+    let row = |row: &mut Reread| (row.equal, row.differs) = (false, Some(OTHER));
+    if let Ok(mut record) = serde_json::from_str::<Overwrite>(text) {
+        row(&mut record.extents[0].read);
+        return Some(line(&record));
+    }
+    let mut record: Readback = serde_json::from_str(text).unwrap();
+    row(&mut record.extents[0]);
+    Some(line(&record))
 }
 
 /// `closing` has a disk of the start 1 write the closing record of a stream of which its driver took the first `taken`
@@ -1360,8 +1394,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
 /// host, in each form: the check asks no fence record and keeps the standing verdict, and the report states the
 /// records that stand. Where the overwrite record states an unequal extent, the check fails that tenure as
 /// `check:overwrite`, with no fence record and no former behind it. The arm `event` withholds the result of the same
-/// tenure of the form `self`. For the two other forms, whose successor is the second host's, that arm and the command
-/// `successor` exit 2, publish no report and ask for nothing.
+/// tenure. In the two forms whose successor is the second host's the reason is the event, which is not `successor`, and
+/// the command `successor` exits 2, publishes no report and asks for nothing.
 #[test]
 fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_unequal_extent() {
     for form in [Form::Own, Form::Foreign, Form::Refused] {
@@ -1387,6 +1421,8 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
                 (0, Some(json!("check:overwrite"))),
                 "{form:?}"
             );
+            let (exit, none, _) = without(dir, ("overwrite", 1), &untried, check);
+            assert_eq!((exit, none), (1, None), "{form:?}: a read never tried");
             let control = check();
             let stood = standing(dir, ASK, 1);
             let fence = ran(|timing, out| successor(exercise, by, issued(), timing, out));
@@ -1401,10 +1437,15 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
         let (exits, (control, result, report), ((event, withheld, behind), fence)) = done;
         let refused = if form == Form::Own { 1 } else { 2 };
         assert_eq!(fence, (refused, String::new()), "{form:?}");
-        assert_eq!(behind["result"].is_null(), form == Form::Own, "{form:?}");
+        assert_eq!(behind["result"], Value::Null, "{form:?}");
+        let event_told = behind["no_result"]
+            .as_str()
+            .unwrap()
+            .contains("KESTRIKE_CELL_EVENT");
+        assert_eq!(event_told, form != Form::Own, "{behind}");
         assert_eq!(
             (exits, control, event),
-            ([0; 3], 0, refused),
+            ([0; 3], 0, 1),
             "{form:?}: {report}"
         );
         assert_eq!(
@@ -1417,6 +1458,41 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
             "overwrite": [standing(dir, "overwrite", 1)], "readback": [],
         });
         assert_eq!(report["takeover"], taken, "{form:?}");
+    }
+}
+
+/// The second host starts behind the line of `pending`, so `pending` tells ahead of it a reading that bounds no rows of the
+/// cycle's ledger: one with a torn row behind the last whole one, and one of another cycle's rows. No later command would
+/// give such a cycle a result.
+#[test]
+fn pending_prints_no_line_over_bytes_that_are_no_whole_rows_of_the_cycle() {
+    for torn in [true, false] {
+        let cycle = Cycle::new();
+        let (exercise, ledger) = (&cycle.exercise, cycle.dir().join(LEDGER));
+        let own = format!("\"cycle\":{}", cycle.base().cycle);
+        let given = Given {
+            takeover: Some(Form::Foreign),
+            ..OWN
+        };
+        let by = (own_euid(), Form::Foreign);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+        let commands = |_: &AtomicBool| {
+            assert_eq!(fill(exercise, &given), (0, String::new()));
+            let whole = std::fs::read_to_string(&ledger).unwrap();
+            let laid = match torn {
+                true => format!("{whole}{{\"seq\""),
+                false => whole.replacen(&own, "\"cycle\":999", 1),
+            };
+            assert_ne!(laid, whole);
+            std::fs::write(&ledger, laid).unwrap();
+            let asked = ran(|timing, out| pending(exercise, by, shape().bytes, timing, out));
+            std::fs::write(&ledger, whole).unwrap();
+            asked
+        };
+        let rigs = (&mut rig, &mut doubled);
+        let (_, asked, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
+        assert_eq!(asked, (1, String::new()), "torn: {torn}");
     }
 }
 
@@ -1662,17 +1738,10 @@ fn the_gated_check_s_command_ends_a_replacement_s_check_over_an_armed_cycle_at_i
     }
 }
 
-/// The successor of the forms `foreign` and `refused` is the second host's, and the refusal names the word. The gated
-/// check of the writes record refuses every word, ahead of its other variables.
+/// The gated check of the writes record refuses every word of a takeover, ahead of its other variables.
 #[test]
-fn the_first_host_s_successor_and_check_refuse_the_forms_of_the_second_host() {
-    let owned = |form| super::commands::first_host(form);
-    assert_eq!([None, Some(Form::Own)].map(owned), [Ok(()), Ok(())]);
+fn the_gated_check_of_the_writes_record_refuses_each_word_of_a_takeover() {
     let named = |word: &str| format!("KESTRIKE_CELL_TAKEOVER: {word}: ");
-    for form in [Form::Foreign, Form::Refused] {
-        let refused = owned(Some(form)).unwrap_err();
-        assert!(refused.starts_with(&named(form.word())), "{refused}");
-    }
     for word in ["self", "foreign", "refused", "another"] {
         let var = |name: &str| (name == "KESTRIKE_CELL_TAKEOVER").then(|| word.into());
         let refused = super::commands::unarmed(&var).unwrap_err();

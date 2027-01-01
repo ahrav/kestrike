@@ -5,7 +5,8 @@
 //! Invariants: a `key` holds the judge's words, the tool with the verifier's source digest and
 //! the digests of the row's statement file and mutant target, and no time, host, evidence path
 //! or absolute path. A `run` names the judged commit, says whether the judged lane run was a
-//! stored one or the command's own from a clean tree, and holds the SHA-256 of the lane receipt
+//! stored one or the command's own from a clean tree, or that none was judged, and holds the
+//! SHA-256 of the lane receipt
 //! that the judgment read: two receipts with one such digest rest on one saved lane receipt,
 //! or on two that are equal byte for byte. Two digests are no proof of two lane runs: a saved
 //! receipt that is written again in another form, which the judgment takes as the same receipt,
@@ -394,7 +395,8 @@ pub(super) fn keyed(row: &str, detail: &str) -> Result<(), Fault> {
 /// What a receipt holds beside the tool: the members of its `key` and of its `run`. The
 /// `command` is the judge's words, `inputs` the digest of each of the row's two files by its
 /// path below the top, `started` a UTC stamp and `commit` the judged commit. `evidence` is
-/// `stored` or `clean-tree`, the report's word for the lane run that was judged, and
+/// `stored` or `clean-tree`, the report's word for the lane run that was judged, or `none` where a
+/// signal ended the run ahead of that judgment, and
 /// `lane_receipt` the SHA-256 of the lane's saved receipt as the judgment read it, `None` where
 /// it read none. The caller holds
 /// `row` and `detail` to [`keyed`].

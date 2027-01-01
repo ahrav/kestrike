@@ -89,7 +89,9 @@ impl std::error::Error for Misplaced {}
 /// What [`HeldDirectory::link_placed`] found at a name, on the directory's own mount, beside a caller's file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlacedLink {
-    /// The entry the look pinned at the name is the caller's file, and the file has a link.
+    /// The entry the look pinned at the name is the caller's file, and the file has a link, at that name or
+    /// at another: the link count is the file's over all its names. Where the file has a second name, this
+    /// answer stands also behind an unlink of the pinned name and behind a rename of another file over it.
     Linked,
     /// The entry the look pinned is the caller's file, and the file has no link left: an unlink of its last
     /// entry, or a rename of another file over that entry, went behind the pin or was under way at it.
@@ -358,8 +360,8 @@ impl HeldDirectory {
         opened_at(Some(self.0.as_fd()), name, flags, mode)
     }
 
-    /// `unnamed` opens an unnamed regular file for writing in the held directory. The caller's umask filters the
-    /// requested mode `0o600`. The flags `O_TMPFILE | O_WRONLY` leave the file linkable, so
+    /// `unnamed` opens an unnamed regular file for reading and writing in the held directory. The caller's umask
+    /// filters the requested mode `0o600`. The flags `O_TMPFILE | O_RDWR` leave the file linkable, so
     /// [`link`](Self::link) can give it a directory entry.
     ///
     /// # Errors
@@ -374,7 +376,7 @@ impl HeldDirectory {
     ///
     /// `unnamed_with` propagates `openat` errors, including `EOPNOTSUPP` when the file system rejects `O_TMPFILE`.
     pub(crate) fn unnamed_with(&self, mode: libc::mode_t) -> io::Result<File> {
-        self.openat(c".", libc::O_TMPFILE | libc::O_WRONLY, mode)
+        self.openat(c".", libc::O_TMPFILE | libc::O_RDWR, mode)
     }
 
     /// `inherits_acl` answers whether the held directory carries a default ACL, the attribute
@@ -682,6 +684,11 @@ impl HeldDirectory {
     /// ([`placed`](Self::placed)) and compares it with `file`: by device and inode first, and then by the
     /// link count of `file`. So a name that another file took reads [`PlacedLink::Another`] also where
     /// `file` has lost its last link. The result applies only to the entry pinned during the lookup.
+    ///
+    /// The link count is the one of `file` over all its names, and no count of `name`. A count of 0 gives
+    /// [`PlacedLink::Unlinked`]. A count above 0 shows that some name links `file`: where `file` has a second
+    /// name, it hides an unlink of `name`, and a rename of another file over `name`, behind the pin. A caller
+    /// that acts on `name` behind [`PlacedLink::Linked`] acts on what `name` links at its own call.
     ///
     /// # Errors
     ///

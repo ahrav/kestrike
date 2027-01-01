@@ -12,13 +12,14 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{Case, Error, Host, Lane, Role};
 use crate::hardware_host::{Clocks, EventError, ObserverError, POLL, System, TRANSCRIPT_BYTES};
 use crate::hardware_run::recorded::{Family, SCRIPTS, admitted, output, rows_of};
+use crate::hit_gate::test_support::sparse;
 use crate::host_stop::{Interrupted, Record};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -679,8 +680,11 @@ fn each_kind_of_observer_error_is_a_recorded_failure_or_an_error_of_the_case() {
         (ObserverError::Node(io()), true),
         (ObserverError::Write(io()), true),
         (
-            ObserverError::Written(Box::new(ObserverError::Lock(io()))),
-            true,
+            ObserverError::Written {
+                event: Object::new(),
+                error: Box::new(ObserverError::Lock(io())),
+            },
+            false,
         ),
         (
             ObserverError::Interrupted(Interrupted(crate::host_stop::Signal::Terminate)),
@@ -714,6 +718,43 @@ fn each_kind_of_observer_error_is_a_recorded_failure_or_an_error_of_the_case() {
     ];
     for (error, recorded) in kinds {
         assert_eq!(super::failure(&error), recorded, "{error:?}");
+    }
+}
+
+/// The lane's reading of an append's result takes one failure for the event it recorded: the
+/// append whose unlock or close failed behind the write of its whole line, which gives the
+/// event that the observer's variant holds. An append that returned stays as it returned, with
+/// its event or with none, and every other failure stays the failure it is, by its variant and
+/// its words: a failed write, behind which a part of the line may stand, and a failed lock,
+/// which is also the step that failed behind the whole line. A reading that takes a failed
+/// write for a recorded event, or that takes the whole line's variant by the step it holds,
+/// gives another result here.
+#[test]
+fn an_append_s_result_reads_as_its_event_behind_its_whole_line_and_as_itself_otherwise() {
+    let io = || io::Error::from_raw_os_error(libc::EIO);
+    let event = || {
+        let mut event = Object::new();
+        event.insert("kind", Value::String(Text::from("exit")));
+        event
+    };
+    for step in [ObserverError::Lock(io()), ObserverError::Write(io())] {
+        let written = ObserverError::Written {
+            event: event(),
+            error: Box::new(step),
+        };
+        assert_eq!(super::recorded(Err(written)).ok(), Some(Some(event())));
+    }
+    assert_eq!(super::recorded(Ok(Some(event()))).ok(), Some(Some(event())));
+    assert_eq!(super::recorded(Ok(None)).ok(), Some(None));
+    for failed in [ObserverError::Write(io()), ObserverError::Lock(io())] {
+        let (kind, said) = (std::mem::discriminant(&failed), failed.to_string());
+        match super::recorded(Err(failed)) {
+            Err(kept) => assert_eq!(
+                (std::mem::discriminant(&kept), kept.to_string()),
+                (kind, said)
+            ),
+            Ok(event) => panic!("{said} reads as the event {event:?}"),
+        }
     }
 }
 
@@ -1147,8 +1188,9 @@ fn a_fifo_at_a_stream_s_name_is_skipped_with_no_wait_and_the_next_stream_relays(
 /// The lane's reads of a transcript during a case stop at the budget of a transcript. A stream
 /// whose hole reaches five bytes past the budget gives the relay's read the budget's count of
 /// bytes from its start and the five behind them from the budget's offset; a read to the
-/// stream's end returns it whole at the first. The case moves the offset itself: the relay moves
-/// it past whole lines alone, and it stays at the start of a line longer than the budget. The
+/// stream's end returns it whole at the first. The case moves the offset itself; the relay's own
+/// move past a chunk of the full budget that holds no line feed is held by
+/// `the_relay_moves_past_a_line_longer_than_the_budget_and_relays_no_part_of_it`. The
 /// reader of a whole
 /// transcript gives no text of that stream, of which no part is read as the case's output, and
 /// gives the text of a stream within the budget.
@@ -1158,11 +1200,50 @@ fn a_transcript_past_the_lane_s_budget_is_read_in_turns_by_the_relay_and_whole_b
     let (long, short) = (scratch.0.join("long"), scratch.0.join("short"));
     let budget = u64::try_from(TRANSCRIPT_BYTES).expect("the budget fits");
     let hole = File::create(&long).expect("the stream is made");
-    hole.set_len(budget + 5).expect("the hole is made");
+    sparse(&hole, budget + 5);
     fs::write(&short, "READY\n").expect("the stream is written");
-    let read = |offset: u64| super::past(&long, offset).map(|bytes| bytes.len());
+    let read = |offset: u64| super::past(&long, offset, budget).map(|bytes| bytes.len());
     assert_eq!(read(0), Some(TRANSCRIPT_BYTES));
     assert_eq!(read(budget), Some(5));
     assert_eq!(super::transcript(&long), None);
     assert_eq!(super::transcript(&short), Some(Text::from("READY")));
+}
+
+/// No part of a line longer than the budget of a transcript is an observation, and the relay
+/// goes on behind such a line. The stream holds one line of the budget's count of bytes and
+/// seventeen more, whose last seventeen read `observe: inside 0`, and behind its line feed the
+/// line `observe: behind 1`. The first turn reads a chunk of the full budget with no line feed
+/// and moves past it; the second stands inside the line, drops its rest and relays the line
+/// behind it. A relay that stays at the line's start relays nothing, and one that reads the
+/// line's rest as a line of its own relays `inside` as well.
+#[test]
+fn the_relay_moves_past_a_line_longer_than_the_budget_and_relays_no_part_of_it() {
+    let place = Place::new("lane-long-line");
+    let out = place.scratch.0.join("case.stdout");
+    let budget = u64::try_from(TRANSCRIPT_BYTES).expect("the budget fits");
+    let behind = b"observe: inside 0\nobserve: behind 1\n";
+    let end = budget + u64::try_from(behind.len()).expect("the length fits");
+    let stream = File::create(&out).expect("the stream is made");
+    sparse(&stream, end);
+    stream
+        .write_all_at(behind, budget)
+        .expect("the line's end and the line behind it are written");
+    let interrupt = Interrupt::new();
+    let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
+    let mut relayed = vec![(out, 0)];
+    let mut entry = entry();
+    for turn in 0..3 {
+        if let Err(error) = lane.relay(&case("5"), &mut entry, &mut relayed) {
+            panic!("turn {turn}: the relay reads the stream: {error}");
+        }
+    }
+    let names: Vec<Value> = seen(&observed(&entry))
+        .into_iter()
+        .map(|event| match event {
+            Value::Array(members) => members[0].clone(),
+            other => panic!("a seen event is a list, not {other:?}"),
+        })
+        .collect();
+    assert_eq!(names, [Value::String(Text::from("behind"))]);
+    assert_eq!(relayed[0].1, end);
 }
