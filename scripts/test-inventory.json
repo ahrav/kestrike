@@ -7115,6 +7115,7 @@
             "net::takeover_history_tests::alarm_histories::device::the_page_fires_one_status_period_behind_its_number_for_both_stalls_and_for_no_shorter_one",
             "net::takeover_history_tests::an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_key_of",
             "net::takeover_history_tests::an_idle_deposed_tenure_withdraws_on_its_report_only_when_its_clock_moves",
+            "net::takeover_history_tests::an_invalidation_acknowledged_during_a_warm_load_is_followed_by_no_hit",
             "net::takeover_history_tests::closed_end::a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor_closed",
             "net::takeover_history_tests::closed_end::a_later_start_holds_on_a_block_below_the_end_another_session_closed",
             "net::takeover_history_tests::closed_end::a_later_start_serves_nothing_at_or_above_the_end_another_session_closed",
