@@ -6467,7 +6467,11 @@ family=SuffixBound reads=1-2 writes=2-2
     /// output's name, which reads `unrecorded unread`; a capture that states a digest outside the record,
     /// which reads `absent`; and a capture of the soak program's digest with one row changed, which reads
     /// `differs` with that family and both rows, and leaves the record's set of that digest out of the
-    /// count. A `built` that passed over the captures it was given would end 0 over the last two. A capture
+    /// count. A `built` that passed over the captures it was given would end 0 over the last two. One
+    /// capture that holds the binder's equal set and, behind it, that changed set of the soak program gets
+    /// both verdicts in the file's order, one printed set of six in its last line and status 1: a `built`
+    /// that judged the first set of a capture alone would print the one `equal` and end 0, which separate
+    /// captures of one set each and a capture of no set do not tell from a reading of every set. A capture
     /// that holds no set gets the one line `absent: the printed file states no build` beside seven equal
     /// outputs, and the run ends 1 with nothing on standard error: a `built` that asked only that each set
     /// of a capture be equal would end 0 over a capture of no set. It ends 1 as well where an equal capture
@@ -6527,6 +6531,20 @@ family=SuffixBound reads=1-2 writes=2-2
                 1,
                 &report(&record, equal, &format!("{differs}laid=7/7 printed=0/6\n"))
             )
+        );
+        let both = print(&binder, ROWS) + &print(&soak, &rows_with(frame, wider));
+        let both = files.write("both.set", &both);
+        assert_eq!(
+            files.said(&built(&outputs(), &[both])),
+            reported(
+                1,
+                &report(
+                    &record,
+                    equal,
+                    &format!("{binder} equal\n{differs}laid=7/7 printed=1/6\n")
+                )
+            ),
+            "one capture of an equal set and a differing set behind it"
         );
         let empty = files.write("empty.set", "");
         assert_eq!(
