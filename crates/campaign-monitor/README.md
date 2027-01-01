@@ -39,9 +39,9 @@ also while the monitor is paused. For a saved snapshot it counts from the
 observation where that is longer ago, so an old file reads as old, and
 `STALE`, at the first frame. Where the terminal is narrow, the header leaves
 out words and keeps the counts behind their marks (`!!` critical, `!`
-warning), the age, `STALE` and `PAUSED`. Below 60x16 the monitor shows only the
-severity counts and the worst signal, and ahead of the first snapshot that
-it waits, or why the fetch failed.
+warning), the age, `STALE` and `PAUSED`. Below 60x16 the monitor shows only
+the severity counts and the worst signal, and ahead of the first snapshot
+that it waits, or why the fetch failed.
 
 `campaign-monitor --help` lists every option. Useful ones:
 
@@ -69,10 +69,11 @@ watches that share a history record each stamp at most once; for three that
 each see stamps of their own, the most is 10,800. A stamp more than 15
 minutes behind the newest one resets the history, as a clock that stepped
 back needs it. From a saved snapshot (`--file`) such a stamp is not
-recorded: reading an archive keeps the newer samples. At the same rate of
-accepted samples per wall second, a slower clock leaves less snapshot time
-visible. Poll less often, or split histories with `--history` if the
-watches add different stamps.
+recorded, so reading an archive keeps the newer samples; where the clock of
+the host that writes the file stepped back, name a new `--history`. At the
+same rate of accepted samples per wall second, a slower clock leaves less
+snapshot time visible. Poll less often, or split histories with `--history`
+if the watches add different stamps.
 
 Watches and `check` runs share one default history file when they have the
 same home directory and the same source (`--state`, `--ssh` and
@@ -93,6 +94,10 @@ A signal's domain says where to look first: `service` (a checked property
 failed), `simulator` (the worker or replay disagrees with itself),
 `campaign` (supervisor records), `host` (cgroups, watchdog, disk), or
 `chaos` (controller interruptions).
+
+A name that a table has no room for ends in `…`. Where the subjects of a
+signal do not fit, `y` copies all of them as the screen has them; a `check`
+reads the source anew and can find others.
 
 `campaign calibrate` runs faulty controls that have to fail, so that one
 ended `unsuccessful` is no warning here. Nor is it a seed change that a
@@ -163,6 +168,8 @@ Findings.
 1. Open Findings (`5`) and select a failure group.
 2. Press `y` to copy its replay command:
    `campaign triage --state … --cgroup-root "${CAMPAIGN_CGROUP_ROOT:?}" --from-run <id> --step replay`.
+   It names the first finding of the group that is still open. The pane
+   lists that one first, with the result of its last triage step.
 3. Run it in the delegated shell on the campaign host once `dispatch` has
    exited; `triage` needs the state directory's lock.
 4. Record the decision with the `dispose` command the pane shows. A group is
