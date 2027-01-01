@@ -917,7 +917,25 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
             assert!(cell.device() == ahead, "{word:?}");
         }
     };
-    let unnamed = short_body(&entry(e, 234, 11), Cause::Evict, suffix.session, None);
+    // The run's own tenure takes its allocations in an order that the case does not know, and a short removal of one that
+    // the checkpoint names ends a known entry. So the case takes one that no row of the slot's data units names.
+    let data = (1..shard.checkpoint.expect("a checkpoint").units).map(|at| {
+        let at = layout.prefix_unit(slot, at).unwrap() as usize * IO_UNIT;
+        &pristine[at..at + IO_UNIT]
+    });
+    let own = data.flat_map(|unit| (0..foreign).filter_map(|key| row(unit, key)));
+    let held: BTreeSet<u64> = own.map(|own| own.allocation).collect();
+    let mut reused = (0..).map(|slot: u64| slot << 32 | 2);
+    let allocation = reused.find(|other| !held.contains(other)).unwrap();
+    assert!(
+        !held.contains(&allocation),
+        "premise: an entry of the run's own tenure stands under the allocation {allocation:#x} that the removal names"
+    );
+    let gone = CaptureEntry {
+        allocation,
+        ..entry(e, 234, 11)
+    };
+    let unnamed = short_body(&gone, Cause::Evict, suffix.session, None);
     restored(&mut cell, &[bodies[0].clone(), unnamed]);
     cell.certified_to(first + 2);
     let block = first + 1;
