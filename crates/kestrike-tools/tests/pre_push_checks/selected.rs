@@ -598,12 +598,8 @@ fn checkout_attributes_for_a_registry_dependency_run_links() {
     let run = fx.push(&[(&tip, &base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(run.linked(&tip), "{}", run.stderr);
-    assert!(
-        run.stderr
-            .contains("unreadable verification/models/links.json"),
-        "{}",
-        run.stderr
-    );
+    let named = "its worktree holds \"verification/models/links.json\" otherwise than ";
+    assert!(run.stderr.contains(named), "{}", run.stderr);
 }
 
 /// Among the TLA fixtures, only enrolled models select a links row. The links module and the

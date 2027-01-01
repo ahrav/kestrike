@@ -360,8 +360,8 @@ impl HeldDirectory {
         opened_at(Some(self.0.as_fd()), name, flags, mode)
     }
 
-    /// `unnamed` opens an unnamed regular file for writing in the held directory. The caller's umask filters the
-    /// requested mode `0o600`. The flags `O_TMPFILE | O_WRONLY` leave the file linkable, so
+    /// `unnamed` opens an unnamed regular file for reading and writing in the held directory. The caller's umask
+    /// filters the requested mode `0o600`. The flags `O_TMPFILE | O_RDWR` leave the file linkable, so
     /// [`link`](Self::link) can give it a directory entry.
     ///
     /// # Errors
@@ -376,7 +376,7 @@ impl HeldDirectory {
     ///
     /// `unnamed_with` propagates `openat` errors, including `EOPNOTSUPP` when the file system rejects `O_TMPFILE`.
     pub(crate) fn unnamed_with(&self, mode: libc::mode_t) -> io::Result<File> {
-        self.openat(c".", libc::O_TMPFILE | libc::O_WRONLY, mode)
+        self.openat(c".", libc::O_TMPFILE | libc::O_RDWR, mode)
     }
 
     /// `inherits_acl` answers whether the held directory carries a default ACL, the attribute
