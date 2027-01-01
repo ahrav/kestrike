@@ -4732,10 +4732,10 @@ stands in DIR, which the judge names by its last component and opens following n
                              first collected hit as its first, and the log may lack an earlier one. A hit or a miss
                              that the stopped target gives a GET sent at or after its stop reads one collected row,
                              so over such a log it still contradicts witness-first-hit, with those answers alone as
-                             the rule's detail. Over an `origin.jsonl` whose span does not cover the baseline window
-                             whole, origin-load reads unobserved where an interval passes the bound: a request the log
-                             lacks would raise the baseline's rate, so the detail names the part of that window the
-                             span covers and says that the excess is unverified.
+                             the rule's detail. Under a met reach and over an `origin.jsonl` whose span does not
+                             cover the baseline window whole, origin-load reads unobserved where an interval passes the
+                             bound: a request the log lacks would raise the baseline's rate, so the detail names the
+                             part of that window the span covers and says that the excess is unverified.
 A file of an observation the package names in `outside` stands absent, with no coverage entry. Every other file above is
 required, except the five optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
 operator; `injection/` the controller, `collected.json` by its `seal` once every collection is in DIR; `records/` the
@@ -4986,9 +4986,14 @@ byte-equal:
   run_status, verdict     by the first row that applies, in this order. Reach unmet: FAILED_TO_INJECT, INCONCLUSIVE, and
                           HALTED, DISPROVEN when a safety rule of RULES is disproven; the other rules then read
                           unobserved, since the phase grades none of its clauses. The guardrails of others-keep-owner
-                          and origin-load are still read, that of origin-load only over a baseline window that the span
-                          of `origin.jsonl` covers whole, and that of standby-again when the stop is shown; a met one
-                          adds the observations behind it to the rule's detail. `abort.json` with the
+                          and origin-load are still read, that of origin-load only on an excess that no count of
+                          requests in an uncounted part of the baseline window undoes, and that of standby-again when
+                          the stop is shown; a met one adds the observations behind it to the rule's detail. The
+                          baseline window is uncounted outside the span of `origin.jsonl` and from the end of
+                          observation on. With no uncounted part an interval's excess stands as it is counted.
+                          Otherwise it stands only where each uncounted part lies in that interval, surely behind the
+                          stop where one is reported, and the interval is no longer than the baseline window.
+                          `abort.json` with the
                           reach met, before or after the stop request (`abort.before_stop` tells which): HALTED,
                           DISPROVEN with a rule disproven, else INCONCLUSIVE. A rule disproven: COMPLETED, DISPROVEN.
                           A rule unobserved: COMPLETED, INCONCLUSIVE. Else COMPLETED, HELD.
