@@ -472,10 +472,9 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
         return Err(DirectoryError::Format(format));
     }
     let parsed: DirectoryFile = serde_json::from_slice(bytes).map_err(|error| syntax(&error))?;
-    // A reach outside its words is refused ahead of every other check behind the parse, where the parse itself
-    // once refused it: no other fault of the file then names a line under which a reader lists `disks` with
-    // the refused word in it. `shared` is a reach the listing's own check refuses, by the disk's host
-    // (`SharedDisk`).
+    // A reach outside its words is refused ahead of every other check behind the parse, so no other fault of the
+    // file's values names the line that a reader acts on while the file holds the refused word. `shared` is a
+    // reach the listing's own check refuses, by the disk's host (`SharedDisk`).
     let worded = |host: u64| {
         DirectoryError::Value(format!(
             "the reach of a disk of host {host}: expected `instance` or `attached`"
