@@ -45,8 +45,8 @@ use super::super::cell::device::{
     self, Lent, Spdk, arena, finish, limits, no_iommu_allowed, state_of, unbound,
 };
 use super::super::cell::exercise::{
-    Exercise, composed, identity_serial, in_host_time, last_start, opening, ordinals, record_name,
-    started, stoppable,
+    Exercise, USAGE, composed, identity_serial, in_host_time, last_start, opening, ordinals,
+    record_name, started, stoppable,
 };
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Ledger};
@@ -61,7 +61,7 @@ use super::super::cell::owner::{
 };
 use super::super::cell::pattern::{Act, Pattern};
 use super::super::cell::rules::{Composition, Event, Opening, unwritten};
-use super::super::cell::said::Deferred;
+use super::super::cell::said::{Deferred, written};
 use super::super::cell::tools::{Printed, sha256_of};
 use super::super::cell::units::{Systemd, Units, named, none_above, prefix};
 use super::super::cell::{state, workload};
@@ -1424,7 +1424,7 @@ pub(super) fn stepped<U: Units>(
     };
     let found = match device(&stepping, lock) {
         Ok(found) => found,
-        Err(Unstruck::Refused(why)) => return usage(&why),
+        Err(Unstruck::Refused(why)) => return turned_away(&why),
         Err(Unstruck::Failed(why)) => return failed(&why),
     };
     let shard = &stepping.stored.shard;
@@ -1447,6 +1447,16 @@ pub(super) fn stepped<U: Units>(
             error.kind()
         )),
     }
+}
+
+/// Ends the device part of a step with 2, as [`usage`] does, with `why` the first line of the error stream. The acts of
+/// that part queued what they tell of the device, the environment's startup among it, and those lines follow.
+fn turned_away(why: &str) -> i32 {
+    written(&format_args!("cell: {why}"));
+    let closed = commands::closed(why, USAGE);
+    let rest = closed.strip_prefix(why).unwrap_or(&closed);
+    told(format_args!("the step wrote nothing{rest}"));
+    2
 }
 
 pub(super) fn damage_command(var: Var<'_>) -> i32 {

@@ -2532,6 +2532,35 @@ fn a_bare_status_with_a_part_of_its_evidence_missing_gives_no_verdict_and_names_
     });
 }
 
+/// A step that finds no target on the device ends with the reason first and the closing line last, also where the acts
+/// that reached the device queued lines of their own ahead of it.
+///
+/// Rejects a step whose first line tells of the environment's startup.
+#[test]
+fn a_device_with_no_target_gives_its_reason_ahead_of_what_the_driver_told() {
+    let id = "storage::device::spdk::hardware_tests::gated::damage_tests::a_device_with_no_target_gives_its_reason_ahead_of_what_the_driver_told";
+    crate::exact_child::run(id, Duration::from_secs(120), || {
+        let arena = Left::Suffix.arena();
+        let mut cell = Cell::filled(&arena, Left::Suffix);
+        let device = |stepping: &Stepping<'_>, rig: &mut Sim<'_>| {
+            super::super::cell::device::noted("startup", &"a report");
+            over_the_rig(stepping, rig)
+        };
+        let (ended, told) =
+            heard(|| cell.freed(|cell| cell.stepped(Word::CheckpointUnit, Ok(Vec::new()), device)));
+        assert_eq!(ended, Some((2, String::new())), "{told}");
+        let reason = "the slot holds 0 data units";
+        let lines: Vec<&str> = told.lines().collect();
+        let [first, .., last] = lines[..] else {
+            panic!("two lines at the least: {told}");
+        };
+        assert!(first.starts_with(&format!("cell: {reason}")), "{first}");
+        let closing = format!("cell: refused with 2: {reason}");
+        assert!(last.starts_with(&closing), "{last}");
+        assert!(lines.contains(&"measure: startup: \"a report\""), "{told}");
+    });
+}
+
 /// The step and the check each read one word of the variable, through the cell's reader, ahead of every other input:
 /// an unset variable, an empty word and another word end with 2 and a reason that names the variable. So does a word of
 /// an instant's or of a takeover's variable beside it.
