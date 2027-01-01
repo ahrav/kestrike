@@ -2205,15 +2205,20 @@ enum Step {
     Restored,
     Hit,
     Missed,
+    /// An expiry of the entry by the tenure, its visibility end by expiry behind a
+    /// sample past its deadline, and a lookup that finds it expired.
+    Expired,
+    VisiblyExpired,
+    MissedExpired,
 }
 
 /// A fact row of a captured entry decides it under an unanswered invalidation
 /// of its key, where the row and the invalidation's invocation stand ahead of
 /// the activation. An exclusion on
 /// either side of the invalidation takes the entry out of the members, and a
-/// restore of it fails, as does a hit of it, unless that very tenure acknowledged
+/// restore of it fails, as does a hit of it or its expiry there, unless that very tenure acknowledged
 /// a live publication or replacement of its key and label that was invoked ahead
-/// of the hit's answer. With no exclusion, a binding behind the
+/// of the row's answer. With no exclusion, a binding behind the
 /// invalidation makes it a member where retention holds it once the
 /// invalidations that the binding settles are left out. The judgment of an
 /// entry that some legal orders alone take out stays inconclusive with the fact
@@ -2243,7 +2248,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
     // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 30] = [
+    let cases: [(&[Step], Expected); 33] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -2311,6 +2316,18 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 Published(A),
                 Hit,
             ],
+            Err(Some(revived)),
+        ),
+        (
+            &[Invalidated, Excluded(A), VolumeLost, Activated, Expired],
+            Err(Some(revived)),
+        ),
+        (
+            &[Invalidated, Excluded(A), Damaged, Activated, VisiblyExpired],
+            Err(Some(revived)),
+        ),
+        (
+            &[Invalidated, Excluded(A), Damaged, Activated, MissedExpired],
             Err(Some(revived)),
         ),
         (
@@ -2426,7 +2443,9 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         let retried = steps.contains(&Published(A));
         let mut s = Script::new();
         s.publish(J, C, BODY);
-        let mut publication = s.begin_publish(K, A, BODY, None);
+        let ends = [Expired, VisiblyExpired, MissedExpired];
+        let deadline = steps.iter().any(|step| ends.contains(step)).then_some(5);
+        let mut publication = s.begin_publish(K, A, BODY, deadline);
         if versioned {
             publication.set_version(3);
         }
@@ -2505,6 +2524,20 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 }
                 Missed => {
                     s.lookup(K, MISSING, None);
+                }
+                Expired => {
+                    let end = s.begin_expire(K, A, 9);
+                    shown = Some(s.close(end, None));
+                }
+                VisiblyExpired => {
+                    let sampled = s.begin_lookup(J, ClockSample::Seconds(9));
+                    s.end_lookup(sampled, MISSING, None);
+                    let end = s.begin_ended(K, A, VisibilityCause::Expiry);
+                    shown = Some(s.close(end, None));
+                }
+                MissedExpired => {
+                    let open = s.begin_lookup(K, ClockSample::Seconds(9));
+                    shown = Some(s.end_lookup(open, Outcome::Expired, Some(A)));
                 }
             }
         }

@@ -29,9 +29,10 @@
 //! committed coverage page covers the entry or that the load applies a whole
 //! record of its removal: the entry is no member, whatever binding stands
 //! beside it, and in the activated tenure a restore of it from the activated
-//! cut fails, as does a hit of it in that tenure behind the activation,
+//! cut fails, as does a hit, an expired lookup or an end by expiry of it in that
+//! tenure behind the activation,
 //! unless that very tenure acknowledged a live publication or replacement of its
-//! key and label invoked ahead of the hit's answer. An unanswered one stands
+//! key and label invoked ahead of that row's answer. An unanswered one stands
 //! behind the capture of its label, so it did not land and explains no hit. A
 //! `Binding` row states that neither holds for the invalidations invoked
 //! ahead of the row: with no exclusion beside it, an entry is a member where the
@@ -346,8 +347,10 @@ fn bound(
 
 /// The first row of `activation`'s tenure that shows captured `entry` held
 /// by the activation's load: a restore of it from the activated cut, or a
-/// hit of it, unless that very tenure acknowledged a live publication or
-/// replacement of its key and label invoked ahead of the hit's answer. `live`
+/// hit, an expired lookup or an end by expiry of it, unless that very tenure
+/// acknowledged a live publication or replacement of its key and label invoked
+/// ahead of that row's answer. An eviction shows no hold here, since a load can
+/// record its refusal of the entry as one. `live`
 /// holds the history's live rows.
 fn revived<'r>(
     live: &[&'r Row],
@@ -355,21 +358,25 @@ fn revived<'r>(
     activation: &Activation,
     entry: &Row,
 ) -> Option<&'r Row> {
+    let published = |row: &Row| {
+        live.iter().any(|by| {
+            matches!(by.kind, ActionKind::Publish | ActionKind::Replace)
+                && by.outcome == Some(Outcome::Acknowledged)
+                && by.key() == entry.key()
+                && by.label == entry.label
+                && log.tag(by) == activation.tenure
+                && by.interval().0 < row.interval().1
+        })
+    };
     live.iter().copied().find(|row| {
         row.acquired_key() == entry.key()
             && row.label == entry.label
             && log.tag(row) == activation.tenure
             && match (row.kind, row.outcome) {
                 (ActionKind::Restore, _) => row.records_event() && row.cut == activation.cut,
-                (ActionKind::Lookup, Some(Outcome::Hit)) => !live.iter().any(|by| {
-                    matches!(by.kind, ActionKind::Publish | ActionKind::Replace)
-                        && by.outcome == Some(Outcome::Acknowledged)
-                        && by.key() == entry.key()
-                        && by.label == entry.label
-                        && log.tag(by) == activation.tenure
-                        && by.interval().0 < row.interval().1
-                }),
-                _ => false,
+                (ActionKind::Lookup, Some(Outcome::Hit | Outcome::Expired)) => !published(row),
+                (ActionKind::Expire, _) => row.records_event() && !published(row),
+                _ => row.ends_by_expiry() && row.records_event() && !published(row),
             }
     })
 }
