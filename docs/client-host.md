@@ -389,7 +389,12 @@ contains the device. A client asked to contain first writes the native log
 of its environment's initialization, the drivers' probe report, on the error
 stream, as a best effort of at most two seconds: the journal can hold that
 log whole, in part or not at all, one line of it can stand behind the park's
-lines or inside them, and the park follows in each case. As it parks, the client makes at most one attempt at a
+lines or inside them, and the park follows in each case. The log the client
+kept can itself hold less than the native libraries wrote: where the process
+was refused memory behind that initialization, the client keeps the log
+without its unfinished last line, keeps none of it, or keeps the one line
+`kestrike: the native log's copy was refused its memory: the log is lost` in
+its place. As it parks, the client makes at most one attempt at a
 line that ends `custody stays held until the host is contained`, so a
 journal without that line shows nothing, and a client that a quit did not
 end need not have parked yet. The same attempt writes a second

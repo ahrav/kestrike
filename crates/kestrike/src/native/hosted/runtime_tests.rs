@@ -72,6 +72,8 @@ mod contained;
 mod further_counts;
 mod peer_turns;
 mod port_counts;
+#[cfg(debug_assertions)]
+mod refused_growth;
 mod rekeys;
 mod slot_of_two;
 mod upload_share;

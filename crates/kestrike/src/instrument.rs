@@ -7,7 +7,8 @@
 //! assertions on also compiles two refusals. One is one-shot: a thread arms
 //! it, and its next `alloc`, `alloc_zeroed` or `realloc` returns null. The
 //! other covers the process: while a case holds it set, each such call of
-//! every thread returns null. A test build with
+//! every thread returns null, behind the allocations the case said it
+//! grants first. A test build with
 //! debug assertions off forwards every call to the system allocator.
 //!
 //! Per-thread counters prevent concurrent tests from affecting one another.
@@ -173,7 +174,13 @@ pub(crate) fn refusals() -> usize {
 #[cfg(debug_assertions)]
 fn refused() -> bool {
     let fired = REFUSE_NEXT.with(|armed| armed.replace(false));
-    let fired = fired || REFUSE_EVERY.load(std::sync::atomic::Ordering::SeqCst);
+    let order = std::sync::atomic::Ordering::SeqCst;
+    // The process's refusal grants what a case set ahead of it, one allocation a count.
+    let spent = || {
+        let grant = GRANTED.try_update(order, order, |left| left.checked_sub(1));
+        grant.is_err()
+    };
+    let fired = fired || (REFUSE_EVERY.load(order) && spent());
     if fired {
         REFUSALS.with(|count| count.set(count.get() + 1));
     }
@@ -195,7 +202,28 @@ static REFUSE_EVERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 #[cfg(test)]
 #[cfg(debug_assertions)]
 pub(crate) fn refuse_every(refused: bool) {
-    REFUSE_EVERY.store(refused, std::sync::atomic::Ordering::SeqCst);
+    let order = std::sync::atomic::Ordering::SeqCst;
+    GRANTED.store(0, order);
+    REFUSE_EVERY.store(refused, order);
+}
+
+/// The allocations the process's refusal still grants ahead of its first
+/// refused one ([`refuse_behind`]).
+#[cfg(test)]
+#[cfg(debug_assertions)]
+static GRANTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Sets the refusal of every allocation of the process, as
+/// [`refuse_every`] sets it, behind the next `granted` allocations of any
+/// thread, which go through. A case that sets it with one count after
+/// another meets the refusal at each allocation of a path in turn, and
+/// lifts it with [`refuse_every`].
+#[cfg(test)]
+#[cfg(all(debug_assertions, not(loom)))]
+pub(crate) fn refuse_behind(granted: usize) {
+    let order = std::sync::atomic::Ordering::SeqCst;
+    GRANTED.store(granted, order);
+    REFUSE_EVERY.store(true, order);
 }
 
 #[cfg(test)]
@@ -207,10 +235,10 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 // assertions on: after `refuse_next` arms a refusal, the thread's next call
 // to `alloc`, `alloc_zeroed` or `realloc` returns null before reaching
 // `System`, and while `refuse_every` holds its refusal set, each such call
-// of every thread does. Null is the `GlobalAlloc` contract's report of a failed
+// of every thread does, behind the allocations `refuse_behind` grants. Null is the `GlobalAlloc` contract's report of a failed
 // allocation, and a `realloc` that returns null leaves its block valid. The
-// counter and refusal updates touch only thread-local `Cell`s and one
-// atomic flag and never
+// counter and refusal updates touch only thread-local `Cell`s and two
+// atomics and never
 // allocate.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {

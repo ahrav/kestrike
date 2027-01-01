@@ -134,16 +134,31 @@ impl Queue {
         }
     }
 
-    /// The count line for `dropped` lines, behind a line feed where the
-    /// last entry the queue took ended no line, so that the count starts a
-    /// line.
-    fn counted(&self, dropped: u64) -> Vec<u8> {
+    /// The count line for `dropped` lines with `line` behind it, as one
+    /// entry in `room`; the count stands behind a line feed where the last
+    /// entry the queue took ended no line, so that the count starts a line.
+    /// The entry is formed where a native library logs, which can be behind
+    /// a bus probe that left a device in reach of memory, so it takes no
+    /// memory of the allocator's: the queue's copy of it is the one
+    /// allocation of a line, and the queue refuses the line where that
+    /// copy is refused. `None` for a line that leaves the count no room in
+    /// an entry, which the queue takes no part of.
+    fn counted<'a>(
+        &self,
+        dropped: u64,
+        line: &[u8],
+        room: &'a mut [u8; LINE_BYTES],
+    ) -> Option<&'a [u8]> {
         let ahead = if self.ended.load(Ordering::Acquire) {
             ""
         } else {
             "\n"
         };
-        format!("{ahead}kestrike: dropped {dropped} native log lines\n").into_bytes()
+        let count = format_args!("{ahead}kestrike: dropped {dropped} native log lines\n");
+        let count = super::env::stacked(&mut room[..COUNT_BYTES], count).len();
+        let entry = room.get_mut(..count + line.len())?;
+        entry[count..].copy_from_slice(line);
+        Some(entry)
     }
 
     /// Offers the count of the lines dropped since the last count went
@@ -153,7 +168,12 @@ impl Queue {
     fn count(&self) {
         let mut lines = &self.lines;
         let dropped = self.dropped.load(Ordering::Acquire);
-        if dropped > 0 && lines.write(&self.counted(dropped)).is_ok() {
+        if dropped == 0 {
+            return;
+        }
+        let mut room = [0; LINE_BYTES];
+        let entry = self.counted(dropped, &[], &mut room);
+        if entry.is_some_and(|entry| lines.write(entry).is_ok()) {
             self.dropped.fetch_sub(dropped, Ordering::AcqRel);
             self.ended.store(true, Ordering::Release);
         }
@@ -171,9 +191,9 @@ impl Queue {
         let taken = if dropped == 0 {
             lines.write(line).is_ok()
         } else {
-            let mut entry = self.counted(dropped);
-            entry.extend_from_slice(line);
-            lines.write(&entry).is_ok()
+            let mut room = [0; LINE_BYTES];
+            let entry = self.counted(dropped, line, &mut room);
+            entry.is_some_and(|entry| lines.write(entry).is_ok())
         };
         if !taken {
             self.dropped.fetch_add(1, Ordering::AcqRel);

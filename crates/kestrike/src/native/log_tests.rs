@@ -606,6 +606,56 @@ fn a_count_behind_the_first_part_of_a_line_starts_a_line_of_its_own() {
     taken();
 }
 
+#[cfg(debug_assertions)]
+const UNCOPIED: &str = "native::log_tests::a_line_whose_copy_the_allocator_refuses_is_dropped_and_counted_with_the_next_line";
+
+/// A line whose copy the allocator refuses is dropped and counted, as a
+/// line that finds the queue full is, and the process goes on. A native
+/// library's line reaches the queue wherever the library logs, which can
+/// be behind a bus probe that left a device in reach of memory: a Rust
+/// process that an allocation fails ends there, with no stop of that
+/// device asked. In a child process of the case's own, over a queue with
+/// room, the writer holds `a`. The test allocator refuses the next
+/// allocation of the offering thread, which is the queue's copy of `b`:
+/// `b` is dropped and counted. It refuses the next one again, with `c`
+/// offered behind the standing count: the count is formed with no
+/// allocation, so the refusal meets the copy of the entry, and the count
+/// rises to two. `d` then carries the count of two out.
+///
+/// The case rejects a queue that copies a line with no leave of the
+/// allocator, and one that forms its count line on the heap: each meets
+/// the refusal, which ends the child.
+#[cfg(debug_assertions)]
+#[test]
+fn a_line_whose_copy_the_allocator_refuses_is_dropped_and_counted_with_the_next_line() {
+    use crate::instrument::{refusals, refuse_next};
+    crate::exact_child::run(UNCOPIED, CHILD, || {
+        let (given, lines) = mpsc::channel();
+        let (admit, admitted) = mpsc::channel();
+        let sink = Gated { given, admitted };
+        let writer = Handoff::over(sink, "kestrike-log-case", 4, LINE_BYTES);
+        let queue = Queue::over(writer.expect("the queue's thread starts"));
+        let held = || {
+            lines
+                .recv_timeout(ARRIVAL)
+                .expect("the writer holds a line")
+        };
+        let taken = || admit.send(()).expect("the writer lives");
+        queue.offer(b"a\n");
+        assert_eq!(held(), "a\n");
+        let fired = refusals();
+        for line in [b"b\n", b"c\n"] {
+            refuse_next();
+            queue.offer(line);
+        }
+        assert_eq!(refusals() - fired, 2, "the premise: each copy was refused");
+        queue.offer(b"d\n");
+        taken();
+        assert_eq!(held(), "kestrike: dropped 2 native log lines\nd\n");
+        taken();
+    });
+}
+
 const BEHIND_A_PART: &str = "native::log_tests::an_echo_behind_an_unfinished_line_on_the_destination_s_stream_starts_a_line";
 
 /// An echo's first line starts a line on the destination's stream as it

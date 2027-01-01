@@ -327,6 +327,9 @@ impl Steps {
 
 pub(super) type Watch = Box<dyn Fn(Step)>;
 
+/// What a case runs as the environment's initialization of its start ([`Script::initialization`]).
+pub(super) type Initialization = Box<dyn FnOnce(&KeptLog) -> EnvError>;
+
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
 pub(super) struct Script {
@@ -390,6 +393,8 @@ pub(super) struct Script {
     /// shares with its start's supervisor as the program's bench does.
     pub(super) probe: Cell<Option<&'static str>>,
     pub(super) kept: KeptLog,
+    /// The environment's initialization of a start whose case scripts it, in place of the scripted keep: the stage runs it once, with the slot it keeps the log in, and where the script fails the stage, the stage refuses with what that initialization refused.
+    pub(super) initialization: RefCell<Option<Initialization>>,
     /// The log the scripted port's driver writes at a re-initialization, which then fails with `EIO`, where a case scripts one. A recovery reaches that step only over a function that resets.
     reset: Cell<Option<&'static str>>,
     /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
@@ -775,6 +780,8 @@ impl Stages<TestPlatform> for Scripted {
         if let Some(log) = self.script.probe.get() {
             self.script.kept.keep(log.to_owned());
         }
+        let initialization = self.script.initialization.take();
+        let initialized = initialization.map(|run| run(&self.script.kept));
         let unconfigured = [Plant::Unconfigured, Plant::UnconfiguredUnmappable];
         if refused
             && unconfigured
@@ -804,7 +811,7 @@ impl Stages<TestPlatform> for Scripted {
             }
         }
         if refused {
-            return Err(EnvError::Init(-libc::ENOMEM));
+            return Err(initialized.unwrap_or(EnvError::Init(-libc::ENOMEM)));
         }
         self.script.card.probed();
         for listed in self.script.listed.borrow().iter() {

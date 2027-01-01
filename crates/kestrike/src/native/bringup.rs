@@ -230,7 +230,7 @@ use super::ena::{
 };
 use super::env::{
     EnvConfig, EnvError, Environment, Lcore, PciAddress, Registrations, Reservation, Unfinished,
-    echo, probe_words, probed,
+    echo, grown, probe_words, probed,
 };
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
@@ -1161,10 +1161,15 @@ impl KeptLog {
     /// log that does not end with a line feed is given one here, where
     /// the environment's stage fills the slot ahead of the port's attach:
     /// each line of a kept log ends with its line feed, so a writer of the
-    /// log's lines writes them from the log itself and copies none.
+    /// log's lines writes them from the log itself and copies none. The
+    /// stage fills the slot behind the native initialization's bus probe,
+    /// with the network function in reach of memory, where an allocation
+    /// that fails would end the process with no stop of that function
+    /// asked: where the allocator refuses the line feed's byte, the
+    /// unfinished last line is dropped and the lines ahead of it stay.
     pub(crate) fn keep(&self, mut log: String) {
-        if !log.is_empty() && !log.ends_with('\n') {
-            log.push('\n');
+        if !log.is_empty() && !log.ends_with('\n') && !grown(&mut log, "\n") {
+            log.truncate(log.rfind('\n').map_or(0, |ended| ended + 1));
         }
         *self.slot() = Some(log);
     }

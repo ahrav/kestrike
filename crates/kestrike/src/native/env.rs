@@ -6,7 +6,17 @@
 //! core. The native log of initialization, which carries each device
 //! driver's probe report, is captured and kept, then echoed to the stream
 //! the native libraries log to, or handed to a caller that keeps it in
-//! place of that echo. The first pre-init hook sets up that stream's
+//! place of that echo. THE LOG COSTS NO START ITS END: the initialization's
+//! bus probe can leave a device in reach of memory, and an allocation that
+//! fails ends the process with no stop of that device asked. So from the
+//! initialization's return on, this module copies and joins that log only
+//! through growths it asks the allocator for ([`grown`]), and looks for
+//! the bus's calls in it with no allocation ([`probed`]): memory the
+//! allocator refuses there costs lines of the log, up to all of them, and
+//! the initialization's result returns as it was. A capture whose copy
+//! was refused gives the one line [`LOST`] in the log's place. The last words of an
+//! initialization that failed ahead of the bus ([`EnvError::Unprobed`])
+//! are copied as any text is, since that failure touched no device. The first pre-init hook sets up that stream's
 //! destination (the `log` module beside this one), which takes a line
 //! without a wait, so no native call of an initialization and no later one
 //! writes a log line to the process's error stream on its own thread. The exception is an initialization under a hold of the native log: it builds no destination, and behind it a line SPDK logs outside the hold is still written to the error stream on the thread that logs it (the `log` module states what such a process has). [`Environment::finish`] refuses while a registration made through
@@ -137,7 +147,7 @@ pub enum EnvError {
 }
 
 impl EnvError {
-    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device of a driver registered by then and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` stands for a captured log that is empty or that holds the bus's call of a driver for an allowed device, and for a start that is allowed no device. `Unprobed` stands for every other failed initialization. Every other refusal returns ahead of that call, with no device touched.
+    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device of a driver registered by then and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` stands for a captured log that is empty, that the allocator refused its copy ([`LOST`]) or that holds the bus's call of a driver for an allowed device, and for a start that is allowed no device. `Unprobed` stands for every other failed initialization. Every other refusal returns ahead of that call, with no device touched.
     pub fn probed(&self) -> bool {
         match self {
             Self::AlreadyInitialized
@@ -461,11 +471,67 @@ fn last_words(log: &str) -> String {
     lines[lines.len().saturating_sub(4)..].join(" | ")
 }
 
-/// `probed` treats an empty log as inconclusive and returns `true`.
+/// `probed` treats an empty log, and a log that holds [`LOST`] in a capture's place, as inconclusive and returns `true`. It allocates nothing: a failed initialization's log is read behind its bus probe, with a device in reach of memory.
 pub(crate) fn probed(log: &str, bdf: &str) -> bool {
-    let device = format!("device: {bdf} ");
-    let called = |line: &str| line.contains("Probe PCI driver: ") && line.contains(&device);
-    log.is_empty() || log.lines().any(called)
+    // A driver's call names its device as `device: `, the address and a space.
+    let names = |line: &str| {
+        let behind = |(at, found): (usize, &str)| &line[at + found.len()..];
+        let mut named = line.match_indices("device: ").map(behind);
+        let space = |rest: &str| rest.starts_with(' ');
+        named.any(|rest| rest.strip_prefix(bdf).is_some_and(space))
+    };
+    let called = |line: &str| line.contains("Probe PCI driver: ") && names(line);
+    let lost = |line: &str| LOST.strip_suffix('\n') == Some(line);
+    log.is_empty() || log.lines().any(|line| lost(line) || called(line))
+}
+
+/// The line a capture returns as its log where the allocator refused the log's copy. It stands in the log's place: the log's keeper writes it where the lines would have stood, and a reader of the log ([`probed`]) takes it as a log that shows nothing.
+pub(crate) const LOST: &str =
+    "kestrike: the native log's copy was refused its memory: the log is lost\n";
+
+/// `text` written into `room`, for words that are formed behind the native initialization's bus probe, where a refused allocation would end the process with a device in reach of memory; what does not fit `room` is cut.
+pub(super) fn stacked<'a>(room: &'a mut [u8], text: std::fmt::Arguments<'_>) -> &'a str {
+    use std::io::Write;
+    let size = room.len();
+    let mut left = &mut *room;
+    // A text longer than `room` ends the write where `room` is full.
+    let _ = left.write_fmt(text);
+    let written = size - left.len();
+    let room: &'a [u8] = room;
+    std::str::from_utf8(&room[..written]).unwrap_or_default()
+}
+
+/// Puts `text` at the end of `log` where the allocator grants the growth, and tells whether it did; a refused growth leaves `log` as it stands. The native log is copied behind the native initialization's bus probe, with a device in reach of memory, where an allocation that fails would end the process with no stop of that device asked: so a refusal loses text of the log and nothing else.
+pub(super) fn grown(log: &mut String, text: &str) -> bool {
+    let granted = log.try_reserve(text.len()).is_ok();
+    if granted {
+        log.push_str(text);
+    }
+    granted
+}
+
+/// Puts `text` at the end of `log` as [`grown`] does, and moves it there, with no allocation, where `log` is empty.
+fn joined(log: &mut String, text: String) {
+    if log.is_empty() {
+        *log = text;
+    } else {
+        grown(log, &text);
+    }
+}
+
+/// `bytes` as text, each invalid sequence as U+FFFD, as `String::from_utf8_lossy` gives it; `None` where the allocator refuses the text's memory ([`grown`]).
+fn lossy(bytes: &[u8]) -> Option<String> {
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        let replaced = match chunk.invalid() {
+            [] => "",
+            _ => "\u{FFFD}",
+        };
+        if !(grown(&mut text, chunk.valid()) && grown(&mut text, replaced)) {
+            return None;
+        }
+    }
+    Some(text)
 }
 
 unsafe extern "C" {
@@ -569,7 +635,10 @@ pub(crate) unsafe fn release_capture_cell() {
 /// lands in the capture as well. Captures run one at a time,
 /// each rewinding the one process-wide stream, so its buffer stays as large
 /// as the largest capture. When the stream failed to open, `f` runs with
-/// DPDK's log unchanged and the returned log is empty.
+/// DPDK's log unchanged and the returned log is empty. Where the allocator
+/// refuses the log's copy, the returned log is the one line [`LOST`],
+/// which the capture set aside ahead of `f`: `f`'s result returns as it
+/// was, behind a bus probe as well, and the log's reader is told.
 pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let Some(captured) = captured() else {
@@ -588,6 +657,8 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
         sys::rte_openlog_stream(stream.cast());
     }
     let restore = RestoreLog;
+    // Set aside ahead of `f`, whose native call may leave a device in reach of memory.
+    let lost = String::from(LOST);
     let out = f();
     drop(restore);
     let log = captured.flushed(|buf, len| {
@@ -595,8 +666,7 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
             String::new()
         } else {
             // SAFETY: the flush left `len` bytes at `buf`, and the stream's lock keeps every writer from moving them during the copy.
-            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), len) })
-                .into_owned()
+            lossy(unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), len) }).unwrap_or(lost)
         }
     });
     (out, log)
@@ -708,9 +778,10 @@ impl Drop for Hold {
     }
 }
 
-/// `held` appends the buffered lines to `log`, followed by a count line if the buffer refused any lines.
+/// `held` appends the buffered lines to `log`, followed by a count line if the buffer refused any lines. A start calls it behind its native initialization's bus probe, so a growth the allocator refuses loses lines and nothing else ([`grown`]): the lines taken ahead of the refusal stay, whole, and the buffer is emptied all the same.
 fn held(log: &mut String) {
     let (mut lines, mut part, mut refused) = (Vec::new(), [0u8; 4096], 0u64);
+    let mut whole = true;
     loop {
         let mut counted = 0;
         // SAFETY: `part` is writable for its length and `counted` for one count.
@@ -718,24 +789,39 @@ fn held(log: &mut String) {
             sys::spdk_sys_log_take(part.as_mut_ptr().cast(), part.len(), &raw mut counted)
         };
         refused = refused.saturating_add(counted);
-        lines.extend_from_slice(&part[..taken]);
+        whole = whole && lines.try_reserve(taken).is_ok();
+        if whole {
+            lines.extend_from_slice(&part[..taken]);
+        }
         // A short take emptied the buffer.
         if taken < part.len() {
             break;
         }
     }
-    log.push_str(&String::from_utf8_lossy(&lines));
+    if !whole {
+        // The part that found no room may have begun inside a line.
+        let ended = lines.iter().rposition(|byte| *byte == b'\n');
+        lines.truncate(ended.map_or(0, |ended| ended + 1));
+    }
+    let taken = !lines.is_empty();
+    // Lines that are text become the string with no copy.
+    let lines = String::from_utf8(lines);
+    let lines = lines.unwrap_or_else(|invalid| lossy(invalid.as_bytes()).unwrap_or_default());
+    joined(log, lines);
     if refused > 0 {
-        if !lines.is_empty() && !log.ends_with('\n') {
-            log.push('\n');
-        }
-        log.push_str(&format!(
-            "kestrike: the held log's buffer refused {refused} lines\n"
-        ));
+        let ended = if taken && !log.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let mut room = [0; 80];
+        let count =
+            format_args!("{ended}kestrike: the held log's buffer refused {refused} lines\n");
+        grown(log, stacked(&mut room, count));
     }
 }
 
-/// `Held` delegates to `S`. After `S::init` returns, `Held::init` prepends the buffered lines to its returned log.
+/// `Held` delegates to `S`. After `S::init` returns, `Held::init` prepends the buffered lines to its returned log, where the allocator grants the two one string; where it refuses, the returned log is `S::init`'s own, whole.
 struct Held<S>(S);
 
 impl<S: EnvSteps> EnvSteps for Held<S> {
@@ -764,8 +850,11 @@ impl<S: EnvSteps> EnvSteps for Held<S> {
         let (rc, captured) = unsafe { self.0.init(opts) };
         let mut log = String::new();
         held(&mut log);
-        log.push_str(&captured);
-        (rc, log)
+        // The init's own log stands alone where no line was held, and where the growth is refused: its reader ([`probed`]) looks for the bus's calls in it.
+        match !log.is_empty() && grown(&mut log, &captured) {
+            true => (rc, log),
+            false => (rc, captured),
+        }
     }
 
     fn captures(&mut self) -> bool {
@@ -962,7 +1051,9 @@ impl Environment {
     /// once the configuration checks pass. `kept`, where the caller gives
     /// one, gets the init's native log in place of its echo, whatever the
     /// init returned: such a caller writes that log itself, where its own
-    /// rule for its lines puts it.
+    /// rule for its lines puts it. The log reaches `kept` behind the init's
+    /// bus probe, so memory the allocator refuses there costs lines of
+    /// that log, up to all of them, and nothing else ([`grown`]).
     ///
     /// # Errors
     ///
@@ -981,7 +1072,7 @@ impl Environment {
             .inspect_err(|_| super::log::written())
     }
 
-    /// `initialize_held` reserves the process latch and holds native logs through initialization with [`Native`]. `kept` receives, in order, the lines buffered at `Native::init` return, the log returned by `Native::init`, and the lines buffered during the remainder of initialization.
+    /// `initialize_held` reserves the process latch and holds native logs through initialization with [`Native`]. `kept` receives, in order, the lines buffered at `Native::init` return, the log returned by `Native::init`, and the lines buffered during the remainder of initialization, less the lines that a refused allocation lost ([`held`]).
     ///
     /// # Errors
     ///
@@ -1035,8 +1126,10 @@ impl Environment {
     /// environment, and a wrong core finalizes the timers and then the
     /// environment. Behind the
     /// environment init, whatever it returned, its native log is echoed to
-    /// the stream the native libraries log to, or appended to `kept` where
-    /// the caller gives one, with no echo.
+    /// the stream the native libraries log to, or put behind what `kept`
+    /// holds where the caller gives one, with no echo: a failed init's log
+    /// itself, and a copy of the log an environment keeps, where the
+    /// allocator grants one ([`grown`]).
     fn initialize_with(
         config: &EnvConfig<'_>,
         steps: &mut impl EnvSteps,
@@ -1139,9 +1232,8 @@ impl Environment {
         // `opts` points to live to the end of this function, and the
         // reservation spent above set the steps' latch.
         let (rc, probe_log) = unsafe { steps.init(&opts) };
-        match kept {
-            Some(kept) => kept.push_str(&probe_log),
-            None => steps.replay(&probe_log),
+        if kept.is_none() {
+            steps.replay(&probe_log);
         }
         // THE FIRST REFUSED HOLD IS TAKEN AT THE LIBRARY'S RETURN: it names the failure ahead of every later step, so no timer's or core's refusal stands in its place.
         let unheld = steps.unpinned();
@@ -1153,12 +1245,11 @@ impl Environment {
                     device,
                     function,
                 } = a;
-                probed(
-                    &probe_log,
-                    &format!("{domain:04x}:{bus:02x}:{device:02x}.{function:x}"),
-                )
+                let mut room = [0; 24];
+                let bdf = format_args!("{domain:04x}:{bus:02x}:{device:02x}.{function:x}");
+                probed(&probe_log, stacked(&mut room, bdf))
             };
-            return Err(match unheld {
+            let refused = match unheld {
                 Some(refused) => EnvError::Pin(refused),
                 None if config.allowed.is_empty() || config.allowed.iter().any(called) => {
                     EnvError::Init(rc)
@@ -1167,7 +1258,16 @@ impl Environment {
                     code: rc,
                     words: last_words(&probe_log),
                 },
-            });
+            };
+            // A failed initialization's log goes to its keeper itself, with no copy where the kept log holds nothing yet.
+            if let Some(kept) = kept {
+                joined(kept, probe_log);
+            }
+            return Err(refused);
+        }
+        // The environment keeps its log, so its keeper gets a copy, where the allocator grants one.
+        if let Some(kept) = kept {
+            grown(kept, &probe_log);
         }
         if unheld.is_some() {
             // The init returned 0, so its probe ran and a device may write the library's pages. No finalizer runs here: the environment goes back live, with its timers not initialized, to a caller that proves its devices stopped ahead of the finish.
