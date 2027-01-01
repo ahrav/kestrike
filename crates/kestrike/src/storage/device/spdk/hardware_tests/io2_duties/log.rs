@@ -66,6 +66,20 @@ impl Sample {
         self.open && session != 0 && self.recorded.session == session
     }
 
+    /// Whether the sample's own ends stand in the order that a log keeps: it certifies durable blocks alone, holds as durable
+    /// what it sealed, and seals up to its reserved end.
+    fn ordered(&self) -> bool {
+        let recorded = &self.recorded;
+        [
+            recorded.start,
+            recorded.certified,
+            self.durable,
+            self.head,
+            recorded.end,
+        ]
+        .is_sorted()
+    }
+
     pub(super) fn since(&self, opening: &Self) -> Moved {
         // A block's number is under 2^48.
         let moved = |end: u64, from: u64| end.cast_signed() - from.cast_signed();
@@ -108,8 +122,8 @@ impl Sampling {
 ///
 /// The word of why the span's line is held back: `unread`, a sample that no turn read; `another`, samples of two logs, of a
 /// log that never opened or of another tenure's; `closed`, a log that admitted no record at one of the two instants;
-/// `back`, an end that reads lower at the close; and `idle`, a closing certified end under [`ABOVE`] blocks above the
-/// opening head, which is a measured figure.
+/// `crossed`, a sample whose own ends contradict one another; `back`, an end that reads lower at the close; and `idle`, a
+/// closing certified end under [`ABOVE`] blocks above the opening head, which is a measured figure.
 pub(super) fn gate(
     session: u64,
     (opening, closing): (Option<Sample>, Option<Sample>),
@@ -123,6 +137,9 @@ pub(super) fn gate(
     }
     if !(opening.open && closing.open) {
         return Err("closed");
+    }
+    if !(opening.ordered() && closing.ordered()) {
+        return Err("crossed");
     }
     let moved = closing.since(&opening);
     if [moved.certified, moved.reserved, moved.head, moved.durable]

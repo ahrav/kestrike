@@ -97,15 +97,19 @@ fn a_held_sample_is_tried_at_1024_later_turns_and_at_no_further_one() {
 }
 
 /// The gate passes over a log of the tenure whose closing certified end stands two blocks or more above the opening head,
-/// and gives the blocks by which each end moved. The reserved end can stand still. Each other pair is held back under its
-/// own word:
+/// and gives the blocks by which each end moved. The reserved end can stand still, and a certified end three blocks above
+/// passes as well. Each other pair is held back under its own word:
 ///
 /// - `unread`: one of the samples was not read.
 /// - `another`: the samples differ in the session or in the start, or both are of another tenure's log or of one that never
 ///   opened.
 /// - `closed`: the log admitted no record at one of the two instants, though it keeps its session and its ends.
-/// - `back`: one of the four ends reads lower at the close, though the certified end stands high enough.
+/// - `crossed`: one sample's own ends contradict one another. A log certifies no block that is not durable, holds none as
+///   durable that it did not seal, and seals none past its reserved end.
+/// - `back`: one of the four ends reads lower at the close.
 /// - `idle`: the closing certified end stands one block above the opening head, or the log did not move at all.
+///
+/// The log's movement is a figure of one log between two readings, so the first four words leave none.
 #[test]
 fn the_gate_passes_over_one_log_of_the_tenure_that_was_certified_two_blocks_past_the_opening_head()
 {
@@ -152,6 +156,9 @@ fn the_gate_passes_over_one_log_of_the_tenure_that_was_certified_two_blocks_past
     let none = gate(0, (Some(unopened.0), Some(unopened.1)));
     assert_eq!(none, Err("another"));
 
+    let above = sample((123, 125, 126, 190));
+    assert_eq!(word(opening, above).map(|moved| moved.certified), Ok(13));
+
     let closed = |sample: Sample| Sample {
         open: false,
         ..sample
@@ -159,13 +166,38 @@ fn the_gate_passes_over_one_log_of_the_tenure_that_was_certified_two_blocks_past
     assert_eq!(word(closed(opening), closing), Err("closed"));
     assert_eq!(word(opening, closed(closing)), Err("closed"));
 
-    for (higher, lower) in [
-        ((123, 118, 120, 184), closing),
-        ((110, 126, 120, 184), closing),
-        ((110, 118, 120, 191), closing),
-        ((110, 118, 120, 184), sample((122, 125, 119, 190))),
+    // At the close each of the four ends stands no lower than at the opening, and the first stands two blocks above its head.
+    for crossed in [
+        (122, 120, 120, 190),
+        (122, 127, 126, 190),
+        (122, 125, 191, 190),
     ] {
-        assert_eq!(word(sample(higher), lower), Err("back"), "{higher:?}");
+        assert_eq!(
+            word(opening, sample(crossed)),
+            Err("crossed"),
+            "{crossed:?}"
+        );
+    }
+    // The log starts at block 100.
+    for crossed in [(99, 118, 120, 184), (110, 109, 120, 184)] {
+        assert_eq!(
+            word(sample(crossed), closing),
+            Err("crossed"),
+            "{crossed:?}"
+        );
+    }
+
+    for (first, second) in [
+        ((123, 124, 124, 184), (122, 125, 126, 190)),
+        ((110, 126, 126, 184), (122, 125, 126, 190)),
+        ((110, 118, 120, 191), (122, 125, 126, 190)),
+        ((110, 118, 120, 184), (117, 118, 119, 190)),
+    ] {
+        assert_eq!(
+            word(sample(first), sample(second)),
+            Err("back"),
+            "{first:?}"
+        );
     }
 
     let one = sample((121, 125, 126, 190));
