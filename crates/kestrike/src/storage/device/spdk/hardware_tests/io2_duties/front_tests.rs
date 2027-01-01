@@ -99,7 +99,7 @@ struct Wired {
     /// The requests that were asked and not answered.
     standing: BTreeMap<u64, Asked>,
     /// The requests that the owner has taken up: a fill by its authority, and a get by a fragment of its reply ahead of
-    /// the object's last one.
+    /// the object's last one. A frame that takes up the other operation counts for none.
     taken: BTreeSet<u64>,
     /// The requests whose end was seen.
     answered: BTreeMap<u64, Ended>,
@@ -152,8 +152,12 @@ impl Wired {
                 assert!(same, "{again:?} behind the {kind:?} of one request");
                 continue;
             }
-            let begun = frame.kind == Kind::Data && frame.index + 1 < frame.count;
-            if begun || frame.kind == Kind::PutAuthority {
+            let begun = match (self.standing[&id].op, frame.kind) {
+                (Op::Get, Kind::Data) => !ends(&frame),
+                (Op::Fill, Kind::PutAuthority) => true,
+                _ => false,
+            };
+            if begun {
                 self.taken.insert(id);
             }
             if ends(&frame) {
@@ -361,6 +365,38 @@ fn the_observer_holds_a_repeat_of_an_end_and_of_a_begin_to_the_request_that_it_f
             refuses(beside),
             "a BEGIN of key {key} at {version} beside the first"
         );
+    }
+}
+
+/// The observer counts a request as taken up by the owner on a frame of its own operation alone: a get on a part of its
+/// object, and a fill on its authority. Eight requests of one operation stand, and that frame comes for seven of them. The
+/// eighth gets the frame of the other operation, under its own wire ID and key. Seven then count as taken up, by which the
+/// ACKs stay dropped, and seven stood together at the first end. Where the eighth gets its own frame, eight do.
+#[test]
+fn the_observer_counts_a_request_as_taken_up_on_a_frame_of_its_own_operation_alone() {
+    // The first of two fragments, where the kind has any.
+    let frame = |kind, id| Header {
+        count: 2,
+        ..framed(kind, (id, id), 1, Status::Missing as u16)
+    };
+    for (asked, own, other, end) in [
+        (Kind::Get, Kind::Data, Kind::PutAuthority, Kind::Error),
+        (
+            Kind::PutBegin,
+            Kind::PutAuthority,
+            Kind::Data,
+            Kind::PutResult,
+        ),
+    ] {
+        for (eighth, taken) in [(other, 7), (own, 8)] {
+            let mut wired = Wired::default();
+            wired.sent((0..8).map(|id| frame(asked, id)).collect(), &[1]);
+            wired.heard((0..7).map(|id| frame(own, id)).collect());
+            wired.heard(vec![frame(eighth, 7)]);
+            assert_eq!(wired.taken.len(), taken, "{eighth:?} for a {asked:?}");
+            wired.heard(vec![frame(end, 0)]);
+            assert_eq!(wired.together, taken, "{eighth:?} for a {asked:?}");
+        }
     }
 }
 
