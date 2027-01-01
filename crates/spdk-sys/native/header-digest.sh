@@ -19,10 +19,14 @@
 # record's digest without the option, so a record holds the raw digest of
 # the install it was taken from.
 #
-# The script starts its compiler as the build script starts the shim's: in the crate's directory, with
-# `-Inative` ahead of the install's flags and the source as `native/bindings.h`, under PATH, HOME and TMPDIR
-# alone. The two then resolve a name to one file, a forced include that GCC looks up in its working
-# directory among them.
+# The script starts its compiler in the crate's directory, with `-Inative` ahead of the install's flags and
+# the source as `native/bindings.h`, under PATH, HOME and TMPDIR alone. That compile shares three things
+# with the build script's compile of the shim: the directory, `-Inative` ahead of the flags, and the flags.
+# The two so look a name up in one order of directories, a forced include that GCC looks up in its working
+# directory among them. The shim's compile has further words, `-O2`, the directory of its generated
+# sources and a sanitizer's, under which a conditional include can read another file than this compile
+# reads. regenerate.sh hands the compiler that makes the bindings `-Inative` behind the install's flags;
+# row C4 refuses the install for which that order reads another file.
 #
 # Of what the script reads and does not write, three take a form it must hold them to: its caller's words,
 # what its compiler says of itself, and the dependency listing the compiler prints. This table states the
@@ -50,6 +54,11 @@
 #       include root, as spelled or as resolved, and a slash. Another such name is a file that the
 #       compiler read in the install's place and the digest does not cover, and is refused by the
 #       flag's file and the name.
+#   C4  No file of `native/` that the listing names stands under the same name below the include
+#       root. This compile and the shim's look a name up in `native/` ahead of the root, and the
+#       compile of regenerate.sh in the root first: for such a name the two orders read two files,
+#       and the digest would leave the install's out. The install is refused by the file and the
+#       root, so the order of the directories decides nothing.
 #
 # Of the driver:
 #
@@ -165,8 +174,10 @@ banner=$(env -i "${kept[@]}" cc -v 2>&1 > /dev/null) \
   exit 1
 }
 # Rows C3 and L1 to L6. The one awk program holds the whole listing to the rows, keeps the first line it refuses
-# and reads no further; it prints a name only at its end, where it refused nothing.
-relative=$(env -i "${kept[@]}" cc -Inative "$@" -M -MT x native/bindings.h | head -c "$((LISTING_BYTES_MAX + 1))" \
+# and reads no further; it prints a name only at its end, where it refused nothing: a header of the install by
+# its path below the root, and a file of native/ by that path behind the word `native` and a space, which no
+# name holds.
+listed=$(env -i "${kept[@]}" cc -Inative "$@" -M -MT x native/bindings.h | head -c "$((LISTING_BYTES_MAX + 1))" \
   | ROOT="$includedir/" PHYSICAL="$physical/" FORCED="$forced" MAX="$LISTING_BYTES_MAX" awk -F'[ ]' '
   {
     bytes += length($0) + 1
@@ -196,15 +207,31 @@ relative=$(env -i "${kept[@]}" cc -Inative "$@" -M -MT x native/bindings.h | hea
     for (i = 1; i <= count; i++) {
       if (index(names[i], ENVIRON["ROOT"]) == 1) below[i] = substr(names[i], length(ENVIRON["ROOT"]) + 1)
       else if (index(names[i], ENVIRON["PHYSICAL"]) == 1) below[i] = substr(names[i], length(ENVIRON["PHYSICAL"]) + 1)
-      else for (j = 1; j <= files; j++)
-        if (file[j] != "" && (names[i] == file[j] || substr(names[i], length(names[i]) - length(file[j])) == "/" file[j])) {
-          print "header-digest.sh: the compiler reads the forced file " file[j] " at " names[i] ", outside the include root " \
-            substr(ENVIRON["ROOT"], 1, length(ENVIRON["ROOT"]) - 1) " (row C3)" >"/dev/stderr"
-          exit 1
-        }
+      else {
+        for (j = 1; j <= files; j++)
+          if (file[j] != "" && (names[i] == file[j] || substr(names[i], length(names[i]) - length(file[j])) == "/" file[j])) {
+            print "header-digest.sh: the compiler reads the forced file " file[j] " at " names[i] ", outside the include root " \
+              substr(ENVIRON["ROOT"], 1, length(ENVIRON["ROOT"]) - 1) " (row C3)" >"/dev/stderr"
+            exit 1
+          }
+        if (index(names[i], "native/") == 1) own[i] = substr(names[i], 8)
+      }
     }
-    for (i = 1; i <= count; i++) if (below[i] != "") print below[i]
+    for (i = 1; i <= count; i++) {
+      if (below[i] != "") print below[i]
+      else if (own[i] != "") print "native " own[i]
+    }
   }')
+# Row C4.
+relative=
+while IFS= read -r name; do
+  if [[ $name != 'native '* ]]; then
+    relative+=${relative:+$'\n'}$name
+  elif [ -e "$includedir/${name#native }" ]; then
+    echo "header-digest.sh: the compiler reads native/${name#native }, and the include root $includedir holds ${name#native } as well (row C4)" >&2
+    exit 1
+  fi
+done <<<"$listed"
 [ -n "$relative" ] || {
   echo "header-digest.sh: the compiler names no header of native/bindings.h under $includedir or $physical" >&2
   exit 1

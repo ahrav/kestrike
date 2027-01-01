@@ -3211,8 +3211,10 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
 
 /// `reached` returns the headers under the include root `includedir` that the host's `cc` names
 /// for `source` of `native/` under the install's flags, each by its path below that root. The
-/// compiler starts under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's does, and a
-/// header it names under the root's physical path counts as one under the root.
+/// compiler starts under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's does, with
+/// `-Inative` and the directory of the generated sources ahead of the flags, in the order of the
+/// shim's compile, and a header it names under the root's physical path counts as one under the
+/// root.
 fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let generated = std::format!("-I{}", env!("SPDK_SYS_GENERATED"));
@@ -3222,8 +3224,9 @@ fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String
     let listed = Command::new("cc")
         .env_clear()
         .envs(kept)
+        .args(["-Inative", &generated])
         .args(cflags)
-        .args(["-Inative", &generated, "-M", "-MT", "x"])
+        .args(["-M", "-MT", "x"])
         .arg(Path::new("native").join(source))
         .current_dir(manifest)
         .output()

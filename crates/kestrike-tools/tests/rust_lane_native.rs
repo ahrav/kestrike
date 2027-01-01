@@ -5144,6 +5144,53 @@ fn a_word_outside_the_three_forms_of_the_caller_s_words_is_refused_ahead_of_the_
     assert_eq!(step.stdout, format!("{}\n", stream_of(&root, &names)));
 }
 
+/// The digest's compile puts `-Inative` ahead of the install's flags, as the shim's does, and
+/// `regenerate.sh` puts it behind them for the compiler that makes the bindings. Where `native/`
+/// and the include root hold a header under one name, the two orders read two files, so the
+/// script refuses an install for which the listing names a file of `native/` that the include
+/// root holds as well. `native/bindings.h` includes `rte_timer.h`, which stands in `native/`:
+/// the digest is the one computed here from the install's three headers. With a second
+/// `rte_timer.h` in the include root, a script that read the listing alone would print that
+/// same digest, which leaves out the header the other order reads. The script exits 1, prints
+/// no digest and names the file, the root and row C4. With the header in the include root alone
+/// the digest covers it.
+#[test]
+fn a_header_of_native_that_the_include_root_holds_as_well_is_refused_by_its_name() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    written(
+        &krate.join("native/bindings.h"),
+        "#include <rte_timer.h>\n#include <spdk/version.h>\n",
+    );
+    let own = krate.join("native/rte_timer.h");
+    written(&own, "#define RTE_TIMER_OWN 1\n");
+    assert_eq!(
+        digest(&lane, &krate, None, &install),
+        summed(&install, None)
+    );
+    written(&root.join("rte_timer.h"), "#define RTE_TIMER_INSTALLED 1\n");
+    let step = digested(&lane, &krate, None, &install);
+    let reason = format!(
+        "header-digest.sh: the compiler reads native/rte_timer.h, and the include root {} holds rte_timer.h as well (row C4)\n",
+        shown(&root)
+    );
+    refused(&step, &reason);
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    fs::remove_file(&own).unwrap_or_else(|error| panic!("{}: {error}", own.display()));
+    let names = [
+        "rte_build_config.h",
+        "rte_config.h",
+        "rte_timer.h",
+        "spdk/version.h",
+    ];
+    assert_eq!(
+        digest(&lane, &krate, None, &install),
+        stream_of(&root, &names)
+    );
+}
+
 /// The digest script refuses an include root that does not open with `/`. The compiler reads a
 /// relative root from its working directory: the crate holds the headers under `include` and,
 /// with another `spdk/version.h`, under `native/include`, and a script that started its compiler
