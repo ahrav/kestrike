@@ -3134,8 +3134,9 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
 }
 
 /// The tool passes the judge `--arch` with what `uname -m` prints. This case runs the tool over a top of its
-/// own: a copy of the judge and of the files the judge loads, with an inventory that also declares
-/// `bind::uptime_tests` unbuilt for aarch64 in the library. The stand-in workspace lacks the controls of
+/// own: its inventory keeps only the aarch64 `unbuilt` declarations in the ordinary targets, so the
+/// same listing on x86_64 can fail for missing controls rather than for a module built only on aarch64.
+/// It adds `bind::uptime_tests` to the library's aarch64 declarations. The stand-in workspace lacks the controls of
 /// that module, as an aarch64 build under that declaration does. Where the stand-in `uname` prints
 /// `aarch64` the judge credits the run. Where it prints `x86_64` the judge refuses the same run for the
 /// controls it lacks, so the architecture the judge is asked for is the one `uname` prints. That refusal
@@ -3156,18 +3157,41 @@ fn the_judge_is_asked_for_the_architecture_that_uname_prints() {
     let committed_text = fs::read_to_string(tree().join("scripts/test-inventory.json"))
         .expect("the committed inventory is read");
     let mut declared = parse(&committed_text).expect("the committed inventory is JSON");
-    let mut witnesses = &mut declared;
-    for key in ["ordinary", "kestrike", "required", LIBRARY] {
-        witnesses = match witnesses {
-            Value::Object(object) => object
-                .get_mut(key)
-                .unwrap_or_else(|| panic!("{key} stands in the inventory")),
-            other => panic!("{other:?} is an object"),
-        };
+    fn object_at_mut<'a>(mut value: &'a mut Value, path: &[&str]) -> Option<&'a mut Object> {
+        for key in path {
+            let Value::Object(object) = value else {
+                return None;
+            };
+            value = object.get_mut(key)?;
+        }
+        match value {
+            Value::Object(object) => Some(object),
+            _ => None,
+        }
     }
-    let Value::Object(witnesses) = witnesses else {
-        panic!("the library's required controls are an object");
+    let Value::Object(crates) = field(committed(), &["ordinary"]) else {
+        panic!("the ordinary inventory lists its crates");
     };
+    for (name, package) in crates.iter() {
+        let name = name.to_str().expect("a UTF-8 package name");
+        for target in texts(member(package, "targets")) {
+            if let Some(by_arch) = object_at_mut(
+                &mut declared,
+                &["ordinary", name, "required", &target, "unbuilt"],
+            ) {
+                let kept = by_arch.remove(ARCH);
+                *by_arch = Object::new();
+                if let Some(modules) = kept {
+                    by_arch.insert(ARCH, modules);
+                }
+            }
+        }
+    }
+    let witnesses = object_at_mut(
+        &mut declared,
+        &["ordinary", "kestrike", "required", LIBRARY],
+    )
+    .expect("the library's required controls are an object");
     let mut unbuilt = texts(
         witnesses
             .get("unbuilt")
