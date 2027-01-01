@@ -1,5 +1,6 @@
 # RB-wave: deploy wave start, halt, hold and resume
 
+<!-- figures: bound -->
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
