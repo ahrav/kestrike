@@ -20,10 +20,11 @@
 //! metadata reports, because the NVMe PCIe transport, the PCI bus, the ENA PMD
 //! and the ring mempool handlers register from constructors that a plain
 //! static link drops without a link error. The build fails, naming the
-//! prerequisite, when the metadata, an archive, the pinned version or the
-//! headers the checked-in bindings were generated from are absent or differ,
-//! and reruns when the metadata, a linked archive or an installed header
-//! changes.
+//! prerequisite, when the metadata, an archive or the pinned version is
+//! absent or differs, or when the header digest of the install cannot be
+//! taken or is another than the record's of the headers the checked-in
+//! bindings were generated from, and reruns when the metadata, a linked
+//! archive or an installed header changes.
 //!
 //! The build reads the symbols of the ENA driver's archive for the two marks
 //! that patches of `native/patches` define: one beside the driver's two reads

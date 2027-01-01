@@ -19,11 +19,12 @@
 //!
 //! The build reads the install's static pkg-config metadata from
 //! `SPDK_PKG_CONFIG_PATH`, default `/usr/local/lib/pkgconfig`, and fails,
-//! naming this prerequisite, when the metadata, an archive, the pinned
-//! version or the headers the bindings were generated from are missing or
-//! differ. The pinned install is SPDK tag `v25.05.1` (commit
-//! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
-//! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
+//! naming this prerequisite, when the metadata, an archive or the pinned
+//! version is missing or differs, or when the header digest of the install
+//! cannot be taken or is another than the record's of the headers the
+//! bindings were generated from. The pinned install is SPDK tag `v25.05.1`
+//! (commit `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk`
+//! submodule at `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
 //! `crates/spdk-sys/native/install.sh build PREFIX`.
 //! `build` runs `native-install` through `scripts/tool.sh`, so it needs
 //! `rustup` with the pinned stable toolchain.

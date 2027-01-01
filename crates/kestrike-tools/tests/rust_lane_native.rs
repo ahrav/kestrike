@@ -4354,12 +4354,13 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
     }
 }
 
-/// An install that differs from a record's in a byte outside the quoted lead of its prefix keeps
-/// another digest and is refused. The
-/// third install holds the first's headers at a prefix of its own with one further define
-/// changed. Digested with the first's prefix as the record's it has another digest than the
+/// An install whose `rte_build_config.h` holds another value in one further define has another
+/// digest than its record and is refused. The third install holds the first's headers at a
+/// prefix of its own with the value of `RTE_CACHE_LINE_SIZE` changed. Digested with the first's
+/// prefix as the record's it has another digest than the
 /// record, the one computed here from its files, and `install.sh record` refuses it, names both
-/// digests and leaves the record's bytes as they were.
+/// digests and leaves the record's bytes as they were. The case holds that one changed define:
+/// the check compares digests, and header sets of one stream have one digest.
 #[test]
 fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refused() {
     let lane = Lane::new();
@@ -5543,7 +5544,9 @@ fn prose(file: &str) -> String {
 /// header's name record and bytes gives the stream of the two headers, and the script prints for
 /// both sets the digest computed here. The crate's documentation, the build script's and the
 /// host guide therefore state the digest as that stream, and none of them says that an install
-/// whose headers differ in a byte is refused.
+/// whose headers differ in a byte is refused. The invariant of the catalog's record on the
+/// header digest says that header sets of one stream have one digest, and not that such an
+/// install is refused.
 #[test]
 fn two_header_sets_of_one_stream_have_one_digest_and_the_texts_claim_no_more() {
     let lane = Lane::new();
@@ -5582,4 +5585,19 @@ fn two_header_sets_of_one_stream_have_one_digest_and_the_texts_claim_no_more() {
             "{file} says that an install whose headers differ in a byte is refused"
         );
     }
+    let catalog = read(&top().join("verification/obligations.json"));
+    let record = "\"id\": \"installs-that-differ-in-their-prefix-alone-have-one-header-digest\"";
+    let invariant = catalog
+        .lines()
+        .skip_while(|line| !line.contains(record))
+        .find(|line| line.trim_start().starts_with("\"invariant\": "))
+        .expect("the catalog holds the record of the header digest and its invariant");
+    assert!(
+        invariant.contains("header sets of one stream have one digest"),
+        "the record's invariant does not say that header sets of one stream have one digest"
+    );
+    assert!(
+        !invariant.contains("differ in a byte"),
+        "the record's invariant says that an install whose headers differ in a byte is refused"
+    );
 }
