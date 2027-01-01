@@ -73,7 +73,8 @@ pub enum Input {
         /// `assignable` check.
         profiles: Vec<String>,
         /// The `KEY=COUNT` values of a sweep of `profiles`. With one or more,
-        /// `capabilities` refuses what that sweep would refuse to freeze.
+        /// `capabilities` refuses what the listing would refuse a fresh sweep
+        /// of them.
         settings: Vec<String>,
     },
     /// A fresh replay of a raw bundle.

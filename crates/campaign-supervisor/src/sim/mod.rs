@@ -53,8 +53,9 @@
 //! retains the listing, and the artifact names its digest. Success exits 0.
 //! Its watchdog defaults to 60 seconds, with `--watchdog` as the override.
 //! `--profile NAME[,NAME...]` exits 2 for a profile that a sweep cannot
-//! freeze, and with one `--set KEY=COUNT` or more also for what else a sweep
-//! of those profiles at those counts would end on before its first run.
+//! freeze, and with one `--set KEY=COUNT` or more also for what the listing
+//! would refuse a fresh sweep of those profiles at those counts, with the
+//! controls and the histories that it schedules.
 //! `sim replay BUNDLE --archive DIR` stages the raw bundle and compares a fresh
 //! replay’s full bundle summary and semantic records with the original’s.
 //! `sim replay --from-run DIR` reads DIR’s verified `artifact`, frozen manifest

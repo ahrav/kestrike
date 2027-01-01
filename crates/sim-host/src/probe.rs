@@ -13,8 +13,9 @@ use crate::build;
 use crate::capture::{self, Halt, Output};
 use crate::file;
 
-/// `judge` classifies exit 2 as `Unprobed` when standard error starts with
-/// `USAGE`, the opening words of the launcher's usage text.
+/// `judge` classifies exit 2 as `Unprobed` when a line of standard error
+/// starts with `USAGE`, the opening words of the launcher's usage text. A
+/// warning can stand ahead of it.
 const USAGE: &str = "usage: campaign sim";
 
 pub const UNPROBED: &str = "the build's launcher takes no --profile; its profiles went unprobed";
@@ -73,9 +74,10 @@ fn reason(output: &Output) -> String {
 ///
 /// Every other exit code, with the reason.
 fn judge(output: &Output) -> Result<Verdict, String> {
+    let mut lines = output.stderr.split(|byte| *byte == b'\n');
     match output.code {
         0 => Ok(Verdict::Admitted),
-        2 if output.stderr.starts_with(USAGE.as_bytes()) => Ok(Verdict::Unprobed),
+        2 if lines.any(|line| line.starts_with(USAGE.as_bytes())) => Ok(Verdict::Unprobed),
         2 => Ok(Verdict::Refused(reason(output))),
         code => Err(format!(
             "campaign sim capabilities exited {code}: {}",
@@ -176,14 +178,25 @@ mod tests {
     }
 
     #[test]
-    fn exit_2_with_the_usage_first_on_standard_error_is_unprobed() {
+    fn exit_2_with_the_usage_on_standard_error_is_unprobed() {
         let usage =
             "usage: campaign sim archive --output DIR [--cargo PATH]\n       campaign sim run\n";
         assert_eq!(judge(&output(2, "", usage)), Ok(Verdict::Unprobed));
         assert_eq!(
             judge(&output(2, "", &format!("campaign sim: a warning\n{usage}"))),
-            Ok(Verdict::Refused("       campaign sim run".to_owned())),
-            "a usage behind another line is a refusal"
+            Ok(Verdict::Unprobed),
+            "a warning stands ahead of the usage"
+        );
+        assert_eq!(
+            judge(&output(
+                2,
+                "",
+                "campaign sim: see the usage: campaign sim -h\n"
+            )),
+            Ok(Verdict::Refused(
+                "campaign sim: see the usage: campaign sim -h".to_owned()
+            )),
+            "a refusal that names the usage inside a line"
         );
         assert_eq!(
             judge(&output(0, "{}\n", usage)),

@@ -87,8 +87,8 @@ reports/latest.json once with the report document, the watch's interval,
 the cycle's seconds up to that put, the whole seconds of the cycle before
 it and the second written. The watch creates one events/failure-<id>.json per new failure
 identity, holding its profile, key, build, count, roots and rerun line;
-one events/hosts-<unix seconds>.json per cycle in which a host turned
-unhealthy, silent or missing, listing each opened alert with its host
+one events/hosts-<unix seconds>.json per cycle in which a host alert
+opened, listing each opened alert with its host
 and reasons; and one events/digest-<yyyy-mm-dd>.json per UTC day, with
 the host counts, build totals, known identities and flag counts. It exits 2 when it cannot
 start: another watch holds the state directory, the state directory or

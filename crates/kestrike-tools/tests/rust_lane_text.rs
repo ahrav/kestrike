@@ -554,28 +554,27 @@ fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
     place("`STABLE`");
     place("SPDK_PKG_CONFIG_PATH");
     place(&format!(
-        "\ngit diff --quiet BUILT refs/remotes/origin/verified -- crates/spdk-sys/{root}/patches\n"
+        "\n   git diff --quiet BUILT \"$TARGET\" -- crates/spdk-sys/{root}/patches\n"
     ));
-    let shown = format!("\ngit show refs/remotes/origin/verified:{pin} |\n  ");
+    let shown = format!("\n   git show \"$TARGET:{pin}\" |\n");
     let (_, filter) = section
         .split_once(&shown)
         .unwrap_or_else(|| panic!("the publisher's section holds no `{shown}`"));
-    let filter = filter.lines().next().expect("a filter");
-    let pinned = std::process::Command::new("sh")
+    let filter = filter.lines().next().expect("a filter").trim_start();
+    let ran = std::process::Command::new("sh")
         .args(["-c", &format!("{filter} < {pin}")])
         .current_dir(top())
         .output()
         .expect("a shell");
-    let pinned = String::from_utf8(pinned.stdout).expect("text");
-    let version = pinned.trim_end();
-    assert!(
-        !version.is_empty()
-            && version
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || byte == b'.'),
-        "`{filter}` reads no version from {pin}: {pinned:?}"
+    let workflow = read(pin);
+    let pinned = &matched(r#"(?m)^  STABLE: "([^"]+)"$"#, &workflow)[1];
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        format!("{pinned}\n"),
+        "`{filter}` reads another pin than the one of {pin}"
     );
-    place("\nrustc --version\n");
+    place("/home/sim/.cargo/bin/rustc --version)\n");
 }
 
 /// The lanes link the install a controlled build leaves, and the committed records hold no archive

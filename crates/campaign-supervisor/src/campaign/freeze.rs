@@ -70,6 +70,49 @@ pub(super) fn freeze_scoped(
     request: &Request,
     calibration_scope: Option<crate::record::Digest>,
 ) -> Result<(Job, String), Error> {
+    let (job, manifest) = derived(listing, pins, request, calibration_scope)?;
+    admitted(listing, &job, &manifest)?;
+    Ok((job, manifest))
+}
+
+/// Whether `request` freezes for the widest root that `listing` allows, and
+/// so for each root that it allows. A root is a campaign's seed, whose
+/// decimal digits take room in the recorder, and a caller that knows no
+/// campaign knows no root.
+///
+/// # Errors
+///
+/// As [`freeze`], with the manifest of that root.
+pub(super) fn freezes_for_every_root(
+    listing: &Listing,
+    pins: Pins,
+    request: &Request,
+) -> Result<String, Error> {
+    let (job, manifest) = derived(listing, pins, request, None)?;
+    let widest = listing.keys.iter().find_map(|key| match key.form {
+        Form::Count { max, .. } if key.name == "root" => Some(max),
+        _ => None,
+    });
+    let widest = format!("root = {}", widest.unwrap_or(u64::MAX));
+    let manifest: String = manifest
+        .lines()
+        .map(|line| match line.starts_with("root = ") {
+            true => widest.as_str(),
+            false => line,
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    admitted(listing, &job, &manifest)?;
+    Ok(manifest)
+}
+
+/// The job of `request` and its manifest, which [`admitted`] has not read.
+fn derived(
+    listing: &Listing,
+    pins: Pins,
+    request: &Request,
+    calibration_scope: Option<crate::record::Digest>,
+) -> Result<(Job, String), Error> {
     if listing.manifest != 2 || listing.constraints != CONSTRAINTS {
         return Err(Error::Rejected(
             "unsupported manifest or recorder constraints".into(),
@@ -110,8 +153,12 @@ pub(super) fn freeze_scoped(
         run: request.run,
     };
     let keys: Vec<_> = listing.keys.iter().map(|key| key.name.as_str()).collect();
-    let (job, manifest) =
-        Job::derive(experiment, &keys).map_err(|e| Error::Rejected(e.to_string()))?;
+    Job::derive(experiment, &keys).map_err(|e| Error::Rejected(e.to_string()))
+}
+
+/// Refuses a `manifest` of `job` with a value outside its listed form or
+/// with more bytes than the job's recorder counts hold.
+fn admitted(listing: &Listing, job: &Job, manifest: &str) -> Result<(), Error> {
     for (key, line) in listing.keys.iter().zip(manifest.lines()) {
         let value = line.split_once(" = ").expect("derived manifest line").1;
         let fits = match key.form {
@@ -129,8 +176,7 @@ pub(super) fn freeze_scoped(
             )));
         }
     }
-    recorder_fits(&job, &manifest)?;
-    Ok((job, manifest))
+    recorder_fits(job, manifest)
 }
 
 /// Each count key of `listing` but `root`, valued for a profile that holds

@@ -3720,6 +3720,61 @@ fn a_swept_root_rejects_another_campaign_or_other_counts() {
     assert!(matches!(stored(&same, &pins.build), Ok(Some(_))));
 }
 
+/// A root's digits take room in the recorder, so at the edge of its counts
+/// one campaign's sweep freezes and another's does not. The answer on
+/// counts is given ahead of the campaign, so it admits what every campaign
+/// freezes and nothing less.
+///
+/// Worked by hand: the lines of this manifest but `cpu` take 325 bytes
+/// beside the root's digits, so a root of 19 digits fills 8 chunks of 43
+/// bytes and one of 20 digits takes a byte of a ninth. With a ring of 64,
+/// 8 chunks need 77 records and 9 chunks need 78.
+#[test]
+fn counts_at_the_recorder_s_edge_are_admitted_for_every_campaign_or_refused() {
+    let listing = LISTING.replace("profile: upload ", "profile: lone ");
+    let listing = Listing::parse(&listing).unwrap();
+    let of = |build: char| Pins {
+        toolchain: word("rustc 1"),
+        ..pins(build)
+    };
+    let asked = |build: char, records: u64| {
+        let counts = [(word("records"), records)].into();
+        sweepable(&[word("lone")], &counts, &of(build), &listing)
+    };
+    let mut frozen = 0;
+    for at in 0..64 {
+        let sweep = |records: u64| {
+            let request = Request {
+                profile: word("lone"),
+                campaign: word(&format!("sim.{at}")),
+                run: 0,
+                attempts: ATTEMPTS,
+                counts: [(word("records"), records)].into(),
+            };
+            super::super::freeze::freeze(&listing, of('b'), &request)
+        };
+        sweep(78).unwrap();
+        if let Ok((job, _)) = sweep(77) {
+            assert!(job.seed().to_string().len() < 20, "campaign {at}");
+            frozen += 1;
+        }
+    }
+    assert!(
+        (1..64).contains(&frozen),
+        "{frozen} of 64 campaigns freeze at 77"
+    );
+    // A build enters the seed too, so an answer for one root differs here.
+    for build in "0123456789abcdef".chars() {
+        let refused = asked(build, 77).err();
+        assert!(
+            matches!(&refused, Some(Error::Rejected(reason))
+                if reason == "recorder counts cannot hold the manifest"),
+            "{build}: {refused:?}"
+        );
+        asked(build, 78).unwrap();
+    }
+}
+
 /// A new root is bound once the listing has accepted its profiles and
 /// counts: a sweep with a count the listing does not hold is rejected
 /// and leaves no `sweep.json`, so the corrected sweep takes the root.

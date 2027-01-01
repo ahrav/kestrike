@@ -1041,9 +1041,10 @@ fn listing_of(program: &Path, state: &Path) -> [String; 4] {
 }
 
 /// The command that a row past the total advises gives a shell the program and the state directory as
-/// one word each. The state directory here holds spaces and a word that a shell expands. Two paths are
-/// held beside it: one with a quote and a line end of its own, and a relative program path that opens
-/// like an assignment, which a shell has to run and not assign.
+/// one word each. The state directory here holds spaces and a word that a shell expands. Three paths are
+/// held beside it: one that needs no quotes and comes back as it stands, one with a quote and a line end
+/// of its own, and a relative program path that opens like an assignment, which a shell has to run and
+/// not assign.
 #[test]
 fn the_command_that_lists_one_root_keeps_each_path_one_word_for_a_shell() {
     let fixture = Fixture::new("retire $HOME files", NO_FINDINGS);
@@ -1058,6 +1059,8 @@ fn the_command_that_lists_one_root_keeps_each_path_one_word_for_a_shell() {
         advised(&document["roots"][1]["error"]).1,
         listing_of(&program, &states[1])
     );
+    let plain = "/data/sim-host/builds/0a/campaign";
+    assert_eq!(word(Path::new(plain)), plain);
     let quoted = "/data/it's here/*\nand there";
     assert_eq!(shell_words(&word(Path::new(quoted))), [quoted]);
     std::fs::create_dir(fixture.state.join("data=one")).expect("a directory");

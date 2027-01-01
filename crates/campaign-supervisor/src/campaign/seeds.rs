@@ -2422,8 +2422,8 @@ fn stored(plan: &Plan, build: &Text) -> Result<Option<Progress>, Error> {
 /// listing gives it and whether it is a history that declares a failure.
 type Manifest<'a> = (String, Option<&'a Class>, bool);
 
-/// The manifest of each of `profiles` at `counts`, frozen against `listing`
-/// for the sweep of `campaign`. Nothing is written.
+/// The manifest of each of `profiles` at `counts`, which `freeze` freezes
+/// against `listing` for the sweep of `campaign`. Nothing is written.
 ///
 /// # Errors
 ///
@@ -2436,9 +2436,9 @@ type Manifest<'a> = (String, Option<&'a Class>, bool);
 fn manifests_of<'a, 'b>(
     profiles: impl Iterator<Item = &'b Text>,
     (campaign, counts): (&Text, &BTreeMap<Text, u64>),
-    pins: &Pins,
     listing: &'a Listing,
     stored: Option<&Progress>,
+    freeze: impl Fn(&Request) -> Result<String, Error>,
 ) -> Result<BTreeMap<String, Manifest<'a>>, Error> {
     let mut frozen = BTreeMap::new();
     for profile in profiles {
@@ -2489,14 +2489,12 @@ fn manifests_of<'a, 'b>(
             attempts: ATTEMPTS,
             counts: counts.clone(),
         };
-        let (_, manifest) = super::freeze::freeze(listing, pins.clone(), &request).map_err(
-            |error| match error {
-                Error::Rejected(reason) if history => {
-                    Error::Rejected(format!("history {}: {reason}", profile.as_str()))
-                }
-                error => error,
-            },
-        )?;
+        let manifest = freeze(&request).map_err(|error| match error {
+            Error::Rejected(reason) if history => {
+                Error::Rejected(format!("history {}: {reason}", profile.as_str()))
+            }
+            error => error,
+        })?;
         frozen.insert(
             profile.as_str().to_owned(),
             (manifest, class, failing_history),
@@ -2505,13 +2503,17 @@ fn manifests_of<'a, 'b>(
     Ok(frozen)
 }
 
-/// Whether a sweep of `profiles` at `counts` freezes every manifest that it
-/// needs from the archive of `pins`: a count applies to the profiles, to
-/// their scheduled controls and to every listed history.
+/// Whether `listing`, of the archive of `pins`, admits a fresh sweep of
+/// `profiles` at `counts`. A count applies to the profiles, to the controls
+/// and to the histories that the sweep schedules beside them. The answer
+/// holds for every campaign: each manifest is frozen with the widest root
+/// that the listing allows, so counts that hold a narrower one alone are
+/// refused.
 ///
 /// # Errors
 ///
-/// [`Error::Rejected`] with the reason that the sweep itself ends with.
+/// [`Error::Rejected`] with the reason of the first manifest that does not
+/// freeze.
 pub(crate) fn sweepable(
     profiles: &[Text],
     counts: &BTreeMap<Text, u64>,
@@ -2521,9 +2523,11 @@ pub(crate) fn sweepable(
     let controls = controls_of(profiles, listing)?;
     let histories = histories_of(listing)?;
     let every = profiles.iter().chain(&controls).chain(&histories);
-    // The campaign of a manifest shows in its derived seed alone.
+    // A campaign shows in a manifest by its root alone, which is replaced.
     let campaign = super::text("probe")?;
-    manifests_of(every, (&campaign, counts), pins, listing, None)?;
+    manifests_of(every, (&campaign, counts), listing, None, |request| {
+        super::freeze::freezes_for_every_root(listing, pins.clone(), request)
+    })?;
     Ok(())
 }
 
@@ -2549,9 +2553,9 @@ fn bound(
     let frozen = manifests_of(
         plan.profiles.iter().chain(controls).chain(histories),
         (&plan.campaign, &plan.counts),
-        pins,
         listing,
         stored.as_ref(),
+        |request| Ok(super::freeze::freeze(listing, pins.clone(), request)?.1),
     )?;
     let mut progress = match stored {
         Some(progress) => progress,

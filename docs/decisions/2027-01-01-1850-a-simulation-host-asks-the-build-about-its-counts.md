@@ -5,30 +5,41 @@ The entry of 2026-12-23 on the profile probe, in
 manifest to the sweep. Its reason for the probe was that a document which
 names a profile a build cannot sweep fails on every host at once. A count
 that the build refuses does the same: a mistyped key, a value below what a
-listed history needs, or a new build that no longer takes an old key. The
+scheduled history needs, or a new build that no longer takes an old key. The
 hosts then put the copy in force, drop the one that worked and sweep nothing
-until a person stores another document.
+until a person stores another document or a build that takes the count is
+handed out.
 
 So a probe of a document with `counts` passes each as `--set KEY=COUNT` to
 `campaign sim capabilities`, and a probed pair holds the counts beside the
 build and the profiles. A refusal keeps the copy in force, as for a profile,
-and `assignment_error` names the count.
+and `assignment_error` holds the sweep's own reason.
+
+**The promise.** The answer is what the listing would refuse a fresh sweep of
+these profiles, with their scheduled controls and histories. It says nothing of
+the sweep's cgroup, its root or the progress stored there.
 
 **One function freezes for both.** `manifests_of` in
 `crates/campaign-supervisor/src/campaign/seeds.rs` freezes the profiles, their
-controls and the listed histories for a sweep before it writes anything, and
+controls and the scheduled histories, and a sweep asks it ahead of binding
+fresh progress, of writing a profile's manifest and of its first run.
 `sweepable` asks it for the probe. A range rule in `sim-host` would be a second
 owner of the listing's bounds, so the document's own check still passes a count
 of 0, which the build refuses.
 
+**The probe freezes the widest root that the listing allows.** A run's root is
+its seed, whose digits take room in the recorder, and the campaign that gives
+it is not known at the probe. An answer for one root would be kept as the
+answer for all. What is given up: counts within one chunk of the recorder's
+limit are refused, though the roots of one campaign can fit.
+
 **Without `--set` the command judges the profiles alone, as before.** A runner
-of an earlier build asks that way, and the default counts that a freeze would
-then judge are not the ones its sweep takes. So the other refusals of a sweep
-stay with the sweep where a document sets no count.
+of an earlier build asks that way also for a document with counts, and the
+command cannot tell it from one that asks for a document without any. So the
+other refusals of a sweep stay with the sweep where a document sets no count.
 
 **A launcher that predates `--set` is asked twice.** It answers the counts with
-its usage text, and one that takes `--profile` must not lose its profile rule
-by it. Its counts stay unjudged with no note: this is how every build stood
-until now, and a note would put each host that sets a count into a warning
-until the next build. The second question is deleted once every build that an
-assignment names comes from a commit whose launcher takes `--set`.
+its usage text, which a warning can stand ahead of, and one that takes
+`--profile` must not lose its profile rule by it. Its counts stay unjudged and
+no warning names them: this is how every build stood until now, and a note
+would put each host that sets a count into a warning until the next build.

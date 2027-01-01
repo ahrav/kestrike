@@ -289,9 +289,12 @@ mod launcher {
         let mut settings = Vec::new();
         while let [flag, value, more @ ..] = rest {
             let flag = flags.iter().find(|known| flag == **known)?;
+            if value.is_empty() {
+                return None;
+            }
             if *flag == "--set" {
                 settings.push(value.to_str()?.to_owned());
-            } else if value.is_empty() || values.insert(*flag, value.clone()).is_some() {
+            } else if values.insert(*flag, value.clone()).is_some() {
                 return None;
             }
             rest = more;
@@ -561,6 +564,15 @@ mod launcher {
                 &["run", "--archive", "a", "--manifest", "m", "--profile", "a"],
                 &["capabilities", "--archive", "a", "--set", "turns=64"],
                 &["capabilities", "--archive", "a", "--profile", "a", "--set"],
+                &[
+                    "capabilities",
+                    "--archive",
+                    "a",
+                    "--profile",
+                    "a",
+                    "--set",
+                    "",
+                ],
                 &["run", "--archive", "a", "--manifest", "m", "--set", "b=1"],
             ] {
                 assert_eq!(parsed(refused), None, "{refused:?}");

@@ -299,24 +299,55 @@ impl From<String> for Failure {
 /// The most bytes of a failed build step's standard error that the publisher passes on to its own.
 const SAID: usize = 64 << 10;
 
-/// What the standard error `said` of a build step gives as its cause: its first three lines that open
-/// with `error` or stand under a `Caused by:`, as Cargo and the build scripts it runs write them, and
-/// its last line, which alone often names none. Each is cut at 512 characters.
-fn cause(said: &str) -> String {
-    let lines: Vec<&str> = said
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let last = lines.len().saturating_sub(1);
-    let named = (0..last)
-        .filter(|&at| lines[at].starts_with("error") || at > 0 && lines[at - 1] == "Caused by:")
-        .take(3);
-    named
-        .chain((!lines.is_empty()).then_some(last))
-        .map(|at| lines[at].chars().take(512).collect())
-        .collect::<Vec<String>>()
-        .join("; ")
+/// The most characters of one line that a reason takes.
+const LINE: usize = 512;
+
+/// `text` without the user and the secret of a URL: of each one, what stands between its `://` and the
+/// last `@` ahead of the end of its host is left out. Cargo, a build script and Git print the URL of a
+/// registry or a remote as they were given it, and the record and the log are read by more people.
+fn scrubbed(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (ahead, behind) = rest.split_at(at + 3);
+        kept.push_str(ahead);
+        let host = behind
+            .find(|next: char| next.is_whitespace() || "/?#".contains(next))
+            .unwrap_or(behind.len());
+        rest = &behind[behind[..host].rfind('@').unwrap_or(0)..];
+    }
+    kept + rest
+}
+
+/// What the standard error `said` of a command that failed gives as its cause, in at most `room` bytes:
+/// its first `most` lines that `named` picks, which is given the line ahead and the line, and its last
+/// line, which alone often names none. Each is cut at [`LINE`] characters. The last line takes its room
+/// first, so no line ahead of it puts it out.
+fn cause(said: &str, room: usize, most: usize, named: impl Fn(&str, &str) -> bool) -> String {
+    let mut picked = Vec::with_capacity(most);
+    let (mut pick, mut last) = (false, "");
+    for line in said.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if pick && picked.len() < most {
+            picked.push(last);
+        }
+        pick = named(last, line);
+        last = line;
+    }
+    let short = |line: &str, room: usize| {
+        let end = line.char_indices().nth(LINE).map_or(line.len(), |at| at.0);
+        file::cut(&line[..end], room)
+    };
+    let ending = short(last, room);
+    let mut room = room - ending.len();
+    let mut cause = String::new();
+    for line in picked.into_iter().filter(|line| *line != last) {
+        let line = short(line, room.saturating_sub(2));
+        if !line.is_empty() {
+            room -= line.len() + 2;
+            cause = cause + &line + "; ";
+        }
+    }
+    cause + &ending
 }
 
 fn run(
@@ -337,24 +368,26 @@ fn run(
     if output.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    let said = String::from_utf8_lossy(&output.stderr);
-    // Git names its failure first: the last line can be advice, as behind a lock that stands in the
-    // way, or a second failure, as of the maintenance behind a fetch.
+    let said = scrubbed(&String::from_utf8_lossy(&output.stderr));
+    let ended = format!("{name} {} exited {}: ", args.join(" "), output.code);
+    let room = crate::health::TEXT_MAX.saturating_sub(ended.len());
     let detail = if program == Path::new("git") {
-        said.lines()
-            .map(str::trim)
-            .find(|line| {
-                line.starts_with("error:") || line.starts_with("fatal:") || line.starts_with('!')
-            })
-            .map(|line| line.chars().take(512).collect())
-            .unwrap_or_else(|| output.reason())
+        // Git's first error names the failure, as the file of a lock that stands in the way. Its last
+        // line can name what the first does not, as the index behind a bad signature, and can be advice
+        // or a second failure, as of the maintenance behind a fetch.
+        let marks = ["error:", "fatal:", "!"];
+        cause(&said, room, 1, |_, line| {
+            marks.iter().any(|mark| line.starts_with(mark))
+        })
     } else {
         // The reason holds four lines at most, so the log takes what a person reads behind them.
         let kept = said.len().saturating_sub(SAID);
         eprintln!("{}", said[said.ceil_char_boundary(kept)..].trim_end());
-        cause(&said)
+        cause(&said, room, 3, |ahead, line| {
+            line.starts_with("error") || ahead == "Caused by:"
+        })
     };
-    let reason = format!("{name} {} exited {}: {detail}", args.join(" "), output.code);
+    let reason = ended + &detail;
     let archive = args.first() == Some(&"sim");
     if output.code > 128 || (archive && [HOST_FAULT, INTERRUPTED].contains(&output.code)) {
         Err(Failure::Retry(reason))
@@ -622,7 +655,50 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::{Progress, accompanied, beat, clean_record, within};
+    use super::{LINE, Progress, accompanied, beat, cause, clean_record, scrubbed, within};
+
+    /// A record has room for 4,096 bytes, and three lines of 512 characters can hold more than that. The
+    /// last line, which alone names the lacking package here, stands whole behind what fits of the others.
+    /// No line is cut inside a character.
+    #[test]
+    fn a_cause_gives_its_last_line_room_ahead_of_the_lines_before_it() {
+        let picked = |_: &str, line: &str| line.starts_with("error");
+        let long = format!("error {}", "\u{1f980}".repeat(600));
+        let said = format!("{long}\n{long}1\n{long}2\n\n  no package `openssl` found\n\n");
+        let given = cause(&said, 4_000, 3, picked);
+        assert!(given.len() <= 4_000, "{} bytes", given.len());
+        let (ahead, last) = given.rsplit_once("; ").expect("two lines or more");
+        assert_eq!(last, "no package `openssl` found");
+        let first = ahead.split("; ").next().expect("a line");
+        assert_eq!(first.chars().count(), LINE);
+        assert!(!given.contains('\u{fffd}'));
+        assert_eq!(cause("error: a\nerror: a\n", 99, 3, picked), "error: a");
+        assert_eq!(cause("no mark\nthe end\n", 7, 3, picked), "the end");
+        assert_eq!(cause("\n", 99, 3, picked), "");
+    }
+
+    #[test]
+    fn a_url_keeps_its_host_and_path_and_loses_its_user_and_secret() {
+        for (text, kept) in [
+            (
+                "get https://reader:mark@crates.example/x failed",
+                "get https://@crates.example/x failed",
+            ),
+            ("'https://mark@a.example'", "'https://@a.example'"),
+            ("http://u:m@rk@a:80/?q=c@d", "http://@a:80/?q=c@d"),
+            (
+                "ssh://git@a/b,https://u:mark@c/d",
+                "ssh://@a/b,https://@c/d",
+            ),
+            (
+                "registry+https://a.example/index#openssl-sys@0.9.1",
+                "registry+https://a.example/index#openssl-sys@0.9.1",
+            ),
+            ("a :// b@c", "a :// b@c"),
+        ] {
+            assert_eq!(scrubbed(text), kept);
+        }
+    }
 
     fn waits_for_the_end<'a>(
         progress: &'a Progress,

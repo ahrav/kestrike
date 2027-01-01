@@ -2116,11 +2116,13 @@ pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
     }
 }
 
-/// With `--set`, `capabilities --profile` also refuses what a sweep of the
-/// profiles at those counts would end on before its first run. A count is
-/// held against every listed history too: `replacing` alone would take 12
-/// actors, and the history `h6-get` holds 13. A profile's own controls are
-/// asked for as well. Without `--set` nothing but the profile rule is asked.
+/// With `--set`, `capabilities --profile` also refuses what the listing
+/// refuses a fresh sweep of the profiles at those counts. A count is held
+/// against each scheduled history too: `replacing` alone would take 12
+/// actors, and the history `h6-get` holds 13. It is held against each
+/// scheduled control as well, which the second listing has at 14, and a
+/// control that the listing lacks is refused. Without `--set` nothing but
+/// the profile rule is asked.
 ///
 /// The listing is one that a worker printed, with the control of `replacing`
 /// that a later worker lists.
@@ -2131,10 +2133,13 @@ pub(crate) fn capabilities_refuse_the_counts_a_sweep_cannot_freeze() {
         .find(|line| line.starts_with("profile: replacing class=live "))
         .expect("the profile");
     let control = healthy.replace("replacing class=live", "replacing-corrupted class=control");
-    let listing = printed.replacen(healthy, &format!("{healthy}\n{control}"), 1);
-    let run = |name: &str, profile: &str, sets: &[&str]| {
+    let wide = control.replace("held=actors=7,", "held=actors=14,");
+    assert_ne!(wide, control, "the control holds 7 actors");
+    let listed = |control: &str| printed.replacen(healthy, &format!("{healthy}\n{control}"), 1);
+    let (alike, wide) = (listed(&control), listed(&wide));
+    let run = |name: &str, listing: &str, profile: &str, sets: &[&str]| {
         let case = Case::new(name);
-        case.plan("capabilities.out", &listing);
+        case.plan("capabilities.out", listing);
         let mut args = vec![
             OsStr::new("capabilities"),
             OsStr::new("--archive"),
@@ -2149,45 +2154,63 @@ pub(crate) fn capabilities_refuse_the_counts_a_sweep_cannot_freeze() {
         assert_eq!(case.calls(), ["capabilities"], "{name}");
         ended
     };
-    for (name, profile, sets) in [
-        ("counts-none", "upload", &[][..]),
-        ("counts-taken", "replacing", &["actors=13", "turns=64"]),
+    for (name, listing, profile, sets) in [
+        ("counts-none", &alike, "upload", &[][..]),
+        (
+            "counts-taken",
+            &alike,
+            "replacing",
+            &["actors=13", "turns=64"],
+        ),
+        ("counts-control-taken", &wide, "replacing", &["actors=14"]),
     ] {
-        run(name, profile, sets).class(0, "counts");
+        run(name, listing, profile, sets).class(0, "counts");
     }
-    for (name, profile, set, reason) in [
+    for (name, listing, profile, set, reason) in [
         (
             "count-unlisted",
+            &alike,
             "replacing",
             "turn=64",
             "unlisted count turn",
         ),
         (
             "count-zero",
+            &alike,
             "replacing",
             "turns=0",
             "turns lies outside 1..=18446744073709551615",
         ),
         (
             "count-history",
+            &alike,
             "replacing",
             "actors=12",
             "history h6-get: actors lies outside 13..=18446744073709551615",
         ),
         (
+            "count-control",
+            &wide,
+            "replacing",
+            "actors=13",
+            "actors lies outside 14..=18446744073709551615",
+        ),
+        (
             "count-root",
+            &alike,
             "replacing",
             "root=1",
             "--set root=1 is refused: a run's root is its seed, which admission derives",
         ),
         (
-            "count-control",
+            "count-no-control",
+            &alike,
             "upload",
             "actors=13",
             "the archive's worker lists no control asserting of the profile upload",
         ),
     ] {
-        let refused = run(name, profile, &["turns=64", set]);
+        let refused = run(name, listing, profile, &["turns=64", set]);
         refused.class(2, "rejected");
         assert_eq!(refused.reason(), reason, "{name}");
     }

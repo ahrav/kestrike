@@ -2386,6 +2386,13 @@ fn a_refused_count_keeps_the_old_copy_and_the_stored_record_names_it() {
     case.wait_for("a stint of the repaired count", |case| {
         took(case, "restarts=21")
     });
+    let repaired = case.runner_state()["assignment"].clone();
+    assert_ne!(repaired, digest, "the repaired copy is recorded");
+    case.wait_for("the stored record of the repaired copy", |case| {
+        stored_record(case, RECORD).is_some_and(|record| {
+            record["assignment"] == repaired && record["assignment_error"].is_null()
+        })
+    });
     stop(runner);
     assert!(!took(&case, "restart=20"), "a sweep took the refused count");
 }
@@ -2408,7 +2415,16 @@ fn a_launcher_without_the_set_flag_still_judges_the_profiles() {
     case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
     let first = case.events("sweep", "start")[0].clone();
     assert_eq!(args_of(&first, "--set"), ["restarts=20"]);
-    assert_eq!(stored_assignment_error(&case), None);
+    let swept = case.runner_state()["assignment"].clone();
+    case.wait_for("the stored record of the copy in force", |case| {
+        stored_record(case, RECORD).is_some_and(|record| record["assignment"] == swept)
+    });
+    let record = stored_record(&case, RECORD).expect("the record");
+    assert_eq!(
+        record.get("assignment_error"),
+        Some(&Value::Null),
+        "{record:#}"
+    );
     counted("x");
     let refusal = format!(
         "the profile probe of builds/{build} refused the copy: profile x has no listed held bounds"
@@ -3011,8 +3027,10 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
 /// it ends a hold that an earlier one recorded, and the sweep goes on as it does for any full backlog.
 /// The first confirm here reports the backlog, the second holds for another cause, which stops the
 /// stints, and each later one reports the backlog again, as while nobody disposes a finding: none of
-/// them exits 0. No stint starts during the hold, and the first one behind it stands between the exit of
-/// the third confirm and the start of a fourth. Each retry waits a stint length.
+/// them exits 0. The order of the lines that the two commands logged gives the verdict, so no moment at
+/// which the case looks enters it: no stint starts between the exit of the second confirm and the exit of
+/// the third, and the first one behind that stands ahead of a fourth confirm. Each retry waits a stint
+/// length.
 fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
     let case = Case::new("held-backlog");
     let build = case.build("one");
@@ -3020,33 +3038,44 @@ fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
     case.script("sweep.suspects", &"1 ".repeat(40));
     case.script("confirm.codes", &"4 ".repeat(40));
     case.script("confirm.backlog", &format!("1 0 {}", "1 ".repeat(38)));
+    let places = |log: &[Value], command: &str, event: &str| -> Vec<usize> {
+        let named = |entry: &Value| entry["command"] == command && entry["event"] == event;
+        (0..log.len()).filter(|&at| named(&log[at])).collect()
+    };
+    let resumed = |log: &[Value]| {
+        let third = *places(log, "confirm", "exit").get(2)?;
+        let sweeps = places(log, "sweep", "start");
+        sweeps.into_iter().find(|&start| start > third)
+    };
     let runner = case.start();
-    case.wait_for("the held phase", |case| {
-        case.health_now()["phase"] == "held"
-    });
-    let before = case.events("sweep", "start").len();
-    case.wait_for("a sweep or two confirms behind the third", |case| {
-        case.events("sweep", "start").len() > before || case.events("confirm", "exit").len() >= 5
+    case.wait_for("a stint or two confirms behind the third", |case| {
+        let log = case.log();
+        resumed(&log).is_some() || places(&log, "confirm", "exit").len() >= 5
     });
     let record = case.health_now();
     stop(runner);
+    let log = case.log();
     let (starts, ends) = (
-        case.events("confirm", "start"),
-        case.events("confirm", "exit"),
+        places(&log, "confirm", "start"),
+        places(&log, "confirm", "exit"),
     );
-    assert_eq!(codes(&ends)[..3], [4, 4, 4]);
-    let sweeps = case.events("sweep", "start");
-    let resumed = sweeps.get(before).map(time);
-    let resumed = resumed.unwrap_or_else(|| {
+    assert_eq!(codes(&case.events("confirm", "exit"))[..3], [4, 4, 4]);
+    let first = resumed(&log).unwrap_or_else(|| {
         panic!("no stint starts behind a hold that has ended: {record:#}");
     });
-    assert!(resumed >= time(&ends[2]), "a stint starts during the hold");
+    let held = ends[1]..ends[2];
     assert!(
-        starts.get(3).is_none_or(|next| resumed <= time(next)),
-        "the third confirm's report ends no hold"
+        !places(&log, "sweep", "start")
+            .iter()
+            .any(|start| held.contains(start)),
+        "a stint starts during the hold: {log:#?}"
+    );
+    assert!(
+        starts.get(3).is_none_or(|&next| first < next),
+        "the third confirm's report ends no hold: {log:#?}"
     );
     for index in 0..2 {
-        let gap = time(&starts[index + 1]) - time(&ends[index]);
+        let gap = time(&log[starts[index + 1]]) - time(&log[ends[index]]);
         assert!(
             gap >= 1_000,
             "the retry of confirm {index} came {gap} ms later"
@@ -4339,12 +4368,13 @@ fn an_unbuilt_binary_or_an_unclean_archive_publishes_nothing() {
 /// publisher's log. The first head's `cargo build` cannot fetch a crate, whose cause stands under
 /// Cargo's error, and the second head's archive build stops in a dependency's build script, whose own
 /// error stands behind the one that Cargo gives for it. Each command ends with a line that names no
-/// cause, as the real ones do.
+/// cause, as the real ones do. The secret of the registry's URL stands in neither place.
 fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
     let case = Case::new("publish-cause");
     let heads = ["1".repeat(40), "2".repeat(40)];
     let fetch = "    Updating crates.io index\nerror: failed to get `serde` as a dependency\n\n\
-                 Caused by:\n  the download was reset by the peer\n";
+                 Caused by:\n  the download of https://reader:harmless-mark@crates.example/serde was \
+                 reset by the peer\n";
     let script = "   Compiling spdk-sys v0.1.0\nerror: failed to run custom build command for \
                   `spdk-sys v0.1.0`\n\nCaused by:\n  process didn't exit successfully\n  --- stdout\n  \
                   cargo::rerun-if-changed=build.rs\n\n  --- stderr\n  error: no usable pkg-config \
@@ -4355,7 +4385,7 @@ fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
     case.script("archive.codes", "3");
     let publisher = publish(&case);
     let causes = [
-        "the download was reset by the peer",
+        "the download of https://@crates.example/serde was reset by the peer",
         "no usable pkg-config metadata",
     ];
     let mut reasons = Vec::new();
@@ -4382,7 +4412,9 @@ fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
             log.contains(&format!("{cause}\n")),
             "the log holds it: {log}"
         );
+        assert!(!reason.contains("harmless-mark"), "{reason}");
     }
+    assert!(!log.contains("harmless-mark"), "{log}");
     assert!(log.contains("cargo::rerun-if-changed=build.rs"), "{log}");
 }
 
@@ -4402,7 +4434,8 @@ fn a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error() {
 
 /// A lock that a killed Git left in the checkout fails each pass at the checkout of the head until a
 /// person removes the file, so the record names it. Git names the file in its first line and ends with
-/// one that names none. The head is published once the lock is gone.
+/// one that names none; the reason holds both, since the last line of another failure can name what the
+/// first does not. The head is published once the lock is gone.
 fn a_checkout_refused_by_a_left_lock_names_the_lock_file_in_the_record() {
     let case = Case::new("publish-left-lock");
     let head = "1".repeat(40);
@@ -4423,6 +4456,10 @@ fn a_checkout_refused_by_a_left_lock_names_the_lock_file_in_the_record() {
     assert_eq!(record["head"], head, "{record:#}");
     let reason = record["reason"].as_str().expect("a reason");
     assert!(reason.contains(".git/index.lock'"), "{reason}");
+    assert!(
+        reason.ends_with("; remove the file manually to continue."),
+        "{reason}"
+    );
 }
 
 fn failed_fetch(name: &str, failure: &str, reason: &str) {

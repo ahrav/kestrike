@@ -12,15 +12,16 @@ to record, and each change would store an event. So a further critical reason
 that joins a standing one still opens none.
 
 **A `confirm` that reports the full backlog alone ends a hold.** A held root
-stayed held until a `confirm` exited 0, and a `confirm` with an ordinary job to
-start does not while the backlog is full, so one passing hold stopped a host
-until a person disposed findings. The dispatch asks for room in the backlog
-behind its probe, its reconciliation and its first look at the limits, and any
-other refusal makes the report another one, so that report has passed those
-steps. A `failed` exit still keeps the hold. What is given up: a hold for what
-the dispatch asks behind the backlog, the room for artifacts and the start of
-an attempt, leaves the record, and only a later dispatch that reaches that
-check reports it again.
+stayed held until a `confirm` exited 0, and while the backlog is full a
+`confirm` whose dispatch comes to the look at it does not, so one passing hold
+stopped a host until a person disposed findings. The dispatch asks for room in
+the backlog behind its probe, its reconciliation and its first look at the
+limits, and any other refusal of the dispatch makes the report another one. So
+a `confirm` whose dispatch comes to the full backlog's look and reports that
+alone has passed those steps. A `failed` exit still keeps the hold. What is
+given up: a hold for what the dispatch asks behind the backlog, the room for
+artifacts and the start of an attempt, leaves the record, and only a later
+dispatch that reaches that check reports it again.
 
 **The key `other` is an identity of its build.** It counts the suspects past a
 profile's key table and names none of them, as a key that carries a class alone
