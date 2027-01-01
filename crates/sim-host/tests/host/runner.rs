@@ -8,6 +8,7 @@
 
 use std::process::ExitCode;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use super::cases::{CASES, base, remove_base};
@@ -32,6 +33,39 @@ pub fn side_by_side(word: Option<usize>, environment: Option<&str>) -> usize {
             .max(1);
         threads.saturating_mul(CASES_A_THREAD)
     })
+}
+
+/// Runs each job of `chosen` once and returns how many workers it
+/// started. It starts [`side_by_side`] of `word` and `environment`
+/// workers, or one for each job where the jobs are fewer, and none for an
+/// empty selection. A worker counts itself as it starts, then takes jobs
+/// from one queue until the queue is empty, and tells `ended` each job's
+/// name and whether the job returned without a panic.
+pub fn dispatch<'a, Job>(
+    chosen: &[&'a (&'a str, Job)],
+    word: Option<usize>,
+    environment: Option<&str>,
+    ended: impl Fn(&'a str, bool) + Sync,
+) -> usize
+where
+    Job: Fn() + Sync + std::panic::RefUnwindSafe,
+{
+    let workers = side_by_side(word, environment).min(chosen.len());
+    let queue = Mutex::new(chosen.iter());
+    let started = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                started.fetch_add(1, Ordering::SeqCst);
+                loop {
+                    let next = queue.lock().expect("the queue").next();
+                    let Some((name, job)) = next else { return };
+                    ended(name, std::panic::catch_unwind(job).is_ok());
+                }
+            });
+        }
+    });
+    started.into_inner()
 }
 
 pub fn runner() -> ExitCode {
@@ -109,24 +143,11 @@ pub fn runner() -> ExitCode {
     let started = Instant::now();
     println!("\nrunning {} tests", chosen.len());
     let environment = std::env::var("RUST_TEST_THREADS").ok();
-    // A worker takes cases from the queue until it is empty, so a run of
-    // fewer cases than the count starts one worker for each case.
-    let threads = side_by_side(threads, environment.as_deref()).min(chosen.len());
-    let queue = Mutex::new(chosen.iter());
     let failed = Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                loop {
-                    let next = queue.lock().expect("the queue").next();
-                    let Some((name, case)) = next else { return };
-                    let passed = std::panic::catch_unwind(case).is_ok();
-                    println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
-                    if !passed {
-                        failed.lock().expect("the failures").push(*name);
-                    }
-                }
-            });
+    dispatch(&chosen, threads, environment.as_deref(), |name, passed| {
+        println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
+        if !passed {
+            failed.lock().expect("the failures").push(name);
         }
     });
     let failed = failed.into_inner().expect("the failures");

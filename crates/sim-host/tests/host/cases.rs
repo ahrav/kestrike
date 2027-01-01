@@ -7937,12 +7937,22 @@ fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
 /// gives, so a start of this executable with `--test-threads=1` runs one
 /// case at a time, and without the word eight cases for each thread of
 /// `RUST_TEST_THREADS`: four threads where the variable is absent or no
-/// number, and one where it is zero.
+/// number, and one where it is zero. The rows of the table are worked by
+/// hand; a variable of 5 and one of 2 are counts no lane sets.
+///
+/// The runner's own dispatch then holds jobs at a gate
+/// ([`through_the_dispatch`]): eight jobs stand side by side where the
+/// variable names one thread, three where a word of 3 stands beside a
+/// variable of 4, and sixteen of forty where the variable names two. It
+/// starts one worker for one job and none for no job, whatever the count.
 fn a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread() {
     for (word, environment, count) in [
         (Some(1), Some("4"), 1),
         (Some(3), None, 3),
+        (Some(2), Some("8"), 2),
         (None, Some("4"), 32),
+        (None, Some("5"), 40),
+        (None, Some("2"), 16),
         (None, Some("1"), 8),
         (None, Some("0"), 8),
         (None, Some("many"), 32),
@@ -7954,6 +7964,72 @@ fn a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread(
             "{word:?} {environment:?}"
         );
     }
+    for (word, environment, jobs, side) in [
+        (None, Some("1"), 8, 8),
+        (Some(3), Some("4"), 8, 3),
+        (None, Some("2"), 40, 16),
+        (None, Some("4"), 1, 1),
+        (None, Some("4"), 0, 0),
+    ] {
+        assert_eq!(
+            through_the_dispatch(word, environment, jobs, side),
+            (side, side),
+            "the workers started and the most jobs at the gate at once, for {jobs} jobs under \
+             {word:?} and {environment:?}"
+        );
+    }
+}
+
+/// What `jobs` jobs left that went through the runner's own dispatch under
+/// `word` and `environment`: the workers the dispatch started, each
+/// counted by itself as it starts, and the most jobs that stood at a gate
+/// at once. A job stands at the gate until `side` jobs stand there
+/// together, which opens the gate for good. A job that has stood there
+/// for [`WAIT`] opens it as well, so a dispatch that holds fewer jobs side
+/// by side than `side` ends and shows the fewer; the time the jobs take is
+/// no part of the result.
+fn through_the_dispatch(
+    word: Option<usize>,
+    environment: Option<&str>,
+    jobs: usize,
+    side: usize,
+) -> (usize, usize) {
+    struct Gate {
+        standing: usize,
+        most: usize,
+        open: bool,
+    }
+    let gate = Mutex::new(Gate {
+        standing: 0,
+        most: 0,
+        open: false,
+    });
+    let changed = std::sync::Condvar::new();
+    let job = || {
+        let mut at = gate.lock().expect("the gate");
+        at.standing += 1;
+        at.most = at.most.max(at.standing);
+        if at.standing >= side {
+            at.open = true;
+        }
+        let (mut at, _) = changed
+            .wait_timeout_while(at, WAIT, |at| !at.open)
+            .expect("the gate");
+        at.open = true;
+        at.standing -= 1;
+        changed.notify_all();
+    };
+    let named: Vec<(&str, _)> = (0..jobs).map(|_| ("a job at the gate", &job)).collect();
+    let chosen: Vec<_> = named.iter().collect();
+    let panicked = AtomicUsize::new(0);
+    let workers = super::runner::dispatch(&chosen, word, environment, |_, passed| {
+        if !passed {
+            panicked.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    assert_eq!(panicked.into_inner(), 0, "jobs at the gate that panicked");
+    let most = gate.into_inner().expect("the gate").most;
+    (workers, most)
 }
 
 /// Set for the second run that
