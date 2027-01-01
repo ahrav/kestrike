@@ -3476,6 +3476,43 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
     }
 }
 
+/// A failed terminal behind a written sibling's, beside a held write:
+/// of the three held writes of an aborted fill, one ends written beside
+/// the two still held, which the volume's two counters show as one
+/// write more done and none more failed, and one of those two then
+/// fails beside the last held one. The custody reading passes behind
+/// the written terminal and behind the failed one that follows it, and
+/// the return reading passes behind the last terminal, a written one
+/// and a failed one in turn.
+#[test]
+fn a_failed_terminal_behind_a_written_sibling_beside_a_held_write_keeps_the_extent_until_the_last_terminal()
+ {
+    for last_fails in [false, true] {
+        let (mut churn, fill, mut held) = held_writes_of_the_largest_fill();
+        let id = fill.id();
+        let slot = id.slot_index();
+        fill.abort();
+        let before = churn.dev.volume.report();
+        let token = held.pop().unwrap();
+        churn.end_held_write(token, held.len());
+        let after = churn.dev.volume.report();
+        assert_eq!(
+            (
+                after.writes_done - before.writes_done,
+                after.writes_failed - before.writes_failed
+            ),
+            (1, 0),
+            "the released write ended written beside its two held siblings"
+        );
+        churn.custody_under_held_writes(slot);
+        churn.fail_held_write(&mut held, 0);
+        assert_eq!(held.len(), 1, "one write stays held");
+        churn.custody_under_held_writes(slot);
+        churn.end_last_writes(held, last_fails);
+        churn.returned_behind_last_terminal(id);
+    }
+}
+
 /// What the seeded action's failed-terminal step leaves at the volume, at
 /// the device and in the witnesses, read from outside the action. The
 /// action runs on a fresh churn of each seed, for a fill of the churn's
@@ -5095,6 +5132,7 @@ fn each_geometry_derives_its_bounds_from_its_shape() {
 }
 
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
+    a_failed_terminal_behind_a_written_sibling_beside_a_held_write_keeps_the_extent_until_the_last_terminal,
     a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal,
     a_later_fill_on_a_returned_slot_passes_the_return_reading_for_its_own_allocation,
     a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_terminal,
