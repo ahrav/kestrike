@@ -8,7 +8,7 @@ use crate::net::owner_tests::{OWNER, PRINCIPALS, Whole};
 use crate::net::put_tests::{Drawn, Scene, scene_drawn};
 use crate::net::requests::RequestTable;
 use crate::net::serve::{ChunkInput, Fragment, GetOutcome, Manifest, ReadEnd};
-use crate::net::serve_tests::{CONFIG, Core, get, payload};
+use crate::net::serve_tests::{CONFIG, Core, get, marked_payload};
 
 const FRAGMENT: usize = FRAGMENT_LEN as usize;
 
@@ -218,7 +218,7 @@ fn hand(
 ) {
     let (peer, owner) = (PeerId(0), &scene.owner);
     let nonces = (owner.sessions.nonces(peer)).expect("premise: the session holds its nonces");
-    let object = payload(body);
+    let object = marked_payload(body);
     let (mut body_crcs, mut digests, mut digest_valid) = (Vec::new(), Vec::new(), 0);
     for index in held.start / FRAGMENT..held.end.div_ceil(FRAGMENT) {
         let whole = index * FRAGMENT..((index + 1) * FRAGMENT).min(body);
@@ -296,7 +296,13 @@ type Taken = (u16, u32, u64);
 
 /// Each datagram of `sent`, which the client of peer 0 takes: its tag, its header crc and its body crc hold, and its body is its fragment of a body of `body` bytes.
 fn read(scene: &Scene<'_, '_>, body: usize, sent: &[(PeerId, Vec<u8>)]) -> Vec<Taken> {
-    let object = payload(body);
+    let object = marked_payload(body);
+    assert!(
+        object
+            .get(FRAGMENT)
+            .is_none_or(|second| *second != object[0]),
+        "premise: the body's second fragment opens with another byte than its first, so a datagram's bytes tell its fragment"
+    );
     let (crc, endpoint) = (scene.owner.crc, scene.owner.config.endpoint);
     let taken = sent.iter().map(|(peer, bytes)| {
         let frame = parse(crc, bytes, false).expect("a frame of the owner");

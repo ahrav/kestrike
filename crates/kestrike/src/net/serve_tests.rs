@@ -4,6 +4,7 @@ use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
 use super::datagram::{FRAME_OVERHEAD, HEADER_LEN, PeerId};
 use super::frame::{Header, Kind, Status};
+use super::geometry::FRAGMENT_LEN;
 use super::pace::{Pacer, Shaper};
 use super::requests::{PeerCensus, RequestId, RequestTable};
 use super::serve::{
@@ -294,6 +295,17 @@ pub(super) fn ack(get: &Header, manifest: &Manifest, base: u32, grant: u32) -> H
 
 pub(super) fn payload(len: usize) -> Vec<u8> {
     (0..len).map(|n| (n * 7 + 3) as u8).collect()
+}
+
+/// [`payload`] with each fragment's bytes turned by the fragment's ordinal, the short last one's too. The pattern of `payload` repeats each 256 bytes, which gives every fragment of a body the bytes of the first; over its first 256 fragments a body of this maker holds no byte at the same place of two fragments, so a case that compares a frame's bytes with its fragment's tells the fragments apart.
+pub(super) fn marked_payload(len: usize) -> Vec<u8> {
+    let mut body = payload(len);
+    for (ordinal, fragment) in body.chunks_mut(FRAGMENT_LEN as usize).enumerate() {
+        for byte in fragment {
+            *byte ^= ordinal as u8;
+        }
+    }
+    body
 }
 
 /// A sent frame: its header and payload concatenated, with the slice count.

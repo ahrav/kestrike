@@ -7,7 +7,7 @@ use crate::net::owner_tests::{OWNER, TestOwner};
 use crate::net::pace::{Pacer, Shaper};
 use crate::net::parked::{PLANT, Plant};
 use crate::net::requests::{RequestId, RequestTable};
-use crate::net::serve_tests::{CONFIG, Core, get, payload, session};
+use crate::net::serve_tests::{CONFIG, Core, get, marked_payload, payload, session};
 use crate::net::served::{Request, Requests};
 use crate::net::session::Admitted;
 use crate::storage::owner_fixture::{Device, arena, storage_reading_ahead_by};
@@ -636,13 +636,8 @@ fn charged_rows(body: u32) -> usize {
         !body.is_multiple_of(FRAGMENT_LEN),
         "premise: the body's last fragment is a short one"
     );
-    // The pattern repeats each 256 bytes, which alone would give every fragment the bytes of the first: each fragment's bytes are turned by its ordinal, the short last one's too.
-    let mut stored = payload(body as usize);
-    for (ordinal, fragment) in stored.chunks_mut(FRAGMENT_LEN as usize).enumerate() {
-        for byte in fragment {
-            *byte ^= ordinal as u8;
-        }
-    }
+    // The serve cases' pattern repeats each 256 bytes, which alone would give every fragment the bytes of the first: the marked maker turns each fragment's bytes by its ordinal, the short last one's too.
+    let stored = marked_payload(body as usize);
     assert!(
         (0..count as usize)
             .all(|ordinal| stored[ordinal * FRAGMENT_LEN as usize] == 3 ^ ordinal as u8),
