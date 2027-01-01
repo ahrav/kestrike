@@ -351,7 +351,8 @@ where the release's watchdog thread starts: behind it the client is asked
 to contain and parks, and it ends no stage that is under way. By the sums
 of the source's constants, which are no readings of a run, the port's stop
 waits at most 8.19 s where the function's own reset is shown and 29.18 s
-where the kernel's reset follows it. Its driver's native calls come on top,
+where the kernel's reset follows it. Its driver's native calls and the
+caller's stop come on top,
 and the value is set above them: a `--teardown-ms` below those figures can
 park a client whose stop was right and slow. A stop that reaches
 a start behind its signal guard and ahead of ready first waits out the rest

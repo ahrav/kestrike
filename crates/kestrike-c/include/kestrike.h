@@ -640,8 +640,8 @@ typedef struct kestrike_slot {
  * starts. By the sums of the source's constants, which are no readings
  * of a run, the stop of the port waits at most 8.19 s where the
  * function's own reset is shown and 29.18 s where the kernel's reset
- * follows it. The driver's native calls come on top, and the value is
- * set above them.
+ * follows it. The driver's native calls and the caller's stop come on
+ * top, and the value is set above them.
  */
 typedef struct kestrike_config {
 	uint32_t size;

@@ -63,8 +63,9 @@ reset (`reset_awaited` of `native/ena_reset.rs`, for the largest timeout
 the device can state), and 99 pauses more at the reset's read-back. It has
 waited at most 29.18 s where the kernel's reset follows a reset of the
 function's own that left a queue address standing: 21 read-backs stand
-behind that reset (`kernel_reset_behind`). The driver's native calls and a
-caller's stop come on top and have no clock of this code. A value below
+behind that reset (`kernel_reset_behind`). The driver's native calls come
+on top and have no clock of this code; a caller's stop comes on top as
+well, under whatever bound its own stage holds. A value below
 those figures can have containment asked for a host whose stop was right
 and slow. The values the tree holds stand above them: 60 s in the client's
 unit of `docs/client-host.md`, and 60 s in the owner's plan, where a stop
