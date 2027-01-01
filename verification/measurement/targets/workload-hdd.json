@@ -83,11 +83,11 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/channel.rs",
-   "sha256": "b5c8375d9487a9cc733a88b43454f45bfbaf06e35c504deb6a896f6f283f7a7e"
+   "sha256": "9ef23eb001954bd72ffa375af3781b8aeedc8f7b7f2b094ca6b408772772fb5a"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/commands.rs",
-   "sha256": "a4f67e67f63fd23ae7d3d4faf867621495108a1fb5cf329e26e6607a92e09d6f"
+   "sha256": "e8166dca79d1cd9a4494cc33167a9cf4151283bfbd1f6021159cf11f7a290155"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/device.rs",
@@ -95,7 +95,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/exercise.rs",
-   "sha256": "864d92b8d169ff59ecf2a6f71d1056a288fe9ca06411da9fbdb2d3d207b31c62"
+   "sha256": "8cd942a7c87f9234b75b24a8813c433390206d1df8408b2509eeb528b574f822"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/extend.rs",
@@ -167,7 +167,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
-   "sha256": "6bd5baa8bef387afa6178726e5259c3eea8635d1318ddf6e327d25e1f8a3836b"
+   "sha256": "28f7daf698ad1dfc7dbf7427109fba55ac37e8f1f7fb5c4671a46ce815c18a3b"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/state.rs",
@@ -195,7 +195,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/units.rs",
-   "sha256": "fc06cddbdb6053b343904c3cd1861323645d187fd9376fc342251079cb7376a0"
+   "sha256": "ff73af21a2c9849c754c5bd13453939638bb2fdbb3eb3ea83a5dbae479cf8212"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/warmed.patch",
@@ -227,7 +227,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/holds.rs",
-   "sha256": "514e4f407bfbd23dc97e802a66f976ee4f367c680ed7ef831097d560a4150903"
+   "sha256": "96024b70409ca9e70e1dcb2cda1ea36624d5e99686ed14937ab0b5e30d733232"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/replace.rs",

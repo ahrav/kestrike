@@ -13,6 +13,7 @@ use std::path::Path;
 use super::checkout::{self, Source};
 use super::{NAME, outputs, prints, record};
 use crate::environ::Environ;
+use crate::host_stop::Disk;
 use crate::process::refuse_ignored_sigchld;
 use crate::text::escaped;
 use crate::tools::end_to_end_inputs::fresh::unshaped;
@@ -51,9 +52,9 @@ write runs these steps in the checkout the tool is started for:
      of step 5. The six sets hold equal rows. It starts the owner's output once, with
      format-set, and requires the refusal of a default build: status 2 and an empty standard
      output.
-  8. It writes the record's text to a new file, DIRECTORY/build-record.writing, links that
-     file at DIRECTORY/build-record, a name at which no entry may stand, removes the first
-     name and prints
+  8. It writes the record's text to a new file, DIRECTORY/build-record.writing, syncs that
+     file, links it at DIRECTORY/build-record, a name at which no entry may stand, removes
+     the first name, syncs DIRECTORY and prints
        build-record-sha256=DIGEST path=DIRECTORY/build-record
 
 The record's lines, each ended by a line feed:
@@ -76,11 +77,12 @@ owner's output answers format-set otherwise than a default build, as a lab build
 Exit 2 with one line on standard error: other words than the two forms above, with this
 text; a refused DIRECTORY, an ignored SIGCHLD, an environment or a configuration that shapes
 the build; a Git or a Cargo that does not start or fails, where the line gives its status and
-no byte of its output; a DIRECTORY that is not made; or a record that is not written. Of the
-ends of step 3's first read, the one that Git gives for a branch with no commit, status 1 and
-no output, is the refusal of exit 1; every other end without a commit's name is Git's
-failure, over a .git that is no repository as by a signal. Where standard output or standard
-error refuses a line, the exit status is 120 in the place of the status above.
+no byte of its output; a DIRECTORY that is not made; or a record that is not written and
+synced. Of the ends of step 3's first read, the one that Git gives for a branch with no
+commit, status 1 and no output, is the refusal of exit 1; every other end without a commit's
+name is Git's failure, over a .git that is no repository as by a signal. Where standard
+output or standard error refuses a line, the exit status is 120 in the place of the status
+above.
 
 A record shows what this run did on this host. It does not show:
   - who wrote it. The record holds no signature: a file of this form can be written by hand,
@@ -99,10 +101,17 @@ A record shows what this run did on this host. It does not show:
 The run waits for Cargo and for each output it starts and sets no limit of its own: an output
 that hangs holds the run. A run that ends at status 1, or at status 2 ahead of step 8, leaves
 DIRECTORY, where it was made, with what Cargo built and no record. The name build-record
-stands only behind a whole write: a write that fails ends 2 and can leave
-build-record.writing, with a part of the text or with all of it, and where the removal alone
-failed the whole record stands beside it. A run that ends at status 120 behind a written
-record, where standard output refused the record's line, leaves the record whole.";
+stands only behind a whole write: step 8 syncs build-record.writing ahead of the link and
+DIRECTORY behind the removal, so behind a run that ended 0 the record and its name are
+synced, as far as the file system keeps a synced file and a synced directory. The run syncs
+no output and no directory above DIRECTORY. A power loss ahead of the end of step 8 can
+leave build-record.writing beside no record, or neither name, and a record that it leaves
+is whole, beside build-record.writing or alone. A write that fails ends 2 and can leave
+build-record.writing, with a part of the text or with all of it; where the removal alone
+failed the whole record stands beside it, and where the sync of DIRECTORY alone failed the
+whole record stands alone, its name not known to be synced. A run that ends at status 120
+behind a written record, where standard output refused the record's line, leaves the record
+whole.";
 
 /// The directory `given` names for the build, where the run takes the path: absolute UTF-8
 /// with no `.` or `..` component and no brace, at which no entry stands.
@@ -193,8 +202,12 @@ fn write(
     };
     let path = directory.join("build-record");
     let text = record::text(&commit, &outputs, &prints);
-    let digest = record::write(&path, &text)
-        .map_err(|error| format!("the record {} is not written: {error}", path.display()))?;
+    let digest = record::write(&Disk, &path, &text).map_err(|error| {
+        format!(
+            "the record {} is not written and synced: {error}",
+            path.display()
+        )
+    })?;
     Ok(Ok(format!(
         "build-record-sha256={digest} path={}",
         path.display()

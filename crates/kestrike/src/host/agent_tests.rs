@@ -153,9 +153,9 @@ pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
 
-pub(super) fn refused_alone(counts: [u64; 3]) -> [u64; 3] {
+pub(super) fn refused_alone(counts: [u64; 4]) -> [u64; 4] {
     match REFUSED_ALONE.with(Cell::get) {
-        true => [counts[0], 0, 0],
+        true => [counts[0], 0, 0, 0],
         false => counts,
     }
 }
