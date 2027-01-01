@@ -12,7 +12,8 @@ each lock at a time: a holder of `ONE_TREE` and a holder of `ONE_VOLUME`
 can run side by side, and a case that takes neither runs beside both.
 `simulated` holds `ONE_VOLUME` from its first statement through its
 callback to its return, so a case that goes through it holds the lock
-for that call alone.
+for that call alone, and its statements behind the call run with no
+lock.
 
 **The search.** That file's limits named five cases that read a tree
 of sources with no lock and said that no search stood behind the list.
@@ -22,10 +23,15 @@ caller of a shared reader (`sources`, `workspace_within`, both
 `workspace`, `walk_files`, `reached`, `tree`, `crate_sources`,
 `attempt_sources`, `files_holding`) and each static a process keeps;
 and over the library's test program, each of its cases run alone with
-its own peak read. In the library's test target it found:
+its own peak read. In the library's test target it found no case that
+copies a map of the workspace without the lock: the 28 cases that copy
+such a map, 14 of `clients_closed_tests.rs`, 12 of
+`gates_closed_tests.rs`, one of `sequences_closed_tests.rs` and one of
+`sim/chaos_guard_tests.rs`, held it already. It found two kinds of
+holder that took none:
 
-- Five cases that hold a crate's whole `src` tree at once by a reader
-  of their own, the five that file names:
+- Five cases hold a crate's whole `src` tree at once by a reader of
+  their own, the five that file names:
   `the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_the_installer_alone`
   of `bind/tool_tests.rs`, `the_catalog_and_the_call_sites_agree` and
   `each_fixture_fails_its_own_rule` of `sim/chaos_guard_tests.rs`,
@@ -35,55 +41,21 @@ its own peak read. In the library's test target it found:
   of `native/dma.rs`. Read alone, each of the five holds about one
   tree more than a case that reads nothing, the last two as the first
   three. Each now takes `ONE_TREE` as its first statement.
-- Three reads that the process keeps. The first call of
-  `clients_closed_tests::reached` holds the adapter rule's whole map of
-  the workspace until it returns and keeps the few files a binary
-  reaches outside the `src` trees. Two cases of the target call it,
-  the first of the five above and
+- The first call of `clients_closed_tests::reached` in a process holds
+  the adapter rule's whole map of the workspace until it returns and
+  keeps the few files a binary reaches outside the `src` trees. Two
+  cases of the target call it, the first of the five above and
   `device_kind_is_named_only_under_bind_storage_device_and_the_bind_binary`
   of `bind/kind_guard_tests.rs`; either can be the first, and each now
-  holds `ONE_TREE`. The first call of `oracle::guard_tests::workspace`
-  and of `gates_closed_tests::tree` holds what the process keeps from
-  then on and no second copy, so their callers take no lock.
-- Three cases that read a part of the crate's sources and two that
-  walk its `src` and hold one file at a time:
-  `the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone`
-  of `bind/tool_tests.rs` (`src/bind`),
-  `oracle_sources_import_only_std_and_oracle_submodules` of
-  `oracle/guard_tests.rs` (`src/oracle`),
-  `cut_core_sources_import_only_std_sha2_and_the_core` of
-  `sim/cut_guard_tests.rs` (`src/sim/cut`),
-  `an_attach_authority_is_built_by_the_preparation_and_the_restart_alone`
-  of `bind/authority_tests.rs` and `the_test_executable_links_the_mark`
-  of `sim/chaos_tests.rs`. They take no lock: read alone, each holds a
-  small part of one tree.
-- No case that copies a map of the workspace without the lock: the 28
-  cases that do, 14 of `clients_closed_tests.rs`, 12 of
-  `gates_closed_tests.rs`, one of `sequences_closed_tests.rs` and one
-  of `sim/chaos_guard_tests.rs`, held it already.
+  holds `ONE_TREE`.
+
+The cases it found that stay without the lock stand under the limits
+below.
 
 The rule the lock's doc now states: a case of the library's test
 target holds `ONE_TREE` from its first statement to its end where it
 holds a copy of the workspace's sources of its own, a crate's whole
 `src` tree among them, or calls `reached`. No helper takes the lock.
-
-**The other unit targets.** `net_unit`, `failover_unit`, `storage_unit`
-and `cell_unit` run none of the lock's holders: every file whose cases
-take `ONE_TREE` gives its cases to the library's target. They
-hold readers of the same kinds, which the search listed by the sources
-alone and this decision leaves as they are: the callers of `reached`
-and of `oracle::guard_tests::workspace` under `failover/` and `host/`,
-and the two whole reads of the crate in `failover/report/tests.rs`;
-the kept `SOURCES` of `net/world_tests/narrate/rules/tests.rs`; the
-whole reads of the crate in `storage/volume/warm_sim_tests.rs` and
-`storage/volume/open_tests.rs` and the callers of
-`oracle::guard_tests::workspace` in `storage/device/`; and the reads
-of the measurement cell's subtree by the cases under
-`storage/device/spdk/hardware_tests/cell/`. A lock or a shared read for
-one of those targets is a decision of its own. Three of those files,
-`host/serve_label_tests.rs`, `storage/volume/warm_sim_tests.rs` and
-`storage/device/acceptance_tests.rs`, stand under `frozen_paths` of
-`verification/invariants/project.yaml`.
 
 Reason: a reader with no lock stands beside a holder with its own copy
 of a tree, and the earlier file records one such reader at the peak of
@@ -93,32 +65,102 @@ case that reads a crate's `src` whole is a holder of the kind the lock
 was made for. The first call of `reached` is the one kept read that
 holds far more while it runs than it keeps.
 
-Weighed and not taken now: the earlier file's third rejected road, one
-shared read of the workspace whose texts a plant does not copy. It
-would make `oracle::guard_tests::workspace` the one read and have the
-maps of the closed-clients guard, of the closed-gates rule, of the
-owner sequences' rule and of the attempt guard borrow its texts. That
-changes the type `Files` under each reader of five files and under the
-63 cases of the four case modules, and the closed-gates rule's cache
-tells an unchanged text by the address of its text, a rule a borrowed
-map would have to state anew. It would take away each holder's copies,
-one of the two kept copies of the `src` texts and the need for
-`ONE_TREE`. It is not taken
-now because the bound is met with the lock, and a change of the type
-under two guards is reviewed for what each case still rejects, as a
-change of its own. Its trigger: a run of the library's target that
-comes within the widest holder's own size of four fifths of
-`LIBRARY_PEAK_MIB`. The widest holder keeps several copies of the
-sources, so its size grows several times as fast as they do.
+Weighed and not built: the earlier file's third rejected road, one
+shared read of the workspace whose texts a plant does not copy.
 
-Limits. No case holds the locks' use, as before: the lane's bound is
-the check that a holder without a lock meets. The search read for
-trees of sources: a case that holds much for another reason, a buffer
-at a bound's edge or a panic's backtrace among them, is outside it.
-The first row of the earlier file, the whole library target on four,
-eight and sixteen test threads through the lane's `peak-rss run` on a
-host that cannot run a part of the binder's and the soak store's
-cases, was made again at this change's head; the pull request that
-brings this file states each count as met or not met, and the readings
-are kept outside the tree. Its second row, on a host of the landing
-checks' kind, was not made for this file.
+- What it is: one read of the workspace that the process keeps, as
+  `oracle::guard_tests::workspace` is one today; maps whose values
+  borrow from it, in place of the maps of the closed-clients guard, of
+  the closed-gates rule, of the owner sequences' rule and of the
+  attempt guard, which own their texts; and a plant that owns its one
+  text.
+- What it would end: the lock's holders, whose copies go; the second
+  kept read, since the closed-gates rule's tree would borrow the `src`
+  texts; and the need for the six holders this decision adds.
+- What it costs: the type of the map under each reader of the
+  dependency rule, of the adapter rule and of the closed gates, and
+  under the readers of the owner sequences' rule and of the attempt
+  guard that take such a map, in five files and under the 63 cases of
+  the four case modules; and the rule by which the closed-gates rule's
+  cache tells an unchanged text, which rests on the address of the
+  text.
+- It is not taken in this change: the bound is met with the lock, and
+  a change of the type under those guards is reviewed for what each
+  case still rejects, as a change of its own.
+- It is taken up where the lane's reading of the library's test
+  process stands above two thirds of `LIBRARY_PEAK_MIB`, or at the
+  lane's first refusal at that bound. The lane's own row shows both,
+  so nothing is added to watch for them.
+
+Limits.
+
+- No case holds the locks' use, as before: the lane's bound is the
+  check that a holder without a lock meets.
+- The callers of `oracle::guard_tests::workspace` and of
+  `gates_closed_tests::tree` take no lock: the first call of each of
+  those two kept reads holds what the process keeps from then on and
+  no second copy.
+- A case that reads a part of a crate's sources, or walks a tree and
+  holds one file at a time, takes no lock: read alone, each holds a
+  small part of one tree. The search found five:
+  `the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone`
+  of `bind/tool_tests.rs` (`src/bind`),
+  `oracle_sources_import_only_std_and_oracle_submodules` of
+  `oracle/guard_tests.rs` (`src/oracle`),
+  `cut_core_sources_import_only_std_sha2_and_the_core` of
+  `sim/cut_guard_tests.rs` (`src/sim/cut`),
+  `an_attach_authority_is_built_by_the_preparation_and_the_restart_alone`
+  of `bind/authority_tests.rs` and `the_test_executable_links_the_mark`
+  of `sim/chaos_tests.rs`.
+- The lane holds each of the five unit test processes to
+  `LIBRARY_PEAK_MIB`, not the library's alone: `peak_bound` of
+  `scripts/rust-lane.sh` reads `net_unit`, `failover_unit`,
+  `storage_unit` and `cell_unit` as it reads `kestrike`. Those four
+  run none of the lock's holders: every file whose cases take
+  `ONE_TREE` gives its cases to the library's target. They hold readers
+  of the same kinds, which the search read by the sources alone, with
+  no target built and no peak read, and which this decision leaves as
+  they are: the callers of `reached` and of
+  `oracle::guard_tests::workspace` under `failover/` and `host/`, and
+  the two whole reads of the crate in `failover/report/tests.rs`; the
+  kept `SOURCES` of `net/world_tests/narrate/rules/tests.rs`; the whole
+  reads of the crate in `storage/volume/warm_sim_tests.rs` and
+  `storage/volume/open_tests.rs` and the callers of
+  `oracle::guard_tests::workspace` in `storage/device/`; and the reads
+  of the measurement cell's subtree by the cases under
+  `storage/device/spdk/hardware_tests/cell/`. Nothing is built for
+  them: no fault is observed in them, none of the four processes holds
+  a map that a case copies, and the lane reads each process's own peak
+  at every run and fails on a refusal, so a growth there shows by the
+  lane's own row, as for the library. Where one of them comes near its
+  bound, the cure is the one this decision builds for the library, the
+  lock for the readers of a whole tree, or the shared read weighed
+  above. Three of those files, `host/serve_label_tests.rs`,
+  `storage/volume/warm_sim_tests.rs` and
+  `storage/device/acceptance_tests.rs`, stand under `frozen_paths` of
+  `verification/invariants/project.yaml`.
+- The search read for trees of sources. Cases that hold much and read
+  none can stand beside a lock's holder, and the run of each case alone
+  showed two kinds. Four raise a panic during an unwind:
+  `an_incumbent_save_panic_poisons_every_lock_of_a_fill_publication_even_during_unwinding`
+  and
+  `an_unwind_cut_poisons_the_shard_gate_of_a_fill_publication_even_during_unwinding`
+  of `storage/publication_tests.rs`,
+  `a_revalidation_panic_poisons_the_shard_gate_even_during_unwinding`
+  of `storage/writable_tests.rs` and
+  `a_panic_handled_during_the_unwind_keeps_the_escaping_identity` of
+  `sim/unwind.rs`. The panic hook prints a stack backtrace for such a
+  panic, and the probable cause of what they hold is the read of the
+  test program's line tables for it; that cause was not confirmed. Two
+  read a table of its bound's size and one a byte longer, and hold a
+  buffer of that size: `a_route_table_outside_its_form_or_past_its_bound_is_no_listing_to_judge`
+  of `bind/eni_tests.rs` and
+  `the_mount_table_read_refuses_a_file_one_byte_past_its_bound` of
+  `bind/identity_tests.rs`. Nothing is built for either kind.
+- The first row of the earlier file, the whole library target on four,
+  eight and sixteen test threads through the lane's `peak-rss run` on a
+  host that cannot run a part of the binder's and the soak store's
+  cases, was made again on this change's code; the pull request that
+  brings this file states each count as met or not met, and the
+  readings are kept outside the tree. Its second row, on a host of the
+  landing checks' kind, was not made for this file.
