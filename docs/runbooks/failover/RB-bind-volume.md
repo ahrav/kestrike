@@ -1542,20 +1542,28 @@ What the read does not see:
     seconds: the journal can hold that log whole, in part or not at all, and the park follows in each
     case, with its one attempt at that line. The client begins no line of the log past those two seconds;
     the one line the stream was taking then can stand behind the park's line or inside it. The first is
-    also the line of the starter of a client that did not come up and ended with its network function
-    still in reach: that client's polling thread tells the containment and parks with the second line,
-    its starter parks with the first, and neither writes the native log ahead of its line. The second,
+    also the line of the starter of a client whose start returned from its bring-up without coming up,
+    with its network function still in reach: that client's polling
+    thread tells the containment and parks with the second line, its starter parks with the first, and
+    neither writes the native log ahead of its line. Where a port asks to contain ahead of the client's
+    word that it is ready, both threads park with the first line, the polling thread behind the native
+    log and the starter behind the containment's notice, so a journal can hold the first line twice. The second,
     `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`,
     is the line of a client that ended with no stop of its port proven and could not show its network
     function's bus mastering off and, read behind that, no request of the function's own pending.
+    Which client attempts an `end` record ahead of this park goes by its history.
     A `kestrike-client` that came up attempts its `end` record ahead of this park, on its starter's thread,
     where its starter did not unwind, and the park stands also where the record's publication failed; a
-    starter that unwinds parks with no attempt at the record. A `kestrike-client` that did not come up
-    attempts no `end` record: its polling thread attempts this line and parks, its starter attempts the
-    first line and parks, and a journal can hold both lines of that one client. The attempt at the record
+    starter that unwinds, ahead of the client's word that it is ready or behind it, parks with this line
+    and with no attempt at the record. A `kestrike-client` whose start returned from its bring-up
+    without coming up, with its network function still in reach, attempts no `end` record: its polling
+    thread attempts this line and parks, its starter attempts the first line and parks, and a journal can
+    hold both lines of that one client. The attempt at the record
     asks the process for memory, and a refused request would end the process while the device can still
-    write its memory. So a missing record shows a start that did not come up, no attempt or a failed
-    publication, and the custody is the same. In that record `failed=none` says that the start came
+    write its memory. A start that did not come up and whose network function is not in reach parks
+    nowhere: it publishes its `end` record, which can name a held stage and then refuses the next start
+    of its state directory, and its process ends. So a missing record shows a client that was contained
+    ahead of coming up, no attempt or a failed publication, and the custody is the same. In that record `failed=none` says that the start came
     up and `held=none` that the release ran to its end; neither says that the process ended. Each line is a
     reason to keep custody. The first does not show that the device
     failed to prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can
@@ -1569,8 +1577,9 @@ What the read does not see:
     where the client's own clear of the function reads back and the function then shows no request
     pending. Where it does not, the client parks, with the
     second line as a best effort: a client that came up parks behind its attempt at its `end` record where
-    its starter did not unwind, and with no attempt at the record where it did; a client that did not come
-    up parks with no attempt at the record, and its starter parks with the first line. Each line is written at most once and possibly not at
+    its starter did not unwind, and with no attempt at the record where it did; a client whose start
+    returned without coming up parks with no attempt at the record, and its starter parks with the first
+    line. Each line is written at most once by each thread that parks, and possibly not at
     all: the parking thread skips its attempt where it cannot block `SIGXFSZ`, `SIGPIPE` and `SIGTTOU`, a line the
     error stream refuses is dropped, and a `start-fail` run in the foreground has no unit journal. So a journal that holds neither
     line shows nothing: silence does not show a client that is not parked. Read the unit's journal of
@@ -1588,8 +1597,11 @@ What the read does not see:
     unit's own timeouts, so a process that is gone shows nothing contained. Start nothing on `{bind_host}`, over these
     directories or any others, whatever the client's state directory holds: a start that the program
     admits is no leave to start. Run no bind and no release, and escalate
-    to `{escalation_owner}` for the host's containment, with the journal's line and the reads above. Copy
-    the journal's lines of the park into `{evidence_store}` ahead of any reboot. A reboot is asked of
+    to `{escalation_owner}` for the host's containment, with the reads above and, of each line of a park
+    in the journal, what the Entry conditions let an escalation keep: its time, the unit and its kind, a
+    park, and no other word of the line. Keep the same of each such line in `{evidence_store}` ahead of
+    any reboot, and copy no text of the journal there: a park's line can hold, inside it, what another
+    program of the unit wrote. A reboot is asked of
     `{escalation_owner}` and is not made on this step: it is a platform reset, which resets the device,
     and no kexec, which starts a kernel over the devices as they stand. `{bind_host}` takes a hosted client
     again on `{escalation_owner}`'s word alone. A client
@@ -1618,12 +1630,14 @@ What the read does not see:
     which names no reboot; once that record is gone the mark still refuses the start, until the reboot.
     The mark refuses the starts that name this directory alone, so a host with clients under two such
     directories stays under the operator's rule: the host is rebooted before a further start.
-    The mark has two limits, and behind the end of a client that did not come up nothing else refuses a
-    start: such a client leaves no `end` record, so once its process is gone its state directory refuses
-    none. The mark refuses a start that names this directory's mappings and no other: a start under that
-    client's state directory that names the mappings of another directory is admitted. And the mark
-    refuses in the boot that laid it and in no later one: a start in a later boot removes it as another
-    boot's, also where that boot began by a kexec, under which the device was not reset. Neither start is
+    The mark has two limits, and behind the end of a client that was contained ahead of coming up
+    nothing else refuses a start: such a client leaves no `end` record, so once its process is gone its
+    state directory refuses none. The mark refuses a start that names this directory's mappings and no
+    other: a start under that client's state directory that names the mappings of another directory is
+    admitted. And the mark refuses in the boot that laid it and in no later one: a start in a later boot
+    removes it as another boot's, also where that boot began by a kexec, under which the device was not
+    reset. Such a start is then refused for this directory's mappings where they are the earlier boot's,
+    and runs where a bind of the later boot wrote them. Neither start is
     safe for being admitted: the operator's rule above holds the host, and the program does not.
     Where the lock is held
     with no client up and no bind or release running, do not remove or replace `bind.lock`: the next command
@@ -2609,7 +2623,8 @@ What the read does not see:
   `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
   Each line is a reason to keep custody. A line of a park, or an `end` record whose `held` names a
   stage, has the operator leave the holder alone and run no release; a `held` stage alone does not
-  prove a park. Each line is best effort: it is written at most once and possibly not at all, even
+  prove a park. Each line is best effort: it is written at most once by each thread that parks and
+  possibly not at all, even
   a write that the error stream took need not appear in the unit's journal, and a `start-fail` run
   in the foreground has no unit and no unit journal. So a journal that holds neither line shows
   nothing. A custody notice that an owner printed behind a refused attach, read as step 4 reads it, bars a
@@ -5233,7 +5248,8 @@ statements, and what does not:
   directory ahead of its read of the mappings, that a
   start refuses mappings that record a storage controller, that a park follows at most one attempt
   at its line, that the second line follows an attempt at the `end` record where the client came up and its
-  starter did not unwind, that a client that did not come up attempts no record and parks both its threads, that
+  starter did not unwind, that a client whose start returned without coming up over a function not shown
+  stopped attempts no record and parks both its threads, that
   the mark refuses a start over the same mappings' directory in the same boot alone, that a
   `kestrike-client` start which returns with its release held ends its process with status 1, that
   the first line does not show a device that failed to prove its stop and that the second does not

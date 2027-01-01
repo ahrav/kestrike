@@ -415,7 +415,12 @@ process while the device can still write its memory. Such a client parks on
 both its threads: its polling thread attempts the line of a network function
 that may still reach memory, and its starter attempts the line of a client
 asked to contain, so a journal can hold both, and neither thread writes the
-native log ahead of its line. While the process lives, its
+native log ahead of its line. Two other histories ahead of coming up park
+otherwise. A start whose bring-up unwinds parks its starter alone, with the
+line of a network function that may still reach memory. A start whose port
+asks to contain parks both its threads with the line of a client asked to
+contain, the polling thread behind the native log, so a journal can hold
+that line twice. Neither publishes an `end` record. While the process lives, its
 locks hold every later start off its two directories. Once it is gone, by a
 signal or by its unit's own timeouts, nothing in its state directory refuses
 a start, and no record names the run and the stage. What it leaves is the
@@ -426,6 +431,8 @@ start: one under the same state directory that names another bind
 directory's mappings is admitted. And it refuses in the boot that laid it
 and in no later one: a start in a later boot removes it as another boot's,
 also where that boot began by a kexec, under which the device was not reset.
+That start then runs where a bind of the later boot wrote its mappings, and
+is refused for mappings the earlier boot wrote.
 So a start that the program admits is no leave to start: the rule of the
 next paragraph holds the host.
 

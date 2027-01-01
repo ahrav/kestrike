@@ -57,10 +57,13 @@ Place by place:
     (`Unprobed`), a refusal that is formed behind the native call's
     return: `probed` answers no for it, so the place is called and the
     record holds `noview=<count>`, as before;
-  - an environment that came back live and not ready and whose function
-    was shown stopped: the release ran the port's stop and the
-    environment's finish, so the place is called, behind the asking's
-    answer, and the record holds `noview=<count>`, as before.
+  - an environment that came back live and not ready, whose function
+    was shown stopped and whose finish then returned: the release ran
+    the port's stop and the environment's finish, so the place is
+    called, behind the asking's answer, and the record holds
+    `noview=<count>`, as before. Where the finish did not run, as
+    behind a teardown watchdog that could not be armed, the release is
+    held and the place gets no call.
 
   `stop` and `check` parse the field with the rest of the record: a
   record that holds both keys, or a count the writer does not write, is
@@ -162,7 +165,10 @@ nothing in its state directory does. The mark of the boot holds off a
 start over the same mappings' directory, in the same boot alone. A start
 over the same state directory with another mappings' directory is
 admitted, and so is a start in a later boot, a boot that a kexec began
-among them. No record names the run and the stage. The bar on the state
+among them: the admission removes the mark as another boot's, and the
+start then runs where its mappings are that boot's and is refused for
+mappings the earlier boot wrote. No record names the run and the stage.
+The bar on the state
 directory is still wanted, since the stop is unresolved, and it is owed:
 by a writer of the `end` record that asks the allocator for nothing, in
 the bind module's record writer and in the client program's record,
@@ -207,9 +213,15 @@ start is one whose port's attach is refused and whose release is held
 at `PortStop`, the stage its record would name: the same
 mappings' directory in the same boot is refused by the mark; the same
 state directory over another mappings' directory is admitted; the same
-directories behind another boot's ID are admitted. Its text calls the
-two admissions a known loss, and the writer of the record turns them to
-refusals.
+directories in a later boot, under an inventory of that boot, are
+admitted, with the admission's host and the stages' host showing one
+boot ID. A control row holds the later boot under the first boot's
+inventory: the mark is removed as stale and the start is refused for
+its mappings, with no stage called. Its text calls the two admissions a
+known loss. The writer of the record turns them to refusals, and with
+them two premises of the case: the state directory then holds the
+record behind the first start's end, and the first row is refused by
+the record, which the admission reads ahead of the mark.
 
 **What the runbook says from this change on**
 (`docs/runbooks/failover/RB-bind-volume.md`, step 3's Deviation, with
@@ -261,10 +273,9 @@ This is a reading of the sources at the two pins of
   give one (`lib/env_dpdk/init.c` lines 25, 105, 298 and 299), and this
   crate's stage gives none, so nothing is mapped ahead for that request.
 - A failed contiguity check rolls the pages back through `free_seg`
-  (`malloc_heap.c` lines 325, 280 and 288; `eal_memalloc.c` line 777),
-  and the timers' finalizer frees the memzone and, under SPDK's
-  `--match-allocations`, its pages (`rte_timer.c` line 198;
-  `malloc_heap.c` lines 858, 907, 833 and 852): the release.
+  (`malloc_heap.c` lines 325, 280 and 288; `eal_memalloc.c` line 777):
+  the release. What becomes of the timers' memzone and of its pages
+  behind the end of the library's environment is not shown here.
 
 So a hold or a release can run with the function in reach, inside the
 environment's stage. The release asked the allocator for nothing since
@@ -334,9 +345,9 @@ its own.
 ## A port whose stop is not shown, and the observer's word of a release
 
 Three further places stood between a function in reach and a
-containment or a park. Each is cured by the same form: what is said
-there is formed where it is written, and what is kept is kept by a
-request that may fail.
+containment or a park. The first two are cured by one form: what is
+said there is formed where it is written, and what is kept is kept by a
+request that may fail. The third is moved behind the port's stop.
 
 - **The line of a port whose clear failed**
   (`crates/kestrike/src/native/ena.rs`). A failed restart clears its
@@ -546,8 +557,8 @@ process there, whatever this crate sets aside.
   record that every reader of the state directory meets during a start.
 - The park's line formed in a frame with the refused stage and the held
   stage behind the text of a function in reach. It would keep the two
-  facts the record held, and it changes a line that two runbooks quote
-  word for word.
+  facts the record held, and it changes a line that the bind runbook
+  quotes word for word in two passages.
 
 ## Limits
 
