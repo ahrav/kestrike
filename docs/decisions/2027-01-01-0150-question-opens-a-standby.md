@@ -1,14 +1,15 @@
 # 2027-01-01. A purge's question opens the slot's standby
 
-Where an invalidate that waits unheard at the endpoint that holds its
-slot's route makes a WHO HOLDS due there, the request driver shows each
-endpoint of the slot that does not hold the route an unrouted refusal.
-An endpoint whose record reads up goes down for one opening time, and the
-session policy then opens a session with it. Any other record stays as it
-is. `Router::show_standbys` of `crates/kestrike/src/net/driver/router.rs`
-holds the rule. It asks the router's own test for the route, shows the
-signal that exists, and adds no timer, no schedule and no configuration
-field.
+Where an invalidate that waits unheard makes a WHO HOLDS due at an
+endpoint whose record reads up, and that endpoint holds the slot's route
+when it is read behind the attempt to send the question, the request
+driver shows each endpoint of the slot that then reads as not holding the
+route an unrouted refusal. One whose record reads up goes down, and its
+next opening falls due one opening time behind the showing at the latest.
+Any other record stays as it is. `Router::show_standbys` of
+`crates/kestrike/src/net/driver/router.rs` holds the rule. It asks the
+router's own test for the route, shows the signal that exists, and adds no
+timer, no schedule and no configuration field.
 
 Reason: a client process that sent only invalidates could stay at an
 owner that was gone until the process restarted, changed its key or sent
@@ -23,17 +24,17 @@ client's purges reached the owner that served.
 
 For a caller:
 
-- A service whose purges follow one another, each unheard until it ends
-  more than the question's first wait behind its admission, has the
-  successor's endpoint opened, where its record reads up, within one
+- Where a service's purges follow one another, each unheard until it ends
+  more than the question's first wait behind its admission, the opening of
+  the successor's endpoint, where its record reads up, falls due within one
   question interval, one question's wait and one opening time of the first
   of them: 24, 9 and 25 ms under the program's values, and the handshake
   comes on top. The purge that is out at the READY ends `Failed`, and the
   next one goes to the successor.
-- The session and the record of the endpoint that asks, the questions'
-  schedule, and what a get, a put and a cancel show the policy stay as
-  they were. The purge is sent once and ends `Acknowledged` on the owner's
-  INVALIDATED alone.
+- The question itself changes nothing of the session that asks. The
+  questions' schedule, and what a get, a put and a cancel show the policy,
+  stay as they were. The purge is sent once and ends `Acknowledged` on the
+  owner's INVALIDATED alone.
 - A client with no purge out, and with no opening left by one, sends
   nothing more than it did.
 
