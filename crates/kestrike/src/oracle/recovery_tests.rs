@@ -1574,10 +1574,11 @@ enum UnitStep {
 /// the publishing tenure, the third one that takes a refused attempt for a source of the answer, and the fourth one
 /// that lets the row unit's lack of a witness stand where the payload unit has the same number and was read. The fifth
 /// rejects one that takes a restore behind the answer for one ahead of it, and the sixth one that reads the captures
-/// behind that restore for the own copy. The seventh rejects one that finds a doubt in every open restore, and the
-/// eighth one that judges each of an entry's two captures by itself. The ninth rejects one that lets the excuse of one
-/// capture stand for another on its row unit, and the tenth one that orders a lookup by its interval alone: its sample
-/// puts it behind the second hit, which the restore precedes.
+/// behind that restore for the own copy. The seventh rejects one that finds a doubt in every open restore. The eighth
+/// rejects one that finds a doubt in every cut with two row units of the entry, and one that lets a payload unit go on
+/// excusing a capture behind the delivery that read it. The ninth rejects one that lets the excuse of one capture
+/// stand for another on its row unit, and the tenth one that orders a lookup by its interval alone: its sample puts it
+/// behind the second hit, which the restore precedes.
 #[test]
 fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
     use super::preservation::preserved;
@@ -1813,10 +1814,11 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
             lost(),
         ),
         (
-            "control: a restore from a cut that captured the entry on two row units, both damaged ahead of it",
+            "control: a restore from a cut that captured the entry on two row units, both damaged ahead of it, as is the payload",
             &[
                 Captured(cut, (0, 1)),
                 Captured(cut, (2, 1)),
+                Damaged(1),
                 Damaged(0),
                 Damaged(2),
                 Activated(cut),

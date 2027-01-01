@@ -47,8 +47,9 @@
 //! excusing the entry once a read behind the row must have read that unit
 //! whole. Where the row unit and the payload unit bear one number, a read of
 //! either does. A restore of the entry reads the row unit. It counts where it
-//! names the judged cut and began behind the row, before the judged activation
-//! or in its tenure, and where the captures of the entry by that cut ahead of
+//! names the judged cut and began behind the row, where it answered before the
+//! judged activation or belongs to its tenure, and where the captures of the
+//! entry by that cut ahead of
 //! the restoring tenure's activation name the damaged row unit. A complete
 //! delivery before the judged activation reads the payload unit. It counts
 //! where its lookup comes behind the row and each copy that can have
@@ -706,8 +707,9 @@ fn damaged_before_serving(
 /// units bear one number a read of either does:
 ///
 /// - for the row unit, a restore of the entry from the activation's cut
-///   that began after the row, before the activation or in its tenure, and
-///   whose captures name the unit, alone or beside others judged with it;
+///   that began after the row and answered before the activation, or that
+///   began after the row in its tenure, and whose captures name the unit,
+///   alone or beside others judged with it;
 /// - for the payload unit, a complete delivery of the entry's label that
 ///   responded before the activation and whose lookup comes after the row,
 ///   where each copy that can have supplied the answer stands on the unit.
