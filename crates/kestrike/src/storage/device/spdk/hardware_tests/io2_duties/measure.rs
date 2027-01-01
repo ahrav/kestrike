@@ -13,7 +13,8 @@
 //!   of its outputs.
 //! - RELEASED: the release runs behind every end of a tenure whose driver's stop is proven. Behind an unproven one
 //!   nothing is released: the environment and the arena stay, the lock stays with the process, and the boot's mark
-//!   refuses the next bind.
+//!   refuses the next bind. A volume counts as handed back only where the kernel's read behind the release returned the
+//!   whole block: the release states a short or a failed read as a label, and a run under such a label is not whole.
 //! - ROW-OR-EXIT-1: a run ends with exit 0 only where it printed the row. Every other end behind the bind prints no line
 //!   of a measure and publishes a `RECORD` that states why.
 //! - ONE-CALL: the judge reads the workload file and the sealed copy of the samples, and no targets file, in a run of any
@@ -29,9 +30,9 @@ use super::super::cell::binding::{self, Binder, HeldLog, Host, Manifest, OwnerLo
 use super::super::cell::commands::lifecycle;
 use super::super::cell::inputs::{Base, Inputs, USAGE};
 use super::super::cell::measure::{
-    Admitted, Checked, Device, MARK_PAUSE, Standing, Stopped, Untenured, admit, approved, begun,
-    bind, checked, clock_us, finished_held, inside, mark_written, parted, queued, regular,
-    runnable, sealing_inputs, settled, staged, state_rule, timely,
+    Admitted, Checked, Device, MARK_PAUSE, Standing, Stopped, Untenured, WHOLE_READ, admit,
+    approved, begun, bind, checked, clock_us, finished_held, inside, mark_written, parted, queued,
+    regular, runnable, sealing_inputs, settled, staged, state_rule, timely,
 };
 use super::super::cell::owner::Cpus;
 use super::super::cell::record::{Ended, IDENTITY, RECORD, Released, SAMPLES, identity, membered};
@@ -305,9 +306,10 @@ pub(super) struct End<'e> {
 
 impl End<'_> {
     /// Publishes the samples, has the judge read their sealed copy where the span stands and the run is whole behind it,
-    /// and returns the run's lines with its `RECORD`. A run is whole where the volume was handed back and the teardown
-    /// left nothing undone. The judge's run holds itself to the run's limit. A span that stands and that the judge did
-    /// not read states why, by the run's own cause: the teardown, the release or the samples' publication.
+    /// and returns the run's lines with its `RECORD`. A run is whole where the volume was handed back, by a release whose
+    /// kernel read is whole, and the teardown left nothing undone. The judge's run holds itself to the run's limit. A span
+    /// that stands and that the judge did not read states why, by the run's own cause: the teardown, the release, the
+    /// kernel's read behind it or the samples' publication.
     pub(super) fn ended(&self, behind: Behind, stated: Stated) -> Ended {
         let Behind {
             ran,
@@ -319,8 +321,11 @@ impl End<'_> {
             Ok(ran) => (None, Some(ran)),
             Err(why) => (Some(why), None),
         };
+        let unread = |label: &&String| label.as_str() != WHOLE_READ;
+        let read = |label| format!("the kernel's read of the released volume: {label}");
         let unwhole = (teardown.as_ref().map(|what| format!("teardown: {what}")))
-            .or_else(|| (released.as_ref().err()).map(|why| format!("release: {why}")));
+            .or_else(|| (released.as_ref().err()).map(|why| format!("release: {why}")))
+            .or_else(|| released.as_ref().ok().filter(unread).map(read));
         let copy = (ran.as_ref()).map(|(left, _)| self.published(left.samples.text()));
         // The judge's run over the sealed copy, or why no judge ran.
         let judged = (ran.as_ref()).zip(copy.as_ref()).map(|((left, _), copy)| {

@@ -627,3 +627,24 @@ fn a_span_that_the_judge_never_read_states_the_cause_and_blames_no_judge() {
     assert_eq!(told(&ended), [&json!("unjudged"), &json!(unlocked)]);
     assert_eq!(stand.read("words"), None);
 }
+
+/// A volume is handed back whole only where the kernel's read behind the release returned the block that it asked for.
+/// The release's helper states a short read and a failed one as labels of a release that succeeded: a run under either
+/// is not whole, so its span is not judged and no line is printed, and `RECORD` keeps the label. A run that takes any
+/// label of a finished release for a volume handed back prints the row here.
+#[test]
+fn a_release_whose_kernel_read_is_short_or_failed_leaves_the_run_unjudged() {
+    let short: fn() -> Released = || Ok("Short 512".to_owned());
+    let failed: fn() -> Released = || Ok("TimedOut errno 110".to_owned());
+    for (release, label) in [(short, "Short 512"), (failed, "TimedOut errno 110")] {
+        let stand = Stand::new("baseline", &JUDGED, 0);
+        let ended = standing(&stand, release);
+        let record = &ended.record;
+        assert_eq!((ended.exit, ended.measures.len()), (1, 0), "{record}");
+        assert_eq!(stand.read("words"), None, "{label}: the judge ran");
+        assert_eq!(record["kernel_read"], label);
+        assert_eq!(record["release"], Value::Null);
+        let why = format!("the kernel's read of the released volume: {label}");
+        assert_eq!(told(&ended), [&json!("unjudged"), &json!(why)]);
+    }
+}
