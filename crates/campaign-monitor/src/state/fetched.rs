@@ -21,8 +21,10 @@ impl App {
     /// Returns the snapshot replaced, so the caller chooses the thread that
     /// frees it.
     /// While paused, a snapshot is held instead, its history write error
-    /// replaces the shown error, and an older held one is returned.
-    pub fn apply(&mut self, fetch: Fetch) -> Option<Arc<Derived>> {
+    /// replaces the shown error, and an older held one is returned. A held
+    /// snapshot whose observation comes again keeps its fetch time too, so
+    /// the age that a resume shows starts at the first read of it.
+    pub fn apply(&mut self, mut fetch: Fetch) -> Option<Arc<Derived>> {
         self.fetch_ms = Some(millis(fetch.awake));
         self.latest_failed = fetch.result.is_err();
         if self
@@ -38,6 +40,14 @@ impl App {
         if self.paused {
             if let Ok(derived) = &fetch.result {
                 self.error = derived.history_error.clone();
+                if let Some(held) = &self.held
+                    && let Ok(first) = &held.result
+                    && same_observation(first, derived)
+                {
+                    fetch.elapsed = held.elapsed;
+                    fetch.completed = held.completed;
+                    fetch.completed_wall = held.completed_wall;
+                }
             }
             return self.held.replace(fetch).and_then(|held| held.result.ok());
         }
@@ -50,11 +60,8 @@ impl App {
         };
         let kept: Vec<Mark> = Tab::ALL.iter().map(|tab| self.mark(*tab)).collect();
         self.error = derived.history_error.clone();
-        let same_observation = self
-            .derived
-            .as_ref()
-            .is_some_and(|shown| shown.snapshot.observed_ms == derived.snapshot.observed_ms);
-        if !same_observation {
+        let again = (self.derived.as_ref()).is_some_and(|shown| same_observation(shown, &derived));
+        if !again {
             self.fetched_at = Some(fetch.completed);
             self.fetched_wall = Some(fetch.completed_wall);
             self.snapshot_fetch_ms = Some(millis(fetch.elapsed));
@@ -132,6 +139,12 @@ impl App {
             .max(millis(self.interval).saturating_mul(2));
         Some((age, due))
     }
+}
+
+/// Whether `a` and `b` are one observation, read twice. Its age counts from
+/// the first read.
+fn same_observation(a: &Derived, b: &Derived) -> bool {
+    a.snapshot.observed_ms == b.snapshot.observed_ms
 }
 
 pub(super) fn millis(duration: Duration) -> u64 {

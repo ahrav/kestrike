@@ -1063,6 +1063,33 @@ fn an_unchanged_observation_keeps_the_age_of_its_first_fetch() {
     assert!(age < 5_000 && !stale, "{age} {stale}");
 }
 
+/// A watch shows one observation and is paused. Its source then gives a
+/// second one, whose first read takes a second, and gives it again 15, 30 and
+/// 45 seconds later; 1 s and 45 s make 46 s, past the 30 s at which the next
+/// snapshot is due. Rejects an age that starts at the last read of the
+/// observation that a resume shows.
+#[test]
+fn resuming_a_repeated_held_observation_keeps_its_first_fetch_age() {
+    let mut app = loaded(Vec::new());
+    let mut next = app.shown();
+    next.observed_ms += 1;
+    press(&mut app, KeyCode::Char('p'));
+    let first = Instant::now() + Duration::from_secs(16);
+    let wall = SystemTime::now() + Duration::from_secs(16);
+    for seconds in [0, 15, 30, 45] {
+        let took = Duration::from_secs(u64::from(seconds == 0));
+        let mut fetch = Fetch::now(Ok(app.derive(next.clone())), took);
+        fetch.completed = first + Duration::from_secs(seconds);
+        fetch.completed_wall = wall + Duration::from_secs(seconds);
+        app.apply(fetch);
+    }
+    assert_ne!(app.shown().observed_ms, next.observed_ms);
+    press(&mut app, KeyCode::Char('p'));
+    assert_eq!(app.shown().observed_ms, next.observed_ms);
+    let (age, stale) = app.age(first + Duration::from_secs(45)).unwrap();
+    assert_eq!((age, stale), (46_000, true));
+}
+
 /// Two monitors on one history: a sample the other monitor recorded while
 /// this one was fetching decides whether a group is NEW in watch mode too.
 /// The three observations lie an hour apart, the least age of the sample

@@ -33,11 +33,13 @@ defaults to `campaign` on `PATH`. The monitor polls every 15 seconds
 (`--interval`), and waits at least four times the last fetch between
 polls. Time that the machine slept during a fetch counts in the age of its
 snapshot and not in that wait. The header shows the snapshot age and turns
-`STALE` when the next snapshot is overdue. The age counts from the fetch.
-For a saved snapshot it counts from the observation where that is longer
-ago, so an old file reads as old, and `STALE`, at the first frame. Below
-60x16 the monitor shows only the severity counts and the worst signal, and
-ahead of the first snapshot that it waits, or why the fetch failed.
+`STALE` when the next snapshot is overdue. The age counts from the fetch,
+and from the first one where a source gives the same observation again,
+also while the monitor is paused. For a saved snapshot it counts from the
+observation where that is longer ago, so an old file reads as old, and
+`STALE`, at the first frame. Below 60x16 the monitor shows only the
+severity counts and the worst signal, and ahead of the first snapshot that
+it waits, or why the fetch failed.
 
 `campaign-monitor --help` lists every option. Useful ones:
 
