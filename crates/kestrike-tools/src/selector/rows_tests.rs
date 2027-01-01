@@ -978,6 +978,116 @@ fn the_fleet_case_s_four_constants_are_the_cycle_set_judge_s() {
     }
 }
 
+/// The judge's count of the hosts of a zone that own a shard at boot is the large layout's: the
+/// distinct owners of the table that the fleet's topology places once in each zone, each row of which
+/// names a shard's owner and its standby among the zone's hosts.
+#[test]
+fn the_judge_s_owners_of_a_zone_are_the_owners_the_large_layout_places() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/net/takeover_history_tests/fleet/topology.rs");
+    let text = std::fs::read_to_string(&path).expect("the fleet's topology reads");
+    let opening = "    pub(crate) const LARGE: [(usize, usize); 8] = [\n";
+    let (_, table) = text.split_once(opening).expect("the large layout's table");
+    let (table, _) = table.split_once("    ];\n").expect("the table's end");
+    let owner = |row: &str| -> u64 {
+        let placed = row
+            .trim()
+            .strip_prefix('(')
+            .and_then(|row| row.split_once(", "));
+        let (owner, _) = placed.unwrap_or_else(|| panic!("{row} names an owner and a standby"));
+        owner.parse().expect("an owner's number")
+    };
+    let owners: std::collections::BTreeSet<u64> = table.lines().map(owner).collect();
+    assert_eq!(table.lines().count(), 8);
+    assert_eq!(owners.len() as u64, super::FLEET_CYCLE_OWNERS);
+}
+
+/// The composed line of eight runs of sixteen rounds with every kind above zero, worked by hand: the
+/// five kinds that hand a host's shards to their standbys at 48 together, `zone-loss`,
+/// `volume-loss-released` and `control-plane-outage` inside the bounds of one, one and two a run,
+/// seven kinds the draw leaves unbounded at 2 each, and `host-restart` with the other 49 of the 128
+/// rounds.
+const COMPOSED: [(&str, u32); 16] = [
+    ("host-restart", 49),
+    ("host-loss", 10),
+    ("host-pause", 10),
+    ("host-isolation", 10),
+    ("device-stall", 9),
+    ("reconciler-store-outage", 2),
+    ("reconciler-store-latency", 2),
+    ("duty-store-outage", 2),
+    ("duty-store-latency", 2),
+    ("control-plane-outage", 8),
+    ("zone-loss", 8),
+    ("host-restart-unknown-reply", 9),
+    ("reconciler-crash", 2),
+    ("link-drop", 2),
+    ("volume-impaired", 2),
+    ("volume-loss-released", 1),
+];
+
+/// The verdict of the `fleet-cycles` row on the recorded passing run of the long-run lane with its
+/// composed line replaced by [`COMPOSED`], in which `raised` counts one round more and `host-restart`
+/// one fewer, so the sum stands: whether the row is credited, and its reasons.
+fn composed_verdict(raised: Option<&str>) -> (bool, Vec<String>) {
+    let top = Top::new();
+    let cycles = string("fleet-cycles");
+    let rows = array(at(fixture("lanes", "long-run"), "rows")).iter();
+    let rows: Vec<Value> = rows
+        .filter(|row| *at(row, "id") == cycles)
+        .cloned()
+        .collect();
+    assert_eq!(rows.len(), 1);
+    let mut lane = object(fixture("lanes", "long-run")).clone();
+    lane.insert("rows", Value::Array(rows));
+    let items = COMPOSED.map(|(name, count)| match raised {
+        Some(_) if name == "host-restart" => format!("{name} {}", count - 1),
+        Some(raised) if name == raised => format!("{name} {}", count + 1),
+        _ => format!("{name} {count}"),
+    });
+    let composed = format!("fleet: cycles composed: {}", items.join(", "));
+    let run = str_of(fixture("outputs", "long-run"));
+    let lines = run.split('\n').map(|line| match line {
+        line if line.starts_with("fleet: cycles composed: ") => composed.as_str(),
+        line => line,
+    });
+    let text = Text::from(lines.collect::<Vec<_>>().join("\n"));
+    assert_ne!(text, *text_of(fixture("outputs", "long-run")));
+    let summaries = parse_summaries(&text).expect("the run's summaries read");
+    let verdicts = judge_rows(top.path(), &Value::Object(lane), &text, &summaries);
+    let verdicts = verdicts.expect("the row is judged");
+    let [verdict] = verdicts.as_slice() else {
+        panic!("one verdict, not {verdicts:?}");
+    };
+    let reasons = array(at(verdict, "reasons")).iter();
+    (
+        *at(verdict, "credited") == Value::Bool(true),
+        reasons.map(|reason| str_of(reason).to_owned()).collect(),
+    )
+}
+
+/// A round of a host's loss, pause or isolation, of a device stall and of a restart whose bump reply
+/// is unknown hands every shard of one host to its standbys, and the draw gives no host that took
+/// part in such a round to a later one. Three hosts of a zone own shards at boot, so a run draws at
+/// most six such rounds in its two zones, and the lane's eight runs 48. A composed line that counts
+/// 48 rounds of those five kinds together is credited. One that counts 49, with one round moved to
+/// any of the five from a kind the draw leaves unbounded, is refused, though its sum stands and
+/// every kind is above zero.
+#[test]
+fn the_composed_kinds_that_take_a_host_s_shards_count_at_most_six_rounds_a_run_together() {
+    assert_eq!(composed_verdict(None), (true, Vec::new()));
+    let kinds = [
+        "host-loss",
+        "host-pause",
+        "host-isolation",
+        "device-stall",
+        "host-restart-unknown-reply",
+    ];
+    let above = kinds.map(|kind| composed_verdict(Some(kind)));
+    let reason = "the composed kinds ['host-loss', 'host-pause', 'host-isolation', 'device-stall', 'host-restart-unknown-reply'] count 49 rounds together, more than the 48 that 8 runs draw at most";
+    assert_eq!(above, kinds.map(|_| (false, vec![reason.to_owned()])));
+}
+
 const HEAD: &str = "{\"commit\": \"9b4b27093594c736dec9849eda09630fd5558b7d\", \
     \"interpreter\": \"CPython 3.9.25\", \"architecture\": \"aarch64\", \
     \"command\": [\"python3\", \"-I\", \"-B\", \"-c\", \"<program>\", \

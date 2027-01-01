@@ -70,6 +70,10 @@ pub const FLEET_CYCLE_ZONES: u64 = 2;
 /// that set ticks every reconciler of every zone.
 pub const FLEET_CYCLE_RECONCILERS: u64 = 2;
 
+/// The hosts of one zone that own a shard when a run of the drawn cycles boots, in the layout the
+/// cycles run on. A round of a kind of [`FLEET_CYCLE_HANDED`] uses one such host up, in either zone.
+const FLEET_CYCLE_OWNERS: u64 = 3;
+
 /// The ids of the rows a fleet judge reads, beside the rules every row holds.
 pub const FLEET_JUDGES: [&str; 5] = [
     "fleet-scenarios",
@@ -90,6 +94,20 @@ const FLEET_CYCLE_MOST: [(&str, u64); 3] = [
     ("zone-loss", 1),
     ("volume-loss-released", 1),
     ("control-plane-outage", FLEET_CYCLE_ZONES),
+];
+
+/// The kinds whose round hands every shard of one host to its standbys: a host's loss, pause or
+/// isolation, a device stall, and a restart whose bump reply is unknown. The draw gives such a round
+/// a host that owns a shard and whose every shard has a standby, and a shard gets no standby again,
+/// so one run draws at most one such round for each host that owns a shard at boot:
+/// [`FLEET_CYCLE_OWNERS`] in each of [`FLEET_CYCLE_ZONES`] zones. The judge holds the five kinds to
+/// that count together, which holds each of them to it as well.
+const FLEET_CYCLE_HANDED: [&str; 5] = [
+    "host-loss",
+    "host-pause",
+    "host-isolation",
+    "device-stall",
+    "host-restart-unknown-reply",
 ];
 
 /// The sites the crash-window census requires, as its gap list names them.
@@ -259,7 +277,9 @@ fn bracketed(items: impl IntoIterator<Item = String>) -> String {
 /// from the count of matching root lines, or whose untouched passes differ from the count of those
 /// lines with the verdict `untouched shards pass`; composed kinds with a missing item count or a
 /// count sum unequal to `runs * rounds`; a [`FLEET_CYCLE_MOST`] kind whose total count exceeds `runs`
-/// times its per-run limit; a duplicate census line; and a census whose `covered + gap` differs from
+/// times its per-run limit; on a line whose sum stands, the kinds of [`FLEET_CYCLE_HANDED`] whose
+/// counts together exceed `runs` times the hosts that own a shard at boot; a duplicate census line;
+/// and a census whose `covered + gap` differs from
 /// `FLEET_CYCLE_SITES.len()`, or whose gap list is unreadable, holds a count of items other than
 /// `gap`, or names a count of required sites other than `gap`. The totals and composed content checks
 /// require one totals line that matches `FLEET_CYCLE_TOTALS`. The composed content checks also require
@@ -319,11 +339,21 @@ pub fn judge_fleet_cycles(lines: &[Text]) -> Result<Vec<Text>, Error> {
 
 /// `composed_reasons` appends a reason when the composed counts lack a sum or their sum differs from
 /// `runs * rounds`. For each [`FLEET_CYCLE_MOST`] kind, the limit across all matching items is `runs`
-/// times its per-run limit.
+/// times its per-run limit. On a line whose sum stands, the limit of the kinds of
+/// [`FLEET_CYCLE_HANDED`] together is `runs` times [`FLEET_CYCLE_OWNERS`] times
+/// [`FLEET_CYCLE_ZONES`]; a line of another sum is refused for its sum.
+///
+/// The worker adds the line up from each run's drawn kinds, and no run line names them, so the judge
+/// has no second source for a count. It holds what the draw bounds and no more: a round moved
+/// between two kinds of [`FLEET_CYCLE_HANDED`], or between two kinds the draw leaves unbounded, gives
+/// no reason, and neither does any other move that keeps every bound and the sum. With the row's
+/// witness, which asks each kind above zero, the row credits that each kind was reached, and not how
+/// the rounds split among the kinds.
 fn composed_reasons(composed: &Text, runs: u32, rounds: u32, reasons: &mut Vec<Text>) {
     let counted = counts_of(composed, FLEET_CYCLE_COMPOSED)
         .map(|counts| counts.into_iter().map(u128::from).sum::<u128>());
-    if counted != Some(u128::from(runs) * u128::from(rounds)) {
+    let stands = counted == Some(u128::from(runs) * u128::from(rounds));
+    if !stands {
         let counted = counted.map_or_else(|| "None".to_owned(), |sum| sum.to_string());
         reasons.push(Text::from(format!(
             "the composed kinds count {counted} rounds, {runs} runs of {rounds} rounds"
@@ -350,6 +380,14 @@ fn composed_reasons(composed: &Text, runs: u32, rounds: u32, reasons: &mut Vec<T
         let over = bracketed(over.iter().map(|kind| Text::from(*kind).repr()));
         reasons.push(Text::from(format!(
             "the composed kinds {over} count more rounds than the {runs} runs draw at most"
+        )));
+    }
+    let handed: u128 = FLEET_CYCLE_HANDED.iter().map(|kind| drawn(kind)).sum();
+    let most = u128::from(FLEET_CYCLE_OWNERS * FLEET_CYCLE_ZONES) * u128::from(runs);
+    if stands && handed > most {
+        let kinds = bracketed(FLEET_CYCLE_HANDED.map(|kind| Text::from(kind).repr()));
+        reasons.push(Text::from(format!(
+            "the composed kinds {kinds} count {handed} rounds together, more than the {most} that {runs} runs draw at most"
         )));
     }
 }
