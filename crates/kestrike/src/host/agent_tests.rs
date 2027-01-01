@@ -11041,6 +11041,21 @@ fn changed(status: Status, change: impl FnOnce(&mut VolumeEntry)) -> Status {
     }
 }
 
+/// `status`, given for the volume of shard 1, as the process of shard `shard`'s volume gives it.
+fn of_volume(shard: u32, status: Status) -> Status {
+    let of = reporting_status(shard);
+    Status {
+        shard: of.shard,
+        volume: of.volume,
+        entry: status.entry.map(|entry| VolumeEntry {
+            shard: of.shard,
+            volume: of.volume,
+            ..entry
+        }),
+        ..status
+    }
+}
+
 const S: u64 = 1_000_000;
 
 /// `count` reports of an agent that seals one each `period` seconds behind its first turn, which syncs `records` and
@@ -11513,6 +11528,38 @@ fn a_kept_store_alarm_counts_for_no_producer_and_reads_no_service() {
         assert!(!entry.in_service(), "{row}");
         assert_eq!(reports[1].entries, [], "{row}");
     }
+}
+
+/// A report has room for one entry beside those of 127 listed volumes that serve. A volume that no record lists
+/// keeps a count for it, and a listed volume whose start has said no more than that it starts keeps a store alarm.
+/// The count takes the place, and the store alarm stands in the next report.
+#[test]
+fn a_kept_store_alarm_takes_no_other_volume_s_place_in_a_full_report() {
+    let (ended, unlisted) = (MAX_ENTRIES as u32, MAX_ENTRIES as u32 + 1);
+    let records: Vec<_> = (1..=ended).map(|shard| record(shard, OWN, None)).collect();
+    let [.., (counted, _)] = counting(serving(1));
+    let mut received = vec![
+        (3, of_volume(ended, serving(1))),
+        (4, of_volume(ended, regressed(1))),
+        (5, of_volume(ended, starting(2))),
+        (6, of_volume(unlisted, counted)),
+        (7, of_volume(unlisted, starting(2))),
+    ];
+    let serve = |at| (1..ended).map(move |shard| (at, of_volume(shard, serving(1))));
+    received.extend(serve(9).chain(serve(19)));
+    let reports = host_reports((10, 3), &records, &received);
+    let rows: Vec<_> = (serve(9).map(|(_, status)| reported(&status))).collect();
+    let beside = [
+        reported(&of_volume(unlisted, counted)),
+        kept_alarm(&of_volume(ended, regressed(1))),
+    ];
+    for (round, last) in beside.into_iter().enumerate() {
+        let entries = &reports[round].entries;
+        assert_eq!(entries.len(), MAX_ENTRIES, "report {round}");
+        assert_eq!(entries[..rows.len()], rows, "report {round}");
+        assert_eq!(entries[rows.len()..], [last], "report {round}");
+    }
+    assert_eq!(reports[2].entries, [], "each stood in one report");
 }
 
 fn declared_owner_s_listing_and_nominations(
