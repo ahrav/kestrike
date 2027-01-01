@@ -590,9 +590,9 @@ left no open record and the ledger holds no row, as hardware_tests/gated/guide.m
 there with no write, and a ledger that ends in an unterminated row exits 2 with its bytes as they stood. The
 steps of such a cycle send no fill behind its second open, and check does not show that none was sent: it
 sends no fill, writes no pattern record and credits no act under rule 1, so that a hit of any key reads
-check:1. It prints RESULT and CLOCK where no exit 1 of check comes ahead of them, as one does behind a warm
-open whose load omitted entries under a trusted reading; every other such cycle, and each of them at the case
-cell::commands::check, exits 2. fill and check exit 2 too where the
+check:1. It prints RESULT and CLOCK where it completes its admission, its judgment and its publication; behind
+a warm open whose load omitted entries under a trusted reading it exits 1 with no verdict. Every other such
+cycle, and each of them at the case cell::commands::check, exits 2. fill and check exit 2 too where the
 pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record

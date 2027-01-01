@@ -49,15 +49,15 @@ only where the restart's record states that the store named no checkpoint, a war
 open that the clock emptied keeps its refill checks. One exit of every check stands ahead of that judgment:
 behind a warm open whose load omitted entries under a trusted reading the check exits 1 with no result. The
 check reads the ledger for a row with no write, so a ledger that ends in an unterminated row, or that does not
-read, is a refusal that leaves the file as it stood. The check sends no fill and writes no pattern record. It
-creates the ledger with no row, as a check that finds none does in any cycle, and a repeat of the check finds
-that ledger. Behind the cell's status 0 the
+read, is a refusal that leaves the file as it stood. The check sends no fill and writes no pattern record.
+Where it comes to the ledger's making it creates the ledger with no row, and a repeat of the check finds that
+header once a check has made it. Behind the cell's status 0 the
 gated check judges the reading and the held unit as it does in every cycle under an instant.
 
 Reason: a `fill` between the second `start` and the `check` would supply the pattern record and would also
 write new entries ahead of the judgment, so the check would no longer judge what the interruption left. A hit
-in a cycle whose steps sent no fill is an entry the cache took from somewhere else, as from a root or an index that an
-earlier cycle left, and a check that passed it would pass a cache that opened wrongly. A check that admitted a
+in a cycle whose steps sent no fill reads `check:1`: no act of the pattern that the check judges by accounts
+for it. A check that admitted a
 missing pattern record without the hold's records would give a passing result to a cycle whose `fill` was
 never run.
 

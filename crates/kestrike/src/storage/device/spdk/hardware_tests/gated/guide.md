@@ -1923,9 +1923,10 @@ The judged start's open is then the cycle's first. The check does not show that 
 that open: the steps send none, and one sent against them is told only by the pattern record it publishes,
 by a row of the ledger or by a hit. The cell's check reads the ledger for a row with no write: a ledger that
 ends in an unterminated row, or that does not read, is a refusal with status 2 that leaves the file's bytes
-as they stood. The cell's check sends no fill and writes no pattern record. It creates the ledger with no
-row, as it does in any cycle that has none, so a repeat of the check finds that ledger. Where none of its
-exits with 1 comes ahead of a result, it prints `RESULT` and `CLOCK` and exits 0; behind a warm open whose
+as they stood. The cell's check sends no fill and writes no pattern record. Where it comes to the ledger's
+making it creates the ledger with no row, and a repeat of the check finds that header once a check has made
+it. Where the check completes its admission, its judgment and its publication, it prints `RESULT` and
+`CLOCK` and exits 0; behind a warm open whose
 record names the clock segment with a trusted reading and a load that omitted entries it exits 1 with no
 `RESULT`, as in every cycle. It judges the cycle by its own rules over that ledger:
 

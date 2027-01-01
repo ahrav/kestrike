@@ -1,6 +1,7 @@
 //! `check` judges a cycle whose first tenure was held ahead of its open. Behind a warm or cold open with no
 //! pattern record it takes its caller's witness that no `fill` could run ahead of that open, reads the ledger
-//! for a row with no write, and judges the cycle by the pattern with no act; every other such cycle keeps the
+//! for a row with no write, and judges the cycle by the pattern with no act; every other cycle that reaches
+//! this arm, one with no pattern record whose takeover boundary inherits no former owner's ledger, keeps the
 //! refusal.
 
 use std::path::Path;
@@ -109,7 +110,8 @@ fn failed(rule: &str) -> Option<(bool, String)> {
     Some((false, format!("check:{rule}")))
 }
 
-/// On its caller's witness of a first tenure held ahead of its open, over no ledger, `check` exits 0 and prints
+/// On its caller's witness of a first tenure held ahead of its open, over no ledger, a `check` that completes
+/// its admission, its judgment and its publication exits 0 and prints
 /// one `RESULT`. It reads each key once, sends no fill, writes no pattern record, creates the ledger with no
 /// row and publishes the report of the judged start with the result it prints. Rule 3 judges the open as it
 /// stands: a cold open passes where the start's record names no checkpoint and reads `check:3` where it names
@@ -185,7 +187,8 @@ fn a_hit_in_a_cycle_that_sent_no_act_reads_check_1_also_at_the_pattern_s_first_a
     }
 }
 
-/// `check` keeps its refusal of a warm or cold open with no pattern record wherever the three readings of its
+/// In a cycle that reaches this arm, one whose takeover boundary inherits no former owner's ledger, `check`
+/// keeps its refusal of a warm or cold open with no pattern record wherever the three readings of its
 /// arm do not hold: with no witness, with a witness that reads false, under each event, whose rule the
 /// witness is not asked for, and over a ledger that holds a row. Each exits 2 with the refusal's words and no
 /// `RESULT`, sends no request, and leaves the state directory as it stood.
