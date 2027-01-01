@@ -1354,9 +1354,11 @@ held as a later segment. The two header states need a fill of more than one writ
 a workload that falls short of the segment states' bound, and no command refuses one that falls short of the
 header states': [The held start and the case fill](#the-held-start-and-the-case-fill) states both.
 
-Two commands wait for `cell-trip` and print a line for a hold: the `start` whose own tenure holds, and the
-case `fill`. That section states them. A cycle armed under an instant holds its write, and its owner's unit
-then stays at the hold until the interruption, or a `stop`, ends it.
+Under a state, two commands wait for `cell-trip` and print a line for the hold: the `start` whose own tenure
+holds, and the case `fill` of `gated::commands`. That section states them. Under a point the crash
+exercise's `fill` waits for it, as "The point of a crash exercise's kill" states. A cycle armed under an
+instant holds its write, and its owner's unit then stays at the hold until the interruption, or a `stop`,
+ends it.
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
 buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and puts the write's bytes back:
