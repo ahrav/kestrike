@@ -606,6 +606,11 @@ fn inheriting(command: &mut Command, end: impl AsRawFd + Send + Sync + 'static) 
 /// none of it. The end of this case gives its number to the first call alone: a hook that asks it
 /// again gets no descriptor's number, and the call does not start. The case reads what the stand-in
 /// wrote to the inherited descriptor, so it also fails where the end was dropped ahead of the spawn.
+///
+/// The stand-in has ended behind the helper's return, so its line stands in the pipe, and the case
+/// takes what stands there and waits for no end of the pipe: a process that another case forks
+/// meanwhile can hold the write end. The case holds one more write end across its read in the place of
+/// such a fork, and a read to the pipe's end never returns beside it.
 #[test]
 fn an_inherited_end_gives_its_number_ahead_of_the_spawn_alone() {
     struct Once(io::PipeWriter, AtomicUsize);
@@ -617,7 +622,8 @@ fn an_inherited_end_gives_its_number_ahead_of_the_spawn_alone() {
             }
         }
     }
-    let (mut pipe, sink) = io::pipe().expect("the case makes its pipe");
+    let (mut ids, sink) = Ids::new();
+    let _other = sink.try_clone().expect("the case holds one more write end");
     let mut command = Command::new(bash());
     command
         .args(["-c", r#"echo inherited >&"$1""#, "bash"])
@@ -625,12 +631,11 @@ fn an_inherited_end_gives_its_number_ahead_of_the_spawn_alone() {
         .env("PATH", PATH_TAIL);
     inheriting(&mut command, Once(sink, AtomicUsize::new(0)));
     let output = finish(command, b"");
-    let mut written = String::new();
-    pipe.read_to_string(&mut written).expect("the pipe reads");
+    let read = ids.pipe.read_to_end(&mut ids.taken);
     assert_eq!(
-        (output.status.code(), written.as_str()),
+        (output.status.code(), text(&ids.taken)),
         (Some(0), "inherited\n"),
-        "{output:?}"
+        "{output:?}; {read:?}"
     );
 }
 
