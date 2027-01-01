@@ -2021,14 +2021,6 @@ impl VolumeEntry {
         self.held_shape() == Some(HeldShape::BumpUnsent)
     }
 
-    /// An entry reports a cold fallback when `load_refusal` is present, `load_cause` is a cause the fallback drops
-    /// behind ([`LoadCause::droppable`]) and `metadata` is `Some(Metadata::Open)`.
-    pub fn fell_back(&self) -> Option<FellBack> {
-        let (refusal, cause) = (self.load_refusal?, self.load_cause?);
-        let dropped = cause.droppable() && self.metadata == Some(Metadata::Open);
-        dropped.then_some(FellBack { refusal, cause })
-    }
-
     /// Whether the entry names a clock class exactly beside the load cause `Clock`, the one pairing the code of
     /// its flags byte holds. The encoder refuses an entry that fails it, and a seal refuses the whole report for
     /// one such entry, so [`VolumeEntry::held_load`] and the host agent admit an entry only where this holds.
@@ -3374,41 +3366,6 @@ impl Envelope {
 pub struct Writer {
     key: ReportKey,
     envelope: Envelope,
-    carried: Vec<Carried>,
-}
-
-/// `Carried` pairs a sealed entry's cold-fallback record with an attach target: `generation` comes from the entry's
-/// tenure, `owner` is the writer's host, and `attempts` is `epoch.get() / 2`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Carried {
-    volume: VolumeId,
-    shard: Shard,
-    reported: FellBack,
-    attach: Target,
-}
-
-impl Carried {
-    fn of(host: Host, entry: &VolumeEntry) -> Option<Self> {
-        let (generation, epoch) = entry.tenure?;
-        Some(Self {
-            volume: entry.volume,
-            shard: entry.shard,
-            reported: entry.fell_back()?,
-            attach: Target {
-                generation,
-                owner: host,
-                attempts: epoch.get() / 2,
-            },
-        })
-    }
-
-    pub fn volume(&self) -> VolumeId {
-        self.volume
-    }
-
-    pub fn shard(&self) -> Shard {
-        self.shard
-    }
 }
 
 impl core::fmt::Debug for Writer {
@@ -3435,7 +3392,6 @@ impl Writer {
         Ok(Self {
             key: ReportKey::derive(host_key),
             envelope: Envelope::new(WriterId { host, boot }, period_us),
-            carried: Vec::new(),
         })
     }
 
@@ -3576,24 +3532,11 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
-        let readings = || {
-            entries
-                .iter()
-                .chain(second_owners.iter().map(|second| &second.reading))
-        };
-        let stated = readings()
+        let stated = (entries.iter())
+            .chain(second_owners.iter().map(|second| &second.reading))
             .all(|e| e.witness != Some(false) && (e.witness.is_none() || e.retention.is_some()));
         field(stated).map_err(SealError::Field)?;
-        let host = self.envelope.id.host;
-        self.carried = readings()
-            .filter_map(|entry| Carried::of(host, entry))
-            .collect();
         Ok(self.envelope.close(&self.key.0, DOMAIN, bytes, slot))
-    }
-
-    /// The cold-fallback records that the entries of the last sealed report carry.
-    pub fn carried(&self) -> &[Carried] {
-        &self.carried
     }
 }
 

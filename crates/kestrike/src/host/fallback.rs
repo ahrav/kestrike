@@ -7,7 +7,7 @@ use super::exit::Exit;
 use super::gate::HostGate;
 use super::serve::{Custody, Unbrought, named_read, take_named};
 use crate::failover::records::{Label, LabelState, NamedCheckpoint, Reach, ShardRecord};
-use crate::failover::report::{FellBack, RecoveryStatus};
+use crate::failover::report::FellBack;
 use crate::failover::retire::Stale;
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
@@ -137,28 +137,24 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// It uses the verdict stored in [`Unbrought::verdict`] and calls no [`decide`]. A [`Verdict::Drop`] issues at most
 /// one [`Client::drop_checkpoint`] call conditioned on that read's version. That call requires an owner in custody,
 /// [`Exit::Held`] at the owner's tenure, and a stored read that names a checkpoint under the owner's shard, active
-/// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. A
-/// drop whose `Client::drop_checkpoint` call returns `Ok` or `Err(StoreError::Log)` records the refusal, the cause
-/// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a load's refusal and
-/// its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and
-/// `Err(StoreError::Log)` reports that the client's log write failed after that adoption.
+/// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`].
 ///
 /// The clear stores the refusal and the cause of the load, as the owner reports them ahead of the write
-/// ([`Owner::refused_load`]), in the shard record itself. A load with no refusal or no cause to report has nothing to
-/// store: its drop calls no writer and returns [`Fallback::Refused`] with [`Stale::Target`].
+/// ([`Owner::refused_load`]), in the shard record itself, so each later cold open of the shard reads them from there,
+/// on any host and in any process, also behind a clear whose reply was lost. A load with no refusal or no cause to
+/// report has nothing to store: its drop calls no writer and returns [`Fallback::Refused`] with [`Stale::Target`].
 ///
 /// `refused` is the caller's value: the checkpoint the bring-up's load was given, from a source other than the
 /// stored read, and `None` for a load that was given none. The drop clears that checkpoint alone. Where `refused`
 /// is `None`, a drop that would be issued calls no writer and returns [`Fallback::Refused`] with
 /// [`Stale::Target`]. Where the stored read names another checkpoint than `refused`, the writer refuses the drop
-/// ahead of its write, with [`Stale::Target`] on a client it admits. Neither refusal makes a store request, and
-/// the record keeps the checkpoint it names.
+/// ahead of its write, with [`Stale::Target`] on a client it admits. None of these refusals makes a store request,
+/// and the record keeps the checkpoint it names.
 pub fn fall_back<'a, P, D, T, S, L>(
     gate: &HostGate,
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
     client: &mut Client<S, L>,
     refused: Option<NamedCheckpoint>,
-    recovery: &mut RecoveryStatus,
 ) -> Fallback
 where
     P: Platform,
@@ -170,8 +166,7 @@ where
     let (decided, withheld) = unbrought.attempt();
     let fallen = match &mut unbrought.custody {
         Custody::Owner(owner) => {
-            let clearing = (client, recovery);
-            fall_back_owner(gate, owner, &unbrought.exit, decided, refused, clearing)
+            fall_back_owner(gate, owner, &unbrought.exit, decided, refused, client)
         }
         Custody::Driver { .. } | Custody::Volume { .. } => Fallback::Kept,
     };
@@ -292,7 +287,7 @@ pub(crate) fn fall_back_owner<'a, P, D, T, S, L>(
     exit: &Exit,
     decided: Option<Decided>,
     refused: Option<NamedCheckpoint>,
-    (client, recovery): (&mut Client<S, L>, &mut RecoveryStatus),
+    client: &mut Client<S, L>,
 ) -> Fallback
 where
     P: Platform,
@@ -347,12 +342,6 @@ where
                 .and_then(|(refused, account)| {
                     client.drop_checkpoint(read, owner.tenure(), refused, account)
                 });
-            // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.
-            if matches!(dropped, Ok(_) | Err(StoreError::Log)) {
-                if let Some(FellBack { refusal, cause }) = account {
-                    recovery.fell_back(refusal, cause, target);
-                }
-            }
             match dropped {
                 Ok(dropped) => Fallback::Dropped(Box::new(dropped)),
                 Err(error) => Fallback::Refused(error),
@@ -384,7 +373,7 @@ fn planted() -> Option<Plant> {
 
 #[cfg(test)]
 #[path = "fallback_handover_tests.rs"]
-mod handover_tests;
+pub(crate) mod handover_tests;
 #[cfg(test)]
 #[path = "fallback_reach_tests.rs"]
 pub(crate) mod reach_tests;

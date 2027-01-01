@@ -5,9 +5,7 @@
 //! [`begin`](crate::host::incarnation::begin) marks its own refusals over a single-reach record: the kind is the
 //! role's sequence, which `begin` refused before it ran.
 
-use super::{
-    Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
-};
+use super::{Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass};
 use crate::failover::evidence::Pair;
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
@@ -26,15 +24,13 @@ pub struct RecoveryRefusal {
     unsent: bool,
 }
 
-/// RecoveryStatus tracks one volume's attempt count since writer boot, the last attempt's kind, start time on the
-/// owner's turn clock, and outcome, and any retained cold-fallback record.
+/// RecoveryStatus tracks one volume's attempt count since writer boot and the last attempt's kind, start time on the
+/// owner's turn clock, and outcome. It holds nothing of a load whose checkpoint was dropped: the shard record does
+/// ([`FellBack`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryStatus {
     attempts: u32,
     last: Option<Attempt>,
-    /// The cold-fallback record, and whether [`RecoveryStatus::acknowledge`] took an owner's entry that reports it.
-    fell_back: Option<(FellBack, bool)>,
-    dropped: Option<Target>,
     refusals: u32,
     /// The waiting host's enrolled pair and the process's shard write-back stage for that pair.
     barrier: Option<(Pair, Barrier)>,
@@ -50,7 +46,9 @@ pub enum Barrier {
 }
 
 /// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
-/// drops behind ([`LoadCause::droppable`]), so a record names no clock class.
+/// drops behind ([`LoadCause::droppable`]), so an account names no clock class. The clear stores it in the shard record
+/// ([`Ancestry::account`](crate::failover::records::Ancestry::account)), and the entry of each later cold open reads
+/// it from there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FellBack {
     pub refusal: LoadRefusal,
@@ -79,8 +77,6 @@ impl RecoveryStatus {
     pub const NO_ATTEMPT: Self = Self {
         attempts: 0,
         last: None,
-        fell_back: None,
-        dropped: None,
         refusals: 0,
         barrier: None,
     };
@@ -118,8 +114,7 @@ impl RecoveryStatus {
         self.refusals
     }
 
-    /// A start while an attempt runs replaces that attempt, which stays counted. A start clears the cold-fallback
-    /// record once [`RecoveryStatus::acknowledge`] took an entry that reports the record.
+    /// A start while an attempt runs replaces that attempt, which stays counted.
     pub fn start(&mut self, kind: RecoveryKind, now_us: u64) {
         self.begin(kind, None, now_us);
     }
@@ -130,10 +125,6 @@ impl RecoveryStatus {
     }
 
     fn begin(&mut self, kind: RecoveryKind, target: Option<Target>, now_us: u64) {
-        if self.fell_back.is_some_and(|(_, reached)| reached) {
-            self.fell_back = None;
-            self.dropped = None;
-        }
         self.attempts = self.attempts.saturating_add(1);
         self.last = Some(Attempt {
             kind,
@@ -229,37 +220,6 @@ impl RecoveryStatus {
             },
             Outcome::Completed => false,
         })
-    }
-
-    /// The cold-fallback record persists until the first start after [`RecoveryStatus::acknowledge`] takes an entry
-    /// that reports the record.
-    pub fn fell_back(&mut self, refusal: LoadRefusal, cause: LoadCause, dropped: Target) {
-        if cause.droppable() {
-            self.fell_back = Some((FellBack { refusal, cause }, false));
-            self.dropped = Some(dropped);
-        }
-    }
-
-    pub fn fallen_back(&self) -> Option<FellBack> {
-        self.fell_back.map(|(fell_back, _)| fell_back)
-    }
-
-    pub fn fallen_back_behind(&self, attach: Target) -> Option<FellBack> {
-        let behind = self.dropped.is_some_and(|dropped| {
-            (dropped.generation, dropped.owner) == (attach.generation, attach.owner)
-                && dropped.attempts < attach.attempts
-        });
-        self.fallen_back().filter(|_| behind)
-    }
-
-    /// `acknowledge` marks the cold-fallback record as reported when `carried.reported` matches the record for
-    /// `carried.attach` ([`RecoveryStatus::fallen_back_behind`]). A [`Carried`] comes from the seal of a report that
-    /// holds its entry ([`Writer::carried`](super::Writer::carried)), so the mark follows that seal.
-    pub fn acknowledge(&mut self, carried: &Carried) {
-        let reported = self.fallen_back_behind(carried.attach) == Some(carried.reported);
-        if let Some((_, acknowledged)) = self.fell_back.as_mut() {
-            *acknowledged |= reported;
-        }
     }
 
     fn end(&mut self, outcome: Outcome) {

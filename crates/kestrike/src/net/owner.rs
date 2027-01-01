@@ -3316,9 +3316,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal, and the warm
     /// report's cause where it names one. An attach that opened cold reports the account of the shard record that its
     /// tenure's restart or takeover completed on, from its first entry and for as long as the attach lasts, also
-    /// behind the checkpoint that ends the account in the store. Where that record holds none, the entry reports the
-    /// refusal and cause of the recovery status's cold-fallback record when the record's drop stands at a lower `E`
-    /// of the attach's generation and owner (`RecoveryStatus::fallen_back_behind`).
+    /// behind the checkpoint that ends the account in the store. Where that record holds none, the entry names no
+    /// refusal and no cause.
     pub fn report_entry(
         &self,
         now_us: u64,
@@ -3354,19 +3353,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let device = self.volume.report();
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
         let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
-        let attach = self.volume.tenure().target();
         let dropped_load = self.dropped_load.filter(|_| cold);
-        let fell_back = dropped_load.or_else(|| {
-            (observed.recovery.filter(|_| cold))
-                .and_then(|status| status.fallen_back_behind(attach))
-        });
-        // A cold-fallback record names no class: the fallback drops a checkpoint only behind the cause `Saved` or
-        // `Limit` and holds on every other (`decide` in `host::fallback`).
+        // An account names no class: a clear stores a load of the cause `Saved` or `Limit` alone
+        // (`Ancestry::accounting`).
         let (load_refusal, load_cause, clock_class) = match self.refused_load() {
             Some(load) => (load.refusal, load.cause, load.class),
             None => (
-                fell_back.map(|fell_back| fell_back.refusal),
-                fell_back.map(|fell_back| fell_back.cause),
+                dropped_load.map(|load| load.refusal),
+                dropped_load.map(|load| load.cause),
                 None,
             ),
         };

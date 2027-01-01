@@ -1168,7 +1168,6 @@ pub fn settle<'s, 'a, 'm, P, D, T, S, L>(
     mut unbrought: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
     client: &mut Client<S, L>,
     refused: Option<NamedCheckpoint>,
-    recovery: &mut RecoveryStatus,
     (cell, tries): (&StatusCell, NonZeroU32),
     (now_us, patience_us): (impl FnMut() -> u64, u64),
 ) -> Settled<'s, 'a, 'm, P, D, T>
@@ -1182,7 +1181,7 @@ where
     // A bring-up whose own turn unwound names no open reason: its cause is its exit, whatever the volume's
     // metadata reads at the unwind.
     let by_exit = matches!(unbrought.exit, Exit::Rerun(Rerun::Unwound | Rerun::Cleared));
-    let fallen = contain(|| fall_back(gate, &mut unbrought, client, refused, recovery));
+    let fallen = contain(|| fall_back(gate, &mut unbrought, client, refused));
     if fallen.is_err() {
         unbrought.exit = Exit::Rerun(Rerun::Unwound);
         unbrought.unpublished = None;
@@ -2286,7 +2285,6 @@ where
                     unbrought,
                     &mut client,
                     given,
-                    recovery,
                     (cell, announce.tries),
                     bounded,
                 );
