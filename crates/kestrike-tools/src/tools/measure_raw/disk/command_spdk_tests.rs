@@ -620,6 +620,29 @@ const OBEYING: Waits = (
      for turn in 1 2 3; do wait; done\n",
 );
 
+struct Deaf(i32);
+
+impl Deaf {
+    fn of(cell: &Cell) -> Option<Deaf> {
+        let id = lines(cell, "fio.pid").pop();
+        id.map(|id| Deaf(id.parse().expect("fio's process")))
+    }
+}
+
+impl Drop for Deaf {
+    fn drop(&mut self) {
+        let mut status = 0;
+        // SAFETY: `status` is writable storage for the `c_int` that `waitpid` writes. An answer of 0
+        // shows that `self.0` is an unreaped child, so `-self.0` names that stand-in's own group.
+        unsafe {
+            if libc::waitpid(self.0, &mut status, libc::WNOHANG) == 0 {
+                libc::kill(-self.0, libc::SIGKILL);
+                libc::waitpid(self.0, &mut status, 0);
+            }
+        }
+    }
+}
+
 /// The first two commands of a stand-in that waits for a signal: the count of the signals that
 /// came early starts at zero, whatever the environment holds, and SIGINT is trapped to count.
 const COUNTING: &str = "early=0\ntrap 'early=$((early + 1))' INT\n";
@@ -677,49 +700,65 @@ fn a_waiting_stand_in_takes_an_early_sigint_once_behind_its_mark_and_no_inherite
     assert!(written(&cell.at("ready")).is_some());
 }
 
-struct Deaf(i32);
-
-impl Deaf {
-    fn of(cell: &Cell) -> Option<Deaf> {
-        let id = lines(cell, "fio.pid").pop();
-        id.map(|id| Deaf(id.parse().expect("fio's process")))
-    }
-}
-
-impl Drop for Deaf {
-    fn drop(&mut self) {
-        let mut status = 0;
-        // SAFETY: `status` is writable storage for the `c_int` that `waitpid` writes. An answer of 0
-        // shows that `self.0` is an unreaped child, so `-self.0` names that stand-in's own group.
-        unsafe {
-            if libc::waitpid(self.0, &mut status, libc::WNOHANG) == 0 {
-                libc::kill(-self.0, libc::SIGKILL);
-                libc::waitpid(self.0, &mut status, 0);
-            }
-        }
-    }
-}
-
-/// `limited` runs the point of `line`, whose limit is `limit` s, and returns its refusal with
-/// whether fio's stand-in wrote `ready` ahead of the limit's end, on the clock from which the
-/// command counts that limit. The stand-in writes `ready` behind its trap for SIGINT, so a
-/// mark that stands ahead of the limit's end shows a fio that took the command's signal as it
-/// came, and an attempt without one is none to take. `limited` reads the attempt's record ahead
-/// of any discard: it ends 1 with the refusal.
-fn limited(cell: &Cell, line: &str, limit: u64, grace: Duration) -> (String, bool) {
+/// `limited` runs the point of `line`, whose limit is `limit` s, and returns its refusal and
+/// the time the command took, read as it returned. It reads the attempt's record ahead of any
+/// discard: the record ends 1 with the refusal.
+fn limited(cell: &Cell, line: &str, grace: Duration) -> (String, Duration) {
     let mut asked = asked(cell, Word::Point, "spdk", line);
     asked.spdk.as_mut().expect("the road through SPDK").grace = grace;
     let begun = Instant::now();
-    let (ran, ready) = seen(
-        || written(&cell.at("ready")).is_some(),
-        begun + Duration::from_secs(limit),
-        || done(&cell.host, Word::Point, &asked, begun),
-    );
+    let ran = done(&cell.host, Word::Point, &asked, begun);
+    let took = begun.elapsed();
     let refusal = ran.expect_err("a run past the limit");
     let record = cell.record();
     assert_eq!(*of(&record, "exit"), Value::Integer(1));
     assert_eq!(*of(&record, "refusal"), text(&refusal));
-    (refusal, ready)
+    (refusal, took)
+}
+
+/// `unobserved` holds an attempt whose stand-in of fio left no mark to what a slow start alone
+/// does to it, ahead of its discard. The stand-in wrote neither its start nor `ready`, took no
+/// signal and ran no line of its own. The command ran as long as its limit, and its refusal is
+/// one of three, whole. The limit's sentence alone, or with the words for a `fio --version`
+/// that it killed: the limit passed ahead of fio's start, each bind was released and the drive
+/// is the kernel's. Or the limit's sentence with a fio that SIGINT ended: the signal came ahead
+/// of the stand-in's first command, and the drive stays bound with no release. Any other cause,
+/// a rung or a second signal fails the case.
+fn unobserved(cell: &Cell, limit: u64, took: Duration, refusal: &str) {
+    let reached = format!("the command reached its {limit} s");
+    let ended = format!(
+        "{reached}, and fio ended with signal: 2 (SIGINT), so its drives stay bound: reboot the \
+         host ahead of the next bind"
+    );
+    let ahead = refusal == reached || refusal == format!("{reached} and killed fio");
+    assert!(
+        took >= Duration::from_secs(limit) && (ahead || refusal == ended),
+        "{refusal:?} behind {took:?} is no limit of {limit} s that passed ahead of fio's first line"
+    );
+    let marks = ["starts", "ready", "signals"].map(|mark| lines(cell, mark));
+    assert!(
+        marks.iter().all(Vec::is_empty),
+        "{marks:?} behind {refusal:?}"
+    );
+    let order = lines(cell, "order");
+    let record = cell.record();
+    assert!(items(of(&record, "rungs")).is_empty());
+    assert_eq!(*of(&record, "spdk.overstayed_fio"), Value::Null);
+    assert_eq!(*of(&record, "spdk.fio_unstopped"), Value::Null);
+    match ahead {
+        true => {
+            let released = ["bind wc-manifest", "bind release"];
+            assert!(order.is_empty() || order == released, "{order:?}");
+            assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
+            assert_eq!(state_dirs(cell), 0);
+        }
+        false => {
+            assert_eq!(order, ["bind wc-manifest"]);
+            assert_eq!(*of(&record, "drives.0.spdk.stands"), text("bound"));
+            assert_eq!(*of(&record, "spdk.fio_killed_by"), Value::Integer(2));
+            assert_eq!(state_dirs(cell), 1);
+        }
+    }
 }
 
 #[test]
@@ -729,10 +768,12 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
         let cell = seated("measure-raw-obeys");
         waiting(&cell, OBEYING);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let (refusal, ready) = limited(&cell, &line, limit, PATIENT);
-        if !ready {
+        let (refusal, took) = limited(&cell, &line, PATIENT);
+        if written(&cell.at("ready")).is_none() {
+            unobserved(&cell, limit, took, &refusal);
             return false;
         }
+        assert!(took >= Duration::from_secs(limit), "{took:?}");
         assert_eq!(
             refusal,
             format!("the command reached its {limit} s, and SIGINT ended fio")
@@ -756,10 +797,24 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
         let cell = seated("measure-raw-overstays");
         waiting(&cell, DEAF);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let (refusal, ready) = limited(&cell, &line, limit, BRIEF);
-        if !ready {
+        let (refusal, took) = limited(&cell, &line, BRIEF);
+        let overstayed = format!(
+            "the command reached its {limit} s, and SIGINT did not end fio in 500ms; fio may run as \
+             process "
+        );
+        if !refusal.starts_with(&overstayed) {
+            unobserved(&cell, limit, took, &refusal);
             return false;
         }
+        assert!(took >= Duration::from_secs(limit), "{took:?}");
+        // A fio that overstays goes on to its handoff, however late its start was: it writes
+        // `ready` and then takes the one SIGINT that the command sent it.
+        let cutoff = Instant::now() + PATIENT;
+        while lines(&cell, "signals").is_empty() && Instant::now() < cutoff {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(lines(&cell, "signals"), ["INT"]);
+        assert!(written(&cell.at("ready")).is_some());
         let id = lines(&cell, "fio.pid").pop().expect("fio's process");
         let id: i32 = id.parse().expect("fio's process");
         let state = crate::process::leader_left_within(
@@ -774,11 +829,6 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
              process {id} on its bound drives: reboot the host ahead of the next bind"
         );
         assert_eq!(refusal, expected);
-        let cutoff = Instant::now() + PATIENT;
-        while lines(&cell, "signals").is_empty() && Instant::now() < cutoff {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(lines(&cell, "signals"), ["INT"]);
         assert_eq!(lines(&cell, "binds").len(), 1, "no release");
         let record = cell.record();
         assert_eq!(*of(&record, "exit"), Value::Integer(1));
@@ -818,33 +868,39 @@ fn a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint() {
         ];
         let spdk = asked.spdk.as_ref().expect("the road through SPDK");
         let mut seats = Seats::admitted(&cell.host, spdk, &drives, &interrupt).expect("the seat");
-        // The run counts its bound from inside `run`, behind this reading of the clock, so a
-        // mark that is found ahead of this instant and the bound stands ahead of the bound's
-        // end.
-        let begun = Instant::now();
-        let run = || {
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    let Some(signal) = signal else { return };
-                    let cutoff = Instant::now() + PATIENT;
-                    while !cell.at("ready").exists() && Instant::now() < cutoff {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    interrupt.record(signal);
-                });
-                let bound = || Ok((Duration::from_secs(limit), "the bound".to_owned()));
-                seats.run(&mut drives, &asked.fio, &jobs, 8192, bound)
-            })
-        };
-        let mark = || written(&cell.at("ready")).is_some();
-        let (stop, ready) = seen(mark, begun + Duration::from_secs(limit), run);
-        if ready {
-            let expected = format!("{cause}, and SIGINT ended fio");
-            assert_eq!(stop.map(drop), Err(expected));
-            assert_eq!(lines(&cell, "signals"), ["INT"], "{cause}");
-            seats.release(&mut drives).expect("the drive goes back");
+        let stop = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let Some(signal) = signal else { return };
+                let cutoff = Instant::now() + PATIENT;
+                while !cell.at("ready").exists() && Instant::now() < cutoff {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                interrupt.record(signal);
+            });
+            let bound = || Ok((Duration::from_secs(limit), "the bound".to_owned()));
+            seats.run(&mut drives, &asked.fio, &jobs, 8192, bound)
+        });
+        // The run counts its bound from where fio is granted its time, behind each bind, and
+        // the stand-in takes a signal that came ahead of its handoff behind its mark. So a
+        // fio that came to its handoff, however late, is held to the one SIGINT and to the
+        // cause. A fio that left no mark at all is one that the signal ended ahead of its
+        // first command: the run says so, the drive stays bound, and the attempt is run again.
+        if written(&cell.at("ready")).is_none() {
+            let ended = format!(
+                "{cause}, and fio ended with signal: 2 (SIGINT), so its drives stay bound: reboot \
+                 the host ahead of the next bind"
+            );
+            assert_eq!(stop.map(drop), Err(ended));
+            let marks = ["starts", "signals"].map(|mark| lines(&cell, mark));
+            assert!(marks.iter().all(Vec::is_empty), "{marks:?}");
+            assert_eq!(lines(&cell, "order"), ["bind wc-manifest"]);
+            return false;
         }
-        ready
+        let expected = format!("{cause}, and SIGINT ended fio");
+        assert_eq!(stop.map(drop), Err(expected));
+        assert_eq!(lines(&cell, "signals"), ["INT"], "{cause}");
+        seats.release(&mut drives).expect("the drive goes back");
+        true
     };
     assert!(one_sigint(Some(15), 600, "signal 15 arrived"));
     bounded(|limit| one_sigint(None, limit, "the bound"));
@@ -1030,8 +1086,9 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
             Err(waits) => waiting(&cell, waits),
         }
         let asked = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let (refusal, ready) = limited(&cell, &asked, limit, PATIENT);
-        if behavior.is_err() && !ready {
+        let (refusal, took) = limited(&cell, &asked, PATIENT);
+        if behavior.is_err() && written(&cell.at("ready")).is_none() {
+            unobserved(&cell, limit, took, &refusal);
             return false;
         }
         let expected = format!(
@@ -1096,8 +1153,9 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
             Err(waits) => waiting(&cell, waits),
         }
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let (refusal, ready) = limited(&cell, &line, limit, PATIENT);
-        if behavior.is_err() && !ready {
+        let (refusal, took) = limited(&cell, &line, PATIENT);
+        if behavior.is_err() && written(&cell.at("ready")).is_none() {
+            unobserved(&cell, limit, took, &refusal);
             return false;
         }
         let expected = format!(
