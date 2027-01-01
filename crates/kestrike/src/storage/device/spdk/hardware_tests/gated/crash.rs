@@ -81,7 +81,7 @@
 //!   hit it asks no lookup: it is held to the filled keys of the ledger where
 //!   an earlier record of the same judgment found the name, and else to its own list, and to the exercise's
 //!   count of keys, and where it names an earlier start or a range, or those rules refuse it, the miss that it
-//!   carries is unread and the cycle is no result. A miss that the
+//!   names is unread and the cycle is no result, at the judged start as at a start below it. A miss that the
 //!   reuse record of an earlier recovery names is carried to the `check` of each later start and judged at the
 //!   recovery that read it, by the rules of that recovery's own `check`: where a rule withholds a result
 //!   there, or the ready record of that recovery's start names another workload than the judged cycle's or
@@ -3512,7 +3512,10 @@ pub(super) fn read_start(
 /// key at or above the exercise's count of keys), where the ledger has left its name and where [`unserved`]
 /// returns another error, a rule that withholds a result at that recovery among them, and a ready record of
 /// that recovery's start that names another workload than the judged cycle's: a miss that may fail
-/// is then not passed over as one that passes. The error of such a record names the record. `changed` reads
+/// is then not passed over as one that passes. A record of a start behind no interrupted start that names a
+/// miss and is not its start's own is unread so at the judged start as well: behind an interrupted start
+/// the rules of the judged start's own `check` refuse such a record of that start, and behind none no
+/// other rule reads it, so the cycle would pass beside a miss that a refused record names. The error of such a record names the record. `changed` reads
 /// the listed records by rising ordinal and returns at the first proven hit, so a record behind that hit is
 /// not read.
 ///
@@ -3584,6 +3587,13 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
             return Ok(Carried::Misses(0, None));
         }
         let Some(interrupted) = lookup.map_err(|why| format!("{name}: {why}"))? else {
+            // Behind no interrupted start no rule of the start's own `check` reads the record's misses but
+            // this one. So a refused record that names a miss is unread evidence there at the judged start
+            // as at a start below it: the miss that it names may fail, and the cycle does not pass by it.
+            let refused = |why: String| match named {
+                true => Err(format!("{name}: {why}")),
+                false => Ok(Carried::Misses(0, None)),
+            };
             if let Some(beyond) = beyond {
                 return refused(beyond);
             }

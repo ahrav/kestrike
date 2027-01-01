@@ -8389,6 +8389,68 @@ fn a_miss_in_the_first_tenure_s_own_reuse_fails_the_check_behind_a_restart_that_
     }
 }
 
+/// A refused reuse record of the judged start that names a miss is unread evidence where that start stands
+/// behind no interrupted start. Start 1 fills, and its `reuse` in the same tenure reads a miss of one filled
+/// key; its check reads each key. With the record as the pass wrote it the miss fails the cycle. With the two
+/// counts of its `pass` reversed, which no `reuse` writes, the record is refused: the miss that it names is
+/// not read, and the cycle is no result and does not pass.
+#[test]
+fn a_refused_reuse_record_of_the_judged_start_that_names_a_miss_is_no_result_and_does_not_pass() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (sent, reused, whole, reversed), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            let sent = fill(exercise, &given);
+            let key = first_filled(exercise);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Changing {
+                    call,
+                    miss: Some(key),
+                    other: None,
+                    sent: None,
+                })
+            };
+            let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
+            let whole = check_with(exercise, None, 1);
+            let mut tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+            assert!(
+                tally.pass[0] < tally.pass[1] && tally.missed == [key],
+                "premise: the pass refilled a key and names the one miss: {tally:?}"
+            );
+            tally.pass.reverse();
+            state::publish(dir, &record_name("reuse", 1), line(&tally).as_bytes()).unwrap();
+            (sent, reused, whole, check_with(exercise, None, 1))
+        });
+    assert_eq!(
+        (first.open, sent, reused),
+        (Opened::Cold, (0, String::new()), 0),
+        "{first:?}"
+    );
+    let (exit, result, report) = whole;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:missed-fill")),
+        "the record as the pass wrote it: its miss fails the cycle at the start's own check: {report}"
+    );
+    let (exit, result, report) = reversed;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result, result_of(&report)),
+        (1, &Value::Null, &Value::Null),
+        "the same record with a pass that no reuse writes is refused, and the miss that it names is unread: \
+         the cycle is no result and does not pass: {report}"
+    );
+    assert!(
+        told.contains("cell-reuse.1") && told.contains("states a pass that began"),
+        "the words name the record and why it is refused: {report}"
+    );
+}
+
 /// The other side of the two cases above: a `reuse` behind no interrupted start that meets the pattern's bytes
 /// at every key leaves a record that names no key, and `check` passes the standing check's lines through, in
 /// the pattern's own tenure and behind a clean stop alike.
