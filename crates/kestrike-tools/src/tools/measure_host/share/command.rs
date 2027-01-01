@@ -72,9 +72,9 @@ and ahead of the next side's condition, with that pair's number, or null. Each r
 of whole cache sides, their ratio to that one point and its bound from ten sides on. left closes no state.
 The series' entry states left, the least and the most payload rate of the raw sides in order, and pressure.
 Where the most of those raw sides gives more than 1.03 of the least the state is not repeatable: no verdict,
-with both rates. A series whose cache sides ran with another journal than open, or with another clock than
-segment and segment-untrusted, reads characterization: its rows print their figures and both words, and give
-no verdict. Of a full side's phase the record counts requests, refused by cause and failed. The refusals by
+with both rates. A series whose cache sides ran with another journal than open or another clock than
+segment reads characterization, one whose every side reads segment-untrusted among them: its rows print
+their figures and both words, and give no verdict. Of a full side's phase the record counts requests, refused by cause and failed. The refusals by
 pressure, which are the causes that a phase of fills may count, void nothing, and a latency row reads missed,
 by pressure where they pass 1 in 1,000 of the requests of one whole cache side. The other refused and the
 failed requests void the side past 1 in 1,000. The two counts are held apart, each to its own share.

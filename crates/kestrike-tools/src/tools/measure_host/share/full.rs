@@ -17,7 +17,7 @@ const DRIVE_CONDITION: &str = "preconditioned";
 const LEFT: &str = "as left";
 const AS_FOUND: &str = "as-found";
 const JOURNAL_OPEN: &str = "open";
-const CLOCKS_RUNNING: [&str; 2] = ["segment", "segment-untrusted"];
+const CLOCK_RUNNING: &str = "segment";
 const ORDER_PERCENT: f64 = 103.0;
 
 /// `sound` holds the indices of the pairs whose cache side ran whole. `left` is the payload rate of the raw
@@ -243,7 +243,7 @@ impl Series {
     pub(super) fn characterized(&self, build: Option<&Settings>) -> Option<String> {
         let build = build.filter(|_| self.full())?;
         let (journal, clock) = (build.get("journal"), build.get("clock"));
-        let counts = journal == JOURNAL_OPEN && CLOCKS_RUNNING.contains(&clock);
+        let counts = journal == JOURNAL_OPEN && clock == CLOCK_RUNNING;
         (!counts).then(|| {
             format!(
                 "characterization: the cache's side ran with the journal {journal} and the clock \

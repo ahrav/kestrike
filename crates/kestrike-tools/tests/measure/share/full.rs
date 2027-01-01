@@ -545,6 +545,18 @@ fn clock_scripted(name: &str, text: String) -> String {
     }
 }
 
+fn clock_untrusted(name: &str, text: String) -> String {
+    let text = on_a_full_volume(name, text);
+    match name.starts_with("cache-") && !name.contains("state") {
+        true => swapped(
+            text,
+            "\"clock\": \"segment\"",
+            "\"clock\": \"segment-untrusted\"",
+        ),
+        false => text,
+    }
+}
+
 #[test]
 fn a_closed_journal_or_a_scripted_clock_reads_characterization_with_both_words_and_no_verdict() {
     let closed = Filled {
@@ -603,6 +615,31 @@ fn a_closed_journal_or_a_scripted_clock_reads_characterization_with_both_words_a
         stated(&record, &[(&unjudged, reason)]);
     }
     stated(&record, &[("rows.1.builds.0.clock", "scripted")]);
+    let untrusted = Filled {
+        made: Made {
+            edit: clock_untrusted,
+            ..filled("saturation").made
+        },
+        side: |_, text| {
+            Some(swapped(
+                text,
+                "\"clock\": \"segment\"",
+                "\"clock\": \"segment-untrusted\"",
+            ))
+        },
+        ..filled("saturation")
+    };
+    let record = untrusted.judged();
+    let reason = "characterization: the cache's side ran with the journal open and the clock \
+                  segment-untrusted, and a row counts with the journal open and the running clock";
+    assert_eq!(states(&record, 0, 0), ["no verdict", "no verdict"]);
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.pairs", "10"),
+            ("rows.0.builds.0.unjudged", reason),
+        ],
+    );
 }
 
 fn raw_four_faster(name: &str, text: String, rate: &str) -> String {
