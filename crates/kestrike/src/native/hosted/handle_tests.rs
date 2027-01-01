@@ -1177,13 +1177,19 @@ fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_t
     );
 }
 
-/// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key, the request the turn holds for it, and the turn's time, which stands at or behind the put's attempt. A caller that holds the timer still on its thread, by the lock's script of it, gets the put's attempt and the turn's time as that one reading, and no hold of the thread between the submit and the drain passes the put's deadline.
-fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit, u64) {
+/// A put of three written bytes, lent and submitted with the timer at `lent_us` and `wait_us` to its deadline, and drained by one turn of the polling side with the timer at `drained_us`: its ticket, its start's key, the request the turn holds for it, and the turn's time. The timer is the lock's script of it on the calling thread, which this sets and leaves set, so the put's attempt and the turn's time are the caller's two readings, and no hold of the thread between the submit and the drain passes the put's deadline.
+fn driven_put(
+    shell: &Arc<Shell>,
+    (lent_us, drained_us): (u64, u64),
+    wait_us: u64,
+) -> (Ticket, Started, Submit, u64) {
+    SIMULATED_US.set(Some(lent_us));
     let handle = shell.handle();
     let lent = written(&handle, b"abc");
     let deadline_us = handle.now_us() + wait_us;
     let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
     let ticket = submitted.expect("the table takes the put").ticket;
+    SIMULATED_US.set(Some(drained_us));
     let mut work = Vec::new();
     let (turn_us, _closed) = shell.lock.drain(&mut work);
     let Some(Work::Start { started, submit }) = work.pop() else {
@@ -1194,21 +1200,23 @@ fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit, u64
 
 /// The admission's report through the lock, in its three orders against the ending of a put the polling side holds. Published first, the stamp stands in the terminal a waiter writes, at the deadline and at the proven stop. With the waiter first, the terminal holds no stamp, the report that comes behind it changes nothing, and the ending stays the conservative one of a put a turn started: `Expired` or `Stopped`, not `NotStarted`. With the polling side's own terminal first, the completion reads that terminal's stamp, and the report behind it is counted as refused.
 ///
-/// The case holds the timer still, by the lock's script of it, through each put's submit and drain, and moves it to the put's deadline by its own hand: each put is attempted, started and admitted at the one reading the case set, and a take at the reading it then sets reads the ending, with no wait on the host's clock.
+/// The case moves the timer by its own hand, through the lock's script of it, over three readings, each above the one before: a put is lent and submitted at the first, drained and its admission reported at the second, and ended at the third, by its deadline, which stands there, or by the stop. The stamp a completion carries is the second reading. No act waits on the host's clock.
+///
+/// The case rejects a table that gives a put's attempt for its admission, which reads the first reading, and one that stamps an admission where it ends the put, which reads the third: with every act at one reading each passes.
 #[test]
 fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
-    /// The reading the timer stands at through each put's submit and its drain.
-    const STILL_US: u64 = 1_000_000;
+    /// The timer's reading where each put is lent and submitted.
+    const LENT_US: u64 = 1_000_000;
+    /// The timer's reading where each put is drained and its admission reported.
+    const DRAINED_US: u64 = LENT_US + 500;
     /// The wait of the put that its deadline ends.
     const WAIT_US: u64 = 2_000;
-    // A put driven with the timer still: its attempt and its turn's time are the one reading.
+    /// The timer's reading where each put ends: the deadline of the put that waits [`WAIT_US`].
+    const ENDED_US: u64 = LENT_US + WAIT_US;
+    // A put lent and submitted at the first reading and drained at the second, which is its turn's time.
     let driven = |scene: &Arc<Shell>, wait_us| {
-        SIMULATED_US.set(Some(STILL_US));
-        let put = driven_put(scene, wait_us);
-        assert_eq!(
-            put.3, STILL_US,
-            "the turn's time is the timer's one reading"
-        );
+        let put = driven_put(scene, (LENT_US, DRAINED_US), wait_us);
+        assert_eq!(put.3, DRAINED_US, "the turn's time is the drain's reading");
         put
     };
     // The count of the reports the table refused of one admission's publication. Each admission is reported at the time of the turn that started its put, as the polling side reports it: a time the table's check of a call's time against the request's attempt holds, where a fixed one stands before the attempt once the shell's clock has run past it.
@@ -1221,12 +1229,14 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     };
     // The waiter's read: one take at the reading the case set the timer to. A put that is still pending there fails the case.
     let ended = |scene: &Arc<Shell>, ticket| done(scene.handle().take(ticket));
+    // The stop's ending, at the third reading.
     let stop = |scene: &Shell| {
+        SIMULATED_US.set(Some(ENDED_US));
         scene.lock.close();
         scene.lock.stop();
     };
-    // The deadline's ending: the case moves the timer to the put's deadline.
-    let expire = |_: &Shell| SIMULATED_US.set(Some(STILL_US + WAIT_US));
+    // The deadline's ending: the case moves the timer to the third reading, the put's deadline.
+    let expire = |_: &Shell| SIMULATED_US.set(Some(ENDED_US));
     type Ending = (&'static str, u64, fn(&Shell), Outcome);
     let waiters: [Ending; 2] = [
         ("the deadline", WAIT_US, expire, Outcome::Expired),
@@ -1240,7 +1250,7 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
         end(&scene);
         let completion = ended(&scene, ticket);
         assert_eq!(completion.outcome(), outcome, "{waiter}");
-        assert_eq!(completion.admitted_us(), Some(STILL_US), "{waiter}");
+        assert_eq!(completion.admitted_us(), Some(DRAINED_US), "{waiter}");
         // The waiter first.
         let scene = shell(1);
         let (ticket, started, _held, turn_us) = driven(&scene, wait_us);
@@ -1262,9 +1272,10 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     let mut reports = vec![Report::Ended { started, terminal }];
     assert_eq!(scene.lock.publish(&mut reports), 0);
     assert_eq!(admit(&scene, started, turn_us + 1), 1);
+    SIMULATED_US.set(Some(ENDED_US));
     let completion = ended(&scene, ticket);
     assert_eq!(completion.outcome(), Outcome::Published);
-    assert_eq!(completion.admitted_us(), Some(STILL_US));
+    assert_eq!(completion.admitted_us(), Some(DRAINED_US));
     SIMULATED_US.set(None);
 }
 
