@@ -397,11 +397,11 @@ fn a_disk_s_reach_is_read_from_its_exact_word_alone() {
     }
 }
 
-/// A file with a reach outside its words and a second fault reads the reach's line, whichever of the two
-/// stands first in the file: a malformed volume of an earlier disk, a disk of host 0, a host numbered 0, a
-/// misspelled state, a malformed key, a disk the listing's own check refuses, and `disks` in a file of format
-/// 2. Each of those other lines sends a reader to a listing of `disks`, or to an edit of the file, that would
-/// hold the refused word.
+/// A file with a reach outside its words and a second fault of its values reads the reach's line, whichever of
+/// the two stands first in the file: a malformed volume of an earlier disk, a disk of host 0, a host numbered 0,
+/// a misspelled state, a malformed key, a disk the listing's own check refuses, and `disks` in a file of format
+/// 2. The reach is judged first behind the parse, so none of those lines is the one a reader acts on while the
+/// file still holds the refused word. A fault of the file's shape is the parse's and reads ahead of it.
 #[test]
 fn a_reach_outside_its_words_is_refused_ahead_of_every_other_fault_of_the_file() {
     let scratch = Scratch::new("reach-first");
@@ -444,4 +444,44 @@ fn a_reach_outside_its_words_is_refused_ahead_of_every_other_fault_of_the_file()
         };
         assert_eq!(refused(&scratch, both), words, "{name}");
     }
+}
+
+/// A reach outside its words is refused wherever its disk stands in the list, and the refusal is the loader's
+/// own, a `Value` with the host's number: a file of format 2 whose first disk holds the word, and whose last
+/// disk is one the loader takes, reads the reach's line and not the line of format 2.
+#[test]
+fn a_reach_outside_its_words_is_refused_where_a_later_disk_reads() {
+    let scratch = Scratch::new("reach-not-last");
+    let edit = |directory: &mut Value| {
+        let unread = disk(12, "vol-0b", "marker-of-a-key", 1);
+        listing(json!([unread, disk(11, "vol-0a", "instance", 1)]))(directory);
+        directory["format"] = json!(2);
+    };
+    let refused = read(&scratch.directory(edit)).unwrap_err();
+    let DirectoryError::Value(text) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        text,
+        "the reach of a disk of host 12: expected `instance` or `attached`"
+    );
+}
+
+/// A list whose entry lacks a member is refused by the parse, ahead of the check of the words, with a line that
+/// names the member and quotes no word of the file: an unknown reach in one entry and no `volume` in the next.
+#[test]
+fn a_disk_that_lacks_a_member_reads_the_parse_s_line_and_no_word_of_the_file() {
+    let scratch = Scratch::new("disk-shape");
+    let pair = json!([
+        disk(12, "vol-0b", "marker-of-a-key", 1),
+        { "host": 11, "reach": "instance", "units": 1 },
+    ]);
+    let refused = read(&scratch.directory(listing(pair))).unwrap_err();
+    let text = refused.to_string();
+    assert!(matches!(refused, DirectoryError::Syntax(_)), "{refused:?}");
+    assert!(
+        text.starts_with("missing field `volume` at line "),
+        "{text}"
+    );
+    assert!(!text.contains("marker"), "{text}");
 }
