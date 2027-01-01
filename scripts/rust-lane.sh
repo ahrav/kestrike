@@ -3227,8 +3227,34 @@ quint_prefix() {
   bash scripts/tool.sh lane-read quint-prefix verification/quint/expected.json | sed "s|^|$HOME/.cache/kestrike-quint/|"
 }
 
+# Every lane under one home shares the cache entry, and an install removes it. QUINT_LOCK is the descriptor of the
+# lock file beside the entry, which no install removes. The lane's shell keeps it open, so a lock on it stands until the
+# shell and each child that has the descriptor have ended. A lane runs the tools under the shared lock and installs
+# under the exclusive one. `flock` lets the lock it holds go ahead of its wait for the other kind, and another lane can
+# install in that time, so quint_tools compares the entry behind each lock. A wait ends within the hour; the four
+# downloads and the `npm ci` of an install end within 50 minutes by their deadlines.
+quint_lock() {
+  local code=0
+  deadline 61m flock "$1" -w 3600 "$QUINT_LOCK" || code=$?
+  [ "$code" -ne 1 ] \
+    || fail "the lock $lock of the Quint tool cache entry is held: another lane, or a process that one left, installs or runs its tools, and did not end within an hour"
+  [ "$code" -eq 0 ] \
+    || fail "flock exited $code on the lock $lock of the Quint tool cache entry; the lane needs flock on PATH"
+}
+
+# quint_cached reads `prefix` and `compared` of quint_tools, and passes where the entry holds the install that the
+# declaration names. Behind a comparison that fails, CACHE_DIFFERS holds its last line.
+quint_cached() {
+  local differs
+  CACHE_DIFFERS=
+  [ -x "$prefix/npm/node_modules/.bin/quint" ] || return
+  differs=$("${compared[@]}" 2>&1) && return
+  CACHE_DIFFERS="the lane starts nothing of the cached Quint install, which did not pass the comparison with its declaration: ${differs##*$'\n'}"
+  return 1
+}
+
 quint_tools() {
-  local prefix=$1 apalache=$2 cache=$HOME/.cache/kestrike-quint differs
+  local prefix=$1 apalache=$2 cache=$HOME/.cache/kestrike-quint differs lock=$1.lock
   local -a compared
   [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{12}(-[0-9a-f]{12}){4}$ ]] \
     || fail "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under $cache: $prefix; the lane removes no other path"
@@ -3236,15 +3262,20 @@ quint_tools() {
     || fail "the declared Apalache version gives ${apalache:-no name}, which names no one directory of the Quint tool cache entry; the lane makes no other path"
   compared=(bash scripts/tool.sh judge-quint installed --jdk "$prefix/jdk" --node "$prefix/node"
     --apalache "$prefix/home/$apalache" --modules "$prefix/npm/node_modules")
-  if [ -x "$prefix/npm/node_modules/.bin/quint" ]; then
-    differs=$("${compared[@]}" 2>&1) && return
-    CACHE_DIFFERS="the lane starts nothing of the cached Quint install, which did not pass the comparison with its declaration: ${differs##*$'\n'}"
-    echo "$CACHE_DIFFERS; the lane installs it anew"
+  mkdir -p -- "$cache" && { exec {QUINT_LOCK}<> "$lock"; } 2> /dev/null \
+    || fail "the lane could not open the lock $lock of the Quint tool cache entry"
+  quint_lock -s
+  quint_cached && return
+  quint_lock -x
+  if ! quint_cached; then
+    [ -z "$CACHE_DIFFERS" ] || echo "$CACHE_DIFFERS; the lane installs it anew"
+    quint_install "$prefix" "$apalache"
+    CACHE_DIFFERS=
+    differs=$("${compared[@]}" 2>&1) \
+      || fail "the Quint tools differ from their declaration behind their install: ${differs##*$'\n'}"
   fi
-  quint_install "$prefix" "$apalache"
-  CACHE_DIFFERS=
-  differs=$("${compared[@]}" 2>&1) \
-    || fail "the Quint tools differ from their declaration behind their install: ${differs##*$'\n'}"
+  quint_lock -s
+  quint_cached || fail "the Quint tool cache entry $prefix changed between its install and the lane's shared lock"
 }
 
 # Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.

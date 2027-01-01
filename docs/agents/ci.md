@@ -2814,11 +2814,17 @@ when the step's test selection or the nightly pin changes.
   pins. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
   trees with their digests there ahead of its first start of one of them,
   installs the four anew where one differs, and compares them again behind
-  the install. It first fails where the cache entry's name is not 12 lowercase
+  the install. Lanes under one home share that cache entry. Each holds the
+  lock of the file `ENTRY.lock` beside it from its first comparison to its
+  end, shared while it runs the tools and exclusive while it installs, so no
+  lane removes an entry that another one runs from; a wait for the lock ends
+  after an hour, and the lane then fails with the lock's path. The lane first
+  fails where the cache entry's name is not 12 lowercase
   hexadecimal digits of each of the five declared digests, or where the declared
   Apalache version gives no one directory name. The fetch takes no credential;
   a failure ahead of the end of that install names the tree that differed. A
-  process that rewrites the cache behind a comparison is outside it; the
+  process that takes no such lock and rewrites the cache behind a comparison is
+  outside it; the
   identity step digests the trees once more ahead of the models, and the judge
   holds that record to the declaration.
   The lane then compares the `tlc` lane's cached JDK and TLA+ tools jar with
