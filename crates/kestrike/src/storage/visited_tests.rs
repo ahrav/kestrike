@@ -159,7 +159,7 @@ fn only_eviction_the_return_the_capture_and_the_restored_install_name_the_visite
             "reserve.rs: !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),",
             "reserve.rs: self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,",
             "window.rs: if current & VISITED != 0 {",
-            "window.rs: use super::word::{self, ABANDONED, EVICTED, RESERVED, STATE, VISITED, WRITE_MARKS};",
+            "window.rs: use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};",
         ]
     );
 }

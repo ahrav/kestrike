@@ -1639,7 +1639,8 @@ impl<P: Platform> Storage<P> {
                         ..
                     })
                 );
-                if !recorded || !self.may_repeat(minimum, budget, report) {
+                let again = recorded || stepped == Stepped::Ended;
+                if !again || !self.may_repeat(minimum, budget, report) {
                     return;
                 }
                 first = false;
@@ -1834,13 +1835,13 @@ impl<P: Platform> Storage<P> {
             _ => {}
         }
         report.headroom.done = match stepped {
-            Stepped::Passing => false,
+            Stepped::Passing | Stepped::Ended => false,
             Stepped::Named => evicted.commit != Some(Commit::Contended),
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
         };
         let refused = matches!(evicted.commit, Some(Commit::History | Commit::Replacing));
         report.more_work |= match stepped {
-            Stepped::Passing => true,
+            Stepped::Passing | Stepped::Ended => true,
             Stepped::Named => !refused,
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => false,
         };

@@ -234,6 +234,14 @@ pub(crate) const fn refs(word: u64) -> usize {
     (word >> REFS_SHIFT) as usize
 }
 
+/// Whether `word`, of an object whose removal or abandonment stands, counts
+/// its anchor at the most. No lease and no transfer then holds the object, and
+/// its return waits for the readers' grace and its journal block alone.
+#[inline(always)]
+pub(crate) const fn unheld(word: u64) -> bool {
+    refs(word) == (word & ANCHORED != 0) as usize
+}
+
 /// Whether the reserved bit of `word` is zero, [`WRITE_FAILED`] is set
 /// only in a `Filling` or `Retired` word, and [`RANGE_DROPPED`] is set only
 /// beside [`WRITE_FAILED`].

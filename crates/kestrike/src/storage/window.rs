@@ -10,7 +10,7 @@ use super::place::{PlaceLists, REGION_UNITS};
 use super::runs::Ahead;
 use super::slot::Record;
 use super::tables::{SlotState, Tables};
-use super::word::{self, ABANDONED, EVICTED, RESERVED, STATE, VISITED, WRITE_MARKS};
+use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
 
 const SPAN: usize = 2 * DIRECT_UNITS as usize;
 
@@ -31,6 +31,8 @@ const FIXED: u8 = u8::MAX - 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stepped {
     Passing,
+    /// The window ended with its run made or on its way, and the demand decides on the next one.
+    Ended,
     Named,
     Waiting,
     Allowance,
@@ -75,29 +77,26 @@ struct Holder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
     Evictable,
+    /// The object is on its way out, evicted or removed by a client, and nothing holds it: its units come back.
     InFlight,
+    /// The units stay, or another object has them.
     Held,
-    Gone,
 }
 
 fn standing(current: u64, incarnation: u32) -> Standing {
-    if word::incarnation(current) != incarnation {
-        return Standing::Gone;
-    }
     let resident = current & STATE == SlotState::Resident.bits();
-    if current & STATE == SlotState::Retired.bits() || (resident && current & ABANDONED != 0) {
-        Standing::InFlight
-    } else if resident && current & (RESERVED | WRITE_MARKS) == 0 && word::refs(current) == 1 {
-        Standing::Evictable
-    } else if resident || current & STATE == SlotState::Filling.bits() {
+    let leaves =
+        current & STATE == SlotState::Retired.bits() || (resident && current & ABANDONED != 0);
+    // The units of a failed write stay taken (FAILED-PLACE-KEPT).
+    if word::incarnation(current) != incarnation || current & (RESERVED | WRITE_MARKS) != 0 {
         Standing::Held
+    } else if leaves && word::unheld(current) {
+        Standing::InFlight
+    } else if resident && !leaves && word::refs(current) == 1 {
+        Standing::Evictable
     } else {
-        Standing::Gone
+        Standing::Held
     }
-}
-
-fn returns(current: u64) -> bool {
-    current & STATE != SlotState::Retired.bits() || current & EVICTED != 0
 }
 
 #[derive(Debug)]
@@ -115,6 +114,12 @@ pub(super) struct Window {
     payload: u64,
     victims: u128,
     chosen: u128,
+    /// The first unit of the chosen place in the span, and the units of it that each holder has.
+    at: usize,
+    met: [u8; SPAN],
+    /// The places of this span that were chosen and then lost a unit. The search leaves them out until a window opens
+    /// over other units.
+    failed: u128,
     tried: u32,
     rotor: u64,
     turn: u32,
@@ -151,6 +156,9 @@ impl Window {
             payload: 0,
             victims: 0,
             chosen: 0,
+            at: 0,
+            met: [0; SPAN],
+            failed: 0,
             tried: 0,
             rotor: 0,
             turn: 0,
@@ -226,6 +234,9 @@ pub(super) fn rotor_span(rotor: u64, wide: u64, high: u64) -> u64 {
 
 impl Window {
     fn span(&mut self, start: u64, len: u32) {
+        if (self.start, self.len) != (start, len) {
+            self.failed = 0;
+        }
         (self.start, self.len) = (start, len);
         self.origin = (0, 0);
         self.begun = false;
@@ -492,8 +503,8 @@ impl Window {
                     }
                 }
                 Standing::Evictable => evictable |= 1 << index,
-                Standing::InFlight if returns(current) => in_flight |= 1 << index,
-                Standing::InFlight | Standing::Held | Standing::Gone => {}
+                Standing::InFlight => in_flight |= 1 << index,
+                Standing::Held => {}
             }
             if current & VISITED != 0 {
                 read |= 1 << index;
@@ -514,6 +525,12 @@ impl Window {
             return;
         };
         (self.chosen, self.victims, self.tried) = (holders, holders & evictable, 0);
+        (self.at, self.met) = (cost.3, [0; SPAN]);
+        for class in &self.class[self.at..self.at + wide] {
+            if let Some(met) = self.met.get_mut(usize::from(*class)) {
+                *met += 1;
+            }
+        }
         if ahead {
             self.rotor = self.start + (cost.3 + wide) as u64;
             self.barren = 0;
@@ -553,7 +570,10 @@ impl Window {
             {
                 holders &= !(1 << class);
             }
-            if open < wide || (self.goes && holders == 0) {
+            if open < wide
+                || (self.goes && holders == 0)
+                || self.failed >> (unit + 1 - wide) & 1 == 1
+            {
                 continue;
             }
             let victims = holders & found.evictable;
@@ -596,46 +616,43 @@ impl Window {
             .unwrap_or_else(|| self.victims.trailing_zeros())
     }
 
-    fn name(
-        &mut self,
-        tables: &mut Tables<'_>,
-        live: &Pool,
-    ) -> Option<(Stepped, Option<(Victim, u32)>)> {
-        let records = live.records();
-        while self.victims != 0 {
-            let index = self.nearest();
-            let holder = self.holders[index as usize];
-            let slot = holder.slot as usize;
-            let current = records[slot].ident.load(Ordering::Relaxed);
-            match standing(current, holder.incarnation) {
-                Standing::Evictable => {
-                    let units = tables.held_units(slot);
-                    let room = room_beside(live.image.retired_limit, tables.domain.retired_units);
-                    if room.is_none_or(|room| u64::from(units) > room) {
-                        return Some((Stepped::Allowance, None));
-                    }
-                    self.begun = true;
-                    let victim = Victim::read(live, slot, holder.incarnation);
-                    return Some((Stepped::Named, Some((victim, units))));
-                }
-                Standing::InFlight | Standing::Gone => self.victims &= !(1 << index),
-                Standing::Held => self.victims = 0,
-            }
+    fn name(&mut self, tables: &mut Tables<'_>, live: &Pool) -> (Stepped, Option<(Victim, u32)>) {
+        let holder = self.holders[self.nearest() as usize];
+        let slot = holder.slot as usize;
+        let units = tables.held_units(slot);
+        let room = room_beside(live.image.retired_limit, tables.domain.retired_units);
+        if room.is_none_or(|room| u64::from(units) > room) {
+            return (Stepped::Allowance, None);
         }
-        self.phase = Phase::Wait;
-        None
+        self.begun = true;
+        let victim = Victim::read(live, slot, holder.incarnation);
+        (Stepped::Named, Some((victim, units)))
     }
 
-    fn in_flight(&self, live: &Pool) -> bool {
-        let records = live.records();
-        self.holders[..self.count]
-            .iter()
-            .enumerate()
-            .any(|(index, holder)| {
-                let current = records[holder.slot as usize].ident.load(Ordering::Relaxed);
-                self.chosen >> index & 1 == 1
-                    && standing(current, holder.incarnation) == Standing::InFlight
-            })
+    /// One look at the chosen place: its victims that are still to go, and whether a holder of it is out. `None` once
+    /// the place cannot come free: a unit of it is not free, and its holder is neither a victim nor out.
+    ///
+    /// A holder's units are not free while it stands, so the free units and those of the holders that go add up to the
+    /// place where they cover it, and there alone.
+    fn stands(&self, tables: &mut Tables<'_>, live: &Pool) -> Option<(u128, bool)> {
+        let free = (tables.extents()).free_in(self.start + self.at as u64, self.units);
+        let (mut covered, mut victims, mut out) = (free.count_ones(), 0, false);
+        let mut holders = self.chosen;
+        while holders != 0 {
+            let index = holders.trailing_zeros() as usize;
+            holders &= holders - 1;
+            let holder = self.holders[index];
+            let current = live.records()[holder.slot as usize]
+                .ident
+                .load(Ordering::Relaxed);
+            match standing(current, holder.incarnation) {
+                Standing::Evictable => victims |= 1 << index,
+                Standing::InFlight => out = true,
+                Standing::Held => continue,
+            }
+            covered += u32::from(self.met[index]);
+        }
+        (covered == self.units).then_some((victims, out))
     }
 
     pub(super) fn step(
@@ -666,34 +683,40 @@ impl Window {
                         Passed::Refused => self.rest(),
                     }
                 }
-                Phase::Commit => {
-                    if let Some((stepped, named)) = self.name(tables, live) {
+                // A window that ends returns, so the next one opens behind a reading of the demand.
+                Phase::Commit | Phase::Wait => {
+                    let Some((victims, out)) = self.stands(tables, live) else {
+                        self.failed |= 1 << self.at;
+                        self.end();
+                        return (Stepped::Passing, scanned, None);
+                    };
+                    self.victims = victims;
+                    if victims != 0 {
+                        let (stepped, named) = self.name(tables, live);
                         return (stepped, scanned, named);
                     }
-                }
-                Phase::Wait => {
+                    self.phase = Phase::Wait;
                     let tail = live.suffix_tail.load(Ordering::Acquire);
-                    let out = self.in_flight(live);
-                    if (self.goes || self.names || self.ahead.lacks() > 0) && tail > 0 {
-                        // A run with no holder in flight is free already or not made, and counts as none on its way.
-                        if out {
-                            self.ahead.named(tail);
-                        }
-                        self.end();
-                        if self.ahead.lacks() == 0 {
-                            return (Stepped::Waiting, scanned, None);
-                        }
-                        continue;
-                    }
-                    if out || scanned == steps {
+                    let counts = (self.goes || self.names || self.ahead.lacks() > 0) && tail > 0;
+                    if out && !counts {
                         return (Stepped::Waiting, scanned, None);
                     }
-                    // A position that names no holder is free already: its window has no victim and no return to wait for, so the step ends with the window. The index of a volume of several parts can have dropped such a run.
-                    let free = self.chosen == 0;
+                    // A run with no holder out is free already, and counts as none on its way.
+                    if out {
+                        self.ahead.named(tail);
+                    }
                     self.end();
-                    if free {
-                        return (Stepped::Waiting, scanned, None);
-                    }
+                    // A place that names no holder was free when the window chose it. The index of a volume of several parts can have dropped such a run, and another window would choose it again.
+                    let more = match counts {
+                        true => self.ahead.lacks() > 0,
+                        false => self.chosen != 0,
+                    };
+                    let stepped = if more {
+                        Stepped::Ended
+                    } else {
+                        Stepped::Waiting
+                    };
+                    return (stepped, scanned, None);
                 }
                 Phase::Rest => {
                     self.rested();
@@ -709,7 +732,51 @@ mod tests {
     use std::ops::Range;
 
     use super::super::seeded::SplitMix64;
-    use super::{Cost, FIXED, Found, SPAN, UNNAMED, Window};
+    use super::super::word::{
+        ABANDONED, ANCHORED, EVICTED, REF, RETIRED, SlotState, VISITED, WRITE_FAILED,
+    };
+    use super::{Cost, FIXED, Found, SPAN, Standing, UNNAMED, Window, standing};
+
+    /// A resident goes for a window where its anchor alone counts. An object on its way out, its removal parked or
+    /// recorded, comes back where its anchor counts at the most, whether the policy marks it as evicted or not. A lease
+    /// keeps either one, and a failed write keeps its units for good.
+    #[test]
+    fn a_holder_of_a_place_goes_or_comes_back_only_where_no_lease_and_no_failed_write_keeps_it() {
+        use Standing::{Evictable, Held, InFlight};
+        let [free, filling, resident, retired] = [
+            SlotState::Free,
+            SlotState::Filling,
+            SlotState::Resident,
+            SlotState::Retired,
+        ]
+        .map(|state| 7 | state.bits());
+        let parked = resident | ABANDONED | ANCHORED;
+        let recorded = retired | ABANDONED | RETIRED;
+        let rows = [
+            (resident | REF, Evictable),
+            (resident | REF | VISITED, Evictable),
+            (resident | (2 * REF), Held),
+            (free, Held),
+            (filling | REF, Held),
+            (parked | REF, InFlight),
+            (parked | (2 * REF), Held),
+            (recorded | ANCHORED | REF, InFlight),
+            (recorded | ANCHORED | EVICTED | REF, InFlight),
+            (recorded | ANCHORED | (2 * REF), Held),
+            (recorded | ANCHORED | EVICTED | (2 * REF), Held),
+            (recorded, InFlight),
+            (recorded | EVICTED, InFlight),
+            (recorded | REF, Held),
+            (recorded | EVICTED | REF, Held),
+            (recorded | WRITE_FAILED, Held),
+        ];
+        let read = rows.map(|(word, _)| (word, standing(word, 7)));
+        assert_eq!(read, rows);
+        assert!(
+            rows.iter().all(|(word, _)| standing(*word, 8) == Held),
+            "a later object of the slot"
+        );
+    }
 
     /// What the case laid over a run of units.
     #[derive(Clone, Copy, PartialEq)]

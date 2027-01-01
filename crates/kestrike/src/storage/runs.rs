@@ -290,6 +290,8 @@ impl Ahead {
         self.lacks
     }
 
+    /// Counts a run as on its way until the block at `tail` lands. The count holds the block and no place, so it stands
+    /// until then also where a fill takes a unit of the run's place, or a reader in grace a lease on it.
     pub(super) fn named(&mut self, tail: u64) {
         if let Some(position) = tail.checked_sub(1) {
             self.flying.push(position >> LSN_SHIFT);

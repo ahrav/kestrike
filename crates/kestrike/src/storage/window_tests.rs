@@ -8,7 +8,7 @@ use super::IO_UNIT;
 use super::attempt_tests::{begin, invalidate};
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
-use super::evict::{Admit, Commit, HAND_PASS};
+use super::evict::{Admit, Commit, HAND_PASS, INTERPOSE_BEFORE_COMMIT};
 use super::extent::HeldPhase;
 use super::layout::record_len;
 use super::lookup::LookupError;
@@ -948,7 +948,7 @@ fn a_slot_reused_behind_the_pass_closes_the_positions_over_its_unit() {
 }
 
 #[test]
-fn a_claim_into_a_window_lets_its_victims_go_and_costs_one_window_more() {
+fn a_claim_into_a_window_ends_it_and_the_next_one_stands_clear_of_the_claim() {
     let storage = filled(&[11, 12, 17, 21, 26, 29]);
     assert_eq!(
         runs(&storage),
@@ -979,7 +979,8 @@ fn a_claim_into_a_window_lets_its_victims_go_and_costs_one_window_more() {
     assert_eq!(
         evicted_by(&storage, 60),
         3,
-        "the window's second victim goes; then of the windows at units 6, 7 and 8 around units 8 and 9 the one clear of the new object"
+        "the window ends with its second victim in place, and the next one takes units 6 to 9, clear of the new object, \
+         where unit 9 is out already"
     );
     assert_eq!(
         missing(&storage, 1..=31),
@@ -2588,4 +2589,373 @@ fn a_window_whose_holders_are_back_ahead_of_its_end_leaves_no_run_on_its_way() {
     assert_eq!(runs(&storage), (7, 4, 0), "premise: both are back");
     assert_eq!(step(), (Some(Stepped::Waiting), false));
     assert_eq!(storage.domain_report().unwrap().runs_out, 0);
+}
+
+/// An upload waits for a run of four units. Of the two residents of the chosen position the first is evicted, and a
+/// reader in grace holds its slot. Then a client takes a lease on the second, so that run cannot come while the lease
+/// lasts. The window ends there: the next one takes a position clear of the lease, its removals stand in the block
+/// that is open, and the upload has its run once that block is certified. A window that stays, or that counts its run
+/// as on its way for the one removal that is out, leaves the upload with no run.
+#[test]
+fn a_run_whose_second_resident_gets_a_reader_ends_its_window_and_the_upload_gets_another_run() {
+    for names in [true, false] {
+        let storage = filled(&[11, 12, 21, 26]);
+        storage.names_runs(names);
+        journal(&storage, 1);
+        refuse_four(&storage);
+        let mut pinned = storage.register().unwrap();
+        let protected = pinned.enter().unwrap();
+        let mut reader = storage.register().unwrap();
+        let evicted = || storage.maintain_totals().evicted;
+        let calls = (1..20).find(|&call| {
+            beside_waiters(&storage, 1, call..call + 1);
+            evicted() == 1
+        });
+        let calls = calls.expect("a call evicts");
+        let gone = lookup(&mut reader, &key(10), RETRIES).is_err();
+        assert!(gone, "premise: the resident of unit 9 left");
+        let lease = lookup(&mut reader, &key(9), RETRIES).unwrap();
+        let domain = beside_waiters(&storage, 1, calls + 1..calls + 20);
+        assert_eq!(
+            (evicted(), domain.runs_out),
+            (2, u64::from(names)),
+            "{names}: the resident of unit 12 leaves as well: {domain:?}"
+        );
+        drop(protected);
+        journal(&storage, 2);
+        free(&storage, &[]);
+        assert_eq!(runs(&storage), (7, 4, 0), "{names}: units 9 to 12");
+        let body = KEPT as usize * IO_UNIT - 2048;
+        let upload = storage.reserve(Some(0), Some(body), &mut generous());
+        assert!(upload.is_ok(), "{names}: the block is certified");
+        drop((upload, lease));
+    }
+}
+
+/// A chosen position loses its run with no reader of a victim. Behind its first eviction a fill takes its two free
+/// units, where the journal names runs, or a client removes its other resident under a lease that outlasts the block of
+/// that removal. The window ends, and the upload has its run from another position. A window that names the run for the
+/// removal that is out, or that waits for the lease, leaves the upload with none.
+#[test]
+fn a_claim_into_a_position_and_a_lease_over_a_removed_resident_of_it_each_end_the_window() {
+    let uploads = [true, false].map(|claimed| {
+        let storage = filled(&[11, 12, 17, 21, 26, 29]);
+        storage.names_runs(claimed);
+        journal(&storage, 1);
+        refuse_four(&storage);
+        let mut reader = storage.register().unwrap();
+        let calls = (1..20).find(|&call| {
+            beside_waiters(&storage, 1, call..call + 1);
+            storage.maintain_totals().evicted == 1
+        });
+        let calls = calls.expect("a call evicts") + 1;
+        let gone = lookup(&mut reader, &key(10), RETRIES).is_err();
+        assert!(gone, "premise: the resident of unit 9 left");
+        let lease = (!claimed).then(|| lookup(&mut reader, &key(9), RETRIES).unwrap());
+        if claimed {
+            let claim = publish(&storage, key(40), u64::MAX, &resident(2));
+            assert_eq!(held_units(&storage, claim), (10, 2), "premise");
+        } else {
+            invalidate(&storage, &key(9)).unwrap();
+            journal(&storage, 2);
+            free(&storage, &[]);
+        }
+        beside_waiters(&storage, 1, calls..calls + 20);
+        journal(&storage, 3);
+        free(&storage, &[]);
+        let body = KEPT as usize * IO_UNIT - 2048;
+        let upload = storage.reserve(Some(0), Some(body), &mut generous());
+        drop(lease);
+        upload.is_ok()
+    });
+    assert_eq!(
+        uploads, [true; 2],
+        "the upload has its run: behind the claim, over the lease"
+    );
+}
+
+/// A volume of eight parts holds four units at the start of each, and every other unit is held. An upload's claim has
+/// those of one part, and those of each other are two free units beside two residents. The window of one part
+/// evicts one of its two, and a client takes a lease on the other, or the window evicts both and their slots are back.
+/// The claim's end leaves a free run of four units, so no run is wanted. The calls behind it evict nothing, with the
+/// first resident's slot back or held by a reader in grace: the demand is read ahead of another window. A window that
+/// opens another in the same step evicts a resident of the next part for a run that nobody waits for.
+#[test]
+fn a_window_that_ends_evicts_nothing_more_once_another_run_is_free() {
+    const PART: u64 = 1_638_400;
+    // Whether the first resident's slot is out, whether the journal names runs, and whether the window evicts both.
+    let rows = [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ];
+    let ends = rows.map(|(out, names, both)| {
+        let units = 12_582_912_u64;
+        let (slots, limits) = (80, [80]);
+        let mut volume = super::test_volume(units as usize * IO_UNIT, slots);
+        volume.alloc_search_words = super::work_bound(units, slots, 4);
+        volume.maintenance = Some(watermarks(5, 1));
+        volume.payload_parts = 8;
+        let config = StorageConfig {
+            engine_budget: 1 << 28,
+            body_cap: KEPT as usize * IO_UNIT - 2048,
+            volume,
+            ..storage_config(slots)
+        };
+        let index = IndexConfig {
+            fills: &[2],
+            ..index_config(&limits, (1, 1), 1)
+        };
+        let storage = storage_from_configs(&config, &index);
+        storage.names_runs(names);
+        let places = (0..8).map(|part| (part * PART).saturating_sub(16));
+        let free_runs: Vec<(u64, u64)> = (places.clone().map(|at| (at, KEPT)))
+            .chain([(7 * PART + 30_000, 1)])
+            .collect();
+        let ends = [0]
+            .into_iter()
+            .chain(free_runs.iter().map(|(at, len)| at + len));
+        let starts = free_runs.iter().map(|run| run.0).chain([units]);
+        let held = ends.zip(starts).filter(|(from, to)| from < to);
+        let held: Vec<(u64, u64)> = held.collect();
+        let total: u64 = held.iter().map(|(start, end)| end - start).sum();
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        let restored = (access.tables()).restore_runs(held.iter().copied(), (total as usize, 0));
+        access.release();
+        assert!(restored, "premise: the places alone are free");
+        let body = KEPT as usize * IO_UNIT - 2048;
+        let claim = (storage.reserve(Some(0), Some(body), &mut generous())).unwrap();
+        let taken = held_units(&storage, claim.id()).0;
+        let mut residents: Vec<(u64, usize, u8)> = (1..=28)
+            .map(|n| {
+                let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
+                (held_units(&storage, id).0, id.slot_index(), n)
+            })
+            .collect();
+        residents.sort_unstable();
+        // No resident is new to a window.
+        live.insert_step.fetch_add(28, Ordering::Relaxed);
+        let freed = residents
+            .chunks(4)
+            .flat_map(|place| [place[0].2, place[1].2]);
+        free(&storage, &freed.collect::<Vec<u8>>());
+        refuse_four(&storage);
+        journal(&storage, 1);
+        let mut pinned = storage.register().unwrap();
+        let protected = out.then(|| pinned.enter().unwrap());
+        let evict = || {
+            let victim = (0..100).find_map(|_| {
+                let admit = |_: &mut super::tables::Tables<'_>, _: &mut WorkBudget| {
+                    Admit::Place(KEPT as u32)
+                };
+                let stepped = storage.removal_step(&mut generous(), (HAND_PASS, None), admit);
+                match stepped.unwrap().commit {
+                    Some(Commit::Evicted { victim, .. }) => Some(victim.slot().0),
+                    _ => None,
+                }
+            });
+            victim.expect("a window evicts")
+        };
+        let victim = evict();
+        let place = residents
+            .chunks(4)
+            .find(|place| place[2..].iter().any(|one| one.1 == victim));
+        let place = place.expect("premise: a resident of a place");
+        let part = |unit: u64| (unit + 16) / PART;
+        assert_ne!(part(place[0].0) + 1, part(taken), "premise: the next part");
+        let second = place[2..].iter().find(|one| one.1 != victim).unwrap();
+        let mut reader = storage.register().unwrap();
+        let lease = (!both).then(|| lookup(&mut reader, &key(second.2), RETRIES).unwrap());
+        if both {
+            assert_eq!(evict(), second.1, "premise: the place's other resident");
+        }
+        // The claim's units are back at the next service, behind the window's evictions.
+        drop(claim);
+        journal(&storage, 2);
+        free(&storage, &[]);
+        let before = storage.domain_report().unwrap();
+        assert_eq!(
+            (before.longest_run, before.in_flight),
+            (KEPT, usize::from(out)),
+            "premise: another run is free, and the first resident is out or back: {before:?}"
+        );
+        let evicted = evicted_by(&storage, 20);
+        drop((lease, protected));
+        (evicted, storage.domain_report().unwrap().runs_out)
+    });
+    assert_eq!(
+        ends,
+        [(0, 0); 4],
+        "(the residents evicted, the runs that count as on their way): {rows:?}"
+    );
+}
+
+thread_local! {
+    /// The storage, the key and the lease of [`leases_ahead_of_the_commit`].
+    static LEASED: std::cell::RefCell<Option<Leased>> = const { std::cell::RefCell::new(None) };
+}
+
+struct Leased {
+    storage: &'static Storage<TestPlatform>,
+    key: u8,
+    lease: Option<super::ExtentLease<'static, TestPlatform>>,
+}
+
+/// Takes a lease on the key of [`LEASED`] between a step's choice of a victim and its removal.
+fn leases_ahead_of_the_commit() {
+    LEASED.with_borrow_mut(|leased| {
+        let leased = leased.as_mut().unwrap();
+        let mut reader = leased.storage.register().unwrap();
+        leased.lease = Some(lookup(&mut reader, &key(leased.key), RETRIES).unwrap());
+    });
+}
+
+/// A chosen place has two free units and two residents. The window evicts the first, and the second leaves as well: a
+/// client removes it, with the pool gate free or held so that its removal is parked, or the window evicts it. Where
+/// nothing holds the second, its unit comes back like the first one's: the window counts one run on its way and lets
+/// no other resident go. Where a lease counts, taken ahead of the removal, the unit stays for as long as the lease
+/// lasts: the window ends and counts none.
+#[test]
+fn a_resident_of_a_chosen_place_that_leaves_comes_back_unless_a_lease_counts() {
+    #[derive(Debug, Clone, Copy)]
+    enum Leaves {
+        Removed,
+        Parked,
+        Evicted,
+    }
+    let mut ends = Vec::new();
+    for way in [Leaves::Removed, Leaves::Parked, Leaves::Evicted] {
+        for leased in [false, true] {
+            let storage: &'static _ = Box::leak(Box::new(filled(&[11, 12, 21, 26])));
+            storage.names_runs(true);
+            journal(storage, 1);
+            refuse_four(storage);
+            let step = || {
+                let stepped = storage.removal_step(&mut generous(), (HAND_PASS, None), |_, _| {
+                    Admit::Place(KEPT as u32)
+                });
+                let stepped = stepped.unwrap();
+                let victim = match stepped.commit {
+                    Some(Commit::Evicted { victim, .. }) => Some(victim.slot().0),
+                    _ => None,
+                };
+                (stepped.window.unwrap(), victim)
+            };
+            assert_eq!(step(), (Stepped::Named, Some(9)), "premise: key 10 leaves");
+            let hold = |key| {
+                LEASED.set(Some(Leased {
+                    storage,
+                    key,
+                    lease: None,
+                }))
+            };
+            hold(9);
+            match way {
+                Leaves::Removed | Leaves::Parked => {
+                    if leased {
+                        leases_ahead_of_the_commit();
+                    }
+                    let parked = matches!(way, Leaves::Parked);
+                    let live = storage.live_pool().unwrap();
+                    let gate = parked.then(|| live.lock().unwrap());
+                    invalidate(storage, &key(9)).unwrap();
+                    gate.into_iter().for_each(|gate| gate.release());
+                    let resident = live.gate_state(8).0 == SlotState::Resident;
+                    assert_eq!(resident, parked, "premise: {way:?}");
+                }
+                Leaves::Evicted => {
+                    if leased {
+                        INTERPOSE_BEFORE_COMMIT.set(Some(leases_ahead_of_the_commit));
+                    }
+                    assert_eq!(step(), (Stepped::Named, Some(8)), "premise: {way:?}");
+                }
+            }
+            let held = LEASED.with_borrow(|held| held.as_ref().unwrap().lease.is_some());
+            assert_eq!(held, leased, "premise: the lease, {way:?}");
+            let (stepped, victim) = step();
+            let out = storage.domain_report().unwrap().runs_out;
+            ends.push((stepped, victim, out));
+            LEASED.set(None);
+        }
+    }
+    let (comes, stays) = ((Stepped::Waiting, None, 1), (Stepped::Passing, None, 0));
+    assert_eq!(
+        ends,
+        [comes, stays].repeat(3),
+        "(the step behind the second one's leave, its victim, the runs that count as on their way), with no lease and \
+         with one: removed, parked, evicted"
+    );
+}
+
+/// Clients removed the two residents beside a free run of two units, and nothing holds them. The window of an upload
+/// that waits for four units takes their place, whose units come back, and lets no resident go for it.
+#[test]
+fn a_window_takes_the_place_of_residents_that_clients_removed_and_evicts_none() {
+    let storage = filled(&[11, 12, 21, 26]);
+    storage.names_runs(true);
+    journal(&storage, 1);
+    refuse_four(&storage);
+    for n in [13, 14] {
+        invalidate(&storage, &key(n)).unwrap();
+    }
+    let stepped = storage
+        .removal_step(&mut generous(), (HAND_PASS, None), |_, _| {
+            Admit::Place(KEPT as u32)
+        })
+        .unwrap();
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (stepped.window, stepped.commit, domain.runs_out),
+        (Some(Stepped::Waiting), None, 1),
+        "units 10 to 13 are free or on their way: {domain:?}"
+    );
+    journal(&storage, 2);
+    free(&storage, &[]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13");
+}
+
+/// One short lookup after another takes the one resident whose unit would complete a free run of three, each behind the
+/// window's choice of it, and lets it go ahead of the next step. The lease on the run's other side lasts. Each step
+/// finds the chosen place lost, and the search goes on behind it: the next one names a resident of another place,
+/// though that place costs four residents. A search that begins anew at each step takes the same place each time.
+#[test]
+fn a_place_that_a_reader_takes_at_each_choice_gives_way_to_another_place() {
+    let storage = filled(&[11, 12, 13, 21, 26]);
+    refuse_four(&storage);
+    let live = storage.live_pool().unwrap();
+    let mut reader = storage.register().unwrap();
+    let beside = lookup(&mut reader, &key(14), RETRIES).unwrap();
+    let cheap = fingerprints(&storage, &[10])[0];
+    let mut short = storage.register().unwrap();
+    let taken = std::cell::Cell::new(0);
+    let named = (0..20).find_map(|_| {
+        let held = std::cell::RefCell::new(None);
+        let short = std::cell::RefCell::new(&mut short);
+        let takes = |fingerprint| {
+            if fingerprint == cheap && held.borrow().is_none() {
+                let lease = lookup(&mut short.borrow_mut(), &key(10), RETRIES).unwrap();
+                *held.borrow_mut() = Some(lease);
+                taken.set(taken.get() + 1);
+            }
+            false
+        };
+        let mut access = live.lock().unwrap();
+        let (_, _, named) = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            PASS,
+            (u64::MAX, &takes),
+        );
+        access.release();
+        named.map(|(victim, _)| victim.id.slot().0)
+    });
+    assert_eq!(
+        (taken.get(), named),
+        (2, Some(0)),
+        "the steps that weighed the lookup's resident, and the slot of the first resident named: key 1, of units 0 to 3"
+    );
+    drop(beside);
 }
