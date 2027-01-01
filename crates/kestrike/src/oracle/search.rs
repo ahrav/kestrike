@@ -65,6 +65,13 @@ pub(crate) struct Constraint {
     pub(crate) placements: Vec<Placement>,
 }
 
+impl Constraint {
+    /// Whether an effect of unknown outcome may land in segment `at`.
+    fn lands_in(&self, at: Tenure) -> bool {
+        self.landings.contains(&at) && at <= self.latest
+    }
+}
+
 /// One segment an effect with an unrecorded target may take effect in. An
 /// effect that takes effect there samples that segment's clock, so its
 /// sample is at least `floor` and at most `ceiling`, the bounds that clock
@@ -390,9 +397,7 @@ pub(super) fn explore<S: Mapping>(
                             Transition::Next(next) => visit(states.successor(state, next)),
                             Transition::Open { refused, landed } => {
                                 visit(states.successor(state, refused));
-                                if constraints[i].landings.contains(&at)
-                                    && at <= constraints[i].latest
-                                {
+                                if constraints[i].lands_in(at) {
                                     visit(states.successor(state, landed));
                                 }
                             }
@@ -410,6 +415,31 @@ pub(super) fn explore<S: Mapping>(
         }
     }
     Ok((Explored::Exhausted(best), states.by_index))
+}
+
+/// Whether the invalidation `i`, which nobody answered, can still land in segment `at` of an
+/// order that stands at `state` behind the operations `done`. A later operation of its
+/// timeline that took effect there bars it for good, as it bars its step in [`explore`].
+/// What only has to go ahead of it bars nothing here, and it takes no clock sample.
+pub(super) fn can_land(
+    i: usize,
+    at: Tenure,
+    (state, done): (&KeyState, u128),
+    ops: &[&Row],
+    constraints: &[Constraint],
+) -> bool {
+    let overtaken = || {
+        let intervals: Vec<(u32, u32)> = ops.iter().map(|row| row.interval()).collect();
+        let ended = intervals[i].1;
+        matches!(constraints[i].place, Place::AtLeast(_))
+            && (state.overtaken(at, constraints[i].timeline, ended)
+                || Segments::of(done, constraints, &intervals).overtaken(
+                    at,
+                    constraints[i].timeline,
+                    ended,
+                ))
+    };
+    constraints[i].lands_in(at) && !overtaken()
 }
 
 /// What one search state's linearized set imposes on the next step: the
@@ -491,10 +521,16 @@ impl Segments {
             || self.lowest.is_some_and(|lowest| lowest < at)
             || group.is_some_and(|group| invoked > group.earliest_end);
         let overtaken = matches!(constraint.place, Place::AtLeast(_))
-            && group
-                .and_then(|group| group.latest_invocation)
-                .is_some_and(|latest| latest > ended);
+            && self.overtaken(at, constraint.timeline, ended);
         !blocked && !overtaken
+    }
+
+    /// Whether an operation of segment `at` and of `timeline` that was invoked after
+    /// `ended` has taken effect.
+    fn overtaken(&self, at: Tenure, timeline: Option<ClientId>, ended: u32) -> bool {
+        self.group(at, timeline)
+            .and_then(|group| group.latest_invocation)
+            .is_some_and(|latest| latest > ended)
     }
 }
 

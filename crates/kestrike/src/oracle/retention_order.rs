@@ -19,7 +19,7 @@ use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::retention::excused;
 use super::row::Row;
-use super::search::{Constraint, Mapping, REGRESSED, explore};
+use super::search::{Constraint, Mapping, REGRESSED, can_land, explore};
 use super::tenure::{ActivationLog, Place};
 use super::verdict::{Inconclusive, RuleText, Violation};
 
@@ -651,20 +651,28 @@ impl<'r, 'l> Orders<'r, 'l> {
 
     /// The first failure of an order that the key model refuses with `failure`
     /// behind `from`. A loss counts where no invalidation is left that could account for
-    /// it.
+    /// it: an attempt that the tenure acknowledged and that [`accounts`](Self::accounts), or
+    /// one that nobody answered and that can still land there. One that an earlier tenure
+    /// has still to take covers the entry ahead of the activation, whenever it was sent.
     fn refusal(&self, from: &Order, step: Step, failure: Violation) -> Refusal {
         let owed = |state: &Order, index: usize| {
             let tenure = self.log.activations()[index].tenure;
+            let lands = |op: usize, row: &Row, at: Tenure| {
+                if row.pending_effect() {
+                    let behind = (&from.key, step.done);
+                    return can_land(op, at, behind, &self.ops, &self.constraints);
+                }
+                row.outcome == Some(Outcome::Acknowledged)
+                    && self.log.tag(row) == at
+                    && (at < tenure || self.accounts(row, index))
+            };
             let covers = |of: &Placed<'_>| {
-                let mut left = self.ops.iter().enumerate().filter(|(op, row)| {
+                let mut left = self.ops.iter().enumerate().filter(|&(op, row)| {
                     row.kind == ActionKind::Invalidate
                         && step.done & (1 << op) == 0
-                        && self.log.tag(row) == tenure
+                        && (lands(op, row, tenure) || (step.at < tenure && lands(op, row, step.at)))
                 });
-                !self.hollow(state, of)
-                    && left.any(|(_, row)| {
-                        self.accounts(row, index) && self.names(state, row, of.label)
-                    })
+                !self.hollow(state, of) && left.any(|(_, row)| self.names(state, row, of.label))
             };
             let mut losses = self.losses(state, index).filter(|(of, _)| !covers(of));
             losses.next().map(|of| of.1)

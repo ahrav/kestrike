@@ -12,13 +12,17 @@
 //! losing an entry. A live-only entry, which that module defines, is no member.
 //! An entry that the activated tenure left out is no member where an invalidation
 //! of a lower tenure covers it, or one that this tenure acknowledged and that was
-//! sent ahead of its activation. One that was sent behind the activation takes
-//! nothing out of the set, also where it was acknowledged ahead of the first lookup
-//! of the key. One that nobody answered can have taken the entry out wherever it was
-//! sent, so the entry is unknown there and `check` passes. One loss passes both: an
-//! invalidation that was sent ahead of the activation accounts for an entry that the
-//! load lost by itself, also where its first attempt never took hold, and no row
-//! tells the two apart.
+//! sent ahead of its activation. One that this tenure acknowledged and that was sent
+//! behind its activation gives no excuse, also where it was acknowledged ahead of the
+//! first lookup of the key. One that nobody answered can have taken the entry out
+//! wherever it was sent. So an entry that is owed and that the tenure restored nowhere
+//! is unknown, and `check` passes, where such an attempt names it, one order has the
+//! attempt landed and another one has it refused, and no fact row decides. Two losses
+//! pass both judgments. An invalidation that the tenure acknowledged and that was sent
+//! ahead of its activation accounts for an entry that the load lost by itself, also
+//! where its first attempt never took hold. One that an earlier tenure acknowledged is
+//! ordered below the activation, also where it was sent behind it, so it hides such a
+//! loss as well. No row tells either of them from a right omission.
 //! No effect of the activated tenure behind the entry's restore removes it: a
 //! member that an acknowledged
 //! invalidation, a publication of another label of its key, an expiry or an

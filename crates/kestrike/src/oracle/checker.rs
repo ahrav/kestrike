@@ -252,7 +252,7 @@ fn judge_in(
     };
     let judged = judge_deliveries(&live, &catalog, geometry, &mut activations)
         .and_then(|()| judge_custody(&live, &mut activations, ends))
-        .and_then(|()| ledger)
+        .and(ledger)
         .and_then(|_| judge_retention(&retained, log, &joined, &mut activations));
     if let Some(keep) = keep {
         *keep = Some(joined);

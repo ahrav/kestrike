@@ -168,7 +168,7 @@ fn a_later_load_of_a_refused_cut_owes_its_restores() {
 fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused_load_names() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");
     // Each case returns the capture its history loses first: that of `(K, A)`, or that of `(J, C)` where the damage
-    // names the row unit of `(K, A)` alone, where `(K, A)` is restored, and where an invalidation removed it.
+    // names the row unit of `(K, A)` alone, and where `(K, A)` is restored.
     type Rows = fn(&mut Script) -> OpId;
     let cases: [(&str, Rows); 16] = [
         ("no damage row", |s| {

@@ -33,10 +33,11 @@
 //!   it, below that tenure, or in it where the tenure does not restore the entry. One
 //!   that the tenure acknowledged accounts for the omission only where it was sent ahead
 //!   of the tenure's activation, which is recorded behind the end of the tenure's load:
-//!   one that was sent behind it took nothing from what the load had left out, wherever
-//!   its answer stands. Each attempt is asked by itself, one that nobody answered can
-//!   account for the omission wherever it was sent, and each covers the entry for
-//!   every later operation and every later activation all the same. A
+//!   one that was sent behind it gives no excuse, since it took nothing from what the
+//!   load had left out, wherever its answer stands. Each attempt is asked by itself. One
+//!   that nobody answered can account for the omission wherever it was sent, in an order
+//!   where it lands. Each that lands covers the entry for every later operation and
+//!   every later activation all the same. A
 //!   visibility end of an entry that an earlier row took out reports that removal
 //!   and makes none.
 //! - Each capture row of the cut is a member of its own. An end behind one takes
@@ -108,6 +109,16 @@
 //! the second one landed, and can pass wrongly. Such a failure alone is no ground to
 //! change product code. What no row records, as a removal that the recorder did not
 //! see, the check cannot judge.
+//!
+//! So a right omission can fail as a loss. An owner removes an entry below the interval
+//! of an invalidation as well, and a saturated coverage page excludes each key that lies
+//! on it, whatever versions its invalidations named. The key model covers an entry by
+//! the interval alone. A recorder that reads such a page behind the successor's fence, or
+//! a removal that the load applied, records an exclusion of the entry ahead of the
+//! activation and under its evidence, and the invalidation of the entry's own key that
+//! nobody answered. With both rows the omission passes ([`removed`]). Without one of them
+//! an entry whose version no interval holds is a loss here, though the cache left it out
+//! rightly.
 //!
 //! # Starts, drops and damage
 //!
