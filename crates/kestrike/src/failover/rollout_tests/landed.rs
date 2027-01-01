@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 17), (16, 16)),
-    ("Report", (9, 16), (15, 15)),
+    ("Link", (10, 17), (17, 17)),
+    ("Report", (9, 16), (16, 16)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 6), (2, 3)),
+    ("SuffixRun", (0, 7), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -70,7 +70,7 @@ const TABLE: &[Row] = &[
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
     ("Link", (10, 17), (17, 17)),
-    ("Report", (9, 16), (16, 16)),
+    ("Report", (9, 17), (16, 16)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -844,7 +844,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
     assert_eq!(current.versions(link), reads(written - 7, written, written));
-    assert_eq!(current.versions(report), reads(9, 16, 16));
+    assert_eq!(current.versions(report), reads(9, 17, 16));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
@@ -865,6 +865,8 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     let reading_15 = with(reads(10, 16, 15), reads(9, 15, 14));
     let sealing_15 = with(reads(10, 16, 16), reads(9, 15, 15));
     let reading_16 = with(reads(10, 17, 16), reads(9, 16, 15));
+    let sealing_16 = with(reads(10, 17, 17), reads(9, 16, 16));
+    let sealing_17 = with(reads(10, 17, 17), reads(9, 17, 17));
     for (present, target, rollback) in [
         (&one_form, &readers, false),
         (&readers, &one_form, true),
@@ -896,9 +898,20 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         );
     }
     for rollback in [false, true] {
-        assert_eq!(compatible(&reading_16, &current, rollback), Ok(()));
-        assert_eq!(compatible(&current, &reading_16, rollback), Ok(()));
+        for beside in [&reading_16, &sealing_16, &sealing_17] {
+            assert_eq!(compatible(beside, &current, rollback), Ok(()));
+            assert_eq!(compatible(&current, beside, rollback), Ok(()));
+        }
     }
+    assert_eq!(
+        compatible(&sealing_16, &sealing_17, false),
+        Err(FormatRefusal::PresentReads(report)),
+        "a start onto a build that writes schema 17, beside a reader that ends at 16"
+    );
+    assert_eq!(
+        compatible(&sealing_17, &sealing_16, true),
+        Err(FormatRefusal::TargetReads(report))
+    );
     for earlier in [Versions::one(written - 7), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
         assert_eq!(compatible(&level, &current, false), Ok(()));

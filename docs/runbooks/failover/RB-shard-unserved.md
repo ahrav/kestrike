@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 55 |
+| Revision | 56 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). The third and the fourth do not stop it for a shard whose own record reads and names an owner whose host is gone. No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -88,8 +88,8 @@ Once the store answers, a takeover ends `unfenced` while the owner's attach stan
 report states the nomination, and the zone loop ends that attach: the shard can move once the fence's mark stands
 ([RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage)). The shard's clock counts from the
 first survey that reads the record again until its new owner serves. While three
-declarations stand at one standby's detector (`SELF_SUSPECT` of `host/agent.rs`), that standby's own among them, a
-declaration nominates there only with votes of a second observer class, and the host agents are the one class of a
+declarations stand at one standby's detector (`SELF_SUSPECT` of `host/agent.rs`), its own counted where its
+host reads unhealthy, a declaration nominates there only with votes of a second observer class, and the host agents are the one class of a
 deployment (DECLARED-BRAKE in `failover/detect/host.rs`). Those hosts' shards count here in the same way until fewer
 than three stand: a host whose heartbeat reads healthy again, or that sends none for the onset count of windows,
 leaves the count ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host)).

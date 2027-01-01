@@ -3108,10 +3108,10 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "read-failed-byte",
-            "label 17 outside the table of schema",
+            "label 18 outside the table of schema",
             &|c| {
                 let at = row_at(c, "read-failed-byte");
-                c["rows"][at]["guard"][0]["in"] = json!([17]);
+                c["rows"][at]["guard"][0]["in"] = json!([18]);
             },
         ),
         (

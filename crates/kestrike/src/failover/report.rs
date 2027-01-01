@@ -165,7 +165,7 @@ pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
 pub const SCHEMA: u16 = 16;
-pub const READS: (u16, u16) = (9, 16);
+pub const READS: (u16, u16) = (9, 17);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -227,6 +227,7 @@ const HOST_10: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INST
 const HOST_11: usize = HOST_10 + 9;
 const HOST_12: usize = HOST_11 + 9;
 const HOST_LEN: usize = HOST_12 + 9;
+const HOST_17: usize = HOST_LEN + GAUGE;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
@@ -255,7 +256,7 @@ const fn entry_len(schema: u16) -> Option<usize> {
         12 => Some(ENTRY_12),
         13 | 14 => Some(ENTRY_13),
         15 => Some(ENTRY_15),
-        16 => Some(ENTRY_16),
+        16 | 17 => Some(ENTRY_16),
         _ => None,
     }
 }
@@ -266,6 +267,7 @@ const fn host_len(schema: u16) -> Option<usize> {
         11 => Some(HOST_11),
         12..=14 => Some(HOST_12),
         15 | 16 => Some(HOST_LEN),
+        17 => Some(HOST_17),
         _ => None,
     }
 }
@@ -274,7 +276,8 @@ const fn formed(len: usize) -> bool {
     matches!(entry_len(entry_schema(len)), Some(held) if held == len)
 }
 
-/// The newest schema whose entry is `len` bytes. Schemas 13 and 14 share a length and differ in a label table.
+/// The newest schema whose entry is `len` bytes. Schemas 13 and 14 share a length and differ in a label table;
+/// schemas 16 and 17 share a length and every label table.
 const fn entry_schema(len: usize) -> u16 {
     match len {
         ENTRY_9 => 9,
@@ -283,7 +286,7 @@ const fn entry_schema(len: usize) -> u16 {
         ENTRY_12 => 12,
         ENTRY_13 => 14,
         ENTRY_15 => 15,
-        _ => 16,
+        _ => 17,
     }
 }
 
@@ -307,8 +310,9 @@ const _: () = {
         schema += 1;
     }
     assert!(
-        entry_schema(ENTRY_LEN) == SCHEMA,
-        "`VolumeEntry::encode` and `VolumeEntry::decode` read the tables of the schema this build writes"
+        tables(SCHEMA).equals(tables(entry_schema(ENTRY_LEN))),
+        "`VolumeEntry::encode` and `VolumeEntry::decode` read the tables of the newest schema of the written \
+         entry's length, which are the tables of the schema this build writes"
     );
 };
 
@@ -325,7 +329,8 @@ const _: () = assert!(
         && HOST_11 == 265
         && HOST_12 == 274
         && HOST_LEN == 283
-        && MAX_LEN == 93_163
+        && HOST_17 == 300
+        && MAX_LEN == 93_180
         && SECOND_LEN == 706
 );
 const _: () = assert!(
@@ -336,8 +341,8 @@ const _: () = assert!(
         && SCHEMA <= READS.1
 );
 const _: () = assert!(
-    94_208 - MAX_LEN == 1_045 && MAX_ENTRIES == 128,
-    "REPORT-BOUNDED leaves 1,045 bytes at 128 entries, 8 an entry, and stands inside one quarter of the \
+    94_208 - MAX_LEN == 1_028 && MAX_ENTRIES == 128,
+    "REPORT-BOUNDED leaves 1,028 bytes at 128 entries, 8 an entry, and stands inside one quarter of the \
      store's item limit, so an entry that grows past them needs another form"
 );
 
@@ -421,6 +426,10 @@ pub struct Detector {
     /// Nominations the detector published since the writer's boot.
     pub nominations: Option<u64>,
     pub clock: Option<ClockTrust>,
+    /// The declarations that stand at the detector, counted up to `limit`, the count at which DECLARED-BRAKE holds,
+    /// so `used == limit` reads a count at or above it. Unavailable where the writer states none and in a report of
+    /// a schema before 17, which has no place for it.
+    pub declared: Gauge,
 }
 
 /// The binary era this build records in attachment events, [`records::ERA`], and the SHA-256 of its executable,
@@ -1277,6 +1286,7 @@ impl Detector {
         self_suspect_us: None,
         nominations: None,
         clock: None,
+        declared: Gauge::Unavailable,
     };
 }
 
@@ -1692,30 +1702,72 @@ impl Tables {
     /// to equal `table.len()`. Each new schema requires one more length in every row.
     const fn at(schema: u16) -> Self {
         Self {
-            roles: first(ROLES, schema, [4, 4, 4, 4, 4, 4, 4, 4]),
-            states: first(&STATES, schema, [5, 5, 5, 5, 5, 5, 5, 5]),
-            serving: first(SERVING, schema, [5, 5, 5, 5, 5, 5, 5, 5]),
-            withdrawals: first(WITHDRAWALS, schema, [18, 18, 19, 19, 19, 19, 19, 19]),
-            refusals: first(REFUSALS, schema, [11, 11, 11, 11, 11, 11, 11, 11]),
-            enumerations: first(ENUMERATIONS, schema, [6, 6, 6, 6, 6, 6, 6, 6]),
-            watermarks: first(WATERMARKS, schema, [6, 6, 6, 6, 6, 6, 6, 6]),
-            exits: first(EXITS, schema, [15, 16, 16, 17, 17, 17, 17, 17]),
-            registrants: first(REGISTRANTS, schema, [10, 10, 10, 10, 10, 10, 10, 10]),
-            holds: first(HOLDS, schema, [4, 4, 4, 4, 4, 4, 4, 4]),
-            readiness: first(READINESS, schema, [7, 7, 7, 7, 7, 7, 7, 7]),
-            metadata: first(METADATA, schema, [16, 16, 16, 16, 16, 16, 16, 16]),
-            load_refusals: first(LOAD_REFUSALS, schema, [12, 12, 12, 12, 12, 12, 12, 12]),
-            kinds: first(KINDS, schema, [4, 4, 4, 4, 4, 4, 4, 4]),
-            outcomes: first(OUTCOMES, schema, [3, 3, 3, 3, 3, 3, 3, 3]),
-            checks: first(CHECKS, schema, [48, 48, 48, 48, 48, 49, 49, 49]),
-            nexts: first(NEXTS, schema, [4, 4, 4, 4, 4, 4, 4, 4]),
-            stores: first(STORE_CLASSES, schema, [13, 13, 13, 13, 13, 13, 13, 13]),
-            phases: first(PHASES, schema, [8, 8, 8, 8, 8, 8, 8, 8]),
-            endings: first(ENDINGS, schema, [8, 10, 10, 10, 10, 10, 10, 10]),
-            damages: first(DAMAGES, schema, [5, 5, 5, 5, 5, 5, 5, 5]),
-            health: first(HEALTH, schema, [2, 2, 2, 2, 2, 2, 2, 2]),
-            clock_trust: first(CLOCK_TRUST, schema, [2, 2, 2, 2, 2, 2, 2, 2]),
+            roles: first(ROLES, schema, [4, 4, 4, 4, 4, 4, 4, 4, 4]),
+            states: first(&STATES, schema, [5, 5, 5, 5, 5, 5, 5, 5, 5]),
+            serving: first(SERVING, schema, [5, 5, 5, 5, 5, 5, 5, 5, 5]),
+            withdrawals: first(WITHDRAWALS, schema, [18, 18, 19, 19, 19, 19, 19, 19, 19]),
+            refusals: first(REFUSALS, schema, [11, 11, 11, 11, 11, 11, 11, 11, 11]),
+            enumerations: first(ENUMERATIONS, schema, [6, 6, 6, 6, 6, 6, 6, 6, 6]),
+            watermarks: first(WATERMARKS, schema, [6, 6, 6, 6, 6, 6, 6, 6, 6]),
+            exits: first(EXITS, schema, [15, 16, 16, 17, 17, 17, 17, 17, 17]),
+            registrants: first(REGISTRANTS, schema, [10, 10, 10, 10, 10, 10, 10, 10, 10]),
+            holds: first(HOLDS, schema, [4, 4, 4, 4, 4, 4, 4, 4, 4]),
+            readiness: first(READINESS, schema, [7, 7, 7, 7, 7, 7, 7, 7, 7]),
+            metadata: first(METADATA, schema, [16, 16, 16, 16, 16, 16, 16, 16, 16]),
+            load_refusals: first(LOAD_REFUSALS, schema, [12, 12, 12, 12, 12, 12, 12, 12, 12]),
+            kinds: first(KINDS, schema, [4, 4, 4, 4, 4, 4, 4, 4, 4]),
+            outcomes: first(OUTCOMES, schema, [3, 3, 3, 3, 3, 3, 3, 3, 3]),
+            checks: first(CHECKS, schema, [48, 48, 48, 48, 48, 49, 49, 49, 49]),
+            nexts: first(NEXTS, schema, [4, 4, 4, 4, 4, 4, 4, 4, 4]),
+            stores: first(STORE_CLASSES, schema, [13, 13, 13, 13, 13, 13, 13, 13, 13]),
+            phases: first(PHASES, schema, [8, 8, 8, 8, 8, 8, 8, 8, 8]),
+            endings: first(ENDINGS, schema, [8, 10, 10, 10, 10, 10, 10, 10, 10]),
+            damages: first(DAMAGES, schema, [5, 5, 5, 5, 5, 5, 5, 5, 5]),
+            health: first(HEALTH, schema, [2, 2, 2, 2, 2, 2, 2, 2, 2]),
+            clock_trust: first(CLOCK_TRUST, schema, [2, 2, 2, 2, 2, 2, 2, 2, 2]),
         }
+    }
+
+    /// Whether each table holds the labels of the same table of `other`. [`first`] cuts both from one list, so
+    /// equal lengths are equal labels.
+    const fn equals(&self, other: &Self) -> bool {
+        let (held, others) = (self.lengths(), other.lengths());
+        let mut at = 0;
+        while at < held.len() {
+            if held[at] != others[at] {
+                return false;
+            }
+            at += 1;
+        }
+        true
+    }
+
+    const fn lengths(&self) -> [usize; 23] {
+        [
+            self.roles.len(),
+            self.states.len(),
+            self.serving.len(),
+            self.withdrawals.len(),
+            self.refusals.len(),
+            self.enumerations.len(),
+            self.watermarks.len(),
+            self.exits.len(),
+            self.registrants.len(),
+            self.holds.len(),
+            self.readiness.len(),
+            self.metadata.len(),
+            self.load_refusals.len(),
+            self.kinds.len(),
+            self.outcomes.len(),
+            self.checks.len(),
+            self.nexts.len(),
+            self.stores.len(),
+            self.phases.len(),
+            self.endings.len(),
+            self.damages.len(),
+            self.health.len(),
+            self.clock_trust.len(),
+        ]
     }
 }
 
@@ -1738,6 +1790,7 @@ pub(crate) const fn tables(schema: u16) -> &'static Tables {
     const FOURTEEN: Tables = Tables::at(14);
     const FIFTEEN: Tables = Tables::at(15);
     const SIXTEEN: Tables = Tables::at(16);
+    const SEVENTEEN: Tables = Tables::at(17);
     match schema {
         9 => &NINE,
         10 => &TEN,
@@ -1746,7 +1799,8 @@ pub(crate) const fn tables(schema: u16) -> &'static Tables {
         13 => &THIRTEEN,
         14 => &FOURTEEN,
         15 => &FIFTEEN,
-        _ => &SIXTEEN,
+        16 => &SIXTEEN,
+        _ => &SEVENTEEN,
     }
 }
 
@@ -2556,7 +2610,7 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
     match schema {
         9 => take_entries::<ENTRY_9, 9>(rest.as_chunks().0, entries)?,
         10 => take_entries::<ENTRY_10, 10>(rest.as_chunks().0, entries)?,
-        11..=16 => {
+        11..=17 => {
             let (bytes, rest) = rest.split_first_chunk().ok_or(ReportError::Length)?;
             report.host.other_version_frames = take_count(bytes)?;
             match schema {
@@ -2576,10 +2630,23 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
                             match schema {
                                 15 => take_entries::<ENTRY_15, 15>(rest.as_chunks().0, entries)?,
                                 _ => {
+                                    let rest = match schema {
+                                        16 => rest,
+                                        _ => {
+                                            let (bytes, rest) = rest
+                                                .split_first_chunk()
+                                                .ok_or(ReportError::Length)?;
+                                            report.host.detector.declared = take_gauge(bytes)?;
+                                            rest
+                                        }
+                                    };
                                     let (own, seconds) = (rest.split_at_checked(count * ENTRY_16))
                                         .ok_or(ReportError::Length)?;
                                     let own = own.as_chunks().0;
-                                    take_entries::<ENTRY_16, 16>(own, entries)?;
+                                    match schema {
+                                        16 => take_entries::<ENTRY_16, 16>(own, entries)?,
+                                        _ => take_entries::<ENTRY_16, 17>(own, entries)?,
+                                    }
                                     let seconds = seconds.as_chunks().0;
                                     report.second_owners = take_second_owners(seconds, own)?;
                                 }
@@ -2596,6 +2663,10 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
 
 fn take_count(bytes: &[u8; 9]) -> Result<Option<u64>, ReportError> {
     Fields { bytes, at: 0 }.count()
+}
+
+fn take_gauge(bytes: &[u8; GAUGE]) -> Result<Gauge, ReportError> {
+    Fields { bytes, at: 0 }.gauge()
 }
 
 /// The report of `writer` whose sequence, seal time and host part are in `sealed`, with no entries.
@@ -2643,6 +2714,7 @@ fn take_host(
         self_suspect_us,
         nominations,
         clock: f.label(t.clock_trust)?,
+        declared: Gauge::Unavailable,
     };
     let entries_refused = f.count()?;
     debug_assert!(f.at == SEALED_LEN, "the fields cover the host part");
@@ -3526,6 +3598,13 @@ impl Writer {
                 .expect("a body holds each count of its schema's host part");
             let mut w = Wire { bytes, at: 0 };
             w.count(*count);
+            rest = left;
+        }
+        if host_len(schema) == Some(HOST_17) {
+            let (bytes, left) = rest
+                .split_first_chunk_mut::<GAUGE>()
+                .expect("a body holds the gauge at the end of its schema's host part");
+            Wire { bytes, at: 0 }.gauge(d.declared);
             rest = left;
         }
         // The buffer holds one entry's bytes for each entry after the host part.

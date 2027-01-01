@@ -197,6 +197,7 @@ mod verification {
                     self_suspect_us: None,
                     nominations: None,
                     clock: None,
+                    declared: Gauge::Unavailable,
                 },
                 producer_missing: Members::Unavailable,
                 recovery_io: Gauge::Unavailable,

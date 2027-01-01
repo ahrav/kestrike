@@ -305,6 +305,7 @@ impl Detector {
             self_suspect_us: census.suspect_left,
             nominations: Some(census.nominations),
             clock: None,
+            declared: Gauge::Unavailable,
         }
     }
 }
