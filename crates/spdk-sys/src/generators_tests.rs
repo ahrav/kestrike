@@ -769,6 +769,9 @@ fn the_read_of_the_output_directory_is_counted_in_regular_sources_alone() {
 /// The variable that names the kind of [`a_scratch_child_does_what_its_kind_names`].
 const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
 
+/// A directory's name with a line feed, a space and a byte that is no UTF-8.
+const RAW: &[u8] = b"line\nbyte \xff";
+
 /// A library for `LD_PRELOAD` whose `getuid` answers the id in `SPDK_SYS_SCRATCH_USER` and whose
 /// `statx` calls the C library's and, behind a read of `/`, changes the status as
 /// `SPDK_SYS_SCRATCH_SLASH` names it: under `group` the group id of `/` is the answered user id
@@ -777,8 +780,8 @@ const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
 /// `absent` it finds no entry at the kernel's file of the overflow id, and under `unread` it finds
 /// none there and changes `/` as under `root`. `fs::metadata` reads a status through the C
 /// library's `statx`, so a walk in a process under this library reads `/` as changed. Ahead of
-/// each call, `statx` and `realpath`, by which `fs::canonicalize` resolves a path, write
-/// `looked up ` and the path to standard error. The process needs a loader that takes
+/// each call, `statx` and `realpath`, by which `fs::canonicalize` resolves a path, add their name
+/// and the path to the records in `SPDK_SYS_SCRATCH_LOG`. The process needs a loader that takes
 /// `LD_PRELOAD` and a C library with a `statx` of its own, as glibc has from 2.28: the library
 /// calls the next `statx` and has no other read. `stx_uid` and `stx_gid` are the sixth and
 /// seventh `u32` of the kernel's `struct statx`, and `stx_mode` is its fifteenth `u16`.
@@ -786,6 +789,12 @@ const ANSWERED: &str = r#"
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 unsafe extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+fn looked_up(call: &str, path: &CStr) {
+    let log = std::env::var_os("SPDK_SYS_SCRATCH_LOG").unwrap();
+    let record = [call.as_bytes(), b" ", path.to_bytes(), b"\0"].concat();
+    let mut log = std::fs::File::options().append(true).open(log).unwrap();
+    std::io::Write::write_all(&mut log, &record).unwrap();
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn getuid() -> u32 {
@@ -796,7 +805,7 @@ pub unsafe extern "C" fn realpath(path: *const c_char, resolved: *mut c_char) ->
     let next = unsafe { dlsym(-1isize as *mut c_void, c"realpath".as_ptr()) };
     let next: unsafe extern "C" fn(*const c_char, *mut c_char) -> *mut c_char =
         unsafe { std::mem::transmute(next) };
-    eprintln!("looked up {}", unsafe { CStr::from_ptr(path) }.to_string_lossy());
+    looked_up("realpath", unsafe { CStr::from_ptr(path) });
     unsafe { next(path, resolved) }
 }
 #[unsafe(no_mangle)]
@@ -817,7 +826,7 @@ pub unsafe extern "C" fn statx(
     let hidden = ["absent", "unread"].contains(&slash);
     let hidden = hidden && named == c"/proc/sys/kernel/overflowuid";
     let path = if hidden { c"/proc/sys/kernel/no-overflowuid".as_ptr() } else { path };
-    eprintln!("looked up {}", named.to_string_lossy());
+    looked_up("statx", named);
     let read = unsafe { next(dir, path, flags, mask, status) };
     if read == 0 && named == c"/" {
         match slash {
@@ -837,13 +846,11 @@ pub unsafe extern "C" fn statx(
 /// Where `SCRATCH_CHILD` is set, in a child of the case below, this case does what the variable's
 /// value names:
 ///
-/// - `scratch` takes a directory from [`scratch`] under the label `child`, writes its path to
-///   standard error and removes it. On one test thread the harness writes the case's start line
-///   to standard output with no line feed, so a path on standard output would stand behind it and
-///   start no line.
+/// - `scratch` takes a directory from [`scratch`] under the label `child`, looks it up and removes
+///   it, and `raw` takes one from [`scratch_under`] in [`RAW`] of its working directory.
 /// - `standing` takes a directory from [`made`] in a directory of its own from [`scratch`], where
 ///   directories already stand at the two next names of the label, each with a file in it: the
-///   directory it takes is empty and each standing one keeps its file. It writes the path and
+///   directory it takes is empty and each standing one keeps its file. It looks the path up and
 ///   removes all of them. The maker's count is one of the process, and no other case runs in
 ///   this one, so the next names are known, and no earlier run left an entry at one.
 /// - `build-script` compiles the build script, `probe` links and runs the registry probe, and
@@ -856,8 +863,12 @@ fn a_scratch_child_does_what_its_kind_names() {
     match kind.as_str() {
         "scratch" => {
             let dir = scratch("child");
-            std::eprintln!("{}", dir.display());
+            assert!(dir.is_dir());
             fs::remove_dir(&dir).unwrap();
+        }
+        "raw" => {
+            let root = Path::new(OsStr::from_bytes(RAW));
+            assert!(scratch_under(&OnceLock::new(), root, "child").is_dir());
         }
         "standing" => {
             let root = scratch("child");
@@ -875,7 +886,7 @@ fn a_scratch_child_does_what_its_kind_names() {
             for dir in &standing {
                 assert!(dir.join("kept").is_file(), "{}", dir.display());
             }
-            std::eprintln!("{}", dir.display());
+            assert!(dir.is_dir());
             fs::remove_dir_all(&root).unwrap();
         }
         "build-script" => drop(crate::select_tests::compiled_build_script()),
@@ -912,7 +923,8 @@ fn a_scratch_child_does_what_its_kind_names() {
 ///   file, with `/` read as in the third row and with every directory as it stands: [`judgment`]
 ///   itself passes over no error of the read, also where the lineage is private. In these two
 ///   rows the child looks up no directory of the lineage, the root among them, so the error comes
-///   ahead of the root's first lookup; in every other row it looks one up.
+///   ahead of the root's first lookup; in every other row it looks the root up.
+/// - As `user`, with a root of its own named [`RAW`], the child takes a directory in that root.
 ///
 /// A refused child fails with the refusal's text on a line of its own, and the output directory
 /// then holds no directory of the child's label and process id that did not stand ahead of the
@@ -963,8 +975,13 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         ("scratch", overflow, "user", by_slash()),
         ("scratch", user, "unread", by_file.clone()),
         ("scratch", user, "absent", by_file),
+        ("raw", user, "", None),
     ];
+    let (log, raw) = (dir.join("looked-up"), dir.join(OsStr::from_bytes(RAW)));
+    fs::DirBuilder::new().mode(0o700).create(&raw).unwrap();
     for (kind, id, slash, refusal) in rows {
+        let out = if kind == "raw" { &raw } else { out };
+        fs::write(&log, "").unwrap();
         let entries = || {
             let entries = fs::read_dir(out).unwrap();
             entries.map(|entry| entry.unwrap().file_name().into_encoded_bytes())
@@ -977,6 +994,7 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
             .env(SCRATCH_CHILD, kind)
             .env("SPDK_SYS_SCRATCH_USER", id.to_string())
             .env("SPDK_SYS_SCRATCH_SLASH", slash)
+            .env("SPDK_SYS_SCRATCH_LOG", &log)
             .env("LD_PRELOAD", "./libanswered.so")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -989,19 +1007,19 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
         let said = said.join("\n");
         let row = format!("{kind} as the user id {id}, `/` read as {slash:?}:\n{said}");
-        let in_the_lineage = |line: &str| {
-            let path = line.strip_prefix("looked up ").map(fs::canonicalize);
-            path.is_some_and(|path| path.is_ok_and(|path| out.starts_with(path)))
-        };
+        let records = crate::select_tests::records(&log);
+        let mut looked_up = records.iter().flat_map(|(_, path)| fs::canonicalize(path));
+        let unread = ["absent", "unread"].contains(&slash);
         assert_eq!(
-            said.lines().any(in_the_lineage),
-            !["absent", "unread"].contains(&slash),
-            "a lookup of the output directory's lineage by the child {row}"
+            looked_up.any(|path| path == out || (unread && out.starts_with(path))),
+            !unread,
+            "a lookup of the output directory or its lineage, in {records:?}, by the child {row}"
         );
         let Some(refusal) = refusal else {
-            let taken = out.join(&name).display().to_string();
+            let taken = out.join(&name).into_os_string().into_encoded_bytes();
+            let mut paths = records.iter().map(|(_, path)| path.as_os_str().as_bytes());
             assert!(
-                output.status.success() && said.lines().any(|line| line.starts_with(&taken)),
+                output.status.success() && paths.any(|path| path.starts_with(&taken)),
                 "the child took no directory {row}"
             );
             continue;
