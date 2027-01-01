@@ -60,10 +60,11 @@ use crate::storage::{BufferArena, IO_UNIT};
 
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::Crc32c;
-use crate::storage::recovery::checkpoint::Checkpoint;
+use crate::storage::recovery::checkpoint::{CHUNKS_REFUSED, Checkpoint};
 use crate::storage::recovery::compact_unit_tests::compact_slot;
 use crate::storage::recovery::delta::{self, Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed_bodies, packed_in, pad_unit, short_body, wide};
+use crate::storage::recovery::sealed_tests::magic_alone;
 use crate::storage::recovery::{CaptureEntry, FormatId, LoadCause, LoadRefusal, Slot, encode_in};
 use crate::storage::store::Key;
 
@@ -2809,6 +2810,53 @@ fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
     cell.damaged(word);
     let marked = std::fs::read_to_string(place("cell-lifecycle.lock")).unwrap();
     assert!(marked.contains(&own), "the step's own marks: {marked}");
+}
+
+/// A step whose decode behind its write gives another answer than the failed chunk check ends with no record, also where
+/// the second read gave every byte as the step wrote it: the class is what the cache's decoder said and no word of the
+/// step's. The attempt stays.
+///
+/// Rejects a step that compares the second read with what it wrote and states the class unasked.
+#[test]
+fn a_step_whose_decode_behind_its_write_disagrees_leaves_no_record() {
+    for (left, word) in [
+        (Left::Slot, Word::CheckpointUnit),
+        (Left::Suffix, Word::JournalCertified),
+    ] {
+        let arena = left.arena();
+        let mut cell = Cell::filled(&arena, left);
+        let pristine = cell.device();
+        let device = |stepping: &Stepping<'_>, rig: &mut Sim<'_>| {
+            let planted = RefCell::new(None);
+            let attempt = |target: Target, range: [u64; 2]| {
+                (stepping.attempt)(target, range)?;
+                match target {
+                    // The decoder's job of the slot ends with no answer.
+                    Target::Unit(_) => CHUNKS_REFUSED.set(true),
+                    // The decoder of a block admits it unchecked.
+                    Target::Lsn(_) => drop(planted.replace(Some(magic_alone()))),
+                }
+                Ok(())
+            };
+            let (stored, pattern) = (&stepping.stored, stepping.pattern);
+            let found = damage::struck(rig, stored, pattern, stepping.word, &attempt);
+            CHUNKS_REFUSED.set(false);
+            found
+        };
+        let ended = cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), device));
+        assert_eq!(ended, (1, String::new()), "{word:?}");
+        let stands = |name: &str| cell.cycle.dir().join(name).exists();
+        assert!(stands("cell-struck.2"), "{word:?}: the attempt");
+        assert!(!stands("cell-damage.2"), "{word:?}: a record");
+        let (written, mut changed) = (cell.device(), 0);
+        for (now, ahead) in written.iter().zip(&pristine) {
+            changed += usize::from(now != ahead);
+        }
+        assert_eq!(
+            changed, 4,
+            "{word:?}: premise: the step wrote its burst alone"
+        );
+    }
 }
 
 /// The step's bind takes the admission of a gated start's bind ahead of the binder: beside another holder of it, such as
