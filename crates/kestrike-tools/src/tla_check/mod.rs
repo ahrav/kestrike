@@ -48,4 +48,6 @@ pub use log::{
     takes_step, uncovered,
 };
 #[cfg(target_os = "linux")]
+pub(crate) use run::sole_entry;
+#[cfg(target_os = "linux")]
 pub use run::{RunFailure, run_case};
