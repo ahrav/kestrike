@@ -32,7 +32,9 @@ enum Unread {
     Zone,
 }
 
-fn relisted_behind_the_gone_mark() -> (Cell, Host, Entry) {
+/// The candidate's entry stands gone by the loop's own write with no attach behind it, and the census keeps
+/// shard 1's slot on the candidate.
+fn behind_the_gone_mark() -> (Cell, Host, Entry) {
     let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
     let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
     let reserved = slot(&cell, 1).unwrap();
@@ -43,8 +45,22 @@ fn relisted_behind_the_gone_mark() -> (Cell, Host, Entry) {
     run(&mut cell, 260, |cell| gone(cell, 1, candidate));
     assert_eq!(slot(&cell, 1), Some(reserved));
     assert_eq!(detach_requests(&cell, 1, candidate), 1);
+    (cell, candidate, reserved)
+}
+
+fn relisted_behind_the_gone_mark() -> (Cell, Host, Entry) {
+    let (mut cell, candidate, reserved) = behind_the_gone_mark();
     (cell.fixture.world).attach(volume(1), instance(candidate.get()));
     (cell, candidate, reserved)
+}
+
+/// Queues one survey's volume listing that omits the candidate's instance, whatever the provider holds.
+fn omit_once(cell: &mut Cell, candidate: Host) {
+    let shown = instance(candidate.get());
+    let mut rows = cell.fixture.world.volumes.clone();
+    let row = rows.iter_mut().find(|row| row.volume == volume(1));
+    (row.unwrap().attachments).retain(|id| id != shown.as_str());
+    cell.fixture.world.faults.surveys.push_back(rows);
 }
 
 /// `Wait::Store` makes shard 2 unreadable only during actuation, so the survey plans the detach.
@@ -207,10 +223,7 @@ fn one_listing_that_omits_an_attached_instance_keeps_the_slot_and_its_detach_is_
     assert_eq!(ran(&outcomes, detach), sent);
     assert!(shows(&cell, candidate), "the instance stays attached");
     let shown = instance(candidate.get());
-    let mut rows = cell.fixture.world.volumes.clone();
-    let row = rows.iter_mut().find(|row| row.volume == volume(1));
-    (row.unwrap().attachments).retain(|id| id != shown.as_str());
-    cell.fixture.world.faults.surveys.push_back(rows);
+    omit_once(&mut cell, candidate);
     let (survey, outcomes) = round(&mut cell, None);
     let view = survey.observation().zone.as_ref().unwrap();
     let listing = view.listing(volume(1)).unwrap();
@@ -242,6 +255,84 @@ fn one_listing_that_omits_an_attached_instance_keeps_the_slot_and_its_detach_is_
     assert_eq!(ran(&outcomes, release), Some((Verdict::Advance, None)));
     assert_eq!(slot(&cell, 1), None);
     cell.clean();
+}
+
+/// What the loop reads between two surveys starts the count again. The provider accepts the detach of the
+/// relisted instance and leaves it attached, one survey's listing omits it, and a read of the volume follows
+/// that survey: a step's listing that shows the instance (`ZoneLoop::saw`), a step's listing that does not
+/// read (`ZoneLoop::unread`), or a survey that reads no listing at all (`ZoneLoop::none_listed`). The instance
+/// detaches ahead of the next survey, and the slot leaves as that survey counts it: the omission ahead of the
+/// read counts for nothing. The case makes each read by the loop's own call. No step of this scene reads the
+/// volume behind a survey that omits the instance: the plan holds the candidate's detach on a survey that
+/// shows it alone, and under another shard's name it holds no step on another host's entry.
+#[test]
+fn a_read_between_two_surveys_that_omit_the_instance_starts_the_count_again() {
+    for read in ["shown", "unread", "none listed"] {
+        let (mut cell, candidate, reserved) = relisted_behind_the_gone_mark();
+        let release = release_of(reserved);
+        (cell.fixture.world.faults.detach).push_back(DetachFault::Lingers);
+        round(&mut cell, None);
+        assert_eq!(detach_requests(&cell, 1, candidate), 2, "{read}");
+        omit_once(&mut cell, candidate);
+        let (survey, _) = round(&mut cell, None);
+        let view = survey.observation().zone.as_ref().unwrap();
+        let shown = instance(candidate.get());
+        let listing = view.listing(volume(1)).unwrap();
+        assert!(!view.late_volumes && !listing.iter().any(|id| id == shown.as_str()));
+        assert!(shows(&cell, candidate), "{read}");
+        match read {
+            "shown" => (cell.zone).saw(&mut BTreeMap::new(), volume(1), &cell.listed(1)),
+            "unread" => cell.zone.unread(volume(1)),
+            _ => cell.zone.none_listed(),
+        }
+        (cell.fixture.world).detach(volume(1), shown);
+        let (_, outcomes) = settled_release(&mut cell, reserved, None);
+        let released = Some((Verdict::Advance, None));
+        assert_eq!(ran(&outcomes, release), released, "{read}");
+        assert_eq!(slot(&cell, 1), None, "{read}");
+    }
+}
+
+/// A gone write of the loop brings the date of its own first listing. With no attach behind the mark, the two
+/// listings of that write are the two settled omissions, and the survey behind it plans the slot's release, on
+/// the tick of the rule of one omission.
+#[test]
+fn the_survey_behind_the_loop_s_own_gone_write_releases_the_slot() {
+    let (mut cell, candidate, reserved) = behind_the_gone_mark();
+    let release = release_of(reserved);
+    let (survey, outcomes) = round(&mut cell, None);
+    let steps = &survey.plan().steps;
+    assert!(steps.contains(&release), "{steps:?}");
+    assert_eq!(ran(&outcomes, release), Some((Verdict::Advance, None)));
+    assert_eq!(slot(&cell, 1), None);
+    assert_eq!(detach_requests(&cell, 1, candidate), 1);
+    cell.clean();
+}
+
+/// A count stands behind the gone entries of its instance alone. A new entry of the candidate binds the
+/// instance on one survey whose listing omits it, which drops the settled count of the first gone entry, and
+/// another writer marks the new entry gone: the slot leaves behind two settled omissions counted from that
+/// mark, where the first entry's count releases it on the next survey.
+#[test]
+fn a_settled_count_does_not_outlive_a_new_entry_of_its_instance() {
+    let (mut cell, candidate, reserved) = behind_the_gone_mark();
+    let release = release_of(reserved);
+    plant_volume(&cell, 1, |held| {
+        held.push(EventKind::Attach, candidate, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(instance(candidate.get()));
+    });
+    let (survey, _) = round(&mut cell, None);
+    let steps = &survey.plan().steps;
+    assert!(!steps.contains(&release), "{steps:?}");
+    assert!(!shows(&cell, candidate));
+    plant_volume(&cell, 1, |held| {
+        let (seq, _) = held.latest_entry(candidate).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().kind = EventKind::Gone;
+    });
+    let (_, outcomes) = settled_release(&mut cell, reserved, None);
+    assert_eq!(ran(&outcomes, release), Some((Verdict::Advance, None)));
+    assert_eq!(slot(&cell, 1), None);
 }
 
 /// A successor loop starts with an empty request memory. Three surveys read the candidate lost and still list
@@ -407,10 +498,7 @@ fn a_late_listing_that_omits_a_relisted_instance_keeps_the_slot() {
     let (detach, release) = (detach_of(candidate), release_of(reserved));
     let shown = instance(candidate.get());
     for tick in 0..3 {
-        let mut rows = cell.fixture.world.volumes.clone();
-        let row = rows.iter_mut().find(|row| row.volume == volume(1));
-        (row.unwrap().attachments).retain(|id| id != shown.as_str());
-        cell.fixture.world.faults.surveys.push_back(rows);
+        omit_once(&mut cell, candidate);
         cell.fixture.world.faults.late.1 = true;
         let (survey, outcomes) = round(&mut cell, None);
         cell.fixture.world.faults.late.1 = false;

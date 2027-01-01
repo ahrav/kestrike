@@ -611,7 +611,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// that listing's read, and the instance is settled at each such survey `detach_settle_us` or more behind
     /// that date. A gone write brings the date of its own first listing ([`Self::release`]). A survey or a step
     /// whose listing shows the instance, comes late or does not read whole starts the count again
-    /// ([`Self::saw`], [`Self::unread`]). Returns the settled instances by volume, at the survey's time `at`.
+    /// ([`Self::saw`], [`Self::unread`]), and so does a survey that reads an attach or an ended entry of the
+    /// volume that binds the instance, so a count stands behind the gone entries of its instance alone. A survey
+    /// that does not read a shard's own records drops that shard's counts. Returns the settled instances by
+    /// volume, at the survey's time `at`.
     pub(super) fn settle(&mut self, view: &ZoneView, at: u64) -> BTreeSet<(VolumeId, InstanceId)> {
         let last = std::mem::take(&mut self.survey.omitted);
         let settle_us = self.bounds.config().detach_settle_us;
@@ -626,6 +629,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let gone = |event: &&AttachmentEvent| event.kind == EventKind::Gone;
             let bound = volume.events.iter().filter(gone);
             for instance in bound.filter_map(|event| event.instance).filter(omits) {
+                if bound_instance(volume, instance) {
+                    continue;
+                }
                 let key = (volume.volume, instance);
                 let first = last.get(&key).map(|first| first.unwrap_or(at));
                 let old = |first: &u64| at.saturating_sub(*first) >= settle_us;
