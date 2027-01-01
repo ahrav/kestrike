@@ -3,6 +3,7 @@
 use super::dispatch::Module;
 use super::{Case, CaseFields, Expected, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
+use crate::json::Integer;
 
 #[cfg(test)]
 #[path = "tail_tests.rs"]
@@ -534,6 +535,31 @@ const CONTROLS: [Control; 48] = [
         "counted.filter(o => (if (s.record.rows.contains(o)) s.record.tails.get(o) else s.objects.get(o).place.tail) == u)")]),
 ];
 
+fn stepped(
+    name: String,
+    invariant: &str,
+    settings: Settings,
+    parts: Parts,
+) -> Result<CaseFields, Refusal> {
+    let recipe: Vec<String> = parts.concat().into_iter().map(String::from).collect();
+    let bound = recipe.len().to_string();
+    let mut settings = settings.to_vec();
+    settings.push(("BOUND", &bound));
+    let case = Case::try_from(CaseFields {
+        invariant: Some(invariant.into()),
+        expected: Expected::Violation,
+        trace: Some(Integer::from(recipe.len() + 1)),
+        recipe,
+        ..forms::declaration(FAMILY_NAME, name)
+    })?;
+    Ok(forms::settled(case, &settings)?.fields().clone())
+}
+
+fn owned(mutations: &[forms::Mutation]) -> Vec<(String, String)> {
+    let pair = |&(old, new): &forms::Mutation| (old.to_owned(), new.to_owned());
+    mutations.iter().map(pair).collect()
+}
+
 fn progress(name: &str) -> CaseFields {
     CaseFields {
         temporal: Some("progress".into()),
@@ -546,7 +572,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for (name, invariant, settings, mutations) in SEARCHES {
         let search = Case::try_from(CaseFields {
             invariant: Some(invariant.into()),
-            mutations: forms::owned(mutations),
+            mutations: owned(mutations),
             ..forms::declaration(FAMILY_NAME, format!("{FAMILY_NAME}-{name}"))
         })?;
         cases.push(forms::settled(search, settings)?);
@@ -556,7 +582,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     for (name, settings, parts, outcome) in RUNS {
         let name = format!("{FAMILY_NAME}-reach-{name}");
-        let run = forms::stepped(FAMILY_NAME, name, "unreached", settings, parts)?;
+        let run = stepped(name, "unreached", settings, parts)?;
         let turn = run.recipe.len();
         cases.push(Case::try_from(CaseFields {
             extra: format!("  val unreached = not(turn == {turn} and {outcome})\n"),
@@ -566,13 +592,13 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for (name, invariant, settings, parts, mutations) in CONTROLS {
         let name = format!("{FAMILY_NAME}-control-{name}");
         cases.push(Case::try_from(CaseFields {
-            mutations: forms::owned(mutations),
-            ..forms::stepped(FAMILY_NAME, name, invariant, settings, parts)?
+            mutations: owned(mutations),
+            ..stepped(name, invariant, settings, parts)?
         })?);
     }
     let starved = Case::try_from(CaseFields {
         expected: Expected::Violation,
-        mutations: forms::owned(&[(
+        mutations: owned(&[(
             "val leaves = tailAt(t).step == \"open\"",
             "val leaves = tailAt(t).step == \"open\" and fillsOf(st, t).size() > 1",
         )]),

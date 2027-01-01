@@ -360,34 +360,6 @@ pub(super) fn mutant(
     Case::try_from(f)
 }
 
-/// The fields of a case that takes the recipe of `parts` under `settings` and a `BOUND` of the recipe's length, and
-/// ends in a violation of `invariant` at the recipe's last step.
-pub(super) fn stepped(
-    family: &str,
-    name: String,
-    invariant: &str,
-    settings: &[(&str, &str)],
-    parts: &[&[&str]],
-) -> Result<CaseFields, Refusal> {
-    let recipe: Vec<String> = parts.concat().into_iter().map(String::from).collect();
-    let bound = recipe.len().to_string();
-    let mut settings = settings.to_vec();
-    settings.push(("BOUND", &bound));
-    let case = Case::try_from(CaseFields {
-        invariant: Some(invariant.into()),
-        expected: Expected::Violation,
-        trace: Some(Integer::from(recipe.len() + 1)),
-        recipe,
-        ..declaration(family, name)
-    })?;
-    Ok(settled(case, &settings)?.fields().clone())
-}
-
-pub(super) fn owned(mutations: &[Mutation]) -> Vec<(String, String)> {
-    let pair = |&(old, new): &Mutation| (old.to_owned(), new.to_owned());
-    mutations.iter().map(pair).collect()
-}
-
 /// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `<family>Case`.
 ///
 /// # Errors
