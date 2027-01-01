@@ -4793,17 +4793,9 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         (0, none.clone())
     );
     let saturated = |_: &Cell| page(T, true, Vec::new());
-    // Every object on object 1's page, and no other, leaves the retained set.
-    let on_page: Vec<u8> = {
-        let config = Config::host_loss(1);
-        let mut draws = Draws::record(config.root);
-        let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
-        let cell = &fleet.cells[0];
-        let page = cell.page_key(1);
-        let objects = cell.world.objects.iter().map(|object| object.n);
-        objects.filter(|&n| cell.page_key(n) == page).collect()
-    };
-    assert_eq!(settled("saturated", &saturated, T), (0, on_page));
+    // Every object on object 1's page, and no other, leaves the retained set. They are written out, since a routing that
+    // `Cell::page_key` gets wrong would be wrong in a list that asks it too.
+    assert_eq!(settled("saturated", &saturated, T), (0, vec![1, 2, 5, 7]));
     // A key of another page beside the object's key is a page the warm loader refuses.
     let off_page = |cell: &Cell| {
         let own = cell.page_key(1);
