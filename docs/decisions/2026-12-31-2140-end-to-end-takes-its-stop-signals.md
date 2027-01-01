@@ -65,11 +65,12 @@ and the samples file then states the close as unanswered.
   unwound among them: a samples file at the limit of a file's size stops the
   run with the driver's sentence of a file that is not written whole, and
   the client's stop follows. Behind a stop whose
-  report holds no release it attempts the run's lines once and the run's
+  report holds no release, and in the frame of a stop that unwinds, it
+  attempts the run's lines once and the run's
   sentence once, of bytes that were formed ahead of the stop's call, and drops
   the result of each: the process gives no exit status there, so a write
   that is refused forms no text and changes neither the sentence nor the
-  stay.
+  stay, nor the unwind's way on.
 
 **Reason.** By the hosted client's contract
 (`docs/agents/hosted-client.md`) nothing stops the runtime for a service: a
@@ -147,9 +148,10 @@ their first write whether the client is stopped: behind a stop that reported
 a release and, each in a child that was started with `SIGXFSZ` at its default
 action, behind one that unwound and behind one that reported none, where the
 streams read as well that the process ignores that signal. A second case
-holds, in such a child, that an output that refuses the run's lines behind a
-stop that reported no release leaves the run's own sentence on the error
-stream, and the stay. A third holds the guard of a program that stays: a
+holds, in such children, that an output that refuses the run's lines leaves
+the run's own sentence on the error stream behind a stop that reported no
+release, with the stay, and behind one that unwound, with the unwind. A third
+holds the guard of a program that stays: a
 child under the library's guard, behind a contained start and behind a stop
 that reported no release, sends itself `SIGTERM` behind the body's return
 and stands. No run on a device stands behind this entry, and no run

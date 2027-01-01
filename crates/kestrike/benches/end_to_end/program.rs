@@ -122,7 +122,8 @@
 //! the read of its words to the report behind the stop. A panic that unwinds to it, the
 //! polling thread's own among them, which the stop hands on, has dropped the runtime on its
 //! way where one was started, and the drop takes the stop's path. Where the stop itself hands
-//! such a panic on, the program writes the run's report in the stop's frame, under the three
+//! such a panic on, the program attempts the run's report once in the stop's frame, as behind
+//! a stop whose report holds no release and under the three
 //! signals of a refused write that it set ignored ahead of its client's start,
 //! and the unwind then goes on. The program then parks for good and gives no exit status: the
 //! process stays, with its memory, until it is ended from outside. The guard takes a panic of
@@ -236,7 +237,10 @@
 //!   no byte of the run's lines or of its sentence ahead of the return of that client's
 //!   stop. [`ran`] forms the lines and writes none, and [`run`] writes the report behind
 //!   the stop: behind a report of the stop that holds a release or none, and in the stop's
-//!   frame where the stop unwinds, ahead of the unwind's way on. So a stream that
+//!   frame where the stop unwinds, ahead of the unwind's way on. There [`run`] attempts the
+//!   report once, as behind a report that holds no release: the process gives no exit
+//!   status behind such an unwind either, so no text is formed for a write that is refused,
+//!   which changes neither the run's sentence nor the unwind's way on. So a stream that
 //!   takes no byte holds a program whose client is stopped, and never one with its device and
 //!   its port.
 //! - ACTIVATION FIRST: the driver is called, and with it the first key of the tape is offered,
@@ -545,7 +549,8 @@ pub(super) fn started<R>(
 /// adapter. Returns the run's lines for the output, of which it writes no byte, and the run's
 /// exit status with its sentence: the caller writes both behind the client's stop, as
 /// [`printed`] and [`closed`] write them, or attempts both once, as [`attempted`] does, where
-/// that stop's report holds no release. The adapter asks `children`, where the run
+/// that stop's report holds no release or that stop unwinds. The adapter asks `children`,
+/// where the run
 /// has them, for the volume's page at the two bounds of the saturation's span; they end with
 /// the adapter, as this call returns, at every end of it. A STOP SIGNAL REACHES THE CLIENT'S
 /// STOP: a signal that asks the program to stop ends the wait at its next pass and the
@@ -655,8 +660,9 @@ pub(super) fn printed(lines: &str, ended: Ended, out: &mut dyn Write) -> Ended {
     }
 }
 
-/// One attempt at the report of a run behind a stop whose report holds no release, where the
-/// process gives no exit status: `lines`, the run's lines, on `out`, as [`written`] writes
+/// One attempt at the report of a run behind a stop whose report holds no release or that
+/// unwinds, where the process gives no exit status: `lines`, the run's lines, on `out`, as
+/// [`written`] writes
 /// them, and `said`, the line of the run's sentence, on `err`. Every byte of both was formed
 /// ahead of the call of that stop. The result of each attempt is dropped and no text is
 /// formed here: a write that is refused changes neither the attempt behind it nor what the
@@ -796,7 +802,9 @@ impl Running for Runtime {
 /// were formed ahead of the stop's call, the sentence's line among them. The result of
 /// each is dropped, since the process gives no exit status: no text is formed for a write
 /// that is refused, and the stay follows whatever the streams took. Where the stop
-/// unwinds, the report is written in this frame and the unwind then goes on from this call.
+/// unwinds, the report is [`attempted`]'s in this frame as well, since the process gives no
+/// exit status behind such an unwind either, and the unwind then goes on from this call
+/// whatever the streams took.
 ///
 /// NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: `writes` sets the three signals of a refused
 /// write ignored as the library's `native::ignore_write_signals` does, between the children
@@ -867,14 +875,16 @@ pub(super) fn run<R: Running, G>(
     let (lines, ended) = ran(running.handle(), &order, children);
     // A CONTAINED CLIENT KEEPS ITS PROCESS: the line of the run's sentence is formed here,
     // ahead of the client's stop, so nothing is formed behind a stop whose report holds no
-    // release.
+    // release or that unwinds.
     let said = ended.1.as_ref().map(|said| format!("{NAME}: {said}\n"));
     // THE STOP STANDS AHEAD OF THE REPORT: a stop that unwinds leaves the report unwritten,
-    // so this frame writes it and hands the unwind on.
+    // so this frame attempts it once, as behind a report with no release, and hands the
+    // unwind on: the process gives no exit status there either, and the result of neither
+    // attempt is read.
     let report = match catch_unwind(AssertUnwindSafe(|| running.stop())) {
         Ok(report) => report,
         Err(unwinding) => {
-            closed(printed(&lines, ended, out), err);
+            attempted(&lines, said.as_deref(), out, err);
             resume_unwind(unwinding)
         }
     };

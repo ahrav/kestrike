@@ -2172,44 +2172,59 @@ fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sente
 }
 
 /// The child of the case below: the program's body under `load` over [`missing_a_read_back`]
-/// in `room`, whose client's stop reports no release, with [`Shut`] as its output. It leaves
-/// the bytes of the body's error stream in the file `err`, and ends at status 3 where the
-/// body stays behind the sentence of a stop that returned on a containment's notice, and at
-/// status 4 otherwise.
-fn refused(room: &Path) -> ! {
+/// in `room`, with [`Shut`] as its output, whose client's stop ends as `row` names it,
+/// `unreleased` with a report that holds no release and `unwinding` by a panic. It leaves
+/// the bytes of the body's error stream in the file `err`. It ends at status 3 where the
+/// body stays behind the first, with the sentence of a stop that returned on a containment's
+/// notice, at status 5 where the body unwound behind the second, and at status 4 otherwise.
+fn refused(row: &str, room: &Path) -> ! {
+    let stops = match row {
+        "unreleased" => Stops::Unreleased,
+        "unwinding" => Stops::Unwinds,
+        _ => panic!("a row of the case: {row}"),
+    };
     let (double, mut err) = (missing_a_read_back(), Vec::new());
-    let (writes, stops) = (kestrike::native::ignore_write_signals, Stops::Unreleased);
+    let writes = kestrike::native::ignore_write_signals;
     let ended = bodied(room, double, "load", stops, writes, &mut Shut, &mut err);
     fs::write(room.join("err"), &err).expect("the sentence's file");
     let notice = "the hosted client's stop returned on a containment's notice: ";
-    match ended {
-        Some(Behind::Stays(why)) if why.starts_with(notice) => std::process::exit(3),
+    match (stops, ended) {
+        (Stops::Unreleased, Some(Behind::Stays(why))) if why.starts_with(notice) => {
+            std::process::exit(3)
+        }
+        (Stops::Unwinds, None) => std::process::exit(5),
         _ => std::process::exit(4),
     }
 }
 
-/// A CONTAINED CLIENT KEEPS ITS PROCESS, the report behind a stop whose report holds no
-/// release: an output that refuses the run's lines changes nothing of what comes behind
-/// them. The case is a child, started as the children of the case above are: the body of a
-/// `load` run whose read-back of key 8 misses, over a client whose stop reports no release
-/// and an output that takes no byte. The error stream holds the run's own sentence and no
-/// other byte, and the body returns the stay behind the sentence of a containment's notice.
+/// A CONTAINED CLIENT KEEPS ITS PROCESS and THE STOP STANDS AHEAD OF THE REPORT, the report
+/// behind a stop that leaves the process no
+/// exit status: an output that refuses the run's lines changes nothing of what comes behind
+/// them. Each row is a child, started as the children of the case above are: the body of a
+/// `load` run whose read-back of key 8 misses, over an output that takes no byte and a
+/// client whose stop reports no release in the one row and unwinds in the other. In both the
+/// error stream holds the run's own sentence and no other byte. Behind the first the body
+/// returns the stay behind the sentence of a containment's notice, and behind the second
+/// the unwind goes on through the body.
 ///
 /// A body that gave such a run the end of a line that is not written whole leaves
 /// `a line is not written whole: shut` on the error stream in the place of the run's
-/// sentence. One that stopped at the refused write leaves the error stream empty.
+/// sentence, in the one row or in both. One that stopped at the refused write leaves the
+/// error stream empty.
 #[test]
 fn behind_a_stop_with_no_release_an_output_that_refuses_the_lines_keeps_the_run_s_sentence() {
     const CASE: &str =
         "behind_a_stop_with_no_release_an_output_that_refuses_the_lines_keeps_the_run_s_sentence";
-    if let Some(room) = std::env::var_os(ROOM) {
-        refused(Path::new(&room));
+    if let (Some(row), Some(room)) = (std::env::var_os(ROW), std::env::var_os(ROOM)) {
+        refused(row.to_str().expect("a row is text"), Path::new(&room));
     }
-    let dir = scratch("refused");
-    let ended = again(CASE, &["--default-signal=XFSZ"], "", &dir.0);
-    let left = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap_or_default();
-    assert_eq!(ended, (Some(3), None), "{}", left("stdout"));
-    assert_eq!(left("err"), MISSED);
+    for (row, status) in [("unreleased", 3), ("unwinding", 5)] {
+        let dir = scratch("refused");
+        let ended = again(CASE, &["--default-signal=XFSZ"], row, &dir.0);
+        let left = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap_or_default();
+        assert_eq!(ended, (Some(status), None), "{row}: {}", left("stdout"));
+        assert_eq!(left("err"), MISSED, "{row}");
+    }
 }
 
 /// The child of the case below: the program's body in `room` under the library's guard of
