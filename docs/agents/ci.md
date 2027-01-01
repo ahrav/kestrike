@@ -4015,7 +4015,16 @@ owner-side case, which drives a lab build of the owner program by its words and
 binds and releases its volume itself, and the second sends its kill inside the
 case, outside the lane's kill custody. The lane credits neither until the
 platform owner has ruled the rows and, with them, the custody of a device
-holder outside the case's process group. A profile credits only on a row where
+holder outside the case's process group. A profile that moves its kill
+under the lane's kill custody declares `kill` for the role, and the manifest
+check refuses that role until the table `KILL_PARKS` of
+`crates/kestrike-tools/src/hardware_lane/manifest.rs` holds a row for its
+case: a row takes a case whose every park behind a stop that is not shown
+goes through `hold` or `hold_once` of
+`crates/kestrike/src/storage/device/spdk/connect.rs`, and for a case that
+parks in another way the same change adds that kind of park to the check
+with the condition that makes the kill safe.
+A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. `judge`
