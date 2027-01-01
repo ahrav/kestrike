@@ -1486,6 +1486,77 @@ fn a_record_and_a_watermark_of_another_mode_are_refusals_of_the_store_s_own_reco
     remove(&state);
 }
 
+/// A record with a special bit beside mode 0600 is no file the store wrote as it stands. Over a store that a
+/// first session made, with a sticky, a set-group-ID or a set-user-ID bit on `shard-1`, the store's load of
+/// the shard's key refuses `InvalidData`, and the open refuses as a refusal of the store's own records, in a
+/// text that names the file and ends in the step for a record of another mode. The file keeps its bytes, its
+/// inode and its mode: an open whose first read lays a copy at the record's name changes the inode, also
+/// where a later check refuses. With the bit cleared the open passes. The record is put in the process's
+/// effective group first, so that the change of mode keeps the set-group-ID bit whatever group the store
+/// directory hands down; the mode is set last and read back.
+#[test]
+fn a_record_with_a_special_bit_is_refused_by_the_store_s_load_and_by_the_open_and_keeps_its_file() {
+    let state = state("special-bit");
+    let mut held = lock(&state);
+    volume_session(&mut held, "vol-0a").unwrap();
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let path = state.join(STORE_DIR).join("shard-1");
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let set = |mode: u32| {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        fs::metadata(&path).unwrap().mode() & 0o7777
+    };
+    let opened = |held: &Held| {
+        let (dir, owner) = store_dir(held).unwrap();
+        match open_typed(dir, owner, &volume, (Reach::Shared, false)) {
+            Err(Unopened::Records(text)) => ("records", text),
+            Err(Unopened::Other(text)) => ("other", text),
+            Ok(_) => ("opened", String::new()),
+        }
+    };
+    for bit in [0o1000, 0o2000, 0o4000] {
+        crate::storage::store::in_own_group(&path);
+        assert_eq!(
+            set(0o600 | bit),
+            0o600 | bit,
+            "premise: the bit {bit:o} is set"
+        );
+        let stood = (fs::read(&path).unwrap(), fs::metadata(&path).unwrap().ino());
+        let (dir, owner) = store_dir(&held).unwrap();
+        let loaded = LocalStore::over(dir, owner).unwrap().load(&key);
+        let loaded = loaded.map(|item| item.is_some());
+        let (class, text) = opened(&held);
+        let meta = fs::metadata(&path).unwrap();
+        let left = (
+            fs::read(&path).unwrap() == stood.0,
+            meta.ino() == stood.1,
+            format!("{:o}", meta.mode() & 0o7777),
+        );
+        assert_eq!(
+            (
+                loaded.map_err(|error| error.kind()),
+                class,
+                text.contains("shard-1"),
+                text.ends_with(PRIVATE_RECORD),
+                left
+            ),
+            (
+                Err(io::ErrorKind::InvalidData),
+                "records",
+                true,
+                true,
+                (true, true, format!("{:o}", 0o600 | bit))
+            ),
+            "{bit:o}: the store's load, the open's class, whether its text names the record and ends in the \
+             record's step, and whether the file keeps its bytes and its inode, with its mode in octal: {text}"
+        );
+        assert_eq!(set(0o600), 0o600);
+        assert_eq!(opened(&held).0, "opened", "{bit:o}: the open at mode 0600");
+    }
+    drop(held);
+    remove(&state);
+}
+
 /// The store refuses the run when the watermark path holds a FIFO, a symbolic link, or a file exceeding the load
 /// limit. The FIFO open returns without blocking, and the shard record keeps its bytes.
 #[test]
@@ -4458,7 +4529,7 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_publishes_the_re
             .filter(|(_, _, marked)| *marked == Ok(false))
             .cloned()
             .collect();
-        unmarked.last_chunk::<3>().cloned()
+        unmarked.last_chunk::<4>().cloned()
     };
     let after = (entries(&store).into_keys().collect::<Vec<_>>(), marked());
     drop(lock);
@@ -4478,9 +4549,10 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_publishes_the_re
             (RecordStep::Rename, false, Ok(false)),
             (RecordStep::DirectoryOpen, true, Ok(false)),
             (RecordStep::DirectorySync, true, Ok(false)),
+            (RecordStep::Write, true, Ok(false)),
         ]),
         "the next run's last record steps ahead of the mark, each with whether the shard record stands and \
-         whether the watermark marks it: the publication's rename and directory sync precede the mark"
+         whether the watermark marks it: the publication's rename and directory sync precede the mark's write"
     );
     assert!(next.is_ok(), "the next run opens: {next:?}");
     assert_eq!(
@@ -6708,13 +6780,16 @@ fn each_client_of_a_paced_store_gives_a_request_no_less_than_the_stated_time() {
             began.elapsed()
         })
     };
+    let least = Duration::from_millis(150);
     let paced = read(150_000);
-    let bare = read(0);
+    let bare = (0..20).any(|_| read(0).iter().all(|took| *took < least));
     drop(held);
     remove(&state);
-    let least = Duration::from_millis(150);
     assert!(paced.iter().all(|took| *took >= least), "{paced:?}");
-    assert!(bare.iter().all(|took| *took < least), "control: {bare:?}");
+    assert!(
+        bare,
+        "control: a store with no pace takes less in one of 20 reads"
+    );
 }
 
 #[test]

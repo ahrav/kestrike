@@ -72,6 +72,7 @@ fn two_owners_under_the_loop_each_serve_fills_and_hits_and_one_starts_again_besi
             entry,
             stop,
             pulse,
+            proof,
             ..
         } = start;
         stage.log(Line::Began {
@@ -88,7 +89,7 @@ fn two_owners_under_the_loop_each_serve_fills_and_hits_and_one_starts_again_besi
         });
         drop(seat);
         stage.log(Line::Cleaned(owner));
-        stage.leave(owner);
+        stage.leave_to_join(owner, proof);
         Ending {
             label: Some(Ended::Stopped),
             planned: true,

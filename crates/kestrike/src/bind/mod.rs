@@ -230,7 +230,13 @@
 //!   at or below is evidence only where the base is the root of a mount,
 //!   the table names that mount by its ID as the whole file system of the
 //!   base's kind, and `Host::shown` passes the path from that mount's
-//!   place.
+//!   place. A `proc` mounted with `subset=pid` is no whole `proc`: its root
+//!   holds the task directories and the links `self` and `thread-self`
+//!   and no other entry, and its record has the type and the root of the
+//!   whole one and names the option among its superblock options. Under a
+//!   `proc` record that names `subset=` there, `Host::shown` passes no
+//!   path below `/proc`, one the mount shows as one it lacks, so an entry
+//!   absent under the option is not read as absent from the kernel.
 //!   [`DeviceLock::acquire`] reads the owner
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under
@@ -476,6 +482,8 @@ mod owners_root_tests;
 #[cfg(test)]
 mod peer_station_tests;
 #[cfg(test)]
+mod proc_subset_tests;
+#[cfg(test)]
 mod proxy_lookup_tests;
 #[cfg(test)]
 mod reading_label_tests;
@@ -484,6 +492,7 @@ mod reading_order_tests;
 mod record_create;
 #[cfg(test)]
 mod record_exchange_tests;
+mod record_identity;
 mod record_reads;
 #[cfg(test)]
 mod record_reads_tests;
@@ -492,6 +501,8 @@ mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 pub(crate) mod refusal_marker_tests;
+#[cfg(test)]
+mod release_identity_tests;
 #[cfg(test)]
 mod release_listing_tests;
 #[cfg(test)]
@@ -529,6 +540,8 @@ mod round_trip_tests;
 mod route_listing_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
+#[cfg(test)]
+mod rule_attachment_tests;
 #[cfg(test)]
 mod ruled_read_tests;
 #[cfg(test)]
@@ -598,7 +611,7 @@ pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, Left,
     OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
-    Unruled, VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path,
+    Unruled, Unshown, VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path,
     prepare_state_dir, private_state_dir, shell_word,
 };
 #[cfg(test)]
@@ -622,7 +635,7 @@ pub use held_directory::{HeldDirectory, reaches_held};
 pub(crate) use held_memory::ScratchStart;
 pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
 #[cfg(test)]
-pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, UNRECORDED, step as removal_step};
+pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, step as removal_step};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -671,6 +684,7 @@ pub(crate) use owners_root::recorded_owners;
 pub(crate) use owners_root::recorded_volumes;
 pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
+pub use record_identity::RecordIdentity;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 #[cfg(test)]
 pub(crate) use replay_control::ahead_of;

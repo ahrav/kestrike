@@ -266,7 +266,7 @@ LAB_CASES=(
   run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
   run::tests::a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_makes_no_lost_one_again
   run::tests::a_first_start_of_one_owner_that_its_client_would_refuse_makes_no_store
-  run::tests::a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them
+  run::tests::a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_the_mode_of_their_directory
   run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
   run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
   run::tests::a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_again
@@ -304,6 +304,7 @@ LAB_CASES=(
   run::tests::no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end
   run::tests::an_owner_s_contained_panic_leaves_its_neighbour_s_cycle_whole
   run::tests::a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iommu_contains_its_devices
+  run::tests::a_run_of_two_owners_relays_each_owner_s_statuses_and_names_a_range_whose_last_status_the_pipe_did_not_take
   run::tests::a_start_says_which_clock_source_it_loaded_directly_ahead_of_the_call_that_builds_its_clocks
   run::tests::both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word
   run::tests::both_clocks_of_an_owner_follow_its_configuration_s_word
@@ -311,6 +312,7 @@ LAB_CASES=(
   run::ranges::tests::each_way_that_a_process_of_two_owners_ends_has_its_own_status_and_its_line_is_the_run_s_last
   run::ranges::tests::a_start_that_a_stop_gave_back_ends_with_status_0_where_nothing_stays_and_1_where_a_mark_or_a_directory_does
   run::ranges::tests::a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_runs_no_exit_handler
+  run::ranges::tests::the_word_of_the_process_s_last_end_and_its_number_reach_the_owners_loop_and_each_range_s_relay
   run::ranges::tests::a_start_of_two_owners_holds_the_drive_on_a_processor_of_its_own_and_ends_with_status_1_at_a_refused_bring_up
   run::ranges::tests::a_start_behind_no_record_makes_each_range_s_first_records_ahead_of_the_drive_and_a_store_of_another_split_is_refused
   run::ranges::tests::a_run_that_stands_on_the_processor_of_another_owner_is_refused_by_that_processor_s_number
@@ -341,6 +343,7 @@ LAB_CASES=(
   supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
   supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report
   supervise_tests::page_prints_its_answer_s_lines_alone_and_ends_with_status_1_where_no_answer_comes
+  supervise_tests::the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name
 )
 readonly LAB_CASES
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
@@ -1788,10 +1791,15 @@ workspace() {
 # so credit needs those tests passed and each row's lines in run.txt, a
 # library target's on one test thread. It
 # reuses the workspace lane's target cache when it
-# runs on the same host.
+# runs on the same host. A lane that starts tools of its own ahead of it gives
+# the commit it recorded before them, and another commit here ends the lane.
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
   commit_record
+  [ "$#" -eq 1 ] || [ "$2" = "$LANE_COMMIT" ] || {
+    rm -f -- "$EVIDENCE/commit.txt" || true
+    fail "the checkout stood at ${2:-no one commit} for the lane's own tools and at ${LANE_COMMIT:-no one commit} for its suite; the run's evidence is of no one commit"
+  }
   build_settings
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -1913,6 +1921,9 @@ asan() {
   # the system allocator returns.
   export RUSTFLAGS="$ASAN_RUSTFLAGS" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
   [ "$machine" != aarch64 ] || RUSTFLAGS+=" -Ctarget-feature=+lse"
+  # The sanitizer lays guard bytes around the locals of a frame, so a case that keeps to a test thread's 2 MiB of
+  # stack elsewhere can pass them here. Each thread that states no stack of its own takes these 16 MiB.
+  export RUST_MIN_STACK=16777216
   sysroot=$(rustc "+$NIGHTLY" --print sysroot)
   runtime=$sysroot/lib/rustlib/$target/lib/librustc-nightly_rt.asan.a
   [ -f "$runtime" ] || fail "the nightly supplies no address sanitizer runtime at $runtime"
@@ -1925,7 +1936,7 @@ asan() {
     || fail "llvm-symbolizer is missing from PATH; the overflow control needs named frames; provision LLVM on the runner"
   version=$("$symbolizer" --version 2>&1) \
     || fail "llvm-symbolizer --version failed; provision LLVM on the runner"
-  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
+  printf '%s\n' "${PINS[@]}" "- RUST_MIN_STACK=$RUST_MIN_STACK; RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
   measured=$(bash scripts/tool.sh lane-read measured-rows "$EVIDENCE/native-archive-rows.txt" "$SPDK_SYS_ARCHIVES") \
     || code=$?
@@ -1963,8 +1974,8 @@ asan() {
   LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --test cell_unit)
   listings --cfg asan
   RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --test cell_unit --no-fail-fast)
-  printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
-    "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
+  printf 'RUST_MIN_STACK=%s CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
+    "$RUST_MIN_STACK" "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   judge "${ASAN_RUN_MINUTES}m" --cfg asan
 }
 
@@ -3256,7 +3267,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix apalache workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
+  local prefix apalache tlc workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
   local kind=run
   local -a argv identity=() artifact=() sources=() inputs=() built old=()
   local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
@@ -3355,6 +3366,10 @@ quint() {
     --apalache "$prefix/home/$apalache" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
+  tlc=$(tlc_prefix)
+  step tlctools tlc_tools "$tlc"
+  TLA_TOOLS_JAR=$(realpath "$tlc/tla2tools.jar") || fail "the path of the TLA+ tools jar does not resolve: $tlc/tla2tools.jar"
+  export TLA_TOOLS_JAR
   unset -v QUINT_TOOLS
   trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
   mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
@@ -3365,6 +3380,10 @@ quint() {
   built=("$QUINT_TOOLS"/*/debug/kestrike-tools)
   [ "${#built[@]}" -eq 1 ] && [ -x "${built[0]}" ] || fail "the tools' build left no one binary under $QUINT_TOOLS"
   export KESTRIKE_REPLAY_TOOLS=${built[0]}
+  # One start a run, a single run's or the first shard's, holds the TLA+ texts under `tla/` to the Quint modules
+  # that they are made from.
+  [ "${shard:-0}" != 0 ] || step quint-compiled deadline 10m bash scripts/tool.sh quint-check compiled \
+    --quint "$prefix/npm/node_modules/.bin/quint" --output "$QUINT_TOOLS/compiled"
   argv=(bash scripts/tool.sh quint-check --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
@@ -3933,7 +3952,27 @@ case "${1:-}" in
   toolchains) step toolchains toolchains ;;
   preflight) preflight ;;
   workspace) workspace ;;
-  long-run | campaigns | search | search-nightly) qualified "$1" ;;
+  long-run)
+    # The lane records its commit ahead of its first tool.
+    commit_record
+    QUINT_COMMIT=$LANE_COMMIT
+    # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
+    # so under such a `HOME` the bare name could reach another `quint`.
+    [[ ${HOME-} == /* && $HOME != *:* ]] \
+      || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
+    QUINT_PREFIX=$(quint_prefix)
+    QUINT_APALACHE=$(quint_apalache)
+    step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"
+    # A search path passes over a file that this user cannot execute.
+    [[ -x $QUINT_PREFIX/npm/node_modules/.bin/quint && -x $QUINT_PREFIX/node/bin/node ]] \
+      || fail "the lane cannot execute the pinned Quint or its Node.js under $QUINT_PREFIX"
+    export PATH="$QUINT_PREFIX/npm/node_modules/.bin:$QUINT_PREFIX/node/bin:$PATH"
+    # `command` starts the pinned program; the bare word names this script's function `quint`.
+    step quintversion command quint --version
+    # The variable would hand a replay another checkout's trace writer, whose traces need no run of the pinned Quint.
+    unset -v KESTRIKE_REPLAY_TOOLS
+    qualified "$1" "$QUINT_COMMIT" ;;
+  campaigns | search | search-nightly) qualified "$1" ;;
   isa-x86-64 | isa-aarch64) isa "$1" ;;
   loom) loom "${2:?usage: rust-lane.sh loom MODULE}" ;;
   miri) miri ;;
@@ -3957,7 +3996,9 @@ case "${1:-}" in
     QUINT_PREFIX=$(quint_prefix)
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE" ;;
-  quint) quint "${2:-}" ;;
+  quint)
+    [[ ${2:-} =~ ^(0|1|join)?$ ]] || { echo "usage: rust-lane.sh quint [0|1|join]" >&2; exit 2; }
+    quint "${2:-}" ;;
   fuzz | fuzz-smoke) fuzz "$1" ;;
   quarantine) quarantine ;;
   hardware) hardware ;;

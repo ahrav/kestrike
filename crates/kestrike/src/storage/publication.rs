@@ -38,7 +38,7 @@ use super::tables::Naming;
 use super::volume::Volume;
 use super::word;
 use super::writable::{FillReserveError, ReadinessRead, WritableFill, check};
-use crate::index::{Busy, RouteError, terminate};
+use crate::index::{Busy, Prefetch, RouteError, terminate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillPublishError {
@@ -341,11 +341,17 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             return Err(FillPublishError::Incomplete);
         }
         // The bind stores the slot's record, policy link, naming and deadline lines under the pool gate. The record's writes and their terminals ran since the claim hinted those lines, so they are requested again before the first check and arrive while the checks, the expiry's clock samples and the routing run. A refusal below leaves the hints without effect: only addresses are formed.
+        // The kept tail's place, stored behind the bind, and the key's bucket, read under the shard gate, are requested here for the same reason.
         if let Some((pool, _)) = self.storage().live() {
             let slot = self.id().slot().0;
             pool.prefetch_retirement(slot);
             pool.prefetch_slot(slot);
+            if self.kept().bytes().is_some() {
+                pool.kept().hint(slot);
+            }
         }
+        self.storage()
+            .prefetch_bucket(self.record().fingerprint, true);
         if !volume.serves(self.storage()) {
             return Err(self.refuse(FillPublishError::ForeignVolume));
         }
@@ -530,14 +536,10 @@ fn install<'s, P: Platform>(
     if index.hasher.installed() != record.installed {
         return Err(refuse(FillPublishError::Superseded));
     }
+    // `publish_keeping` requested the bucket before its first check.
     let route = index
         .hasher
-        .reroute_prefetching(
-            record.fingerprint,
-            &index.geometry,
-            budget,
-            index.prefetch(true),
-        )
+        .reroute_prefetching(record.fingerprint, &index.geometry, budget, Prefetch::NONE)
         .map_err(|error| refuse(error.into()))?;
     // The grant routed this fingerprint over the same enabled shards.
     debug_assert_eq!(route.shard(), record.shard);
@@ -768,38 +770,41 @@ fn install<'s, P: Platform>(
         serial: record.serial.get(),
     });
     // The record is appended after every other check passed and before any membership word moves, so a refused append, like every refusal here, publishes nothing (REFUSE-BEFORE-ACK); `sample` is the in-bracket sample `verdict` accepted.
-    let admitted = verdict
-        .and(membership)
-        .and_then(|(mut capture, saved, change)| {
+    let error = match verdict.and(membership) {
+        Ok((mut capture, saved, change)) => 'refused: {
+            // From the append through the commit, a panic interrupts the change: behind the append the log holds the record of a change that no lookup sees, and behind the first membership word the totals stand part way. The guard poisons the capture as that panic unwinds, also when a thread that was already unwinding took the mutex. A refused append changed nothing, so its path disarms the guard.
+            let walk = PoisonOnUnwind(&mut capture);
             let recorded = change.is_some();
             if let Some((replaced, frame)) = change {
-                let now = sample.ok_or(FillPublishError::ClockUnavailable)?;
-                (pool.capture_record(&mut capture, now, evicting(&replaced), frame))
-                    .map_err(|_| unrecorded(&capture.suffix))?;
+                let appended = (sample.ok_or(FillPublishError::ClockUnavailable)).and_then(|now| {
+                    (pool.capture_record(walk.0, now, evicting(&replaced), frame))
+                        .map_err(|_| unrecorded(&walk.0.suffix))
+                });
+                if let Err(error) = appended {
+                    walk.returned();
+                    break 'refused error;
+                }
             }
-            Ok((capture, saved, recorded))
-        });
-    match admitted {
-        Ok((mut capture, saved, recorded)) => {
             match saved {
-                Some((step, Ok((entry, captured)))) => capture.removed(step, entry, captured.place),
-                Some((_, Err(_))) => capture.abandon(),
+                Some((step, Ok((entry, captured)))) => walk.0.removed(step, entry, captured.place),
+                Some((_, Err(_))) => walk.0.abandon(),
                 None => {}
             }
             if let Some(incumbent) = placement.incumbent {
                 let left = pool.tail_places().unpend(incumbent.slot_index());
-                pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded || left);
+                pool.capture_unpublish(walk.0, incumbent.slot_index(), recorded || left);
             }
             if paged {
                 pool.tail_places().pend(id.slot_index());
             } else {
-                pool.capture_insert(&capture, id.slot_index());
-                capture.joined(recorded);
+                pool.capture_insert(walk.0, id.slot_index());
+                walk.0.joined(recorded);
             }
             store(&tables.hold, &route, id, &placement);
             custody.advance(phase::STORED);
             cut(Cut::MidStores);
             let sequence = commit(control, busy, &placement);
+            walk.returned();
             drop(capture);
             custody.advance(phase::COMMITTED);
             probe::event(Event::Committed { sequence });
@@ -829,30 +834,29 @@ fn install<'s, P: Platform>(
             }
             let lease = ExtentLease::new(storage, id, record.key, Credit::Shared);
             preowned.transfer();
-            Ok(lease)
+            return Ok(lease);
         }
-        Err(error) => {
-            let sequence = busy.commit();
-            custody.advance(phase::REFUSED);
-            probe::event(Event::Committed { sequence });
-            cut(Cut::AfterEvenPreSettle);
-            slot_word.fetch_sub(mode.rights() as u64 * word::REF, Ordering::Release);
-            place_claim::refund(&tables.hold, control, &mut fills.places[position]);
-            return_credits(storage, held);
-            let error = refuse(error);
-            let candidate = ManuallyDrop::into_inner(candidate);
-            custody.release();
-            cut(Cut::SettledPreRelease);
-            guard.release();
-            cut(Cut::ReleasedPreRetirement);
-            #[cfg(test)]
-            if let Some(observe) = REFUSAL_WINDOW.with(|hook| hook.borrow_mut().take()) {
-                observe();
-            }
-            drop(candidate);
-            Err(error)
-        }
+        Err(error) => error,
+    };
+    let sequence = busy.commit();
+    custody.advance(phase::REFUSED);
+    probe::event(Event::Committed { sequence });
+    cut(Cut::AfterEvenPreSettle);
+    slot_word.fetch_sub(mode.rights() as u64 * word::REF, Ordering::Release);
+    place_claim::refund(&tables.hold, control, &mut fills.places[position]);
+    return_credits(storage, held);
+    let error = refuse(error);
+    let candidate = ManuallyDrop::into_inner(candidate);
+    custody.release();
+    cut(Cut::SettledPreRelease);
+    guard.release();
+    cut(Cut::ReleasedPreRetirement);
+    #[cfg(test)]
+    if let Some(observe) = REFUSAL_WINDOW.with(|hook| hook.borrow_mut().take()) {
+        observe();
     }
+    drop(candidate);
+    Err(error)
 }
 
 /// `Owed` holds the publication's `Shared` credits before custody names them and returns them on drop.

@@ -2,15 +2,18 @@
 //! of `recover`), read where an operator reads them. Each case drives its end through [`incarnate`], takes the
 //! status the link's cell holds behind it into a turn of the host's agent, and reads the report that turn seals
 //! through the report's reader. The cases of the ends beside them drive those the same way: a request to retire
-//! seals the entry of its request (REQUEST-PARK of `recover`), and every other finds no such entry. The
-//! builders' tables hold each builder to its own end.
+//! seals the entry of its request (REQUEST-PARK of `recover`), and every other finds no such entry. One case
+//! reads the entries of a standby's own held load and of its own serving tenure behind its wait. The builders'
+//! tables hold each builder to its own end.
 
 use super::*;
 use crate::failover::report::{
-    Health, Members, Metadata, RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext,
-    RecoveryOutcome, RecoveryRefusal, StoreClass, VolumeEntry, Withdrawal as Reported,
+    ClockClass, Health, Members, Metadata, RecordedRole, Recovery as Part, RecoveryCheck,
+    RecoveryNext, RecoveryOutcome, RecoveryRefusal, Retention, StoreClass, VolumeEntry,
+    Withdrawal as Reported, tests::undamaged,
 };
 use crate::failover::single_reach::SingleReachCheck;
+use crate::failover::takeover::tests::fence_owner;
 use crate::host::Inbound;
 use crate::host::recover::{
     fresh_request_status, fresh_rerun_status, setup_fault_status, short_request_status,
@@ -33,18 +36,28 @@ const MISSING: Members = Members::Known { used: 1, limit: 1 };
 /// One turn of `agent` at `now` over `statuses` and a sync of `store`'s shard record, and what the report it
 /// seals reads through the report's reader.
 pub(super) fn turned(
-    (agent, placement): (&mut Agent, &[(Host, Partition)]),
+    host: (&mut Agent, &[(Host, Partition)]),
     store: &Shared,
     now: u64,
     statuses: &[Status],
 ) -> Sealed {
-    let synced = Synced {
-        records: &[shard_now(store)],
-        directory: &directory(1, placement),
-    };
+    turned_over(host, Some(shard_now(store)), now, statuses)
+}
+
+/// [`turned`] over a sync of `record`, or with no sync where there is none.
+fn turned_over(
+    (agent, placement): (&mut Agent, &[(Host, Partition)]),
+    record: Option<ShardRecord>,
+    now: u64,
+    statuses: &[Status],
+) -> Sealed {
+    let directory = directory(1, placement);
     let turn = Turn {
         statuses,
-        sync: Some(synced),
+        sync: record.as_ref().map(|record| Synced {
+            records: std::slice::from_ref(record),
+            directory: &directory,
+        }),
         clock: clock(now),
         ..Turn::NONE
     };
@@ -58,6 +71,28 @@ pub(super) fn turned(
         missing: report.host.producer_missing,
         health: report.host.health,
     }
+}
+
+/// The turns of C's agent, each at a count of status periods and over a sync of the record it is given, if any.
+type Turns = Rc<dyn Fn(u64, Option<ShardRecord>)>;
+
+/// What each turn sealed, behind the phases of the statuses it took.
+type Reports = Rc<RefCell<Vec<(Vec<Phase>, Sealed)>>>;
+
+/// The turns of the agent of C, the standby that `world`'s record names beside its owner, and their reports. A
+/// turn takes the status that `link`'s cell holds.
+fn turns_of_c(world: &World, link: &'static Link) -> (Turns, Reports) {
+    let (agent, placement) = agent_on(c_host(), shard_now(&world.store).owner);
+    let (agent, sealed) = (RefCell::new(agent), Reports::default());
+    let reports = Rc::clone(&sealed);
+    let turns = move |period, record| {
+        let statuses: Vec<Status> = link.status.take().into_iter().collect();
+        let phases = statuses.iter().map(|status| status.phase).collect();
+        let host = (&mut *agent.borrow_mut(), &placement[..]);
+        let report = turned_over(host, record, period * STATUS_US, &statuses);
+        reports.borrow_mut().push((phases, report));
+    };
+    (Rc::new(turns), sealed)
 }
 
 /// What the agent of the volume's owner seals of one incarnation over `world`: the status the link's cell holds
@@ -318,33 +353,19 @@ fn a_setup_fault_behind_a_standby_s_takeover_takes_the_wait_s_entry_out_of_the_r
     let world = World::fenced();
     let link: &'static Link = Box::leak(Box::default());
     let witness = standby::witness_of(&world.store);
-    let (agent, placement) = agent_on(c_host(), shard_now(&world.store).owner);
-    let (agent, store) = (RefCell::new(agent), world.store.clone());
-    let sealed = Rc::new(RefCell::new(Vec::new()));
-    let reports = Rc::clone(&sealed);
-    let turn: Rc<dyn Fn(u64)> = Rc::new(move |period| {
-        let statuses: Vec<Status> = link.status.take().into_iter().collect();
-        let phases: Vec<Phase> = statuses.iter().map(|status| status.phase).collect();
-        let report = turned(
-            (&mut agent.borrow_mut(), &placement),
-            &store,
-            period * STATUS_US,
-            &statuses,
-        );
-        reports.borrow_mut().push((phases, report));
-    });
-    let (first, second) = (Rc::clone(&turn), Rc::clone(&turn));
-    let mut deliver = move || {
+    let (turn, sealed) = turns_of_c(&world, link);
+    let (second, store) = (Rc::clone(&turn), world.store.clone());
+    let mut deliver = || {
         let _ = link.inbox.deliver(Inbound::Nominate(witness));
-        first(1);
+        turn(1, Some(shard_now(&world.store)));
     };
     let drive = Drive {
         issued: true,
-        connecting: Box::new(move || second(2)),
+        connecting: Box::new(move || second(2, Some(shard_now(&store)))),
         ..standby::nominated(&mut deliver)
     };
     let ran = incarnation(&world, link, drive);
-    turn(3);
+    turn(3, Some(shard_now(&world.store)));
     let ending = ran.ending.expect("the setup fault ends the incarnation");
     let fault = "storage: the facade is already issued".to_owned();
     assert_eq!(ending.exit, Exit::Fault(fault));
@@ -375,6 +396,153 @@ fn a_setup_fault_behind_a_standby_s_takeover_takes_the_wait_s_entry_out_of_the_r
     let last = &sealed[2].1;
     assert_eq!(last.entries, [early(Phase::Starting, Label::Fault)]);
     assert_eq!(last.missing, MISSING, "the entry credits no owned role");
+}
+
+/// C's own entry behind the takeovers of its wait takes the place of the wait's entry in its host's reports, and
+/// it counts both takeovers. The first nomination names a target one attempt below the record's, so its takeover
+/// is refused and the wait goes on. The owner's attach then ends, and the takeover of the second nomination
+/// acquires the tenure `(g, 10)`. C's agent turns over each status it takes from the link's cell, with a sync of
+/// the record in the two view periods and with none from the takeover's connect on, so its last sync names the
+/// former owner. The first report, behind the `Starting` status, holds no entry. The report sealed in the connect
+/// holds the wait's entry with the refused takeover. The report sealed in the caller's stop holds one entry, of
+/// role `owner` at the tenure, whose recovery part reads a completed takeover, two attempts, and the time from 999,
+/// the witness clock's reading at the second takeover's start, to the turn clock's reading that dates the status.
+///
+/// Where the load is refused for the clock, that entry is the held load's. It first appears in the stop's report,
+/// while its status is fresh, under the stale last sync. It stands unchanged in three later reports: one with no
+/// sync, sealed past that status's freshness bound, one under a sync that names C owner, and one under a sync that
+/// names the former owner its standby, which alone turns the host unhealthy. Where the load is accepted, the entry
+/// is the serving tenure's, in the status of its stop turn, the first turn whose owner has an entry.
+#[test]
+fn a_standby_s_own_entry_behind_its_takeovers_takes_the_place_of_its_wait_s_entry() {
+    for held in [true, false] {
+        let world = World::standby();
+        let link: &'static Link = Box::leak(Box::default());
+        let waited = shard_now(&world.store);
+        let witness = standby::witness_of(&world.store);
+        let mut stale = witness;
+        stale.target.attempts -= 1;
+        let (turn, sealed) = turns_of_c(&world, link);
+        let (connected, stopped) = (Rc::clone(&turn), Rc::clone(&turn));
+        let mut period = 0;
+        let mut park = || {
+            period += 1;
+            let nominated = match period {
+                1 => stale,
+                2 => witness,
+                _ => return,
+            };
+            turn(period, Some(shard_now(&world.store)));
+            if period == 2 {
+                fence_owner(&world.store);
+            }
+            assert!(link.inbox.deliver(Inbound::Nominate(nominated)));
+        };
+        let drive = Drive {
+            untrusted: held,
+            entered: true,
+            park_periods: 3,
+            connecting: Box::new(move || connected(3, None)),
+            stopping: Box::new(move || stopped(4, None)),
+            ..standby::nominated(&mut park)
+        };
+        let ran = incarnation(&world, link, drive);
+        let record = shard_now(&world.store);
+        assert_eq!(
+            (record.owner, record.standby, record.attempts),
+            (c_host(), None, 5),
+            "held {held}: the second takeover alone committed"
+        );
+        if held {
+            let beside = ShardRecord {
+                standby: Some(waited.owner),
+                ..record
+            };
+            turn(8, None);
+            turn(9, Some(record));
+            turn(10, Some(beside));
+        }
+        let sealed = sealed.take();
+        let taken: Vec<&[Phase]> = sealed.iter().map(|(phases, _)| &phases[..]).collect();
+        let own = if held { Phase::Held } else { Phase::Serving };
+        assert_eq!(
+            taken[..4],
+            [
+                &[Phase::Starting][..],
+                &[Phase::Standby],
+                &[Phase::Standby],
+                &[own]
+            ],
+            "each status of the cell, in its order"
+        );
+        assert_eq!(sealed[0].1.entries, [], "held {held}: the first report");
+        let tenure = |epoch| ActivatedEpoch::new(epoch).map(|epoch| (record.generation, epoch));
+        let refused = Part {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Stale),
+            next: Some(RecoveryNext::Stop),
+            attempts: Some(1),
+            ..Part::UNAVAILABLE
+        };
+        // The turn clock reads 100 microseconds more at each reading, and the last one ahead of this point dates
+        // the status.
+        let point = if held { "short" } else { "turn" };
+        let dated = ran.order.iter().rposition(|&passed| passed == point);
+        let ahead = &ran.order[..dated.expect("the point that follows the status's reading")];
+        let readings = ahead.iter().filter(|&&passed| passed == "clock").count() as u64;
+        let completed = Part {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(RecoveryOutcome::Completed),
+            attempts: Some(2),
+            age_us: Some(readings * 100 - 999),
+            ..Part::UNAVAILABLE
+        };
+        let read = |entry: &VolumeEntry| (entry.role, entry.phase, entry.tenure, entry.recovery);
+        let entries: Vec<Vec<_>> = (sealed[1..4].iter())
+            .map(|(_, report)| report.entries.iter().map(read).collect())
+            .collect();
+        let (standby, waits) = (Some(RecordedRole::Standby), Some(Phase::Standby));
+        assert_eq!(
+            entries,
+            [
+                [(standby, waits, None, Part::UNAVAILABLE)],
+                [(standby, waits, tenure(6), refused)],
+                [(Some(RecordedRole::Owner), Some(own), tenure(10), completed)]
+            ],
+            "held {held}: the wait's entry, the same behind the refused takeover, and C's own in its place"
+        );
+        if held {
+            let entry = VolumeEntry {
+                tenure: tenure(10),
+                metadata: Some(Metadata::Unloadable),
+                load_refusal: Some(LoadRefusal::Unrestorable),
+                load_cause: Some(LoadCause::Clock),
+                clock_class: Some(ClockClass::MissingInput),
+                retention: Some(Retention {
+                    suffix_wide: Some(0),
+                    ..undamaged(0)
+                }),
+                served: Some(0),
+                recovery: completed,
+                ..early(Phase::Held, Label::Held)
+            };
+            let read: Vec<_> = (sealed[3..].iter())
+                .map(|(_, report)| (&report.entries[..], report.health))
+                .collect();
+            let (healthy, unhealthy) = (Some(Health::Healthy), Some(Health::Unhealthy));
+            assert_eq!(
+                read,
+                [
+                    (&[entry][..], healthy),
+                    (&[entry], healthy),
+                    (&[entry], healthy),
+                    (&[entry], unhealthy)
+                ],
+                "the held load's entry under each sync"
+            );
+        }
+    }
 }
 
 /// A bring-up that holds short of `Live` over a root of an unsupported version hands its host the entry of that
@@ -674,6 +842,12 @@ fn a_rise_over_a_root_of_another_outcome_seals_no_entry_of_an_early_end() {
         if retires {
             let request = foreign_format_entry(&ran, &shard_now(&world.store));
             assert_eq!(sealed.entries, [request], "{outcome}");
+            let (firing, _) = crate::failover::report::alarm_tests::report_rows_firing(request);
+            assert_eq!(
+                firing,
+                [("retirement-by-format".to_owned(), 1)],
+                "{outcome}: the alarm rows over the park's entry"
+            );
         }
     }
 }

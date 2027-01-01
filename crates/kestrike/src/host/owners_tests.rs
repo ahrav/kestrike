@@ -1,11 +1,13 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use super::*;
 use crate::failover::records::VolumeId;
-use crate::failover::report::Phase;
+use crate::failover::report::{Phase, RecordedRole};
+use crate::host::gone::Named;
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Terms};
 use crate::native::{DeviceLease, Environment, RangeTenure, registration_tests};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -30,7 +32,16 @@ pub(crate) enum Line {
     Closed,
 }
 
-/// `park` advances the clock by `STEP_US` when it finds `read[owner]` set for every running owner.
+/// When an owner left through `Stage::leave_to_join`, and the `Start::proof` it left with.
+type Left = (Instant, Receiver<DeviceStopped>);
+
+/// `park` advances the clock by `STEP_US` when it finds no owner behind. An owner that runs is behind until it
+/// reads the clock again. An owner that left through `leave_to_join` is behind from that call until the loop has
+/// joined its thread, whatever it read before it left: the clock is the loop's time, and the loop reads a thread
+/// that has yet to return as an owner that runs. `leave_to_join` stores the owner's end ahead of `runs` and `park`
+/// loads `runs` ahead of that end, so `park` reads no such owner as stopped with its end absent. An owner that was
+/// lent and whose thread never reads the clock holds it for good, so `park` fails where an owner that runs has not
+/// read the clock for 120 s of the wall clock, as `until` fails a body that stands still.
 #[derive(Default)]
 pub(crate) struct Stage {
     clock: AtomicU64,
@@ -44,6 +55,11 @@ pub(crate) struct Stage {
     pub(crate) stop: AtomicBool,
     pub(crate) words: [AtomicBool; OWNERS],
     cells: [StatusCell; OWNERS],
+    word: Mutex<Option<Ended>>,
+    bare: AtomicBool,
+    ends: [Mutex<Option<Left>>; OWNERS],
+    /// When `park` first found the owner running with no read of the clock since its last read.
+    unread: [Mutex<Option<Instant>>; OWNERS],
 }
 
 impl Stage {
@@ -55,7 +71,7 @@ impl Stage {
         self.lines.lock().unwrap().push((self.now(), line));
     }
 
-    fn at(&self, line: Line) -> Option<u64> {
+    pub(crate) fn at(&self, line: Line) -> Option<u64> {
         let lines = self.lines.lock().unwrap();
         let found = lines.iter().find(|(_, logged)| *logged == line);
         found.map(|(at, _)| *at)
@@ -78,8 +94,28 @@ impl Stage {
         self.now()
     }
 
-    pub(crate) fn leave(&self, owner: usize) {
+    /// Leaves with no hold: the clock steps on while this owner's thread has yet to return.
+    fn leave(&self, owner: usize) {
         self.runs[owner].store(false, Ordering::Release);
+    }
+
+    /// Leaves as `leave` does, with the `Start::proof` of the owner's incarnation. The loop drops that channel's
+    /// sender where it joins the incarnation's thread, so `park` counts the owner as behind until `proof` reads
+    /// disconnected, and fails where that takes more than 60 s. `park` takes each proof that the loop sends behind
+    /// this call and drops it.
+    pub(crate) fn leave_to_join(&self, owner: usize, proof: Receiver<DeviceStopped>) {
+        *self.ends[owner].lock().unwrap() = Some((Instant::now(), proof));
+        self.leave(owner);
+    }
+
+    /// How long ago `owner` left through `leave_to_join`, while the loop has yet to join its thread. It takes every
+    /// proof that stands queued before it reads the channel's end, so a queued proof hides no drop of the sender.
+    fn unjoined(&self, owner: usize) -> Option<Duration> {
+        let end = self.ends[owner].lock().unwrap();
+        let (left, proof) = end.as_ref()?;
+        let emptied = std::iter::repeat_with(|| proof.try_recv()).find_map(Result::err);
+        let joined = emptied == Some(TryRecvError::Disconnected);
+        (!joined).then(|| left.elapsed())
     }
 
     pub(crate) fn until(&self, owner: usize, done: impl Fn(u64) -> bool) {
@@ -91,9 +127,28 @@ impl Stage {
     }
 
     fn park(&self) {
+        self.park_within(Duration::from_secs(120));
+    }
+
+    /// `park`, which fails where an owner that runs has not read the clock for `still` of the wall clock.
+    fn park_within(&self, still: Duration) {
         let behind = |owner: &usize| {
             let runs = self.runs[*owner].load(Ordering::Acquire);
-            runs && !self.read[*owner].swap(false, Ordering::AcqRel)
+            let left = self.unjoined(*owner);
+            let stands = left.is_some_and(|left| left > Duration::from_secs(60));
+            assert!(
+                !stands,
+                "owner {owner} left 60 s ago and the loop has not joined its thread"
+            );
+            let unread = left.is_none() && runs && !self.read[*owner].swap(false, Ordering::AcqRel);
+            let mut since = self.unread[*owner].lock().unwrap();
+            *since = unread.then(|| since.unwrap_or_else(Instant::now));
+            let stands = since.is_some_and(|since| since.elapsed() > still);
+            assert!(
+                !stands,
+                "owner {owner} runs and has not read the clock for {still:?}"
+            );
+            left.is_some() || unread
         };
         if (0..OWNERS).filter(behind).count() == 0 {
             self.clock.fetch_add(STEP_US, Ordering::AcqRel);
@@ -155,6 +210,10 @@ impl<'t> Holding for Held<'t> {
         self.turn(now_us)
     }
 
+    fn waits(&self, range: usize) -> bool {
+        range > 0 && self.stage.bare.load(Ordering::Acquire)
+    }
+
     fn silent(&mut self, range: usize) {
         self.stage.log(Line::Silent(range));
     }
@@ -202,6 +261,8 @@ enum Way {
     Unwound,
     Left,
     Silent,
+    Late,
+    Waking,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -262,9 +323,12 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
     stage.log(Line::Served(owner));
     if part.beside {
         stage.until(owner, |_| stage.at(Line::Served(1)).is_some());
+        // The loop starts the sibling behind its sample of this owner's count of statuses, so this status stands
+        // behind that sample, and the loop's join reads an incarnation that published.
+        pulse.status(&served);
     }
     if part.way == Way::Left {
-        stage.leave(owner);
+        stage.leave_to_join(owner, proof);
         resume_unwind(Box::new("an owner"));
     }
     let closes = || stage.closing.load(Ordering::Acquire) || stage.stop.load(Ordering::Acquire);
@@ -276,6 +340,16 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
                 stop.load(Ordering::Acquire)
             }),
             Way::Silent => stage.until(owner, |_| closes()),
+            Way::Late | Way::Waking => {
+                stage.until(owner, |_| stop.load(Ordering::Acquire));
+                pulse.status(&served);
+                if part.way == Way::Late {
+                    stage.until(owner, |_| {
+                        pulse.status(&served);
+                        closes()
+                    });
+                }
+            }
             Way::Lost | Way::Left => {}
             Way::Unwound => resume_unwind(Box::new("an incarnation")),
         }
@@ -303,7 +377,7 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         stage.until(owner, |now| now >= from + clean_us);
         stage.log(Line::Cleaned(owner));
     }
-    stage.leave(owner);
+    stage.leave_to_join(owner, proof);
     let held = (part.way == Way::Lost).then(|| Box::new(status(incarnation, Phase::Held)));
     Ending {
         label: Some(label),
@@ -315,6 +389,30 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         lost: false,
         done: false,
     }
+}
+
+fn refused(stage: &Stage, start: Start<'_, Seat<'_>, u64>, label: Option<Ended>) -> Ending<u64> {
+    stage.log(Line::Began {
+        owner: start.owner,
+        entry: start.entry,
+        ended: start.ended,
+    });
+    drop(start.seat);
+    stage.leave(start.owner);
+    Ending {
+        label,
+        planned: false,
+        unpublished: None,
+        entry: start.entry,
+        last: false,
+        held: false,
+        lost: false,
+        done: false,
+    }
+}
+
+fn gone(stage: &Stage) -> [Option<Option<Ended>>; 2] {
+    [0, 1].map(|owner| stage.cells[owner].gone().map(|gone| gone.label))
 }
 
 fn policy() -> Policy {
@@ -359,6 +457,7 @@ fn ran_naming<'t>(
         holder,
         ranges,
         policy: policy(),
+        ended: *stage.word.lock().unwrap(),
         time: &Source::INITIAL,
         stop: &stage.stop,
         now_us: &mut now_us,
@@ -465,7 +564,7 @@ fn ended_once(way: Way, wrong: Wrong) {
     let label = match way {
         Way::Planned => Ended::Stopped,
         Way::Lost => Ended::Deposed,
-        _ => Ended::Rerun,
+        _ => Ended::Fault,
     };
     let again = Line::Began {
         owner: 0,
@@ -562,7 +661,9 @@ fn an_owner_whose_starts_are_all_refused_their_range_holds_its_neighbour_s_first
         assert!(stage.now() < 200 * S, "owner 1 starts within 200 s");
         if stage.at(Line::Served(1)).is_some() {
             stage.lent[0].store(false, Ordering::Release);
-            stage.stop.store(true, Ordering::Release);
+            if !stage.stop.swap(true, Ordering::AcqRel) {
+                assert_eq!(gone(&stage), [Some(Some(Ended::Fault)), None]);
+            }
         }
     };
     let body = |start: Start<'_, Seat<'_>, u64>| frame(&stage, start, PLANNED);
@@ -613,13 +714,98 @@ fn silence(way: Way) {
         [time(Line::Closed)],
         "the silent owner is named once, where the drive closes for it"
     );
-    assert_eq!(over, Over::Closed);
+    assert_eq!(over, Over::Silent(0));
+    assert_eq!(gone(&stage), [Some(Some(Ended::Fault)); 2]);
 }
 
 #[test]
 fn a_served_owner_silent_for_the_restart_grace_is_asked_to_stop_and_the_drive_closes_a_bound_later()
 {
     silence(Way::Silent);
+}
+
+#[test]
+fn a_silent_owner_that_publishes_again_behind_its_stop_word_and_runs_on_still_meets_the_drain_bound()
+ {
+    silence(Way::Late);
+}
+
+#[test]
+fn a_silent_owner_that_ends_inside_the_drain_bound_starts_again_and_the_drive_stays_open() {
+    let stage = Stage::default();
+    let mut asked = None;
+    let mut script = || {
+        if asked.is_none() && stage.words[0].load(Ordering::Acquire) {
+            asked = Some(stage.now());
+        }
+        if asked.is_some_and(|asked| stage.now() >= asked + 2 * DRAIN_BOUND_US) {
+            stage.stop.store(true, Ordering::Release);
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        let first = start.owner == 0 && stage.count(began(0)) == 0;
+        let part = match first {
+            true => Part {
+                way: Way::Waking,
+                clean_us: Some(DRAIN_BOUND_US / 2),
+                ..PLANNED
+            },
+            false => PLANNED,
+        };
+        frame(&stage, start, part)
+    };
+    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
+    let asked = asked.expect("premise: the silent owner was asked to stop");
+    let lines = stage.lines.lock().unwrap().clone();
+    let cleaned = stage.times(|line| *line == Line::Cleaned(0));
+    assert!(
+        cleaned[0] >= asked + DRAIN_BOUND_US / 2 && cleaned[0] < asked + DRAIN_BOUND_US,
+        "premise: its thread ended inside the bound: {lines:?}"
+    );
+    assert_eq!(
+        (stage.count(began(0)), stage.count(began(1))),
+        (2, 1),
+        "{lines:?}"
+    );
+    assert_eq!(stage.count(|line| *line == Line::Silent(0)), 0, "{lines:?}");
+    let closed = lines[place(&lines, Line::Closed, "open")].0;
+    assert!(closed >= asked + 2 * DRAIN_BOUND_US, "{lines:?}");
+}
+
+#[test]
+fn a_process_whose_drive_the_loop_closed_for_a_silent_owner_names_that_owner_in_its_end_line() {
+    use crate::host::range_process::{self, Finished};
+    use crate::native::{ReleaseReport, SeveralEnded};
+
+    let stage = Stage::default();
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        let way = [Way::Planned, Way::Silent][start.owner];
+        frame(&stage, start, Part { way, ..PLANNED })
+    };
+    let over = ran(&stage, 2, &mut || {}, &body);
+    assert_eq!(
+        stage.count(|line| *line == Line::Silent(1)),
+        1,
+        "premise: the loop closed the drive for the silence of owner 1"
+    );
+    let ended: SeveralEnded<Over, &'static str> = SeveralEnded {
+        body: Ok(over),
+        release: Ok(ReleaseReport::default()),
+        stopped: true,
+        unlifted: None,
+        unreturned: None,
+    };
+    let line = "the owners of the drive ended: owner 1 said no status for 60 s and did not end within 30 s \
+                of its stop, so the drive closed";
+    let finished = Finished::Proven {
+        way: range_process::Way::Faulted,
+        line: line.to_owned(),
+    };
+    assert_eq!(
+        Finished::of(ended, false),
+        finished,
+        "a wording that gives the drive a cause of its own sends its reader to the drive"
+    );
 }
 
 #[test]
@@ -663,6 +849,7 @@ fn an_unwind_of_the_holder_and_an_owner_s_unwind_past_its_frame_each_end_every_o
             stage.lines.lock().unwrap()
         );
         assert_eq!(stage.count(began(1)), 1, "{cause}");
+        assert_eq!(gone(&stage), [Some(Some(Ended::Fault)); 2], "{cause}");
     }
 }
 
@@ -686,6 +873,7 @@ fn an_owner_that_ends_for_good_starts_no_more_and_its_sibling_serves_until_the_p
         let ended = stage.at(Line::Cleaned(0));
         let long = ended.is_some_and(|ended| stage.now() >= ended + 10 * BACKOFF_US);
         if long && !stage.stop.swap(true, Ordering::AcqRel) {
+            assert_eq!(gone(&stage), [Some(Some(Ended::Fault)), None]);
             stage.log(Line::AskedAll);
         }
     };
@@ -703,6 +891,8 @@ fn an_owner_that_ends_for_good_starts_no_more_and_its_sibling_serves_until_the_p
         "the sibling's word stands clear until the process's stop: {lines:?}"
     );
     assert!(at(Line::Closed) > at(Line::Cleaned(1)), "{lines:?}");
+    let ended = [Some(Some(Ended::Fault)), Some(Some(Ended::Stopped))];
+    assert_eq!(gone(&stage), ended, "{lines:?}");
 }
 
 #[test]
@@ -719,14 +909,19 @@ fn a_process_whose_every_owner_ended_for_good_closes_its_drive_with_no_stop_requ
             ..frame(&stage, start, part)
         }
     };
-    let began_at = Instant::now();
     let mut script = || {
-        let stands = began_at.elapsed() > Duration::from_secs(60);
-        assert!(!stands, "the loop turns on with no owner left");
+        assert!(
+            stage.now() < 200 * S,
+            "the loop turns on with no owner left"
+        );
     };
     let (over, held) = ran_held(&stage, 2, &mut script, &body);
     let lines = stage.lines.lock().unwrap().clone();
     assert_eq!((over, held), (Over::Done, vec![]), "{lines:?}");
+    assert!(
+        stage.now() < 200 * S,
+        "the loop returns inside its bound: {lines:?}"
+    );
     assert_eq!(
         (stage.count(began(0)), stage.count(began(1))),
         (1, 1),
@@ -756,6 +951,8 @@ fn an_end_that_leaves_the_table_no_room_ends_the_process_by_plan() {
     };
     let over = ran(&stage, 2, &mut || {}, &body);
     assert_eq!(over, Over::Full);
+    let ended = [Some(Some(Ended::Deposed)), Some(Some(Ended::Stopped))];
+    assert_eq!(gone(&stage), ended, "each owner's own label");
     let lines = stage.lines.lock().unwrap().clone();
     assert_eq!(
         (stage.count(began(0)), stage.count(began(1))),
@@ -852,21 +1049,14 @@ fn a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_t
 /// behind that.
 #[test]
 fn the_loop_returns_once_its_last_owner_ended_for_good_with_no_stop_asked() {
-    const IDLE: u32 = 2_000;
     let stage = Stage::default();
-    let (mut lines, mut idle) = (0, 0);
     let mut script = || {
-        let logged = stage.count(|_| true);
-        let ends = stage.count(|line| matches!(line, Line::Cleaned(_)));
-        let begins = stage.count(|line| matches!(line, Line::Began { .. }));
-        let quiet = logged == lines && begins == ends && ends >= 2;
-        (lines, idle) = (logged, if quiet { idle + 1 } else { 0 });
         assert!(
-            idle < IDLE,
-            "no owner runs, none starts again, and the loop still turns 200 s later"
+            stage.now() < 200 * S,
+            "the loop turns on with no owner left to run"
         );
     };
-    let (_, held) = ran_held(&stage, 2, &mut script, &|start| {
+    let (over, held) = ran_held(&stage, 2, &mut script, &|start| {
         let first = start.owner == 0;
         let part = Part {
             way: Way::Lost,
@@ -879,5 +1069,255 @@ fn the_loop_returns_once_its_last_owner_ended_for_good_with_no_stop_asked() {
             ..frame(&stage, start, part)
         }
     });
-    assert_eq!(held, [0]);
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!((over, held), (Over::Done, vec![0]), "{lines:?}");
+    assert_eq!(
+        (stage.count(began(0)), stage.count(began(1))),
+        (1, 1),
+        "{lines:?}"
+    );
+    assert!(
+        stage.now() < 200 * S,
+        "the loop returns inside its bound: {lines:?}"
+    );
+    assert_eq!(gone(&stage), [Some(Some(Ended::Fault)); 2]);
+}
+
+#[test]
+fn the_first_start_of_each_owner_carries_the_process_s_word_and_a_later_one_its_own_end() {
+    let stage = Stage::default();
+    *stage.word.lock().unwrap() = Some(Ended::Fault);
+    let mut asked = false;
+    let mut script = || {
+        let serve = [0, 1].map(|owner| stage.at(Line::Served(owner)).is_some());
+        if serve == [true; 2] && !asked {
+            asked = true;
+            stage.words[0].store(true, Ordering::Release);
+        }
+        if stage.count(began(0)) == 3 {
+            stage.stop.store(true, Ordering::Release);
+        } else if stage.count(began(0)) == 2 {
+            stage.words[0].store(true, Ordering::Release);
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        let second = start.owner == 0 && start.entry.is_some();
+        let ending = frame(&stage, start, PLANNED);
+        Ending {
+            label: ending.label.filter(|_| !second),
+            ..ending
+        }
+    };
+    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
+    let lines = stage.lines.lock().unwrap().clone();
+    let labels = |wanted: usize| -> Vec<Option<Ended>> {
+        let label = |(_, line): &(u64, Line)| match line {
+            Line::Began { owner, ended, .. } if *owner == wanted => Some(*ended),
+            _ => None,
+        };
+        lines.iter().filter_map(label).collect()
+    };
+    let fault = Some(Ended::Fault);
+    assert_eq!(labels(0), [fault, Some(Ended::Stopped), None], "{lines:?}");
+    assert_eq!(labels(1), [fault], "{lines:?}");
+}
+
+#[test]
+fn an_owner_whose_start_published_no_status_is_told_as_a_fault_until_a_later_start_publishes_one() {
+    let stage = Stage::default();
+    let seen: Mutex<Vec<[Option<Option<Ended>>; 2]>> = Mutex::default();
+    let mut script = || {
+        let mut seen = seen.lock().unwrap();
+        if seen.last() != Some(&gone(&stage)) {
+            seen.push(gone(&stage));
+        }
+        let served = stage.at(Line::Served(1));
+        if served.is_some_and(|served| stage.now() >= served + 3 * S) {
+            stage.stop.store(true, Ordering::Release);
+        }
+    };
+    let starts = AtomicU64::new(0);
+    let body = |start: Start<'_, Seat<'_>, u64>| match start.owner == 1
+        && starts.fetch_add(1, Ordering::AcqRel) < 2
+    {
+        true => refused(&stage, start, None),
+        false => frame(&stage, start, PLANNED),
+    };
+    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
+    let fault = Some(Some(Ended::Fault));
+    let told: Vec<_> = seen.lock().unwrap().iter().map(|seen| seen[1]).collect();
+    assert!(
+        told.starts_with(&[None, fault, None]),
+        "the refused starts and then the one that serves: {told:?}"
+    );
+}
+
+#[test]
+fn a_served_tenure_that_ended_with_no_plan_shows_fault_until_a_start_of_its_owner_serves_again() {
+    let stage = Stage::default();
+    let starts = AtomicU64::new(0);
+    let mut script = || {
+        let served = stage.count(|line| *line == Line::Served(0));
+        match (stage.count(began(0)), served) {
+            (3, 2) => stage.words[0].store(true, Ordering::Release),
+            (5, 3) => stage.stop.store(true, Ordering::Release),
+            _ => {}
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        if start.owner == 1 {
+            return frame(&stage, start, PLANNED);
+        }
+        let unwound = Part {
+            way: Way::Unwound,
+            ..PLANNED
+        };
+        let shown = start.ended;
+        match starts.fetch_add(1, Ordering::AcqRel) {
+            0 => frame(&stage, start, unwound),
+            1 => refused(&stage, start, shown),
+            2 => {
+                let ending = frame(&stage, start, PLANNED);
+                assert!(ending.planned, "premise: the third end is planned");
+                Ending {
+                    label: Some(Ended::Rerun),
+                    ..ending
+                }
+            }
+            3 => refused(&stage, start, Some(Ended::Rerun)),
+            _ => frame(&stage, start, PLANNED),
+        }
+    };
+    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
+    let lines = stage.lines.lock().unwrap().clone();
+    let shown = |(_, line): &(u64, Line)| match line {
+        Line::Began {
+            owner: 0, ended, ..
+        } => Some(*ended),
+        _ => None,
+    };
+    let shown: Vec<_> = lines.iter().filter_map(shown).collect();
+    let (fault, rerun) = (Some(Ended::Fault), Some(Ended::Rerun));
+    assert_eq!(shown, [None, fault, fault, rerun, rerun], "{lines:?}");
+}
+
+#[test]
+fn an_owner_that_waits_for_the_drive_s_format_is_told_as_a_fault_once_the_first_owner_ended_for_good()
+ {
+    let stage = Stage::default();
+    stage.bare.store(true, Ordering::Release);
+    let mut waited = false;
+    let mut script = || {
+        if stage.count(began(0)) == 1 {
+            waited = true;
+            assert_eq!(gone(&stage)[1], None, "owner 0 starts again");
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        assert_eq!(start.owner, 0, "no other owner starts ahead of the format");
+        let done = stage.count(began(0)) == 1;
+        Ending {
+            done,
+            ..refused(&stage, start, None)
+        }
+    };
+    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Done);
+    assert!(waited, "premise: owner 1 waited behind owner 0's first end");
+    assert_eq!(gone(&stage), [Some(Some(Ended::Fault)); 2]);
+    let named = Named {
+        shard: Shard::new(2).unwrap(),
+        volume: VolumeId::new("vol-2").unwrap(),
+        process: Incarnation::new(1).unwrap(),
+    };
+    let left = stage.cells[1].gone().unwrap();
+    let entry = left.status(None, named).unwrap().entry.unwrap();
+    assert_eq!(
+        (entry.volume, entry.role, entry.phase, entry.ended),
+        (
+            named.volume,
+            Some(RecordedRole::Owner),
+            Some(Phase::Parked),
+            Some(Ended::Fault)
+        )
+    );
+}
+
+/// A body's last `until` leaves `read[owner]` set. Once the owner has left, no step answers that read: `park`
+/// holds the clock at every turn until the loop drops the sender of the owner's proof, which it does where it
+/// joins the thread. Behind that drop the owner is behind no more, and `park` steps with no read of it.
+#[test]
+fn park_holds_the_clock_behind_an_owner_that_read_and_left_until_the_loop_joins_its_thread() {
+    let stage = Stage::default();
+    let (running, proof) = mpsc::channel();
+    let mut holder = Held {
+        stage: &stage,
+        owners: 1,
+        dies: false,
+    };
+    let seat = holder.lend(0);
+    stage.until(0, |_| true);
+    drop(seat);
+    stage.leave_to_join(0, proof);
+    for _ in 0..2 {
+        stage.park();
+        assert_eq!(
+            stage.now(),
+            0,
+            "the clock stands while the loop has yet to join the owner that read and left"
+        );
+    }
+    drop(running);
+    for steps in 1..=2 {
+        stage.park();
+        let stepped = steps * STEP_US;
+        assert_eq!(stage.now(), stepped, "the clock steps behind the join");
+    }
+}
+
+/// The loop can send an owner's proof behind the owner's leave and join its thread behind that. `park` takes the
+/// queued proof and reads the drop of its sender in the same call.
+#[test]
+fn park_reads_the_loop_s_join_behind_a_proof_that_the_loop_sent_behind_the_owner_s_leave() {
+    let stage = Stage::default();
+    let (running, proof) = mpsc::channel();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let own = RangeTenure {
+        range: 0,
+        tenure: 1,
+    };
+    let lease = registration_tests::ready(&env, &arena).range_attached(own);
+    stage.leave_to_join(0, proof);
+    running.send(lease.drained(own)).unwrap();
+    drop(running);
+    stage.park();
+    assert_eq!(
+        stage.now(),
+        STEP_US,
+        "a queued proof hides no drop of its sender"
+    );
+}
+
+/// An owner that was lent and whose thread never reads the clock holds it for good, so `park` fails by the wall
+/// clock. The wait it measures ends at the owner's read and begins again at the next `park` that finds none.
+#[test]
+#[should_panic(expected = "owner 1 runs and has not read the clock for 1ms")]
+fn park_fails_behind_an_owner_that_runs_and_reads_the_clock_no_more() {
+    let stage = Stage::default();
+    let mut holder = Held {
+        stage: &stage,
+        owners: 2,
+        dies: false,
+    };
+    let _seat = holder.lend(1);
+    stage.park();
+    stage.until(1, |_| true);
+    stage.park();
+    let waits = stage.unread[1].lock().unwrap().is_some();
+    assert!(
+        !waits && stage.now() == STEP_US,
+        "premise: a read ends the wait, and the clock steps"
+    );
+    stage.park();
+    std::thread::sleep(Duration::from_millis(2));
+    stage.park_within(Duration::from_millis(1));
 }

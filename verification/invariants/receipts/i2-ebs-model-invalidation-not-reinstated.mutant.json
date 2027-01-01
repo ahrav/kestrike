@@ -1,0 +1,38 @@
+{
+  "key": {
+    "row": "i2-ebs-model-invalidation-not-reinstated",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i2-ebs-model-invalidation-not-reinstated",
+      "--job",
+      "quint",
+      "--record",
+      "join-coverage-ack-recovered-membership-model"
+    ],
+    "inputs": {
+      "quint/joins.qnt": "e62f06fbf4532f7b32d24865833d551c4365d0395f330081a53d3fffc975b983"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "mismatch",
+    "detail": "control join-coverage-preserve-mutant-acknowledged-entry-stays-live: violation InvalidationNotReinstated"
+  },
+  "run": {
+    "started": "2026-12-31T20:57:49Z",
+    "seconds": 26.61,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "aa68e309ed36f26e94871ce8173a72575ef558006d14a80374fb8230403c8e84"
+  }
+}

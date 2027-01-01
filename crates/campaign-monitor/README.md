@@ -6,9 +6,13 @@ trends survive restarts. It only reads campaign state. To start a campaign,
 see [`campaign-supervisor`](../campaign-supervisor/README.md).
 
 ```sh
-cargo build --release -p campaign-monitor
+cargo build --locked --release -p campaign-supervisor -p campaign-monitor
 export PATH="$PWD/target/release:$PATH"   # cargo build installs nothing
 ```
+
+The first package builds `campaign`, the program the monitor calls to read
+a state directory (`--state`); reading a supplied snapshot (`--file`) needs
+the monitor alone, `cargo build --locked --release -p campaign-monitor`.
 
 ## Start watching
 

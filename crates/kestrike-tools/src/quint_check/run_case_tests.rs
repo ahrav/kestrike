@@ -195,6 +195,9 @@ fn made(name: &str) -> Made {
     path.push(":/usr/bin:/bin");
     environ::set(&mut environ, "PATH", path);
     environ::set(&mut environ, "TMPDIR", "/nonexistent-scratch".into());
+    let jar = standins.0.join("tla2tools.jar");
+    fs::write(&jar, "").unwrap();
+    environ::set(&mut environ, "TLA_TOOLS_JAR", jar.into());
     if row.get("path") == Some(&Value::Bool(false)) {
         environ::remove(&mut environ, "PATH");
     }
@@ -217,7 +220,12 @@ fn made(name: &str) -> Made {
         _ => None,
     };
     let mask = masker(&output.0, &standins.0, source.parent().unwrap(), port);
-    let tree = directory.exists().then(|| listed_tree(&directory));
+    let mut tree = directory.exists().then(|| listed_tree(&directory));
+    if case.fields().temporal.is_some() {
+        let tree = tree.as_mut().expect("the case's directory");
+        assert_eq!(tree[..2], ["bin/", "bin/java"], "{name}");
+        tree.drain(..2);
+    }
     let mut files = BTreeMap::new();
     for entry in tree.iter().flatten().filter(|entry| !entry.ends_with('/')) {
         let path = directory.join(entry);
@@ -227,12 +235,20 @@ fn made(name: &str) -> Made {
             assert!(bytes.windows(started.len()).any(|w| w == started), "{name}");
             bytes = replaced(&bytes, started, b"argv: test -p");
         }
+        if entry == "quint.log" && case.fields().temporal.is_some() {
+            let own = format!("path: <output>/{wanted}/bin\n");
+            assert!(
+                bytes.windows(own.len()).any(|w| w == own.as_bytes()),
+                "{name}"
+            );
+            bytes = replaced(&bytes, own.as_bytes(), b"path: <standins>/bin\n");
+        }
         let mode = fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o7777;
         files.insert(entry.clone(), (bytes, mode));
     }
     let lines = String::from_utf8(mask(&out)).unwrap();
     let lines = SECONDS.replace_all(&lines, "(<seconds>s)").into_owned();
-    let end = masked_end(end, &mask);
+    let end = masked_end(end, &mask, &output.0);
     Made {
         end,
         lines,
@@ -302,8 +318,11 @@ fn listed_tree(directory: &Path) -> Vec<String> {
     names
 }
 
-fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>) -> End {
-    let masked = |sentence: String| String::from_utf8(mask(sentence.as_bytes())).unwrap();
+/// A sentence names a path below `output` in the form of [`at`], so its mask looks for that form
+/// without the double quotes around it.
+fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>, output: &Path) -> End {
+    let form = format!("{output:?}");
+    let masked = |sentence: String| sentence.replace(form.trim_matches('"'), "<output>");
     match end {
         End::Passed(Value::Object(mut result)) => {
             let Some(Value::Float(seconds)) = result.get("seconds") else {
@@ -315,7 +334,8 @@ fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>) -> End {
                 assert!(*port > Integer::from(0u64) && *port < Integer::from(65536u64));
                 result.insert("port", Value::String("<port>".into()));
             }
-            let shown = masked(json::dump(&Value::Object(result)));
+            let shown = mask(json::dump(&Value::Object(result)).as_bytes());
+            let shown = String::from_utf8(shown).unwrap();
             End::Passed(json::parse_unique(&shown).unwrap())
         }
         End::Incomplete(sentence) => End::Incomplete(masked(sentence)),
@@ -486,12 +506,12 @@ fn a_mismatch_and_the_dispatch_s_refusals_end_with_the_script_s_sentences() {
 fn the_stated_differences_end_with_one_sentence_where_the_script_raises() {
     differs(
         "undecoded",
-        "<output>/typecheck/quint.log: invalid utf-8 sequence of 1 bytes from index 1",
+        "\"<output>/typecheck/quint.log\": invalid utf-8 sequence of 1 bytes from index 1",
         "UnicodeDecodeError",
     );
     differs(
         "exists",
-        "<output>/typecheck: File exists (os error 17)",
+        "\"<output>/typecheck\": File exists (os error 17)",
         "FileExistsError",
     );
     differs("no-path", "'PATH'", "KeyError");
@@ -830,7 +850,7 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let (mark, staged) = (shell_word(&args), shell_word(args.with_extension("new")));
     let quint =
         format!("#!/bin/sh\necho \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n");
-    let case = listed("progress");
+    let case = listed("safety");
     let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             // The signal follows the stand-in's mark. The wait for the mark spans the stand-in's
@@ -868,8 +888,8 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
         "the run returned {span:?} behind the record"
     );
     assert_eq!(ran.end, End::Stopped(143));
-    assert_eq!(ran.lines, "RUN  progress\n");
-    let directory = ran.output.0.join("progress");
+    assert_eq!(ran.lines, "RUN  safety\n");
+    let directory = ran.output.0.join("safety");
     assert!(directory.join("quint.log").exists());
     let words = fs::read_to_string(&args).unwrap();
     let endpoint = words
@@ -925,7 +945,7 @@ fn a_typecheck_refuses_a_replaced_log_before_judgment() {
         b"Error: invalid model\n"
     );
     let path = directory.join("quint.log");
-    let sentence = format!("{}: is not the log opened for this case", path.display());
+    let sentence = format!("{path:?}: is not the log opened for this case");
     assert_eq!(ran.end, End::Failed(sentence));
     assert_eq!(ran.lines, "RUN  renamed\n");
 }
@@ -936,7 +956,7 @@ fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
     let quint = "#!/bin/sh\nln -s /nonexistent _apalache-out\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("linked/_apalache-out");
-    let sentence = format!("{}: is a symbolic link", path.display());
+    let sentence = format!("{path:?}: is a symbolic link");
     assert_eq!(ran.end, End::Failed(sentence));
 }
 
@@ -946,7 +966,7 @@ fn an_input_that_the_command_removes_is_a_failure_with_its_path() {
     let quint = "#!/bin/sh\nrm session.qnt\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("removed/session.qnt");
-    let sentence = format!("{}: No such file or directory (os error 2)", path.display());
+    let sentence = format!("{path:?}: No such file or directory (os error 2)");
     assert_eq!(ran.end, End::Failed(sentence));
 }
 

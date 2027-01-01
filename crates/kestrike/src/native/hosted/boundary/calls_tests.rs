@@ -918,10 +918,10 @@ fn refused_at(stage: Stage) -> StartError {
 }
 
 /// The hosted client reports this reason before parking the start thread when the network function may still reach memory.
-const IN_REACH_NOTICE: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
+const IN_REACH_NOTICE: &str = "the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending";
 
 /// The hosted client writes this notice to stderr before parking the start thread.
-const IN_REACH_LINES: &str = "kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+const IN_REACH_LINES: &str = "kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
 
 /// What the parking function's hook read on the thread that parks, behind the notice's attempt and ahead of the park: the notice it was given, and whether `SIGPIPE` stood pending on that thread. The thread blocks the signal ahead of its notice, so a write that a pipe nobody reads refused leaves the signal pending there, and a write that was taken, or none, leaves it clear.
 #[derive(Debug, PartialEq, Eq)]
@@ -1465,6 +1465,19 @@ fn fetch_boxes_below_the_fetch_window_return_their_number_ahead_of_the_reservati
     });
 }
 
+/// A record whose clients' fetch boxes together stand one above the receive pool's count less the reserve returns the number of `fetch_boxes` ahead of the start's reservation, and the corrected record starts and stops under the same latch. The fixture's receive pool holds 34 buffers of which the reserve keeps 2, so 33 boxes are one more than the 32 that serve data. The case rejects a load that leaves the bound to the start's driver stage: such a start takes its reservation behind the load's checks and ahead of every stage, and returns the driver's stage's number behind a spent start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn fetch_boxes_above_the_receive_pool_s_count_less_the_reserve_return_their_number_ahead_of_the_reservation()
+ {
+    returned_ahead_of_the_reservation("fetch_boxes", CLIENTS_FETCH_BOXES, |config| {
+        config.clients[0].fetch.boxes = 33;
+    });
+}
+
 /// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call, and the clock read through that token stands between two reads of the handle's own clock; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before: the clock again between two reads of the handle's own, which no fixed answer is.
 #[test]
 fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
@@ -1858,7 +1871,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, and the port's link reads lost: no member of the record holds one of them, since the record maps none of them. The count of turns holds a number of its own, and the record does not map it.
+/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, and the port's link reads lost: no member of the record holds one of them, since the record maps none of them. The datagrams received, the frames refused as too late, the count of turns and the longest turn hold numbers of their own, and the record maps none of the four.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
@@ -1894,6 +1907,8 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         busy: WIDE + 2,
         late_results: WIDE + 3,
         strangers: WIDE + 35,
+        received: WIDE + 39,
+        stale: WIDE + 40,
         bw_in_allowance_exceeded: Some(WIDE + 24),
         bw_out_allowance_exceeded: Some(WIDE + 25),
         pps_allowance_exceeded: Some(WIDE + 26),
@@ -1907,6 +1922,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         port_recoveries: Some(WIDE + 34),
         link: Link::Lost,
         poll_turns: WIDE + 36,
+        poll_longest_us: Some(WIDE + 39),
         key_epoch: (1 << 16) + 37,
         rekeys_decided: WIDE + 38,
     };
@@ -2157,6 +2173,8 @@ fn reporting(rows: Vec<PeerRow>) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Se
         if !std::mem::replace(&mut reported, true) {
             let counters = crate::net::driver::Counters {
                 strangers: 5,
+                received: 0,
+                stale: 0,
                 ..quiet()
             };
             shell.report(counters, Some(&mut rows.clone().into_iter()), 0);

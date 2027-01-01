@@ -22,11 +22,6 @@
 //!   entries a fault names; [`SuffixReport::installable`] states the replay's own condition for installing, and the
 //!   warm install also refuses a load that withheld any entry.
 //!   An entry that a record excluded neither supersedes another entry nor counts as superseded itself.
-//!
-//! [`Fold`] replays the suffixes alone and returns a [`Patch`] that gives each checkpoint entry its ONE-OWNER fate
-//! separately: checkpoint entries that passed the load guard share no key, slot or unit, so a checkpoint entry is
-//! superseded exactly when it meets a key, slot or unit of a suffix entry no record excluded, and no checkpoint entry
-//! changes a suffix entry's fate.
 
 use crate::failover::records::{Layout, Suffix};
 use crate::index::Key;
@@ -43,10 +38,10 @@ use super::super::tail_page::ReadPlaces;
 #[cfg(any(test, fuzzing))]
 use super::capture::CaptureEntry;
 use super::delta::{
-    Assembler, Block, BlockHole, Decoded, Identity, Inserted, MOVE, Move, Part, UNIT_LEN, blocks,
-    command, halves, identities, moved, open, span, verifies,
+    Assembler, Block, BlockHole, Decoded, Identity, Inserted, MOVE, Move, Name, Part, Removed,
+    UNIT_LEN, blocks, command, halves, moved, name_of, names, open, span, verifies,
 };
-use super::held::{Bound, Live, Placed, Table};
+use super::held::{Bound, Lists, Live, Placed, Rest, Table};
 use super::load_guard::{LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range};
 use super::suffix::BOUND_VERSION;
 
@@ -175,12 +170,7 @@ thread_local! {
     pub(crate) static LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// The fields of an identity, in a total order.
-pub(super) type Fields = ([u8; 32], u64, u64, u64);
-
-pub(super) fn fields(id: Identity) -> Fields {
-    (id.key, id.allocation, id.session, id.version)
-}
+pub(super) type Whole = (Name, (Key, u64));
 
 /// Items in the order of the bucket their key hashes to, then their own, and the end of each bucket's run among
 /// them: a search reads the ends of one bucket and searches its sorted run.
@@ -200,8 +190,15 @@ impl<T: Ord + Copy + Default> Bucketed<T> {
         key: fn(&T) -> &Key,
     ) -> Self {
         let bits = count.next_power_of_two().trailing_zeros();
-        let bucket = |item: &T| bucket(key(item), bits);
-        let mut ends = vec![0; 1 << bits];
+        Self::laid(count, items, |item| bucket(key(item), bits))
+    }
+
+    fn laid(
+        count: usize,
+        items: impl Iterator<Item = T> + Clone,
+        bucket: impl Fn(&T) -> usize,
+    ) -> Self {
+        let mut ends = vec![0; count.next_power_of_two()];
         for item in items.clone() {
             ends[bucket(&item)] += 1;
         }
@@ -239,6 +236,31 @@ impl<T: Ord + Copy + Default> Bucketed<T> {
     }
 }
 
+fn sorted<T: Ord + Copy + Default>(
+    count: usize,
+    items: impl Iterator<Item = T> + Clone,
+    name: fn(&T) -> Name,
+) -> Vec<T> {
+    let top = items.clone().map(|item| name(&item).0).max().unwrap_or(0);
+    let bits = count.next_power_of_two().trailing_zeros();
+    let spare = (u64::BITS - top.leading_zeros()).saturating_sub(bits);
+    let bucket = |item: &T| name(item).0.checked_shr(spare).unwrap_or(0) as usize;
+    Bucketed::laid(count, items, bucket).items
+}
+
+fn merged(
+    (a, b): (impl Iterator<Item = u32>, impl Iterator<Item = u32>),
+) -> impl Iterator<Item = u32> {
+    let (mut a, mut b) = (a.peekable(), b.peekable());
+    std::iter::from_fn(move || {
+        let heads = [a.peek(), b.peek()];
+        let least = heads.into_iter().flatten().min().copied()?;
+        while a.next_if_eq(&least).is_some() {}
+        while b.next_if_eq(&least).is_some() {}
+        Some(least)
+    })
+}
+
 /// Binary search keeps lookup comparisons logarithmic for collision-heavy buckets above this threshold.
 const SCAN: usize = 8;
 
@@ -247,19 +269,64 @@ fn bucket(key: &Key, bits: u32) -> usize {
     (key_word(key).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1 >> (63 - bits)) as usize
 }
 
-/// What a replayed suffix does to the checkpoint's entries, as [`fate`](Self::fate) states: the identities its records
-/// excluded and the keys of the suffix entries no record excluded, each by its key's bucket, and those entries' slots
-/// and units, each sorted and the units as disjoint spans.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Exclusions {
+    short: Vec<Name>,
+    whole: Vec<Whole>,
+    slots: Box<[u32]>,
+}
+
+impl Exclusions {
+    pub(super) fn of(removed: impl Iterator<Item = Removed> + Clone) -> Self {
+        let whole = (removed.clone()).filter_map(|gone| Some((gone.name, gone.rest?)));
+        let short = removed.filter(|gone| gone.rest.is_none());
+        let short = short.map(|gone| gone.name);
+        let short = sorted(short.clone().count(), short, |name| *name);
+        let whole = sorted(whole.clone().count(), whole, |whole| whole.0);
+        let mut slots = Vec::with_capacity(short.len() + whole.len());
+        slots.extend(merged((
+            short.iter().map(|name| slot_of(name.0)),
+            whole.iter().map(|whole| slot_of(whole.0.0)),
+        )));
+        Self {
+            short,
+            whole,
+            slots: slots.into_boxed_slice(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.short.is_empty() && self.whole.is_empty()
+    }
+
+    fn holds(&self, seek: &mut Seek, entry: &Identity) -> bool {
+        let name = name_of(entry);
+        let short = seek.short.from(&self.short, |name| *name, name);
+        if short.first() == Some(&name) {
+            seek.short.pass();
+            return true;
+        }
+        let whole = seek.whole.from(&self.whole, |whole| whole.0, name);
+        let mut whole = whole.iter().take_while(|whole| whole.0 == name);
+        let held = whole.any(|whole| whole.1 == (entry.key, entry.version));
+        if held {
+            seek.whole.pass();
+        }
+        held
+    }
+}
+
+/// [`fate`](Self::fate) determines each checkpoint entry's fate from the suffix's removals and its surviving entries.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Patch {
-    excluded: Bucketed<Fields>,
+    excluded: Exclusions,
     keys: Bucketed<Key>,
-    slots: Vec<usize>,
+    slots: Vec<u32>,
     spans: Vec<(u64, u64)>,
     /// The end of every [`STRIDE`]th span, which a span search reads before the spans themselves.
     ends: Vec<u64>,
-    /// A hashed bit filter, at least 32 bits per word, over the keys of the excluded identities and the suffix
-    /// entries and the 64-unit blocks their spans touch, each setting three bits of one filter word: an entry that
+    /// A hashed bit filter, at least 32 bits per word, over the keys of the suffix entries and the 64-unit blocks
+    /// their spans touch, each setting three bits of one filter word: an entry that
     /// meets the patch by its key or a unit finds every bit of its key or of a block of its extents set.
     filter: Vec<u64>,
 }
@@ -277,16 +344,48 @@ fn block_words((start, end): (u64, u64)) -> impl Iterator<Item = u64> {
     (start >> 6..=end.saturating_sub(1).max(start) >> 6).map(|block| block ^ 0xA5A5_0000_0000_0000)
 }
 
-/// The slot index `identity`'s allocation names.
-fn slot_of(identity: &Identity) -> usize {
-    AllocationId::of_record_tag(identity.allocation).slot_index()
+fn slot_of(allocation: u64) -> u32 {
+    AllocationId::of_record_tag(allocation).slot_index() as u32
 }
 
-/// Where a slot search of a [`Patch`] ended, and the slot it searched.
 #[derive(Debug, Default)]
 pub struct Seek {
+    named: Walk<u32>,
+    slots: Walk<u32>,
+    short: Walk<Name>,
+    whole: Walk<Name>,
+}
+
+#[derive(Debug, Default)]
+struct Walk<T> {
     at: usize,
-    below: Option<usize>,
+    below: Option<T>,
+}
+
+impl<T: Ord + Copy> Walk<T> {
+    fn from<'l, I>(&mut self, list: &'l [I], of: fn(&I) -> T, asked: T) -> &'l [I] {
+        let below = |held: &I| {
+            #[cfg(test)]
+            LOADS.set(LOADS.get() + 1);
+            of(held) < asked
+        };
+        if self.below.is_none_or(|last| asked <= last) {
+            self.at = list.partition_point(below);
+        }
+        let ahead = &list[self.at..];
+        let mut reach = 1;
+        while ahead.get(reach - 1).is_some_and(below) {
+            reach *= 2;
+        }
+        let last = &ahead[reach / 2..(reach - 1).min(ahead.len())];
+        self.at += reach / 2 + last.partition_point(below);
+        self.below = Some(asked);
+        &list[self.at..]
+    }
+
+    fn pass(&mut self) {
+        self.at += 1;
+    }
 }
 
 /// A checkpoint entry's fate under a [`Patch`].
@@ -306,16 +405,20 @@ fn probe(word: u64, words: usize) -> (usize, u64) {
     (at as usize, bits)
 }
 
-impl Patch {
-    pub(super) fn empty() -> Self {
-        let excluded = Bucketed::new(0, std::iter::empty(), |fields: &Fields| &fields.0);
-        let keys = Bucketed::new(0, std::iter::empty(), |key| key);
-        Self::new(excluded, keys, Vec::new(), Vec::new())
-    }
+pub(super) type Listed = (Exclusions, Bucketed<Key>);
 
-    pub(super) fn new(
-        excluded: Bucketed<Fields>,
-        keys: Bucketed<Key>,
+/// [`listed`](Self::listed) adds the exclusion and key lists to `Unlisted` and returns the complete [`Patch`].
+#[derive(Debug)]
+pub struct Unlisted {
+    slots: Vec<u32>,
+    spans: Vec<(u64, u64)>,
+    ends: Vec<u64>,
+    filter: Vec<u64>,
+}
+
+impl Unlisted {
+    pub(super) fn new<'k>(
+        (count, keys): (usize, impl Iterator<Item = &'k Key>),
         slots: Vec<u64>,
         packed: Vec<u64>,
     ) -> Self {
@@ -327,35 +430,54 @@ impl Patch {
                 _ => spans.push((start, end)),
             }
         }
-        let mut patch = Self {
-            excluded,
-            keys,
-            slots: slots.into_iter().map(|slot| slot as usize).collect(),
-            ends: (spans.iter().step_by(STRIDE).map(|span| span.1)).collect(),
-            spans,
-            filter: Vec::new(),
-        };
-        // The filter over the keys of the excluded identities and of the entries, and over the spans.
-        let blocks: usize = patch
-            .spans
-            .iter()
-            .map(|&span| block_words(span).count())
-            .sum();
-        let words = patch.excluded.items.len() + patch.keys.items.len() + blocks;
-        patch.filter = vec![0; (32 * words).next_power_of_two().max(64) / 64];
-        let mut filter = std::mem::take(&mut patch.filter);
-        let words = filter.len();
+        let held: Vec<u32> = slots.iter().map(|&slot| slot as u32).collect();
+        drop(slots);
+        let blocks: usize = (spans.iter().map(|&span| block_words(span).count())).sum();
+        let words = (32 * (count + blocks)).next_power_of_two().max(64) / 64;
+        let mut filter = vec![0; words];
         let mut set = |word| {
             let (at, bits) = probe(word, words);
             filter[at] |= bits;
         };
-        let keys = patch.excluded.items.iter().map(|fields| &fields.0);
-        keys.chain(&patch.keys.items)
-            .map(key_word)
-            .for_each(&mut set);
-        (patch.spans.iter().flat_map(|&span| block_words(span))).for_each(set);
-        patch.filter = filter;
-        patch
+        keys.map(key_word).for_each(&mut set);
+        (spans.iter().flat_map(|&span| block_words(span))).for_each(set);
+        Self {
+            slots: held,
+            ends: (spans.iter().step_by(STRIDE).map(|span| span.1)).collect(),
+            spans,
+            filter,
+        }
+    }
+
+    pub(super) fn listed(self, (excluded, keys): Listed) -> Patch {
+        let Self {
+            slots,
+            spans,
+            ends,
+            filter,
+        } = self;
+        Patch {
+            excluded,
+            keys,
+            slots,
+            spans,
+            ends,
+            filter,
+        }
+    }
+}
+
+impl Patch {
+    #[cfg(test)]
+    pub(super) fn new((excluded, keys): Listed, slots: Vec<u64>, packed: Vec<u64>) -> Self {
+        let held = (keys.items.len(), keys.items.iter());
+        Unlisted::new(held, slots, packed).listed((excluded, keys))
+    }
+
+    #[cfg(test)]
+    pub(super) fn empty() -> Self {
+        let keys = Bucketed::new(0, std::iter::empty(), |key| key);
+        Self::new((Exclusions::default(), keys), Vec::new(), Vec::new())
     }
 
     /// The first span that ends past unit `start`. The search starts at the last sampled span that ends at or before
@@ -388,28 +510,7 @@ impl Patch {
 
     /// Whether the patch changes no entry.
     pub fn is_empty(&self) -> bool {
-        self.excluded.items.is_empty() && self.keys.items.is_empty()
-    }
-
-    /// Whether a suffix entry names `slot`. `seek` holds where the search of the slot before it ended.
-    fn names(&self, seek: &mut Seek, slot: usize) -> bool {
-        let below = |&held: &usize| {
-            #[cfg(test)]
-            LOADS.set(LOADS.get() + 1);
-            held < slot
-        };
-        if seek.below.is_none_or(|last| slot < last) {
-            seek.at = self.slots.partition_point(below);
-        }
-        let ahead = &self.slots[seek.at..];
-        let mut reach = 1;
-        while ahead.get(reach - 1).is_some_and(below) {
-            reach *= 2;
-        }
-        let last = &ahead[reach / 2..reach.min(ahead.len())];
-        seek.at += reach / 2 + last.partition_point(below);
-        seek.below = Some(slot);
-        self.slots.get(seek.at) == Some(&slot)
+        self.excluded.is_empty() && self.keys.items.is_empty()
     }
 
     /// The fate of the checkpoint entry of identity `entry` and extents `extents`: `Excluded` when a record excluded
@@ -428,17 +529,17 @@ impl Patch {
                 || block_words((start, end)).any(|w| self.hits(w)))
                 && self.span_past(start).is_some_and(|span| span.0 < end)
         };
-        let key = self.hits(key_word(&entry.key));
-        let slot = self.names(seek, slot_of(entry));
-        if key && self.excluded.holds(&fields(*entry), &entry.key) {
-            Fate::Excluded
-        } else if key && self.keys.holds(&entry.key, &entry.key)
-            || slot
-            || extents.iter().any(meets)
-        {
-            Fate::Superseded
-        } else {
-            Fate::Kept
+        let slot = slot_of(entry.allocation);
+        let of = |held: &u32| *held;
+        let named = seek.named.from(&self.excluded.slots, of, slot).first() == Some(&slot);
+        if named && self.excluded.holds(seek, entry) {
+            return Fate::Excluded;
+        }
+        let taken = seek.slots.from(&self.slots, of, slot).first() == Some(&slot);
+        let key = || self.hits(key_word(&entry.key)) && self.keys.holds(&entry.key, &entry.key);
+        match taken || key() || extents.iter().any(meets) {
+            true => Fate::Superseded,
+            false => Fate::Kept,
         }
     }
 }
@@ -468,6 +569,8 @@ pub(crate) enum Plant {
     DropEarlier,
     ExcludeBehindHole,
     ForgetHole,
+    /// Reads each verified block as a command of its own: the block's own LSN stands as its command's start.
+    OwnStart,
 }
 
 #[cfg(test)]
@@ -531,7 +634,28 @@ struct Open {
     first: Option<FirstHole>,
     began: Option<u64>,
     range: Option<(u64, u64)>,
-    waiting: Vec<Identity>,
+    waiting: Option<Box<Waiting>>,
+}
+
+#[derive(Debug, Default)]
+struct Waiting {
+    whole: Vec<Identity>,
+    short: Vec<Name>,
+}
+
+impl Waiting {
+    fn push(&mut self, gone: Removed) {
+        match gone.whole() {
+            Some(gone) => self.whole.push(gone),
+            None => self.short.push(gone.name),
+        }
+    }
+
+    fn removed(self) -> impl Iterator<Item = Removed> {
+        let short = self.short.into_iter();
+        let short = short.map(|name| Removed { name, rest: None });
+        self.whole.into_iter().map(Removed::from).chain(short)
+    }
 }
 
 #[derive(Debug)]
@@ -557,7 +681,32 @@ pub struct Fold {
     asked: Vec<usize>,
 }
 
+#[cfg(any(test, fuzzing))]
 pub type Folded = (Live, SuffixReport, Patch, Checked);
+
+#[derive(Debug, Default)]
+pub struct Settle {
+    rest: Rest,
+    ends: Vec<u32>,
+    extents: usize,
+    report: SuffixReport,
+    checked: Checked,
+}
+
+impl Settle {
+    pub(super) fn refused(report: SuffixReport) -> Self {
+        Self {
+            report,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn settled(mut self) -> (Live, SuffixReport, Unlisted, Checked) {
+        let report = &mut self.report;
+        let (live, patch) = self.rest.settle(&self.ends, self.extents, report);
+        (live, self.report, patch, self.checked)
+    }
+}
 
 impl Fold {
     pub fn new(
@@ -614,15 +763,26 @@ impl Fold {
         }
     }
 
-    pub fn finish(mut self) -> Folded {
+    pub fn apart(mut self) -> (Lists, Settle) {
         while self.expects().is_some() {
             self.block(None);
         }
-        let (live, patch) = match self.table.take() {
-            Some(table) => table.settle(&self.ends, self.limits.extents, &mut self.report),
-            None => (Live::default(), Patch::empty()),
+        let (lists, rest) = self.table.take().map(Table::apart).unwrap_or_default();
+        let settle = Settle {
+            rest,
+            ends: self.ends,
+            extents: self.limits.extents,
+            report: self.report,
+            checked: self.checked,
         };
-        (live, self.report, patch, self.checked)
+        (lists, settle)
+    }
+
+    #[cfg(any(test, fuzzing))]
+    pub fn finish(self) -> Folded {
+        let (lists, settle) = self.apart();
+        let (live, report, patch, checked) = settle.settled();
+        (live, report, patch.listed(lists.listed()), checked)
     }
 
     fn records(&mut self) {
@@ -727,7 +887,7 @@ impl Fold {
         }
     }
 
-    fn exclude(&mut self, lsn: u64, gone: &Identity) {
+    fn exclude(&mut self, lsn: u64, gone: &Removed) {
         self.report.excluded += 1;
         let paired = &mut self.report.paired;
         if let Some(table) = &mut self.table
@@ -801,6 +961,7 @@ impl Fold {
         (below, crossed): (bool, bool),
         decoded: Result<Decoded<'_>, BlockHole>,
     ) {
+        let own = self.ancestry[self.level].session;
         self.report.other.extend((crossed && !below).then_some(lsn));
         let passed = matches!(decoded, Ok(_) | Err(BlockHole::Content));
         let opened = decoded.is_ok();
@@ -818,6 +979,8 @@ impl Fold {
         self.report.unread.extend(missed.then_some(lsn));
         if let Some(first) = self.open.first.as_mut().filter(|_| passed) {
             first.behind = first.behind.saturating_add(1);
+            #[cfg(test)]
+            let named = if planted(Plant::OwnStart) { lsn } else { named };
             if (if opened { named } else { lsn }) > first.hole.lsn {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
                     debug_assert!(
@@ -827,16 +990,16 @@ impl Fold {
                     self.open.range = Some((lsn, lsn));
                 }
                 first.damaged = true;
-                for gone in std::mem::take(&mut self.open.waiting) {
+                let waiting = self.open.waiting.take();
+                for gone in waiting.into_iter().flat_map(|waiting| waiting.removed()) {
                     self.exclude(lsn, &gone);
                 }
             }
         }
         if let (Ok(parts), Some(table)) = (&decoded, &self.table) {
             self.asked.clear();
-            let named = parts.iter().flat_map(identities);
-            self.asked
-                .extend(named.map(|identity| table.bucket(&identity)));
+            let named = parts.iter().flat_map(|part| names(part, own));
+            self.asked.extend(named.map(|name| table.bucket(name)));
             self.asked.iter().for_each(|&bucket| table.request(bucket));
         }
         for (at, &part) in decoded.iter().flatten().enumerate() {
@@ -857,7 +1020,7 @@ impl Fold {
                 continue;
             }
             let record = match &body {
-                Ok(Some(body)) => halves(part.0.kind, body),
+                Ok(Some(body)) => halves(part.0.kind, body, own),
                 Ok(None) => continue,
                 Err(_) => None,
             };
@@ -873,7 +1036,7 @@ impl Fold {
                 #[cfg(test)]
                 let waits = waits && !planted(Plant::ExcludeBehindHole);
                 match waits {
-                    true => self.open.waiting.push(gone),
+                    true => self.open.waiting.get_or_insert_default().push(gone),
                     false => self.exclude(lsn, &gone),
                 }
             }
@@ -901,7 +1064,7 @@ impl Fold {
             }
             #[cfg(test)]
             if planted(Plant::PartialRecord)
-                && let Some(gone) = self.open.assembler.open_removal()
+                && let Some(gone) = self.open.assembler.open_removal(own)
             {
                 self.exclude(lsn, &gone);
             }
@@ -975,9 +1138,11 @@ impl Patch {
         assert_eq!(self.keys, folded.keys, "the keys");
         assert_eq!(self.slots, folded.slots, "the slots");
         assert_eq!(self.spans, folded.spans, "the spans");
-        let holds = |fields: &Fields| self.excluded.holds(fields, &fields.0);
+        let (excluded, listed) = (&self.excluded, &folded.excluded);
+        let short = |name: &Name| excluded.short.binary_search(name).is_ok();
+        let whole = |whole: &Whole| excluded.whole.binary_search(whole).is_ok();
         assert!(
-            folded.excluded.items.iter().all(holds),
+            listed.short.iter().all(short) && listed.whole.iter().all(whole),
             "an exclusion no record names"
         );
     }

@@ -241,8 +241,21 @@ pub(crate) fn storage_changed(
     storage_sized(65, change)
 }
 
+pub(crate) fn rows_held(storage: &Storage<TestPlatform>) -> usize {
+    let pool = storage.pool();
+    let slots = 0..pool.records().len();
+    slots
+        .filter(|&slot| pool.tail_places().get(slot).is_some())
+        .count()
+}
+
+pub(crate) fn permit_tails(storage: &Storage<TestPlatform>) {
+    storage.pool().tail_units().permit();
+}
+
 /// `storage` as over a volume whose named checkpoint is of the form that states places.
 pub(crate) fn formed(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    permit_tails(&storage);
     storage.pool().tail_units().formed();
     storage
 }
@@ -394,7 +407,7 @@ pub(crate) fn on_case_threads<R: Send>(count: usize, each: impl Fn(usize) -> R +
 }
 
 /// Each case that holds [`caller_never_maintains`], by its file under `src/` and its name.
-const HOLDERS: [(&str, &str); 16] = [
+const HOLDERS: [(&str, &str); 18] = [
     (
         "host/duties_capture_tests.rs",
         "a_fill_takes_no_unit_until_the_open_is_acknowledged_and_the_entry_a_later_load_finds_stands_whole",
@@ -440,6 +453,14 @@ const HOLDERS: [(&str, &str); 16] = [
         "control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a_cut_of_the_instance_reach_sweep",
     ),
     (
+        "host/duties_walk_removal_tests.rs",
+        "control_a_replay_that_excludes_nothing_fails_the_takeover_sweep",
+    ),
+    (
+        "host/duties_walk_removal_tests.rs",
+        "control_a_replay_that_excludes_nothing_serves_no_prefix_behind_a_cut_at_each_of_three_places_inside_a_turn",
+    ),
+    (
         "net/takeover_history_tests/closed_end.rs",
         "a_later_start_serves_nothing_at_or_above_the_end_another_session_closed",
     ),
@@ -479,7 +500,7 @@ fn holders_in(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other() {
+fn the_guard_of_an_unmaintained_owner_has_its_eighteen_holders_and_no_other() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
     crate::oracle::guard_tests::sources(&root, &root, &mut sources);

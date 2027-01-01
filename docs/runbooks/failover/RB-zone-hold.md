@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -86,8 +86,9 @@ one shard on them
 
 The same hold bounds a build that, some time behind a host's restart, takes out the owners that the host stands by
 for. The gate stops the wave once such an owner has been out for longer than one observation window, so the build
-stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts, and at
-three unhealthy owner hosts no standby takes over. With the hold kept 400 seconds behind the first restart it stood on one host in
+stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts. At
+three unhealthy owner hosts no standby nominates an owner any more, so only a shard whose owner bears the mark of a
+fence that began ahead of that is still taken over. With the hold kept 400 seconds behind the first restart it stood on one host in
 each of six simulated zones of 8 to 24 hosts, the shards that it took out were taken over, and a `Rollback` brought
 every host back
 (`failover::zone_loop::tests::bad_build::a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_300_s_to_one_host`).
@@ -733,7 +734,7 @@ escalate to `{escalation_owner}` with the rows.
   an owner the loop counts as lost: the owner reads lost, or it holds
   no live attach of the active volume (`need_of`). That reading does not show that no owner serves the shard: read
   the shard record and the owner's last host report ([reading a host report](README.md#reading-a-host-report)), as
-  step G1 of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, before concluding it. The file that
+  step G1 of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, before concluding it. A last report that is old or lacks the entry shows no outage. The file that
   holds a host's report is `TBD - BLOCKS EXECUTION`: until one exists, whether an owner still serves such a shard
   stays undecided. A fresh need waits until a candidate that already holds a live attach entry of the active
   volume is reserved and designated, which the hold allows where that entry needs no `Attach`, or until the hold

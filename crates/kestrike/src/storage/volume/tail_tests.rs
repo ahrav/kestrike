@@ -1,16 +1,20 @@
+use std::sync::atomic::Ordering;
+
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
+use super::super::capture_tests::{from_a_destructor, panicked};
 use super::super::claim_exit_tests::judged;
 use super::super::device::sim::{Captured, Fault, SimControl};
 use super::super::device::{
-    BlockWrite, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation, SMALL_EXTENT,
+    BlockWrite, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation, RefusalReason,
+    SMALL_EXTENT, SubmitRefusal,
 };
 use super::super::evict::Commit;
 use super::super::extent::{ExtentLocator, work_bound};
 use super::super::lookup::LookupError;
 use super::super::lookup_tests::lookup;
 use super::super::owner_fixture::{ask_sweep, write_holds, write_tokens};
-use super::super::publication::Kept;
+use super::super::publication::{CUT, Cut, Kept};
 use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key, refs};
 use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
@@ -25,8 +29,8 @@ use super::super::volume_fixture::{
 };
 use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_from};
 use super::super::{
-    ExtentLease, FillPublishError, FillReserveError, ReadStatus, ReceiveError, Storage,
-    WritableFill,
+    CaptureError, ExtentLease, FillPublishError, FillReserveError, ReadStatus, ReceiveError,
+    Storage, WritableFill,
 };
 use super::removed_slot_tests::{free, invalidate, settle};
 use super::warm_sim::{
@@ -365,12 +369,16 @@ fn a_fill_takes_a_page_only_once_the_named_checkpoint_is_of_the_form_that_states
     assert_eq!(publish(&mut dev, ahead), Ok(()));
     assert_eq!(free(&storage), whole - 2);
     dev.volume.replaced();
+    let alone = sent(&storage, &mut dev, 3);
+    assert_eq!(units(&storage, &alone), (2, false), "no leave to write");
+    storage.pool().tail_units().permit();
     let behind = sent(&storage, &mut dev, 2);
     assert_eq!(units(&storage, &behind), (1, true), "behind the Publish");
     dev.volume.flush_writes();
     drive(&mut dev.volume, &dev.control);
     assert_eq!(publish(&mut dev, behind), Ok(()));
-    for n in [1, 2] {
+    assert_eq!(publish(&mut dev, alone), Ok(()));
+    for n in [1, 2, 3] {
         assert!(found(&storage, n).is_some(), "key {n}");
     }
 }
@@ -584,6 +592,141 @@ fn a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a
     assert_eq!(third(&a, suffix, (true, &[2, 3]), "restart"), [false, true]);
 }
 
+#[test]
+fn a_restart_with_no_leave_to_write_reads_each_member_whole_and_gives_a_later_fill_its_own_units() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let a = first_tenure();
+        let suffix = {
+            let (storage, arena) = (sharing(0), buffers());
+            let mut dev = second(&storage, &arena, &a);
+            let fills = [2, 3].map(|n| sent(&storage, &mut dev, n));
+            dev.volume.flush_writes();
+            drive(&mut dev.volume, &dev.control);
+            for fill in fills {
+                assert_eq!(publish(&mut dev, fill), Ok(()));
+            }
+            assert!(
+                settle(&storage, &mut dev),
+                "premise: each INSERT is durable"
+            );
+            recorded(&storage)
+        };
+        let _kind = OfKind::hold(match kind {
+            DeviceKind::Hdd => |facts| facts.kind = DeviceKind::Hdd,
+            _ => |facts| facts.kind = DeviceKind::Nvme,
+        });
+        let storage = storage_changed(|config| {
+            config.body_cap = 5 * IO_UNIT;
+            config.volume.shared_tails = true;
+        });
+        let arena = buffers();
+        let named = ShardRecord {
+            checkpoint: Some(a.named),
+            ancestry: Ancestry::new(&[suffix]).unwrap(),
+            ..record()
+        };
+        let source = (&named, layout(), session_at(3, 6));
+        let mut dev = warm_device(&storage, &arena, &a.media, source, None, None).expect("warm");
+        let mut reader = storage.register().unwrap();
+        for n in [2, 3] {
+            let lease = lookup(&mut reader, &key(n), 4).expect("the member is loaded");
+            let slot = lease.id().slot_index();
+            assert!(storage.pool().tail_places().get(slot).is_some(), "key {n}");
+            let read = read_back(&mut dev.volume, &dev.control, &lease);
+            assert_eq!(read.status, ReadStatus::Complete, "key {n}");
+            assert!(read.bytes == body(n), "key {n}");
+        }
+        let limits = (SUFFIX_LIMITS, &layout());
+        let own = Suffix {
+            session: session_at(3, 6).get(),
+            start: 8,
+            certified: 8,
+            end: 16,
+        };
+        let opened =
+            storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), limits, own, 0));
+        assert_eq!(opened, Ok(true), "premise: this tenure's log opens");
+        storage.readiness.opened();
+        dev.volume.certify_to(u64::MAX);
+        storage.pool().tail_units().formed();
+        let before = records(&storage);
+        let later = sent(&storage, &mut dev, 4);
+        let slot = later.id().slot_index();
+        let units = storage.pool().records()[slot].locator().len_units();
+        let place = storage.pool().tail_places().get(slot);
+        assert_eq!((units, place), (2, None), "a record with no shared page");
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
+        assert_eq!(publish(&mut dev, later), Ok(()));
+        assert_eq!(records(&storage), before + 1, "its INSERT");
+        assert_eq!(judged(&storage), Ok(()));
+    }
+}
+
+fn put<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    n: u8,
+    len: usize,
+) -> usize {
+    let mut fill = reserve(storage, &key(n), 0, len).unwrap();
+    let taken = fill.receive(&mut dev.volume, &bytes(len, u64::from(n)), &mut ample_io());
+    assert_eq!(taken, Ok(len));
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    let slot = fill.id().slot_index();
+    assert_eq!(publish(dev, fill), Ok(()));
+    slot
+}
+
+#[test]
+fn a_record_with_no_row_in_a_member_s_former_slot_is_captured_and_recorded_with_no_place() {
+    const ALONE: usize = 3_000;
+    let a = first_tenure();
+    let (suffix, later) = {
+        let (storage, arena) = (sharing(0), buffers());
+        let mut dev = second(&storage, &arena, &a);
+        let captured = |slot: usize| {
+            let pool = storage.pool();
+            let mut access = pool.lock().unwrap();
+            let captured = pool.capture_entry(&mut access.tables(), slot);
+            access.release();
+            captured.unwrap().1.place
+        };
+        let former = put(&storage, &mut dev, 2, BODY);
+        assert!(captured(former).is_some(), "an entry with a row");
+        emptied(&storage, &mut dev, &[2]);
+        let mut later = 4..60;
+        let later = later.find(|&n| put(&storage, &mut dev, n, ALONE) == former);
+        let later = later.expect("premise: a later record takes the slot");
+        assert_eq!(captured(former), None, "an entry with no row");
+        let member = put(&storage, &mut dev, 3, BODY);
+        assert!(captured(member).is_some(), "a later entry with a row");
+        assert!(
+            settle(&storage, &mut dev),
+            "premise: each record is durable"
+        );
+        (recorded(&storage), later)
+    };
+    let (storage, arena) = (sharing(0), buffers());
+    let named = ShardRecord {
+        checkpoint: Some(a.named),
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..record()
+    };
+    let source = (&named, layout(), session_at(3, 6));
+    let mut dev = warm_device(&storage, &arena, &a.media, source, None, None).expect("warm");
+    let mut reader = storage.register().unwrap();
+    for (n, len, has_row) in [(later, ALONE, false), (3, BODY, true)] {
+        let lease = lookup(&mut reader, &key(n), 4).expect("the record is replayed");
+        let place = storage.pool().tail_places().get(lease.id().slot_index());
+        assert_eq!(place.is_some(), has_row, "key {n}");
+        let read = read_back(&mut dev.volume, &dev.control, &lease);
+        assert_eq!(read.status, ReadStatus::Complete, "key {n}");
+        assert!(read.bytes == bytes(len, u64::from(n)), "key {n}");
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     End(usize),
@@ -739,10 +882,15 @@ fn a_member_whose_page_finds_no_unit_until_its_end_gives_back_its_units_and_its_
 fn a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step() {
     let (storage, arena) = (sharing(0), buffers());
     let mut dev = tenure(&storage, &arena, 8);
+    dev.volume.count_clients(super::ClientWrites::new(1, 1));
+    dev.volume.tag_client(0, 0);
+    let counts = |dev: &Device<'_, '_>| (dev.volume.writes_of(0), dev.volume.uploads_writing());
     let mut fill = reserve(&storage, &key(1), 0, BODY).unwrap();
     let gate = storage.live_pool().unwrap().lock().unwrap();
     let taken = fill.receive(&mut dev.volume, &body(1), &mut ample_io());
     assert_eq!((taken, fill.submit_refused()), (Ok(BODY), true));
+    assert!(fill.tag_writes(&mut dev.volume, 0), "the upload's tag");
+    assert_eq!(counts(&dev), (1, 1), "its unit");
     gate.release();
     let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
     assert_eq!(
@@ -753,8 +901,14 @@ fn a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step() {
     poll(&mut dev);
     let again = fill.receive(&mut dev.volume, &[], &mut ample_io());
     assert_eq!(again, Ok(0));
+    assert_eq!(
+        counts(&dev),
+        (2, 1),
+        "its unit and the page, which it joins behind its tag"
+    );
     dev.volume.flush_writes();
     drive(&mut dev.volume, &dev.control);
+    assert_eq!(counts(&dev), (0, 0));
     assert_eq!(publish(&mut dev, fill), Ok(()));
 }
 
@@ -1135,6 +1289,77 @@ fn a_hit_on_a_member_with_no_kept_place_takes_its_row_from_the_volume_until_the_
 }
 
 #[test]
+fn a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let ways = ["evicted", "invalidated", "replaced"];
+    let rows = [(64, false), (64, true), (0, false), (0, true)];
+    for (way, (kept, page_first)) in (ways.into_iter()).flat_map(|way| rows.map(|row| (way, row))) {
+        let case = format!("{way}, {kept} places, the page ends ahead of the lease: {page_first}");
+        let (storage, arena) = (answering(kept), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let whole = free(&storage);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        let own = storage.pool().records()[id.slot_index()].locator();
+        let own = device_byte(&storage, own);
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &key(1), 4).expect("a hit finds it");
+        match way {
+            "invalidated" => assert!(invalidate(&storage, 1)),
+            "replaced" => assert!(answered_as(&storage, &mut dev, 1, &body(99), DEADLINE).is_ok()),
+            _ => {
+                let budget = &mut WorkBudget::new(1 << 20);
+                let left = storage.remove_exact(
+                    storage.fingerprint_of(&key(1)).unwrap().2,
+                    id,
+                    (false, None, None, 0),
+                    1,
+                    budget,
+                );
+                left.expect("premise: it leaves the index").record();
+            }
+        }
+        assert_eq!(hit(&mut dev, &lease), [own], "{case}: its own unit alone");
+        assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
+        let page = storage.pool().tail_places().get(id.slot_index());
+        let page = page.expect("premise: the slot names its page");
+        let in_the_slot = || {
+            let (pool, slot) = (storage.pool(), id.slot_index());
+            let gate = pool.lock().unwrap();
+            let (kept, places) = (pool.kept(), pool.tail_places());
+            let words = [kept.0.get(slot * kept.1.words()), places.0.get(slot)];
+            let set = words.map(|word| word.is_some_and(|word| word.load(Ordering::Relaxed) != 0));
+            let named = (kept.len(id), places.get(slot));
+            gate.release();
+            (named, set)
+        };
+        let row = (kept > 0).then_some(TAIL as u8);
+        let held = ((row, Some(page)), [kept > 0, true]);
+        if page_first {
+            end_pages(&mut dev);
+            emptied(&storage, &mut dev, &[]);
+            assert_eq!(in_the_slot(), held, "{case}: the lease holds");
+        }
+        drop(lease);
+        if !page_first {
+            emptied(&storage, &mut dev, &[]);
+            assert_eq!(in_the_slot(), held, "{case}: the page's write holds");
+            end_pages(&mut dev);
+        }
+        let left: &[u8] = if way == "replaced" { &[1] } else { &[] };
+        emptied(&storage, &mut dev, left);
+        assert_eq!(
+            in_the_slot(),
+            ((None, None), [false; 2]),
+            "{case}: both words are zero"
+        );
+        assert_eq!(write_holds(&storage), (Vec::new(), 0), "{case}");
+        assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
+        assert_eq!(free(&storage), whole, "{case}: each unit is back");
+        assert_eq!(judged(&storage), Ok(()), "{case}");
+    }
+}
+
+#[test]
 fn a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     for changed in [0, UNIT / 2, UNIT - 1] {
@@ -1143,11 +1368,40 @@ fn a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds() {
         let id = answered(&storage, &mut dev, 1).unwrap();
         let mut reader = storage.register().unwrap();
         let lease = lookup(&mut reader, &key(1), 4).unwrap();
+        let place = storage.pool().tail_places().get(id.slot_index()).unwrap();
         let own = storage.pool().records()[id.slot_index()].locator();
         let mut unit = extent(&storage, &dev.control, own);
         unit[changed] ^= 1;
         lay(&storage, &dev.control, own, &unit);
+        dev.volume.page_waits(false);
+        dev.control.clear_capture();
         let read = read_back(&mut dev.volume, &dev.control, &lease);
+        let events = dev.control.capture().events;
+        let page = page_byte(&storage, place) as u64;
+        let (mut page_write, mut landed, mut asked) = (None, false, false);
+        for event in events {
+            match event {
+                Captured::Submitted {
+                    token,
+                    operation,
+                    device,
+                    ..
+                } if device.start() == page => match operation {
+                    Operation::Read => {
+                        assert!(landed, "byte {changed}: ahead of the page's write");
+                        asked = true;
+                    }
+                    _ => page_write = Some(token),
+                },
+                Captured::Delivered { token, .. } => landed |= page_write == Some(token),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            asked,
+            changed > 0,
+            "byte {changed}: a header with no magic asks for no page"
+        );
         assert_ne!(read.status, ReadStatus::Complete, "byte {changed}");
         assert!(read.bytes.is_empty(), "byte {changed}");
     }
@@ -1250,6 +1504,63 @@ fn an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its
 }
 
 #[test]
+fn a_capture_pass_during_which_an_answered_object_s_page_lands_ends_publishable() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    end_pages(&mut dev);
+    assert!(is_member(&storage, id), "premise: it joins during the pass");
+    let mut walked = 0;
+    while storage
+        .capture_walk(counter, 7, |_, _| walked += 1)
+        .unwrap()
+        > 0
+    {}
+    assert_eq!(walked, 0, "the cut leaves it to its journal record");
+    drop(storage.capture_saved(counter).unwrap());
+    let tenure = (shard(), dev.volume.session());
+    let cut = storage.cut_intact(tenure, counter);
+    assert_eq!(
+        cut.map(|cut| cut.counter()),
+        Ok(counter),
+        "a Publish takes it"
+    );
+}
+
+#[test]
+fn a_page_lands_for_its_answered_object_where_each_other_upload_of_it_was_refused() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (sharing(4 * UNIT as u32), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    dev.control.clear_capture();
+    let first = sent(&storage, &mut dev, 1);
+    let (id, page) = (first.id(), place(&storage, &first));
+    dev.volume.flush_writes();
+    let own = writes(&dev.control)[0].0;
+    end(&mut dev, own);
+    assert_eq!(publish(&mut dev, first), Ok(()), "ahead of its page");
+    let other = sent(&storage, &mut dev, 2);
+    assert_eq!(place(&storage, &other), page, "premise: one page");
+    dev.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    });
+    dev.volume.flush_writes();
+    assert_eq!(writes(&dev.control).len(), 1, "premise: a refused write");
+    assert!(publish(&mut dev, other).is_err());
+    end_pages(&mut dev);
+    assert_eq!(found(&storage, 1), Some(id));
+    assert!(is_member(&storage, id), "its INSERT follows the page");
+    let named = (1, id, dev.volume.session());
+    assert_eq!(
+        stored(&storage, &dev.control, named),
+        built(&storage, named, &body(1))
+    );
+}
+
+#[test]
 fn a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let (storage, arena) = (answering(64), buffers());
@@ -1289,6 +1600,86 @@ fn a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded(
     assert_eq!(free(&storage), whole);
 }
 
+/// A paged fill that replaces a recorded version appends the REMOVE, takes the incumbent out of the membership and leaves its own row pending, where a whole fill joins the membership. A panic between its index store and its commit leaves that change part way as well, so no capture starts behind it and the log is closed, in a plain call and in a fill published by a destructor of an unwinding thread.
+#[test]
+fn a_panic_in_a_paged_fill_s_recorded_replacement_poisons_captures_even_during_unwinding() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for unwinding in [false, true] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let first = answered(&storage, &mut dev, 1).unwrap();
+        end_pages(&mut dev);
+        assert!(is_member(&storage, first), "premise: the first is recorded");
+        dev.volume.page_waits(true);
+        dev.control.clear_capture();
+        let fill = sent(&storage, &mut dev, 1);
+        let (slot, own) = (fill.id().slot_index(), writes(&dev.control)[0].0);
+        end(&mut dev, own);
+        let (pool, before) = (storage.pool(), records(&storage));
+        assert!(pool.capture_lock().is_ok(), "premise: a usable capture");
+        CUT.set(Some(Cut::MidStores));
+        let volume = &mut dev.volume;
+        let publication = move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget()));
+        let ended = from_a_destructor(unwinding, Box::new(publication));
+        assert_eq!(
+            (
+                panicked("the fill", ended).as_str(),
+                pool.tail_places().pends(slot),
+                pool.steps()[first.slot_index()].load(Ordering::Relaxed) != 0
+            ),
+            ("publication cut at MidStores", true, false),
+            "premise: the panic stands behind a paged fill's change"
+        );
+        let started = storage.start_capture(1024, true, 1024);
+        let left = pool.capture_membership_lock().unwrap();
+        assert_eq!(
+            (started, left.suffix.is_open(), left.suffix.next_seq()),
+            (Err(CaptureError::Poisoned), false, before + 1),
+            "(start, open log, next record's number), unwinding={unwinding}"
+        );
+    }
+}
+
+/// A paged fill of a vacant key records nothing at its publication and takes no member out: it leaves its own row pending for its page. A panic between its index store and its commit leaves that change part way all the same, so no capture starts behind it and the open log is closed with its next record's number as it stood, in a plain call and in a fill published by a destructor of an unwinding thread. Behind the panic the case takes no guard of the capture ahead of its read of the log, so the log reads closed only where the panic's unwind closed it.
+#[test]
+fn a_panic_in_a_paged_fill_of_a_vacant_key_poisons_captures_even_during_unwinding() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let mut ends = Vec::new();
+    for unwinding in [false, true] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        dev.control.clear_capture();
+        let fill = sent(&storage, &mut dev, 1);
+        let (slot, own) = (fill.id().slot_index(), writes(&dev.control)[0].0);
+        end(&mut dev, own);
+        let (pool, before) = (storage.pool(), records(&storage));
+        let open = storage.with_suffix(|log| log.is_open());
+        assert_eq!(open, Ok(true), "premise: an open log of a usable capture");
+        CUT.set(Some(Cut::MidStores));
+        let volume = &mut dev.volume;
+        let publication = move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget()));
+        let ended = from_a_destructor(unwinding, Box::new(publication));
+        assert_eq!(
+            (
+                panicked("the fill", ended).as_str(),
+                pool.tail_places().pends(slot)
+            ),
+            ("publication cut at MidStores", true),
+            "premise: the panic stands behind a paged fill's change"
+        );
+        let started = storage.start_capture(1024, true, 1024);
+        let left = pool.capture_membership_lock().unwrap();
+        let appended = left.suffix.next_seq() - before;
+        ends.push((unwinding, started, left.suffix.is_open(), appended));
+    }
+    let poisoned = |unwinding: bool| (unwinding, Err(CaptureError::Poisoned), false, 0);
+    assert_eq!(
+        ends,
+        [poisoned(false), poisoned(true)],
+        "(unwinding, start, open log, records appended) behind each panic"
+    );
+}
+
 #[test]
 fn a_failed_page_takes_its_answered_objects_out_of_the_index() {
     failed_page(64);
@@ -1307,6 +1698,11 @@ fn failed_page(kept: usize) {
         .get(ids[0].slot_index())
         .unwrap();
     dev.control.clear_capture();
+    let ended = |dev: &Device<'_, '_>| {
+        let report = dev.volume.report();
+        (report.writes_done, report.writes_failed)
+    };
+    let (done, failed) = ended(&dev);
     dev.volume.page_waits(false);
     dev.volume.flush_writes();
     fault(
@@ -1318,6 +1714,11 @@ fn failed_page(kept: usize) {
     for _ in 0..3 {
         poll(&mut dev);
     }
+    assert_eq!(
+        ended(&dev),
+        (done, failed + 1),
+        "one write command, which failed"
+    );
     assert_eq!([1, 2].map(|n| found(&storage, n)), [None, None]);
     assert_eq!(records(&storage), before, "neither object is recorded");
     assert!(!dev.volume.pages_stand());
@@ -1562,6 +1963,8 @@ fn each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back() 
                 poll(&mut dev);
             }
         }
+        let unrecorded = u64::from(!way.starts_with("failed"));
+        assert_eq!(dev.volume.unrecorded_fills(), unrecorded, "{way}");
         if way != "lost" && way != "released" {
             assert!(!dev.volume.pages_stand(), "{way}");
             assert_eq!(refs(&storage, id), 1, "{way}: the anchor");
@@ -1619,6 +2022,223 @@ fn an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound()
     assert_eq!((found(&storage, 1), refs(&storage, id)), (None, 1));
     assert_eq!(records(&storage), before);
     assert!(!dev.volume.pages_stand());
+}
+
+#[test]
+fn an_answered_object_past_its_bound_gets_no_insert_once_the_busy_mutex_is_free() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let before = records(&storage);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let busy = storage.pool().capture_lock().unwrap();
+    end_pages(&mut dev);
+    land_with(&mut dev, 50_000);
+    assert!(dev.volume.pages_stand(), "the removal waits for the mutex");
+    drop(busy);
+    land_with(&mut dev, 50_001);
+    assert_eq!(records(&storage), before, "no INSERT behind the bound");
+    assert_eq!((found(&storage, 1), refs(&storage, id)), (None, 1));
+    assert!(!dev.volume.pages_stand());
+}
+
+#[test]
+fn an_insert_whose_first_turn_comes_past_its_bound_is_tried_once() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for late in [49_999, 50_000, 60_000] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let before = records(&storage);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        dev.volume.page_waits(false);
+        let mut out = Vec::with_capacity(8);
+        let _ = dev.volume.poll_storage(1_000, &mut out);
+        dev.volume.poll_terminals(1_000, &out);
+        dev.control.tick(64);
+        let _ = dev.volume.poll_storage_prepared(1_000, &mut out);
+        assert_eq!(records(&storage), before, "premise: no try in that turn");
+        land_with(&mut dev, 1_000 + late);
+        assert_eq!(records(&storage), before + 1, "{late} us later");
+        assert_eq!(found(&storage, 1), Some(id), "{late} us later");
+        assert!(!dev.volume.pages_stand(), "{late} us later");
+    }
+}
+
+#[test]
+fn a_hit_with_no_row_reads_a_landed_page_while_its_insert_waits() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(0), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let own = storage.pool().records()[id.slot_index()].locator();
+    let own = device_byte(&storage, own);
+    let page = storage.pool().tail_places().get(id.slot_index()).unwrap();
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(1), 4).unwrap();
+    let busy = storage.pool().capture_lock().unwrap();
+    end_pages(&mut dev);
+    assert!(dev.volume.pages_stand(), "premise: the INSERT waits");
+    dev.volume.tails.refuse_row(id);
+    assert_eq!(hit(&mut dev, &lease), [own, page_byte(&storage, page)]);
+    drop(busy);
+}
+
+#[test]
+fn a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let _ = dev.volume.close();
+    let busy = storage.pool().capture_lock().unwrap();
+    drive(&mut dev.volume, &dev.control);
+    poll(&mut dev);
+    drop(busy);
+    assert_eq!(found(&storage, 1), Some(id), "premise: the removal waits");
+    let lost = || storage.pool().capture_lost.load(Ordering::Relaxed);
+    let (held, holds) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _busy = storage.pool().capture_lock().unwrap();
+            let before = lost();
+            held.send(()).unwrap();
+            while lost() == before {
+                std::thread::yield_now();
+            }
+        });
+        holds.recv().unwrap();
+        assert!(dev.volume.release().is_ok(), "premise: the volume quiesced");
+    });
+    assert_eq!((found(&storage, 1), refs(&storage, id)), (None, 1));
+}
+
+#[test]
+fn a_stop_that_counts_in_the_turn_of_a_page_s_terminal_counts_the_objects_in_the_index_alone() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for (way, expected) in [("invalidated", 0), ("replaced", 1), ("standing", 1)] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        answered(&storage, &mut dev, 1).unwrap();
+        match way {
+            "invalidated" => assert!(invalidate(&storage, 1)),
+            "replaced" => assert!(answered_as(&storage, &mut dev, 1, &body(99), DEADLINE).is_ok()),
+            _ => {}
+        }
+        serve(&storage);
+        assert_eq!(u64::from(found(&storage, 1).is_some()), expected, "{way}");
+        dev.control.clear_capture();
+        dev.volume.page_waits(false);
+        poll(&mut dev);
+        let sent = writes(&dev.control);
+        assert_eq!(sent.len(), 1, "{way}: premise: the page is at the device");
+        let _ = dev.volume.close();
+        end(&mut dev, sent[0].0);
+        assert_eq!(dev.volume.unrecorded_fills(), expected, "{way}");
+        let released = dev.volume.release();
+        assert!(released.is_ok(), "{way}: premise: quiesced in that turn");
+    }
+}
+
+#[test]
+fn a_release_through_which_the_mutex_stays_held_ends_and_its_object_is_counted() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let _ = dev.volume.close();
+    let _busy = storage.pool().capture_lock().unwrap();
+    drive(&mut dev.volume, &dev.control);
+    poll(&mut dev);
+    assert_eq!(dev.volume.unrecorded_fills(), 1, "the entry that stands");
+    assert!(dev.volume.release().is_ok(), "premise: the volume quiesced");
+    assert_eq!((found(&storage, 1), refs(&storage, id)), (Some(id), 1));
+}
+
+#[test]
+fn a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (sharing(4 * UNIT as u32), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let turn = |dev: &mut Device<'_, '_>, now: u64| {
+        let mut out = Vec::with_capacity(8);
+        dev.volume.begin_write_turn(8, now);
+        dev.volume.poll_terminals(now, &out);
+        let _ = dev.volume.poll_storage_prepared(now, &mut out);
+    };
+    dev.control.clear_capture();
+    turn(&mut dev, 1_000);
+    let mut fills = Vec::new();
+    for n in 1..=5 {
+        fills.push(sent(&storage, &mut dev, n));
+        dev.volume.flush_writes();
+        turn(&mut dev, 1_000 + u64::from(n));
+    }
+    let page = page_byte(&storage, place(&storage, &fills[0]));
+    let left = |dev: &Device<'_, '_>| (writes(&dev.control).iter()).any(|write| write.1 == page);
+    let early = writes(&dev.control).len();
+    assert!(early < 5, "premise: a run waits for a write's end: {early}");
+    assert!(!left(&dev), "premise: the page gathers");
+    turn(&mut dev, 1_252);
+    assert!(left(&dev), "250 us behind its first row");
+    dev.volume.page_waits(false);
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    for fill in fills {
+        assert_eq!(publish(&mut dev, fill), Ok(()));
+    }
+}
+
+/// The turn behind which the device answers sets how many runs are out as the first page fills.
+#[test]
+fn a_full_page_leaves_in_its_turn_beside_a_run_that_waits_and_a_page_that_gathers() {
+    const FULL: u8 = 40;
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for answers_behind in 5..38 {
+        let storage = formed(storage_with_fills(48, |config| {
+            config.body_cap = 5 * IO_UNIT;
+            config.lease_limit = 128;
+            config.volume.write_join = 4 * UNIT as u32;
+            config.volume.shared_tails = true;
+        }));
+        let arena = arena_with(4, 100);
+        let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
+        let mut dev = Device { volume, control };
+        let turn = |dev: &mut Device<'_, '_>, now: u64| {
+            let mut out = Vec::with_capacity(8);
+            dev.volume.begin_write_turn(8, now);
+            dev.volume.poll_terminals(now, &out);
+            let _ = dev.volume.poll_storage_prepared(now, &mut out);
+        };
+        dev.control.clear_capture();
+        turn(&mut dev, 1_000);
+        let mut fills = vec![sent(&storage, &mut dev, 1)];
+        let first = place(&storage, &fills[0]);
+        for n in 2..=FULL {
+            dev.volume.flush_writes();
+            if n == answers_behind {
+                dev.control.tick(64);
+                turn(&mut dev, 1_001);
+            }
+            fills.push(sent(&storage, &mut dev, n));
+            assert_eq!(place(&storage, fills.last().unwrap()), first, "fill {n}");
+        }
+        fills.push(sent(&storage, &mut dev, FULL + 1));
+        assert_ne!(place(&storage, fills.last().unwrap()), first, "premise");
+        let page = page_byte(&storage, first);
+        dev.volume.flush_writes();
+        turn(&mut dev, 1_001);
+        let sent = writes(&dev.control);
+        let left = |write: &(CommandToken, usize, usize)| {
+            (write.1..write.1 + write.2 * UNIT).contains(&page)
+        };
+        assert!(
+            sent.iter().any(left),
+            "answers behind fill {answers_behind}"
+        );
+        dev.volume.page_waits(false);
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
+    }
 }
 
 #[test]
@@ -1793,6 +2413,8 @@ mod sealed {
         a_page_that_waits_takes_a_later_row_behind_a_turn_with_no_write_left,
         a_member_that_ends_ahead_of_its_page_gives_its_hold_back_once_behind_the_page_s_terminal,
         a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a_restart,
+        a_restart_with_no_leave_to_write_reads_each_member_whole_and_gives_a_later_fill_its_own_units,
+        a_record_with_no_row_in_a_member_s_former_slot_is_captured_and_recorded_with_no_place,
         a_kill_behind_each_step_of_two_members_leaves_whole_objects_or_misses,
         a_page_opens_beside_a_free_unit_0_and_a_restart_names_it,
         a_fill_refused_at_its_page_s_promise_holds_nothing,
@@ -1804,9 +2426,12 @@ mod sealed {
         a_header_of_version_4_stands_on_members_alone,
         a_fill_is_answered_ahead_of_its_page_and_recorded_behind_it,
         a_hit_on_a_member_with_no_kept_place_takes_its_row_from_the_volume_until_the_page_lands,
+        a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page,
         a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds,
         an_object_that_leaves_ahead_of_its_page_lends_its_row_to_no_later_object_of_its_slot,
         an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot,
+        a_capture_pass_during_which_an_answered_object_s_page_lands_ends_publishable,
+        a_page_lands_for_its_answered_object_where_each_other_upload_of_it_was_refused,
         a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded,
         a_failed_page_takes_its_answered_objects_out_of_the_index,
         a_volume_of_pages_with_one_live_row_each_holds_an_object_for_every_two_units_and_its_removals_free_all,
@@ -1814,6 +2439,14 @@ mod sealed {
         each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back,
         an_insert_that_meets_a_busy_mutex_is_tried_again,
         an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound,
+        an_answered_object_past_its_bound_gets_no_insert_once_the_busy_mutex_is_free,
+        an_insert_whose_first_turn_comes_past_its_bound_is_tried_once,
+        a_hit_with_no_row_reads_a_landed_page_while_its_insert_waits,
+        a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index,
+        a_full_page_leaves_in_its_turn_beside_a_run_that_waits_and_a_page_that_gathers,
+        a_stop_that_counts_in_the_turn_of_a_page_s_terminal_counts_the_objects_in_the_index_alone,
+        a_release_through_which_the_mutex_stays_held_ends_and_its_object_is_counted,
+        a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end,
         a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit,
         a_fill_whose_page_ends_ahead_of_its_publication_follows_the_page,
         a_kill_behind_each_step_of_two_pending_versions_brings_no_older_version_back,
