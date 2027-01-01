@@ -57,7 +57,8 @@ read as its own.
 The rule of the file that still has a link, with its reason: the removal
 unlinked nothing, and a file with a link stands under some name, which the
 removal's steps do not show. So the removal cannot tell the mark gone from
-the directory, and its caller would go on as behind a removed mark. A link
+the directory; counted as made, it would let its caller go on as behind a
+removed mark. A link
 count of 0 is another state: the kernel links no file again whose count fell
 to 0, so the file is gone from every name, which the looks of the lost link
 count as removed already. Behind the refusal the next admission judges what

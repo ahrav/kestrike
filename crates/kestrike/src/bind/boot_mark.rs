@@ -282,8 +282,8 @@ pub enum BootMarkRefusal {
     /// stood at that look and nothing was removed.
     Returned,
     /// Inside [`Self::Left`]: the look at the mark's name found that it links nothing either, and the
-    /// removal's file had a link still, under a name that the removal's steps do not show. Nothing was
-    /// unlinked, and the removal does not count as made (LEFT-THE-NAME).
+    /// removal's file had a link still, under some name, which the removal's steps do not show. Nothing
+    /// was unlinked, and the removal does not count as made (LEFT-THE-NAME).
     Elsewhere,
     /// The refusal of a mark in the directory given, which stands above the bound `owner.<k>`. Its line is the
     /// one of the refusal beside the directory.
