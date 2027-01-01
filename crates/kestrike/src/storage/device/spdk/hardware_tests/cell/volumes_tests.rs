@@ -59,7 +59,6 @@ fn ran_as_a_unit() -> bool {
     let seed: u64 = seed.expect("the unit's seed");
     on_processors_of_its_own(seed as usize - 1);
     let (mut ground, mut load) = (ground(), load_drawn(seed));
-    let limit_ns = clock().unwrap() + 2 * WAIT.as_nanos() as u64;
     let early = std::env::var_os(LEAVES_EARLY).is_some();
     let lives: [&[Ask<'_>]; 2] = [&[Ask::Standing, HITS], &[HITS]];
     for (life, asks) in (1..).zip(lives) {
@@ -68,7 +67,9 @@ fn ran_as_a_unit() -> bool {
         std::fs::create_dir(&answers).unwrap();
         let beside = Beside {
             step: Some(&mut step),
-            limit_ns,
+            // No limit of this unit's own ends its wait at a gate: the starter releases no unit ahead of the
+            // slowest one's word, and the starter's end closes the gate.
+            limit_ns: u64::MAX,
             answers: Some(&answers),
         };
         let lived = lived_beside(&mut ground, (&mut load, asks, beside), None);
@@ -268,6 +269,20 @@ fn an_owner_that_leaves_ahead_of_a_phase_ends_the_others_by_their_own_clean_stop
     }
     let stood: Vec<Option<String>> = units.iter().map(Unit::word).collect();
     assert_eq!(stood, [Some("hits".to_owned()), None, Some("hits".to_owned())]);
+    // The unit's process alone held the read end of its gate, so a release behind its end meets a broken pipe.
+    units[1].child.wait().unwrap();
+    let release = std::panic::AssertUnwindSafe(|| units[1].release("hits"));
+    let broken = std::panic::catch_unwind(release).unwrap_err();
+    let told = broken.downcast::<String>().unwrap();
+    for words in [
+        "hits: Broken pipe",
+        "unix_wait_status(0)",
+        "/unit-1: ",
+        "life 1 cut: null",
+        "test result: ok. 1 passed",
+    ] {
+        assert!(told.contains(words), "no {words:?} in {told}");
+    }
     for (at, unit) in units.into_iter().enumerate() {
         let (status, lives) = unit.ended();
         assert!(status.success(), "unit {at}: {status}");
