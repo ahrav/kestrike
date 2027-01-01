@@ -1369,6 +1369,32 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
     assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
 }
 
+/// A caller who meets a refusal of one of the owners' two paths finds its rule in the same words in that path's row of the usage text and in the guide's row on several owners. Rejects a row that leaves out a rule of its path, and a rule that the reader words anew while the two texts keep the old words.
+#[test]
+fn the_usage_and_the_guide_state_the_rules_of_the_owners_two_paths_in_the_words_of_their_refusals() {
+    let ruled = |name: &'static str, word: &'static str| {
+        let words = TWO.map(|(kept, held)| (kept, if kept == name { word } else { held }));
+        let refused = worded(&words).expect_err("a refusal");
+        let rule = refused.strip_prefix(&format!("KESTRIKE_CELL_{name}: {word}: "));
+        rule.expect("the refusal ends in its rule").to_owned()
+    };
+    let named = ruled("OWNERS_STATE", "/var/lib/other/../owners");
+    assert_eq!(ruled("OWNERS_RECORD", "/var/tmp/../owners.json"), named);
+    let apart = ruled("OWNERS_RECORD", "/var/lib/owners/owners.json");
+    let usage = super::inputs_tests::usage_words();
+    let row = |name: &str, next: &str| {
+        let (_, row) = usage.split_once(&format!("KESTRIKE_CELL_{name} ")).expect(name);
+        row.split_once(&format!(" KESTRIKE_CELL_{next} ")).expect(next).0
+    };
+    let (state, record) = (row("OWNERS_STATE", "OWNERS_SEATS"), row("OWNERS_RECORD", "ANSWERS"));
+    assert!(state.contains(&named), "{state}");
+    assert!(record.contains(&named) && record.contains(&apart), "{record}");
+    let guide = include_str!("shipped-guide.md").replace('`', "");
+    let several = |line: &&str| line.starts_with("| 2 to 8 owners ");
+    let several = guide.lines().find(several).expect("the guide's row on several owners");
+    assert!(several.contains(&named) && several.contains(&apart), "{several}");
+}
+
 /// At its end the run replaces a regular file at its record's path in full, so the reader refuses a record at, in or below a state directory that the same start names, and one whose last name the word spells as a directory. Rejects a compare of the two paths as text, which refuses the sibling directory whose name extends the state directory's, a compare by components that reads past a `..`, one that takes an empty `STATE` as the start of every path, and one that takes an equal path for one outside. Rejects a reader that asks the standard library's `file_name` alone whether the record ends in a name.
 #[test]
 fn the_record_of_two_owners_lies_outside_each_state_directory_that_the_start_names() {
