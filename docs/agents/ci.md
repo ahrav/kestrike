@@ -4657,7 +4657,7 @@ stands in DIR, which the judge names by its last component and opens following n
                              less than `clock_error_seconds` after its end ends observation (the rules' common part
                              below). The controller's `restore` dates `time` from the instance's launch record; the
                              time of the status read that found the instance running is no field; the witness rows
-                             date when the client sent each GET, and this mark does not. Optional.
+                             of a staging run date when the client sent each GET, and this mark does not. Optional.
   injection/watch.json      {instance, state, from, to, reads, launch}: the controller's reads of the target's status
                              behind
                              its stop, `instance` the target's, `state` "stopped", `from` and `to` the times of the
@@ -4685,12 +4685,15 @@ stands in DIR, which the judge names by its last component and opens following n
                              counter, each activation the host made over both windows. A package host with no line
                              has missing activation records.
   witness.jsonl             each GET of a witness key from the stop request on, in send order (times never decrease,
-                             none before `stop.json`'s time by more than the clock error), `time` the client's send
-                             time (one time per GET, so the
+                             none before `stop.json`'s time by more than the clock error), `time` in a staging run
+                             the client's send time (one time per GET, so the
                              judge sees no latency): {key, host, time, outcome, sha256}, `outcome` one of OUTCOMES
                              (`hit` and `miss` are answers of the host, a `miss` one that holds no object, and a GET
                              that the host did not answer is an `error`), `sha256` the
                              SHA-256 of the bytes received, 64 hex for a hit and a digest or null otherwise.
+                             The simulated fleet's export stamps every row of a recovery's sweep with the round that
+                             opened the sweep's client session: the send round of its first GET and a lower bound for
+                             each later one, so the row of a later GET of a sweep gives no exact send time.
                              For a pin and a hit, both `sha256`s must cover exactly `metadata || body`, payload
                              `[0, M+B)` in offset order, `M` and `B` as specified by the reference outside the
                              cache or, when hashing the bytes received, by the GET's bound manifest; no headers
@@ -4960,8 +4963,9 @@ one.
                          unobserved, and any other key is judged on its GETs beyond the clock error. A hit or a miss
                          that the stopped target gives a GET sent at or after its stop contradicts the rule, whatever
                          the key's first hit; one sent within the clock error of the stop leaves it unobserved, and a
-                         row whose outcome is `error` is no answer. A row holds its GET's send time and no time of
-                         its answer, so the rule dates an answer by its request.
+                         row whose outcome is `error` is no answer. A row holds its GET's send time, or in the
+                         simulated fleet's export a lower bound for it, and no time of its answer, so the rule dates
+                         an answer by its request.
   no-origin-before-hit   the same sentence: no origin request for a requested key in [stop, its first hit), or [stop,
                          run.end) when it has none; a key never requested leaves it unobserved. It reads the first
                          hit's time alone: a first hit within the clock error of its shard's takeover write leaves
