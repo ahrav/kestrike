@@ -137,6 +137,30 @@ fn an_empty_line_and_a_line_past_the_bound_are_refused_whole() {
     assert_eq!(kept.text(), "1234567\n");
 }
 
+/// A line whose copy the allocator refuses is refused whole as `OutOfMemory` and counted refused. With room
+/// in the queue and the thread's next allocation refused, the write returns that kind, the tally counts one
+/// line refused and none taken, and nothing of the line reaches the sink; the line behind it is taken and
+/// written.
+///
+/// The case rejects a handoff that reports the refused copy as a full queue or an ended drain, and one that
+/// leaves the line out of its tally, which the owner's exit reads for its unwritten lines.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_line_whose_copy_the_allocator_refuses_is_refused_whole_as_out_of_memory_and_counted() {
+    use crate::instrument::{refusals, refuse_next};
+    let kept = Kept::default();
+    let mut handoff = Handoff::over(kept.clone(), "handoff-case-memory", 4, 64).unwrap();
+    let fired = refusals();
+    refuse_next();
+    let refused = handoff.write(b"refused\n").map_err(|error| error.kind());
+    assert_eq!(refusals() - fired, 1, "the refusal met the line's copy");
+    assert_eq!(refused, Err(io::ErrorKind::OutOfMemory));
+    assert_eq!(handoff.tally(), tally(0, 1, 0, 0));
+    handoff.write_all(b"taken\n").unwrap();
+    assert_eq!(handoff.finish(DEADLINE), tally(1, 1, 1, 0));
+    assert_eq!(kept.text(), "taken\n");
+}
+
 /// A name that holds a NUL byte, which the standard library's thread builder panics on, is refused as an
 /// invalid input ahead of the thread's start.
 #[test]

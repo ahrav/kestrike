@@ -323,9 +323,10 @@ impl Write for &Handoff {
     ///
     /// # Errors
     ///
-    /// `WouldBlock` for a line that found the queue full, `InvalidInput` for an empty line and for one
-    /// longer than the handoff's bound, and `BrokenPipe` once the drain thread has ended. Nothing of a
-    /// refused line was taken.
+    /// `WouldBlock` for a line that found the queue full, `OutOfMemory` for one whose copy the allocator
+    /// refused, `InvalidInput` for an empty line and for one longer than the handoff's bound, and
+    /// `BrokenPipe` once the drain thread has ended. Nothing of a refused line was taken, and the tally
+    /// counts it refused.
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
         self.offer(line)
     }
@@ -342,9 +343,10 @@ impl Write for Handoff {
     ///
     /// # Errors
     ///
-    /// `WouldBlock` for a line that found the queue full, `InvalidInput` for an empty line and for one
-    /// longer than the handoff's bound, and `BrokenPipe` once the drain thread has ended. Nothing of a
-    /// refused line was taken.
+    /// `WouldBlock` for a line that found the queue full, `OutOfMemory` for one whose copy the allocator
+    /// refused, `InvalidInput` for an empty line and for one longer than the handoff's bound, and
+    /// `BrokenPipe` once the drain thread has ended. Nothing of a refused line was taken, and the tally
+    /// counts it refused.
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
         self.offer(line)
     }
