@@ -447,13 +447,13 @@ fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
                 "through cover_evidence: {evidence}"
             );
             let (_, steps) = report_rows_firing(left);
-            let (firing, _) = report_firings(&steps);
+            let (firing, at) = report_firings(&steps);
             let fired: Vec<_> = (firing.iter())
-                .map(|fired| (&*fired.row, fired.severity))
+                .map(|fired| (&*fired.row, fired.severity, &*fired.series, fired.at_us))
                 .collect();
             assert_eq!(
                 fired,
-                [("withdrawn-regression", "page")],
+                [("withdrawn-regression", "page", r#"1/7/"vol-0a""#, at[0])],
                 "one paging row fires for the withdrawal, through cover_evidence: {evidence}"
             );
         });
