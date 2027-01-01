@@ -4852,3 +4852,319 @@ fn a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint()
     );
     assert!(judged);
 }
+
+/// `shape` under `plant` with no minima, for a control of a drawn shape.
+fn planted_on(shape: &Shape, plant: Plant) -> &'static Shape {
+    Box::leak(Box::new(Shape {
+        plant,
+        minima: super::NO_MINIMA,
+        ..*shape
+    }))
+}
+
+/// The world judges the outcome the engine gave a GET, which the driver's
+/// terminal folds away: `Failed` and `Incomplete` end one terminal. The
+/// wrong form is an engine that reports `Failed` behind a fragment it
+/// handed out. On the first swarm root whose run collects a GET that an
+/// engine ended incomplete, the plant reads that outcome as `Failed`, and
+/// the run ends in the rule on bytes under an outcome that hands none out;
+/// the same member without the plant passes. A judge that made the
+/// engine's outcome again from the terminal's status and the mark of a
+/// handed fragment reads `Incomplete` and passes the plant.
+#[test]
+fn an_engine_that_reports_failed_behind_a_handed_fragment_fails_the_bytes_check() {
+    let (root, ran) = first_root(
+        200,
+        "collects a GET that an engine ended incomplete",
+        |root| {
+            let planted = planted_on(super::swarm::member(root), Plant::FailedBehind);
+            let ran = run_root(planted, root);
+            ran.acted.then_some(ran)
+        },
+    );
+    assert_eq!(
+        ran.failure,
+        Some(super::Failure::Violation(
+            Obligation::Bytes,
+            rule!("a GET exposed bytes under an outcome that hands none out")
+        )),
+        "swarm root {root}"
+    );
+    let plain = run_root(planted_on(super::swarm::member(root), Plant::None), root);
+    assert_eq!(plain.failure, None, "swarm root {root}: the sibling passes");
+    assert_eq!(plain.report.end, crate::sim::turn::End::Done);
+}
+
+/// A hook counting the invalidates a driver accepted.
+struct AcceptedInvalidates(u64);
+
+impl crate::sim::turn::Hook for AcceptedInvalidates {
+    fn turn(&mut self, _: &[u8], turn: &crate::sim::turn::Turn, _: &[crate::sim::trace::Event]) {
+        let event = turn.event.0;
+        self.0 += u64::from(
+            event[0] == crate::sim::choice::Domain::Workload as u8
+                && event[1] == super::INVALIDATE
+                && turn.outcome == super::APPLIED,
+        );
+    }
+}
+
+/// The healthy drain holds each tracked invalidate until its terminal is
+/// collected. The wrong form is a driver that never ends an accepted
+/// invalidate. Over versioned sessions on sound links, on roots 3 and 7,
+/// a driver accepts an invalidate and the partitions collect no terminal
+/// of one: the phase that accepted it stays in its drain, no probe is
+/// issued, and the controller's no-progress limit ends the run
+/// inconclusive, which counts as no pass. A drain that read the GETs and
+/// the upload alone would heal every phase and end the run done.
+#[test]
+fn a_driver_that_never_ends_an_accepted_invalidate_does_not_heal() {
+    use crate::sim::turn::{End, Limit};
+    static VERSIONED: Shape = versioned(Plant::None);
+    for root in [3, 7] {
+        let _endless = super::clients::endless();
+        let mut accepted = AcceptedInvalidates(0);
+        let ran = run_for(&VERSIONED, root, RAISED.total, &mut accepted);
+        assert!(
+            accepted.0 > 0,
+            "root {root}: premise: a driver accepted an invalidate"
+        );
+        assert_eq!(
+            (ran.report.end, &ran.failure),
+            (End::Inconclusive(Limit::NoProgress), &None),
+            "root {root}: {:?}",
+            ran.reached
+        );
+        assert!(
+            ran.reached.healthy < u64::from(VERSIONED.phases),
+            "root {root}: {:?}",
+            ran.reached
+        );
+        assert_eq!(ran.reached.invalidated, 0, "root {root}");
+        assert!(!ran.judged().counts(), "root {root}: {:?}", ran.judged());
+    }
+}
+
+thread_local! {
+    /// Whether the case below stands inside its submit of an invalidate,
+    /// which the key function it gives the drivers reads.
+    static INVALIDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The key function of a driver that routes an invalidate alone to the
+/// next owner: the contract's slot for every key, and the slot after it
+/// while the case submits an invalidate. A key function is handed the key
+/// and the slot count and no request, and a driver calls it inside the
+/// submit alone, so the case names that submit.
+fn next_owner_for_an_invalidate(key: &[u8; 32], slots: u32) -> u32 {
+    let slot = crate::net::driver::key_number(key, slots);
+    if INVALIDATING.get() && slots > 0 {
+        (slot + 1) % slots
+    } else {
+        slot
+    }
+}
+
+/// Whether `event` collects the outcome of partition `cell`'s upload.
+fn collects_the_upload_of(cell: u8, event: &super::Candidate) -> bool {
+    event.0[0] == crate::sim::choice::Domain::Workload as u8
+        && event.0[1] == super::OUTCOME
+        && event.0[2] == cell
+}
+
+/// Drives the partitions and the clients until the upload that partition
+/// `cell` holds has its terminal, and returns the event that collects its
+/// outcome, which the drive leaves out.
+fn upload_ended(
+    cells: &mut [Box<dyn super::Cell + '_>],
+    clients: &mut (dyn super::Logical + '_),
+    checker: &mut Checker,
+    now: &mut u64,
+    cell: u8,
+) -> super::Candidate {
+    let collects = |event: &super::Candidate| collects_the_upload_of(cell, event);
+    driven_together((&mut *cells, clients), checker, now, |_, _, runnable| {
+        runnable.iter().any(collects)
+    });
+    let mut runnable = Vec::new();
+    cells[usize::from(cell)].runnable(*now, &mut runnable);
+    (runnable.into_iter().find(collects)).expect("the upload ended with its outcome uncollected")
+}
+
+/// An acknowledgment moves a key's floor and earns its count only where
+/// the endpoint that decided it is the owner the key's routing contract
+/// names. The wrong form is a key function that sends the invalidate alone
+/// to the next owner. Key 0's upload goes to owner 0, which publishes and
+/// binds it, and the invalidate of key 0, tracked at partition 0, leaves
+/// for owner 1, which holds no object of the key and acknowledges. The
+/// routing rule fails at that acknowledgment, with no GET issued, and the
+/// acknowledgment raises no floor, earns no count and covers no upload. A
+/// checker that took the acknowledgment under whatever endpoint its
+/// terminal names would count it and leave owner 0's binding unjudged.
+#[test]
+fn an_invalidate_the_next_owner_acknowledged_fails_the_routing_rule_at_its_acknowledgment() {
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let mut judged = false;
+    super::partitioned(
+        (&setups[..2], &draws, true),
+        (4096, crate::net::link::UNBOUNDED),
+        next_owner_for_an_invalidate,
+        &mut |mut cells, mut clients| {
+            let mut checker = checker(2, 1);
+            let mut now = 0;
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, _, _| cells[0].active(0) && cells[1].active(0),
+            );
+            let put = cells[0].put(0, 0, content(0, 0, 0, 2000), false, now);
+            assert_eq!(put, super::APPLIED);
+            checker.invoked(0, 0, 2000);
+            let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+            cells[0].apply(&collection, now, &mut checker, Plant::None);
+            assert!(
+                checker.keys[0].uploads[&0].published && checker.first.get().is_none(),
+                "the premise: owner 0 published key 0's upload"
+            );
+            let floor = checker.floor(0);
+            INVALIDATING.set(true);
+            let invalidate = cells[0].invalidate(0, now, &mut checker, Plant::None);
+            INVALIDATING.set(false);
+            assert_eq!(invalidate, super::APPLIED);
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |_, checker, _| checker.first.get().is_some() || checker.reached.invalidated > 0,
+            );
+            assert_eq!(
+                (
+                    checker.first.get(),
+                    checker.reached.invalidated,
+                    checker.floor(0),
+                    checker.keys[0].uploads[&0].covered,
+                ),
+                (
+                    Some(super::Failure::Violation(
+                        Obligation::History,
+                        cataloged(
+                            "a key was served from an owner its routing contract does not name"
+                        )
+                    )),
+                    0,
+                    floor,
+                    false,
+                ),
+                "the acknowledgment owner 1 decided is judged by its deciding endpoint"
+            );
+            judged = true;
+        },
+    );
+    assert!(judged);
+}
+
+/// A publication moves a key's floor and earns its count only where the
+/// endpoint that decided it is the owner the key's routing contract names.
+/// The wrong form is the wrong-owner control's key function, which sends
+/// key 0's operations to the next owner. The object of key 0 names owner 0
+/// and is uploaded through partition 1, whose owner the drivers send it
+/// to and which publishes it. The routing rule fails where that
+/// publication is collected, with no GET issued, and the publication
+/// earns no count and leaves the upload unread as published. A checker
+/// that took the publication under whatever endpoint its terminal names
+/// would count it and judge owner 1's index under owner 1's name.
+#[test]
+fn a_publication_the_next_owner_decided_fails_the_routing_rule_at_its_collection() {
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let mut judged = false;
+    super::partitioned(
+        (&setups[..2], &draws, false),
+        (4096, crate::net::link::UNBOUNDED),
+        super::next_owner_for_key_zero,
+        &mut |mut cells, mut clients| {
+            let mut checker = checker(2, 1);
+            let mut now = 0;
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, _, _| cells[1].active(0),
+            );
+            let put = cells[1].put(0, 0, content(0, 0, 0, 2000), false, now);
+            assert_eq!(put, super::APPLIED);
+            checker.invoked(0, 0, 2000);
+            let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 1);
+            assert_eq!(checker.first.get(), None, "the upload through partition 1");
+            let outcome = cells[1].apply(&collection, now, &mut checker, Plant::None);
+            assert_eq!(
+                outcome,
+                super::super::upload_code(UploadOutcome::Published),
+                "the premise: owner 1 published the upload"
+            );
+            assert_eq!(
+                (
+                    checker.first.get(),
+                    checker.reached.published,
+                    checker.keys[0].uploads[&0].published,
+                ),
+                (
+                    Some(super::Failure::Violation(
+                        Obligation::History,
+                        cataloged(
+                            "a key was served from an owner its routing contract does not name"
+                        )
+                    )),
+                    0,
+                    false,
+                ),
+                "the publication owner 1 decided is judged by its deciding endpoint"
+            );
+            judged = true;
+        },
+    );
+    assert!(judged);
+}
+
+/// A probe counts as healthy only where each engine at the probed owner
+/// holds no live request and no receive reservation, beside the handles'
+/// retirement. The wrong form is a driver that releases a get's entry and
+/// keeps the engine's request. On roots 1 and 2 the plant leaves, at the
+/// first read a partition collects, a decided GET request in the reading
+/// client's engine that no entry of the driver's table holds: the healed
+/// probe of that owner ends the run under the resource rule, and the same
+/// shape without the plant passes. A judgment that asked the handles
+/// alone, and client 0's uploads and source slots, would pass the probe.
+#[test]
+fn an_engine_request_kept_behind_a_released_entry_fails_the_resource_rule() {
+    static KEPT: Shape = Shape {
+        name: "cluster-kept-slot",
+        phases: 1,
+        plant: Plant::KeptSlot,
+        minima: super::NO_MINIMA,
+        ..super::BROAD
+    };
+    static PLAIN: Shape = Shape {
+        plant: Plant::None,
+        ..KEPT
+    };
+    for root in [1, 2] {
+        let ran = run_root(&KEPT, root);
+        assert!(
+            ran.acted,
+            "root {root}: premise: a healed probe judged the owner whose engine keeps the request"
+        );
+        assert_eq!(
+            ran.failure,
+            Some(super::Failure::Unsuccessful(super::KEPT_RESOURCES)),
+            "root {root}"
+        );
+        let plain = run_root(&PLAIN, root);
+        assert_eq!(plain.failure, None, "root {root}");
+        assert_eq!(
+            plain.report.end,
+            crate::sim::turn::End::Done,
+            "root {root}: the sibling finished"
+        );
+    }
+}

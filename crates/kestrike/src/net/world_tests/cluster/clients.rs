@@ -25,8 +25,9 @@ use crate::storage::CacheVersion;
 
 use super::super::super::client::SessionState;
 use super::super::super::driver::{
-    self, Driver, Exposed, OperationId, Refused, Submit, Taken, Terminal,
+    self, Driver, Exposed, OperationId, Refused, Request, Submit, Taken, Terminal,
 };
+use super::super::super::fetch::Outcome as Fetched;
 use super::super::super::link::Net;
 use super::super::super::owner_tests::Mux;
 use super::super::{LINK_TURN_US, WAIT_US};
@@ -41,12 +42,17 @@ pub(super) struct Handle {
 }
 
 /// A collected operation: its terminal, whether a step of a get took a
-/// fragment from its endpoint's engine, by the driver's mark, and what
-/// that engine handed the get, by the driver's record of the bytes.
+/// fragment from its endpoint's engine, by the driver's mark, what that
+/// engine handed the get, by the driver's record of the bytes, and the
+/// outcome the engine gave the get, by the driver's record of what its
+/// step read from the engine ahead of the terminal: `None` for a get that
+/// its driver ended with no outcome of an engine, and for a put and an
+/// invalidate.
 pub(super) struct Decided {
     pub(super) terminal: Terminal,
     pub(super) handed: bool,
     pub(super) exposed: Option<Exposed>,
+    pub(super) engine: Option<Fetched>,
 }
 
 /// What the cluster's controller asks of the logical clients, with their
@@ -105,6 +111,26 @@ thread_local! {
     /// the bytes of the engines' fragments, so no GET's exposed bytes reach
     /// the checker, while the marks still say which GETs took a fragment.
     static UNARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A case's planted defect: the clients take no terminal of an
+    /// invalidate from a driver, so a partition collects none. For the
+    /// partitions that is a driver that never ends an accepted invalidate.
+    static ENDLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The planted defect of [`endless`], taken out again where this drops.
+pub(super) struct Endless;
+
+impl Drop for Endless {
+    fn drop(&mut self) {
+        ENDLESS.set(false);
+    }
+}
+
+/// Plants, for the clients that run on this thread while the returned
+/// guard lives, a driver that never ends an accepted invalidate.
+pub(super) fn endless() -> Endless {
+    ENDLESS.set(true);
+    Endless
 }
 
 /// The planted defect of [`unarmed`], taken out again where this drops.
@@ -161,8 +187,12 @@ impl<'m> Clients<'m> {
         submit: Submit,
         now: u64,
     ) -> Result<Handle, Refused> {
+        let invalidate = matches!(submit.request, Request::Invalidate { .. });
         let id = self.drivers[client].submit(submit, now)?;
-        self.pending[client].push(id);
+        // Under the planted defect no turn takes an invalidate's terminal.
+        if !(invalidate && ENDLESS.get()) {
+            self.pending[client].push(id);
+        }
         self.called(client, now);
         Ok(Handle { client, id })
     }
@@ -205,10 +235,12 @@ impl<'m> Clients<'m> {
         let (_, terminal) = self.decided.remove(at);
         let handed = driver::take_handed(&terminal);
         let exposed = driver::take_exposed(&terminal);
+        let engine = driver::take_decided(&terminal);
         Some(Decided {
             terminal,
             handed,
             exposed,
+            engine,
         })
     }
 
@@ -241,6 +273,22 @@ impl<'m> Clients<'m> {
     pub(super) fn leak(&mut self, key: [u8; 32], now: u64) -> bool {
         let engine = self.drivers[0].client_mut();
         let Ok(id) = engine.put(key, CacheVersion(0), now, WAIT_US) else {
+            return false;
+        };
+        engine.cancel(id);
+        true
+    }
+
+    /// The kept-slot plant: begins a get of `key` at `client`'s engine of
+    /// `owner`, under the driver, and cancels it before any frame of it
+    /// left, so the engine holds a decided request, with its receive
+    /// reservation, that no entry of the driver's table holds and nothing
+    /// retires: what a driver leaves that releases a get's entry and keeps
+    /// the engine's slot. Whether the engine took the get; one it refuses
+    /// plants nothing.
+    pub(super) fn keep(&mut self, client: usize, owner: u8, key: [u8; 32], now: u64) -> bool {
+        let engine = self.drivers[client].client_of_mut(usize::from(owner));
+        let Ok(id) = engine.get(key, 0, super::BODY_CAP, now, WAIT_US) else {
             return false;
         };
         engine.cancel(id);

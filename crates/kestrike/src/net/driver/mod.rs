@@ -116,6 +116,8 @@ thread_local! {
     static EXPOSED: RefCell<Option<Vec<Exposed>>> = const { RefCell::new(None) };
     /// The buffer's place of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark.
     static HANDED: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) };
+    /// The outcome an engine gave each get on this thread, beside the place of the get's buffer, once a case has asked for the marks and until the case takes the get's outcome.
+    static DECIDED: RefCell<Option<Vec<((usize, usize), super::fetch::Outcome)>>> = const { RefCell::new(None) };
 }
 
 /// What an engine handed one get, as the get's steps took it: the bytes a terminal other than `Complete` never carries.
@@ -157,6 +159,21 @@ fn note_exposed(buffer: &[u8], endpoint: u32, bytes: &[u8]) {
     });
 }
 
+/// Notes for a case the outcome `outcome` that the engine gave the get whose buffer is `buffer`, as the get's step read it from the engine's terminal, ahead of the driver's own terminal, which names `Failed` and `Incomplete` alike. The note is made where a case on this thread asked for the marks, and a get that the driver ends with no outcome of an engine, at its deadline, by the caller's cancel or where no endpoint of its slot admits it, has none. The note calls no engine and reads no state of one, and its growth stays out of the thread's count of allocations.
+#[cfg(test)]
+fn note_decided(buffer: &[u8], outcome: super::fetch::Outcome) {
+    DECIDED.with_borrow_mut(|record| {
+        let Some(record) = record else {
+            return;
+        };
+        let place = operation::place_of(buffer);
+        crate::instrument::unmeasured(|| {
+            record.retain(|(held, _)| *held != place);
+            record.push((place, outcome));
+        });
+    });
+}
+
 /// A case's record of what the engines hand the gets on this thread, which ends, with what it holds, where this drops.
 #[cfg(test)]
 pub(super) struct Exposing;
@@ -166,20 +183,22 @@ impl Drop for Exposing {
     fn drop(&mut self) {
         EXPOSED.set(None);
         HANDED.set(None);
+        DECIDED.set(None);
     }
 }
 
-/// Arms both of this thread's recorders until the returned guard drops: the record of the fragments' bytes that the gets' steps take from their engines, which [`take_exposed`] reads, and, through [`mark`], the marks of the gets whose steps take a fragment, which [`take_handed`] reads.
+/// Arms this thread's three recorders until the returned guard drops: the record of the fragments' bytes that the gets' steps take from their engines, which [`take_exposed`] reads, and, through [`mark`], the marks of the gets whose steps take a fragment, which [`take_handed`] reads, and the outcome an engine gave each get, which [`take_decided`] reads.
 #[cfg(test)]
 pub(super) fn expose() -> Exposing {
     EXPOSED.set(Some(Vec::new()));
     mark()
 }
 
-/// Arms one of this thread's recorders until the returned guard drops: the marks of the gets whose steps take a fragment from their engines, which [`take_handed`] reads. It arms no record of the fragments' bytes, the recorder [`take_exposed`] reads.
+/// Arms two of this thread's recorders until the returned guard drops: the marks of the gets whose steps take a fragment from their engines, which [`take_handed`] reads, and the outcome an engine gave each get, which [`take_decided`] reads. It arms no record of the fragments' bytes, the recorder [`take_exposed`] reads.
 #[cfg(test)]
 pub(super) fn mark() -> Exposing {
     HANDED.set(Some(Vec::new()));
+    DECIDED.set(Some(Vec::new()));
     Exposing
 }
 
@@ -200,6 +219,16 @@ pub(super) fn take_exposed(terminal: &Terminal) -> Option<Exposed> {
         let record = record.as_mut()?;
         let at = (record.iter()).position(|get| terminal.stands_at(get.buffer))?;
         Some(record.swap_remove(at))
+    })
+}
+
+/// Takes from this thread's record the outcome that the engine gave the get whose buffer `terminal` holds: `None` where the driver ended the get with no outcome of an engine, or no case asked for the marks. A case takes it while the get's terminal still holds the buffer, as it takes the get's mark.
+#[cfg(test)]
+pub(super) fn take_decided(terminal: &Terminal) -> Option<super::fetch::Outcome> {
+    DECIDED.with_borrow_mut(|record| {
+        let record = record.as_mut()?;
+        let at = (record.iter()).position(|(place, _)| terminal.stands_at(*place))?;
+        Some(record.swap_remove(at).1)
     })
 }
 

@@ -4627,6 +4627,30 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         Ok(Some(unmet))
     }
 
+    /// The place at which `printed`, the first output of a replay of the
+    /// bundle `changed`, says that the replay diverged, where the case
+    /// accepts it: a semantic record behind the changed selection, the
+    /// first of `interval`, and no later than its turn's record, the
+    /// second.
+    fn divergence_placed(
+        _changed: &[u8],
+        _replayed: &[u8],
+        printed: &str,
+        (drawn, turned): (usize, usize),
+    ) -> Result<usize, String> {
+        let at = printed
+            .strip_prefix("replay: diverged at semantic record ")
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(at, _)| at.parse::<usize>().ok())
+            .ok_or("no semantic record named")?;
+        if !(drawn < at && at <= turned) {
+            return Err(format!(
+                "place {at} outside the changed selection's interval"
+            ));
+        }
+        Ok(at)
+    }
+
     /// A cluster-broad manifest records in two fresh worker processes into
     /// bundles with one digest, decision count and passing terminal, one of
     /// them replays in a third into a bundle with the same three, and
@@ -4703,50 +4727,85 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             ));
         }
         // The control: the recorded bundle with one draw changed, the first
-        // selection among several candidates moved to the next candidate.
-        // The places are of the semantic records, which count `Begin` as 0
-        // and which the edited records start behind: the changed selection's
-        // and that of the first turn record behind it, which holds the
-        // candidate that the selection chose.
+        // selection among several candidates whose turn draws a decision,
+        // moved to the next candidate. The places are of the semantic
+        // records, which count `Begin` as 0 and which the edited records
+        // start behind: the changed selection's and that of the first turn
+        // record behind it, which holds the candidate that the selection
+        // chose. The turn's decisions stand between the two, so the interval
+        // behind the selection holds more than one place.
         let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
         let (mut drawn, mut turned) = (0, 0);
         let changed = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
             let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());
-            let at = (records.iter())
-                .position(|record| record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1)
-                .expect("a selection among several candidates");
+            let turn = crate::sim::trace::Tag::Turn as u8;
+            let at = (0..records.len().saturating_sub(1))
+                .find(|&at| {
+                    let record = &records[at];
+                    let several = record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1;
+                    several && records[at + 1][0] != turn
+                })
+                .expect("a selection among several candidates whose turn draws a decision");
             let selection = &mut records[at];
             let value = u64::from_le_bytes(selection[5..13].try_into().unwrap());
             let next = (value + 1) % bound(&selection[..]);
             selection[5..13].copy_from_slice(&next.to_le_bytes());
-            let turn = crate::sim::trace::Tag::Turn as u8;
             let behind = (records[at + 1..].iter())
                 .position(|record| record[0] == turn)
                 .expect("a turn record behind the selection");
             (drawn, turned) = (at + 1, at + 1 + behind + 1);
         });
         create(dir, "changed.bundle", &changed)?;
-        let (changed, output) = (dir.join("changed.bundle"), dir.join("changed.replay"));
+        let (input, output) = (dir.join("changed.bundle"), dir.join("changed.replay"));
         let diverged = scratch.run(&[
             "--replay".as_ref(),
-            changed.as_os_str(),
+            input.as_os_str(),
             "--output".as_ref(),
             output.as_os_str(),
         ])?;
         let printed = String::from_utf8_lossy(&diverged.stdout).into_owned();
+        let written =
+            std::fs::read(output.join("replay.bundle")).map_err(|error| error.to_string())?;
         // The replay takes the changed draw as the tape gives it and departs
         // from the tape where the turn it selects does something else: at a
         // decision that turn draws, or at the turn's own record.
-        let placed = printed
-            .strip_prefix("replay: diverged at semantic record ")
-            .and_then(|rest| rest.split_once(':'))
-            .and_then(|(at, _)| at.parse::<usize>().ok())
-            .is_some_and(|at| drawn < at && at <= turned);
-        if diverged.status.code() != Some(DIVERGED) || !placed {
+        let interval = (drawn, turned);
+        let at = match divergence_placed(&changed, &written, &printed, interval) {
+            Ok(at) if diverged.status.code() == Some(DIVERGED) => at,
+            placed => {
+                return Err(format!(
+                    "the cluster bundle with one changed draw, its semantic record {drawn}, whose turn's record is {turned}, replayed {}: {printed}{}",
+                    diverged.status,
+                    placed.err().unwrap_or_default()
+                ));
+            }
+        };
+        // Two wrong forms of a replaying process, each judged on what this
+        // case's own processes wrote: one that writes the bundle it read as
+        // the bundle of its own run, and one that prints a later place
+        // inside the interval than the one where its run left the tape.
+        if at == turned {
             return Err(format!(
-                "the cluster bundle with one changed draw, its semantic record {drawn}, whose turn's record is {turned}, replayed {}: {printed}",
-                diverged.status
+                "the premise: the replay left the tape at {at}, ahead of the turn's record {turned}"
             ));
+        }
+        let later = printed.replacen(
+            &format!("semantic record {at}:"),
+            &format!("semantic record {}:", at + 1),
+            1,
+        );
+        let mut passed = Vec::new();
+        if divergence_placed(&changed, &changed, &printed, interval).is_ok() {
+            passed.push("a replay that wrote its input as its output".to_owned());
+        }
+        if later == printed || divergence_placed(&changed, &written, &later, interval).is_ok() {
+            passed.push(format!(
+                "a replay that printed semantic record {} for a run that left the tape at {at}, behind the selection at {drawn} whose turn's record is {turned}",
+                at + 1
+            ));
+        }
+        if !passed.is_empty() {
+            return Err(format!("the control passed {}", passed.join(", and ")));
         }
         let inspected = scratch.run(&[
             "--inspect".as_ref(),

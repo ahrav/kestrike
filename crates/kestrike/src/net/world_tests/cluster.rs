@@ -310,6 +310,16 @@ pub(crate) enum Plant {
     Depth2,
     /// [`Plant::Depth1`] under the depth 3 orders.
     Depth3,
+    /// The outcome an engine gave a GET that ended incomplete reads
+    /// `Failed` with its status where the world takes it: an engine that
+    /// reports a failure behind a fragment it handed out.
+    FailedBehind,
+    /// At the first read a partition collects once the plant is armed, the
+    /// reading client's engine of that partition's owner keeps a decided
+    /// GET request that no entry of its driver's table holds and nothing
+    /// retires: the slot of a driver that releases a get's entry and keeps
+    /// the engine's request.
+    KeptSlot,
 }
 
 /// One device's faults, each the percentage of its write commands or of
@@ -1235,8 +1245,8 @@ struct Checker {
     windows: u32,
     /// The plant is armed: its windows closed.
     planted: bool,
-    /// The owner at which client 0's engine holds the request the leak
-    /// plant left unretired.
+    /// The owner at which an engine holds the request the leak plant or
+    /// the kept-slot plant left unretired.
     leaked: Option<u8>,
     /// The plant did what a rule forbids: an owner the contract does not
     /// name completed a GET of key 0, a completed GET's bytes were swapped
@@ -2410,7 +2420,14 @@ impl<'s, 'm> Part<'s, 'm> {
     /// the driver observed no deciding reply, never that the owner sent
     /// none: a reply can have arrived and lost to what ended the GET, its
     /// deadline among them.
-    fn read(&mut self, client: usize, at: usize, checker: &mut Checker, plant: Plant) -> u64 {
+    fn read(
+        &mut self,
+        client: usize,
+        at: usize,
+        now: u64,
+        checker: &mut Checker,
+        plant: Plant,
+    ) -> u64 {
         let id = self.gets[client][at].id;
         let Some(decided) = self.clients.borrow_mut().collect(client, id) else {
             return REFUSED;
@@ -2419,9 +2436,21 @@ impl<'s, 'm> Part<'s, 'm> {
             terminal,
             handed,
             exposed,
+            engine,
         } = decided;
         let get = self.gets[client].remove(at);
         self.retiring[client].push(id);
+        // The kept-slot plant acts once, at the first read collected behind
+        // its arming, at the engine that served the read.
+        if plant == Plant::KeptSlot
+            && checker.planted
+            && checker.leaked.is_none()
+            && (self.clients.borrow_mut()).keep(client, self.cell, key_bytes(get.key), now)
+        {
+            checker.leaked = Some(self.cell);
+        }
+        checker.acted |=
+            plant == Plant::FailedBehind && matches!(engine, Some(Fetched::Incomplete(_)));
         let handing = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
         let owner = (terminal.endpoint.map(|endpoint| endpoint as u8))
             .or(handing)
@@ -2722,7 +2751,7 @@ impl Cell for Part<'_, '_> {
                 self.service_due = (now + super::super::owner::MAINTAIN_REST_US).max(self.resting);
                 (self.stand.control.driver_calls() - calls) as u64
             }
-            READ => self.read(client, arg as usize, checker, plant),
+            READ => self.read(client, arg as usize, now, checker, plant),
             OUTCOME => self.collect_put(now, checker),
             code => unreachable!("cell event code {code}"),
         }
