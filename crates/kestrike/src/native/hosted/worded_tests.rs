@@ -147,14 +147,14 @@ fn a_validator_s_sentence_holds_its_value_and_its_constant_s_number() {
     );
 }
 
-/// The two refusals of the fetch boxes beside the pool's each read as their own bound: the request driver's, of boxes that together pass the receive view's data capacity, with the two fields that form that capacity, and the engine client's, of boxes below one fetch window. Of the two, a start's driver stage reaches neither by a value its configuration states: the configuration's checks refuse boxes below the window, and boxes that together pass the receive pool's count less the reserve, ahead of every stage. The request driver's stands for a receive view whose data capacity a retired buffer lowered, and the engine client's in its own construction.
+/// The two refusals of the fetch boxes beside the pool's each read as their own bound: the request driver's, of boxes that together pass the receive view's data capacity, with the two fields and the retired buffers that form that capacity, and the engine client's, of boxes below one fetch window. Of the two, a start's driver stage reaches neither by a value its configuration states: the configuration's checks refuse boxes below the window, and boxes that together pass the receive pool's count less the reserve, ahead of every stage. The request driver's stands for a receive view whose data capacity a retired buffer lowered, and the engine client's in its own construction.
 ///
-/// The case rejects a sentence of the one printed for the other, and a driver's sentence that names the capacity by no field of the configuration.
+/// The case rejects a sentence of the one printed for the other, a driver's sentence that names the capacity by no field of the configuration, and one that names the pool's count less the reserve as that capacity with no word of the retired buffers.
 #[test]
 fn the_two_refusals_of_the_fetch_boxes_each_read_as_their_own_bound() {
     assert_eq!(
         Worded(&DriverError::Boxes).to_string(),
-        "the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve`"
+        "the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve` and less each buffer the view retired"
     );
     let below = DriverError::Client(ClientError::Fetch(FetchCoreError::Boxes));
     assert_eq!(
