@@ -2703,6 +2703,65 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
     assert_eq!(report.host.entries_refused, Some(0));
 }
 
+/// The report states the count of standing declarations that the detector holds when the agent seals, at the
+/// agent's threshold of 3. Owners 11, 12 and 13, each stood by by the observer, report themselves unhealthy in
+/// each of nine windows: the report due at the third close reads 3 of 3, and so does the one due at the sixth.
+/// The turn of the report due at the ninth closes a window in which all three declared, so its tick brakes at
+/// three, and then admits a healthy heartbeat of 13: that report reads 2 of 3, the two declarations that stand at
+/// its seal. An agent that sealed the brake's verdict, 3 of 3 or else 0 of 3, and one that sealed the count of
+/// the turn's tick fail here.
+#[test]
+fn a_report_states_the_declarations_that_stand_at_its_seal_three_of_three_and_then_two_of_three() {
+    let owners = [11, 12, 13];
+    let records = owners.map(|owner| record(owner as u32 - 10, owner, Some(OWN)));
+    let mut agent = synced(&records, &[]);
+    let beat = |owner: u64, sequence: u64, healthy: bool| {
+        let header = Header {
+            healthy,
+            ..header(owner, 1, sequence)
+        };
+        sealed(&header, &[], OWN)
+    };
+    let mut turn = |now: u64, beats: &[Vec<u8>]| {
+        let inputs = Inputs {
+            heartbeats: &slices(beats),
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        let out = agent.turn(now, inputs);
+        assert!(out.refused.is_empty(), "at {now}: {:?}", out.refused);
+        out.report
+    };
+    let declared = |report: Option<Vec<u8>>, now: u64| {
+        let bytes = report.unwrap_or_else(|| panic!("a report is due at {now}"));
+        let report = Reader::default().accept(&bytes, reader_key).unwrap();
+        assert_eq!(
+            (report.schema, report.host.health),
+            (17, Some(Health::Healthy))
+        );
+        report.host.detector.declared
+    };
+    let mut due = Vec::new();
+    for window in 1..=9 {
+        let close = window * H;
+        let unhealthy = owners.map(|owner| beat(owner, window, false));
+        assert_eq!(
+            turn(close - 5, &unhealthy),
+            None,
+            "no report between two periods"
+        );
+        let returned = [beat(13, 10, true)];
+        let report = turn(close, if close == 90 { &returned[..] } else { &[] });
+        if close.is_multiple_of(REPORT_US) {
+            due.push(declared(report, close));
+        }
+    }
+    assert_eq!(
+        due,
+        [Gauge::known(3, 3), Gauge::known(3, 3), Gauge::known(2, 3)]
+    );
+}
+
 #[test]
 fn a_report_states_the_clock_trust_that_a_nomination_at_its_seal_reads() {
     let age = bounds().arbiter.clock_age;
