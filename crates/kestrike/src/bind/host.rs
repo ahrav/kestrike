@@ -122,15 +122,34 @@ pub trait Kernel {
     /// `held`. One that starts a process starts the program holding `held`,
     /// as [`SysfsKernel`] does. One that starts its programs through
     /// another kernel hands the call to that kernel's `run_holding`, with
-    /// `held`. One that starts no process calls its own `run`. The provided
-    /// body is what an implementation that says nothing gets: it starts no
-    /// program and refuses the call, so an implementation that says nothing
-    /// starts no program without `held`.
+    /// `held`. An implementation drops `held` and calls its own `run` only
+    /// where no write of the run can outlive the call: each write has ended
+    /// when the call returns, on an error as on an answer, and none goes on
+    /// where the caller ends during the call. That no process is started is
+    /// not that ground: an implementation that hands the batch to a helper
+    /// which already runs starts none, and its helper can write behind the
+    /// caller's end, so it keeps `held` open in that helper or refuses. The
+    /// provided body is what an implementation that says nothing gets: it
+    /// starts no program and refuses the call, so an implementation that
+    /// says nothing starts no program without `held`.
+    ///
+    /// The provided body answers every call alike and runs nothing, so a
+    /// second call cannot succeed and there is nothing for it to repair.
+    /// Its refusal is therefore told apart from a program's error by its
+    /// type (`HoldingUnstated`), and a release returns it as it stands,
+    /// with no lookup of the device and no second round of link and
+    /// address commands behind it (`Binder::restore_net`).
+    ///
+    /// A started program's three standard streams stand at descriptors 0, 1
+    /// and 2, so it can hold `held` at the caller's number only from
+    /// descriptor 3 on: [`SysfsKernel`] refuses a `held` at descriptor 0, 1
+    /// or 2 ahead of the start and starts no program.
     ///
     /// # Errors
     ///
     /// As [`run`](Self::run); from the provided body `Unsupported`, in a
-    /// line that names this method.
+    /// line that names this method; from [`SysfsKernel`] `InvalidInput` for
+    /// a `held` at descriptor 0, 1 or 2.
     fn run_holding(
         &self,
         program: &str,
@@ -139,10 +158,7 @@ pub trait Kernel {
         held: BorrowedFd<'_>,
     ) -> io::Result<String> {
         let _ = (program, args, input, held);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Kernel::run_holding: this implementation does not say how a started program holds the file",
-        ))
+        Err(io::Error::new(io::ErrorKind::Unsupported, HoldingUnstated))
     }
 
     /// Runs `program` as [`run`](Self::run) does, with `input` reaching it
@@ -575,6 +591,31 @@ pub trait Kernel {
     /// The sync's error.
     fn sync_device(&self, device: &File) -> io::Result<()>;
 }
+
+/// The refusal of the provided body of [`Kernel::run_holding`], carried by
+/// its `Unsupported` error: the answer of an implementation that does not
+/// say how a program it starts holds the file. The type tells that answer
+/// apart from a program's error, whose kind can be `Unsupported` as well.
+/// The body started no program, and every call of it answers alike.
+#[derive(Debug)]
+pub(super) struct HoldingUnstated;
+
+impl HoldingUnstated {
+    /// Whether `error` carries the provided body's refusal.
+    pub(super) fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+}
+
+impl std::fmt::Display for HoldingUnstated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Kernel::run_holding: this implementation does not say how a started program holds the file",
+        )
+    }
+}
+
+impl std::error::Error for HoldingUnstated {}
 
 /// A program [`Kernel::start`] started. Where the implementation started a
 /// process, the program runs from its start, and its standard input holds
@@ -1210,21 +1251,40 @@ impl SysfsKernel {
     /// takes one: the caller's own descriptor keeps its close-on-exec
     /// flag, which the forked child clears in its own table alone.
     ///
+    /// `held` stands at descriptor 3 or above. The forked child puts the
+    /// program's three standard streams at descriptors 0, 1 and 2 ahead of
+    /// that clearing, so a file held at one of those numbers would be
+    /// closed there, the flag would be cleared on a stream, and the program
+    /// would run without the file. Such a `held` is refused ahead of the
+    /// program's lookup and of the fork: no program starts.
+    ///
     /// # Errors
     ///
-    /// As [`spawn`](Self::spawn); the spawn error carries the error of the
-    /// child's `fcntl` where that call fails.
+    /// `InvalidInput` for a `held` at descriptor 0, 1 or 2, in a line that
+    /// names this function, the descriptor and the least number it takes.
+    /// Otherwise as [`spawn`](Self::spawn); the spawn error carries the
+    /// error of the child's `fcntl` where that call fails.
     pub(super) fn spawn_holding(
         program: &str,
         args: &[&str],
         held: BorrowedFd<'_>,
     ) -> io::Result<Running> {
-        let mut command = Self::command(program, args)?;
         let held = held.as_raw_fd();
+        if held <= libc::STDERR_FILENO {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "SysfsKernel::spawn_holding: the file to hold stands at descriptor {held}, which a \
+                     started program's standard streams take: hold it at descriptor 3 or above"
+                ),
+            ));
+        }
+        let mut command = Self::command(program, args)?;
         // SAFETY: the closure runs in the forked child, between its fork and its exec, and makes one
         // `fcntl` call, which is async-signal-safe, allocates nothing and takes no lock. `held` is a
         // descriptor the caller's borrow keeps open for this whole call, so the fork copied it and
-        // the child's table holds it at that number; `F_SETFD` with 0 clears its close-on-exec flag
+        // the child's table holds it at that number: the number stands above 2, so no standard
+        // stream of the child took its place. `F_SETFD` with 0 clears its close-on-exec flag
         // in the child's table and touches no memory. `last_os_error` reads `errno` and builds its
         // value on the stack.
         unsafe {
@@ -1313,7 +1373,8 @@ impl Kernel for SysfsKernel {
     }
 
     /// The program is started by [`spawn_holding`](Self::spawn_holding), so
-    /// it keeps `held` open until it exits.
+    /// it keeps `held` open until it exits, and a `held` at descriptor 0, 1
+    /// or 2 is refused with no program started.
     fn run_holding(
         &self,
         program: &str,

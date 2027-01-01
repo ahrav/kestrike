@@ -1838,14 +1838,33 @@ impl Started for Cut<'_> {
     }
 }
 
+/// The error a [`Partial`] batch ends with once its kept commands have run.
+const CUT: &str = "the batch stopped at a failed command";
+
 /// A batch fed its kept commands, which fails once they have run.
 struct Failing<'k>(Box<dyn Fed + 'k>);
 
 impl Fed for Failing<'_> {
     fn finish(self: Box<Self>) -> io::Result<String> {
         self.0.finish()?;
-        Err(io::Error::other("the batch stopped at a failed command"))
+        Err(io::Error::other(CUT))
     }
+}
+
+/// Whether `replayed` failed at its `network` step with the error a
+/// [`Partial`] batch ends with ([`CUT`]): the replay stopped at the cut. A
+/// replay that dropped that error and went on would end with another: a
+/// `Partial` refuses a route batch with the provided `run_holding`'s
+/// `Unsupported`.
+fn stopped_at_the_cut(replayed: &Result<(), BindError>) -> bool {
+    matches!(
+        replayed,
+        Err(BindError::Step {
+            step: "network",
+            error: Some(cause),
+            ..
+        }) if cause.kind() == io::ErrorKind::Other && cause.to_string() == CUT
+    )
 }
 
 impl Kernel for Partial {
@@ -1951,7 +1970,11 @@ fn a_namespace_converges_after_a_partial_batch_and_a_retry() {
             let before = snapshot("d0", true);
             let net = namespace.capture("d0").unwrap();
             rebind("d0", "eth0");
-            assert!(namespace.replay(Partial::keeping(1), &net, "eth0").is_err());
+            let cut = namespace.replay(Partial::keeping(1), &net, "eth0");
+            assert!(
+                stopped_at_the_cut(&cut),
+                "the replay ends at its network step with the cut batch's error: {cut:?}"
+            );
             assert_eq!(
                 fs::read_to_string(namespace.sys.join("class/net/eth0/mtu")).unwrap(),
                 "9001\n",
@@ -1965,7 +1988,11 @@ fn a_namespace_converges_after_a_partial_batch_and_a_retry() {
             namespace.replay(SysfsKernel, &net, "ens6").unwrap();
             assert_eq!(before, snapshot("ens6", false));
             rebind("ens6", "ens6");
-            assert!(namespace.replay(Partial::keeping(3), &net, "ens6").is_err());
+            let cut = namespace.replay(Partial::keeping(3), &net, "ens6");
+            assert!(
+                stopped_at_the_cut(&cut),
+                "the replay ends at its network step with the cut batch's error: {cut:?}"
+            );
             assert_eq!(
                 run("ip", &["-4", "-o", "addr", "show", "dev", "ens6"])
                     .lines()

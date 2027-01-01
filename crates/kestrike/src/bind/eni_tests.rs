@@ -1706,9 +1706,10 @@ fn the_capture_feeds_each_program_before_it_finishes_any() {
 /// A kernel that does not say how a program it starts holds a file runs
 /// none through [`Kernel::run_holding`]. `Ordered` forwards its starts to
 /// the fake kernel and keeps the trait's body for that method: asked for a
-/// route batch with an open file, it answers `Unsupported` in a line that
-/// names the method, starts, feeds and finishes no program, and the fake
-/// kernel runs no command line.
+/// route batch with the open file of a route-step lock taken in the
+/// fixture, the file a release hands its route batches, it answers
+/// `Unsupported` in a line that names the method, starts, feeds and
+/// finishes no program, and the fake kernel runs no command line.
 #[test]
 fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_and_runs_nothing() {
     let fixture = Fixture::new(512);
@@ -1717,7 +1718,8 @@ fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_
         kernel: &fake,
         events: std::cell::RefCell::default(),
     };
-    let held = fs::File::open(&fixture.root).expect("premise: the fixture's root opens");
+    let held = super::lock::RouteStepLock::acquire(&fixture.device_locks())
+        .expect("premise: the fixture's route-step lock is taken");
     let batch = "route replace 10.0.2.0/24 dev if6\n";
     let told = |error: std::io::Error| {
         let named = error.to_string().contains("Kernel::run_holding");

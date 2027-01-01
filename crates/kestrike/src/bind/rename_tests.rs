@@ -194,7 +194,8 @@ impl Kernel for Reuse<'_> {
         }
     }
 
-    /// No process is started here, so no program holds the file: the run is [`run`](Self::run)'s.
+    /// Each command of the batch is applied before this call returns and none runs behind it, so no write
+    /// outlives the call: the run drops the file and is [`run`](Self::run)'s.
     fn run_holding(
         &self,
         program: &str,

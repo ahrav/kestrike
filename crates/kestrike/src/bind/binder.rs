@@ -71,8 +71,8 @@ use super::eni::{
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
 use super::host::{
-    ATTRIBUTE_BYTES, Host, InstanceMark, Kernel, batch, rereads_name_after_number, serial_of,
-    volume_id_of,
+    ATTRIBUTE_BYTES, HoldingUnstated, Host, InstanceMark, Kernel, batch, rereads_name_after_number,
+    serial_of, volume_id_of,
 };
 use super::identity::{Controller, IdentityError, IdentityRow, LINKS_FOLLOWED, Mounts, SerialRule};
 use super::kind::DeviceRequest;
@@ -2725,7 +2725,14 @@ impl<K: Kernel> Binder<K> {
     /// device fails it as `Network`. A failed acquisition of the route-step
     /// lock ([`RouteStepRefusal`]) fails the step at once, under any name:
     /// the lock is the host's, and a rerun would replay the addresses and
-    /// then try to acquire the same host lock again.
+    /// then try to acquire the same host lock again. So does the refusal of
+    /// a kernel that keeps the provided [`Kernel::run_holding`]
+    /// ([`HoldingUnstated`]): that body answers every call alike and ran no
+    /// route command, so a rerun under another name would repeat the link
+    /// and address commands and meet the refusal again, and the lookup
+    /// ahead of it could put its own failure in the refusal's place. Every
+    /// other error of a run, a program's among them, goes on to that
+    /// lookup.
     fn restore_net(&self, binding: &EniBinding) -> Result<(), BindError> {
         let mut netdev = self.returned_netdev(binding)?;
         let mut renames = 0;
@@ -2737,7 +2744,7 @@ impl<K: Kernel> Binder<K> {
             if let BindError::Step {
                 error: Some(cause), ..
             } = &error
-                && RouteStepRefusal::of(cause)
+                && (RouteStepRefusal::of(cause) || HoldingUnstated::of(cause))
             {
                 return Err(error);
             }
