@@ -813,11 +813,11 @@ what it lost excuses nothing. A bootstrap read that the harness answers with
 success and other bytes (`Lie`) is such a fault with the media unchanged: its row
 names the unit that the read lied about, begins ahead of the activation of the
 tenure that took the lie and ends behind it under that tenure's tag, so it excuses
-no loss of an earlier tenure. Where a
-load refuses a whole cut on damage, a refusal row for each
-journal block that the load read and a recorded fault names, or for each data unit
-of a checkpoint none of whose data units was whole, excuses the members
-of that cut (`report_match::Load::refused_on` states the conditions).
+no loss of an earlier tenure. Where a load refuses a whole cut on damage, a
+refusal row for each journal block that the load read and a recorded fault names,
+or for each data unit of the seeded checkpoint where none of them was whole,
+excuses the members that the cut captured ahead of that fault
+(`report_match::Load::refused_on` states the conditions).
 
 **The judges.** `World::judged` runs four judgments in this order, and its
 documentation states what each returns and where it panics:
