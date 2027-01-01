@@ -891,3 +891,29 @@ fn an_invalidate_of_a_left_out_member_behind_the_commit_excuses_no_other_member(
     assert_eq!(world.credited(), BTreeSet::new());
     assert_eq!(violated(world.judged_history()), LOST);
 }
+
+/// The sum decides where the count of the entries with a page row holds. Object 1 stands on a saturated page and
+/// object 2 on none, an INVALIDATE of object 2 is acknowledged ahead of the host loss, so the load leaves object 2
+/// out for it, and the load loses object 1. Its row and its report state one, and object 1 alone has a page row and
+/// no restore: one entry against a count of one. The report's counts are one entry against the cut's two, so the
+/// load has no credit and object 1 is lost. Where the load left both out, each for its own cause, the report counts
+/// two and object 1 is omitted.
+#[test]
+fn a_member_lost_beside_an_entry_left_out_for_an_invalidate_has_no_credit() {
+    for (left_out, lost) in [(2, false), (1, true)] {
+        let mut world = World::new(2, false);
+        let tenure = Tenure::INITIAL;
+        world.events.push(Event::PageSaturated { n: 1, tenure });
+        world.events.push(Event::Invalidate { n: 2, tenure: None });
+        commits_by_hand(&mut world, left_out);
+        assert_eq!(world.credited().is_empty(), lost, "{left_out}");
+        let judged = world.judged_history();
+        if lost {
+            assert_eq!(violated(judged), LOST);
+            continue;
+        }
+        let account = account(judged);
+        let omitted = vec![(KeyId(1), first(1))];
+        assert_eq!((account.members, account.omitted), (1, omitted));
+    }
+}
