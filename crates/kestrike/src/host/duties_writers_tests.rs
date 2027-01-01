@@ -905,5 +905,7 @@ pub(super) fn ran_the_writers(scenario: Scenario, first: &Ran, explored: &Explor
     );
 }
 
+#[path = "duties_writers_chain_tests.rs"]
+mod chain_tests;
 #[path = "duties_writers_cut_tests.rs"]
 mod cut_tests;
