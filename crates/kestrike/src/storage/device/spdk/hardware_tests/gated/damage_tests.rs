@@ -1142,7 +1142,12 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
                 record["session"] = ((1_u64 << 32) | session).into();
             })
         };
-        behind.changed(&[("open", 2, &edit)], &behind.served)
+        let stays = |text: &str| Some(text.to_owned());
+        let gated: &dyn Fn(&str) -> _ = match open {
+            "refused" => &unpublished,
+            _ => &stays,
+        };
+        behind.changed(&[("open", 2, &edit), ("gated", 2, gated)], &behind.served)
     };
     assert_eq!(opened("cold", "opened cold", 4), failed("damage-open"));
     let refusal = "LoadRefusal::StaleWrite cause=Saved";
@@ -1320,7 +1325,11 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
                 (entry.load_refusal, entry.load_cause) = (own.load_refusal, own.load_cause);
             })
         };
-        let again = judged(&[("open", 3, &again), ("status", 3, &refusal)]);
+        let again = judged(&[
+            ("open", 3, &again),
+            ("gated", 3, &unpublished),
+            ("status", 3, &refusal),
+        ]);
         assert_eq!(
             again,
             failed("open"),
@@ -1396,6 +1405,24 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             let start = judged(&[("gated", 2, change)]);
             assert_eq!(start, (2, None), "{word:?}: a gated record that is {what}");
         }
+        let committed = refused(|gated| {
+            gated["first_publish"] = json!({"cause": "time-ceiling", "turn_us": null});
+        });
+        assert_eq!(
+            judged(&[("gated", 2, &committed)]),
+            (2, None),
+            "{word:?}: a refused load that states a first Publish"
+        );
+        let recaused = refused(|gated| {
+            let first = &mut gated["first_publish"];
+            assert_eq!(first["cause"], "cold-open", "premise");
+            first["cause"] = "time-ceiling".into();
+        });
+        assert_eq!(
+            judged(&[("gated", 3, &recaused)]),
+            (2, None),
+            "{word:?}: a cold start whose first Publish has the cause of a start with a checkpoint"
+        );
 
         let mut revived = behind.served.clone();
         let last = behind
@@ -1512,8 +1539,23 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
 }
 
 /// The gated record of a start changed to state whether the shard record named a checkpoint as the start began.
+/// Gives a gated record the note `named` on the checkpoint. A first Publish that the record states takes its cause from
+/// that note.
 fn naming(named: bool) -> impl Fn(&str) -> Option<String> {
-    move |text| edited(text, |gated| gated["checkpoint_named"] = named.into())
+    move |text| {
+        edited(text, |gated| {
+            gated["checkpoint_named"] = named.into();
+            if let Some(first) = gated["first_publish"].as_object_mut() {
+                let cause = if named { "time-ceiling" } else { "cold-open" };
+                first.insert("cause".to_owned(), cause.into());
+            }
+        })
+    }
+}
+
+/// Takes the first Publish out of a gated record, as a start whose load is refused leaves it.
+fn unpublished(text: &str) -> Option<String> {
+    edited(text, |gated| gated["first_publish"] = Value::Null)
 }
 
 /// The tenure of `epoch` in the shard's one generation: the starts of a cycle take the epochs 2, 4 and 6 in their order.

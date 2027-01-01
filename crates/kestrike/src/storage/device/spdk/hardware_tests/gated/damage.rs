@@ -1737,6 +1737,33 @@ struct Account {
     behind: Option<u64>,
 }
 
+/// Holds the first Publish that the gated record of start `ordinal` states to the start's `open`, whose record
+/// [`composed`] found whole. The owner takes the cause from its own note on the checkpoint, `cold-open` where the shard
+/// record named none, and a load that was refused ahead of its open commits no Publish.
+///
+/// # Errors
+///
+/// The reason, for a record that does not read and for one that states such a contradiction.
+fn published(dir: &Path, ordinal: u64, open: &Opening) -> Result<(), String> {
+    let name = record_name("gated", ordinal);
+    let text = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let Some(text) = text else {
+        return Ok(());
+    };
+    let stated: Value = serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;
+    let first = &stated["first_publish"];
+    let named = first["cause"] != "cold-open";
+    let why = match (first.is_null(), open.open) {
+        (true, _) => return Ok(()),
+        (_, Opened::Refused) => "of a load that was refused ahead of its open",
+        _ if stated["checkpoint_named"] != named => {
+            "of another cause than its note on the checkpoint"
+        }
+        _ => return Ok(()),
+    };
+    Err(format!("{name} states a first Publish {why}: {first}"))
+}
+
 impl Account {
     /// The account of start `ordinal` for the shard and the volume that `record` names, with the word of the start's
     /// gated record on whether the shard record named a checkpoint ahead of it.
@@ -1750,6 +1777,7 @@ impl Account {
         // record, and then nothing tells whether the shard record named a checkpoint.
         let pattern = (exercise.seed, exercise.keys);
         let open = composed(dir, ordinal, open, base, pattern)?;
+        published(dir, ordinal, &open)?;
         let stated: Value =
             serde_json::from_str(&line).map_err(|error| format!("{name}: {error}"))?;
         let status = record_name(status::STATUS, ordinal);
