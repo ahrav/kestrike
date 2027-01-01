@@ -98,6 +98,7 @@ const EVICT_X: &str = "nondet r = live.filter(x => x.key == 1).oneOf() evict(r)"
 const REPLACE_X: &str = "nondet r = live.oneOf() replace(r, 2, true)";
 const LOAD_LATE: &str = "nondet b = pending.oneOf() load(Set(b))";
 const LAND: &str = "nondet b = pending.oneOf() land(b)";
+const LAND_1: &str = "nondet b = pending.filter(b => b.lsn == 1).oneOf() land(b)";
 const LAND_2: &str = "nondet b = pending.filter(b => b.lsn == 2).oneOf() land(b)";
 const LAND_3: &str = "nondet b = pending.filter(b => b.lsn == 3).oneOf() land(b)";
 const PUBLISHED_X: &[&str] = &[FILL_X, "seal", COMPLETE, "publish"];
@@ -121,6 +122,9 @@ const CLOSED_ON_LATE: Recipe = &[LATE_REMOVE, &[LOAD_LATE, "raiseEnd", "openSuff
 const SPLIT_LATE: &[&str] = &["fill(1, 1, true)", "seal", "nondet b = pending.filter(b => b.lsn == 0).oneOf() land(b)",
                               "lose", LOAD_LATE, "raiseEnd", "openSuffix", LAND];
 const TWO_UNCERTIFIED: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE];
+/// X leaves, and a fill of its key takes the other unit while X's REMOVE waits in block 1: blocks 1 and 2 are pending.
+#[rustfmt::skip]
+const REFILLED_X: &[&str] = &[FILL_X, "seal", COMPLETE, EVICT_X, "seal", "fill(1, 2, false)", "seal"];
 const COLD: Recipe = &[COLD_ROOT, &["fallBack", "recover"]];
 #[rustfmt::skip]
 const COLD_REMOVED: Recipe = &[PUBLISHED_X, &[EVICT_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify",
@@ -218,6 +222,11 @@ const RUNS: &[(&str, Recipe, &str)] = &[
                           EVICT_X, "seal", COMPLETE, FILL_X, "seal", COMPLETE, "lose", "recover"]],
      concat!(r#"ev == "recover" and replaced == 0 and cut == 2 and start == 6 and reserved == 6 and not(damage) "#,
              "and recovered.map(r => r.id) == Set(2, 3) and excludedIds == Set(1)")),
+    ("refillTombLanded", &[REFILLED_X, &[LAND_1, "lose", "recover"]],
+     r#"ev == "recover" and not(damage) and recovered == Set() and excludedIds == Set(1) and nextId == 3"#),
+    ("refillNeitherLanded", &[REFILLED_X, &["lose", "recover"]],
+     concat!(r#"ev == "recover" and not(damage) and recovered.map(r => (r.id, r.key, r.unit)) == Set((1, 1, 1)) "#,
+             "and excludedIds == Set() and nextId == 3")),
 ];
 
 const RUN_SETTINGS: &[(&str, Pairs)] = &[("uncertifiedCap", TIGHT)];
