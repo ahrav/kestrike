@@ -1771,11 +1771,14 @@ fn a_held_issued_receipt_counts_under_held_alone_and_keeps_replacement_issued_si
 /// history holds every status from the create on and the loop counts one tick a round. A loop rebuilt inside the
 /// loss stage's bound begins the stage's interval again at each start (FENCE-STAGE in `zone_loop::replace`), so no
 /// run of it withdraws the attempt: attempt 1 stays created and unheld, each status under no hold counts it,
-/// shard 1 keeps the plan's one `Replace` step and shard 2 gets no receipt. A new loop's first statuses stand
+/// shard 1 keeps the plan's one `Replace` step and shard 2 gets no receipt. Shard 2 is the loss that waits for
+/// the unit: behind the loss run's count of readings, its row of each survey under no hold reads `Replacing` at
+/// `Open` with no blocker. A new loop's first statuses stand
 /// under the warm-up hold and move the row's run neither way, so the row fires on the status under no hold that
 /// fills its window and on none before. The clean twin is one run of the loop, which withdraws the attempt once
 /// the stage has stood its bound (`ZoneLoop::withdraws`): as many statuses count the receipt as the bound holds
-/// ticks, the receipt then reads open at attempt 2, the freed unit starts shard 2's replacement, and the row
+/// ticks, the receipt then reads open at attempt 2, the survey behind the freed unit starts shard 2's receipt,
+/// unheld, and the row
 /// stays silent. It stays silent as well where the active volume reads no status value on the tick of the
 /// bound, which breaks the run of healthy readings and moves the withdrawal back by the loss run's count. The
 /// window stands above the stage's ticks, the loss run and one tick for the clock's two readings together.
@@ -1803,6 +1806,7 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
         cell.fixture.world.volume(volume(2), error());
         let rounds = if rebuilt { 3 * window } else { window };
         let mut boots = vec![Vec::new()];
+        let (mut freed, mut started) = (None, None);
         for round in 0..rounds {
             if rebuilt && round > 0 && round % (stage / 2) == 0 {
                 cell.restart();
@@ -1821,12 +1825,20 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
                 let waits = steps.is_empty() && !evaluated(&tick.part);
                 assert!(steps == [1] || waits, "round {round}: {steps:?}");
                 assert_eq!(receipt(&cell, 2), None, "round {round}");
+                if evaluated(&tick.part) && round + 1 >= needed {
+                    let waiting = (ShardState::Replacing { phase: Phase::Open }, None);
+                    assert_eq!(state_of(tick.survey.plan(), 2), waiting, "round {round}");
+                }
             }
+            let withdrawn = receipt(&cell, 1).is_some_and(|held| held.attempt > 1);
+            freed = freed.or(withdrawn.then_some(round));
+            let second = receipt(&cell, 2).map(|held| (round, held.held));
+            started = started.or(second);
             boots.last_mut().unwrap().push(tick.part);
         }
         let kept = receipt(&cell, 1).unwrap();
         let kept = (kept.attempt, kept.phase, kept.held, kept.released);
-        (boots, kept, receipt(&cell, 2), (made, stage, needed))
+        (boots, kept, (freed, started), (made, stage, needed))
     };
     let first = |boots: &[Vec<ZonePart>], runs: usize| {
         let mut left = runs;
@@ -1846,7 +1858,7 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
     let (boots, kept, second, (made, stage, needed)) = history(true, false);
     assert!(boots.len() > 3, "{}", boots.len());
     assert_eq!(kept, (1, Phase::Created(made), false, false));
-    assert_eq!(second, None);
+    assert_eq!(second, (None, None));
     let rebuilt = boots.concat();
     let runs: Vec<&ZonePart> = rebuilt.iter().filter(|part| evaluated(part)).collect();
     assert!(window < runs.len() && runs.len() < rebuilt.len());
@@ -1873,9 +1885,12 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
         };
         assert_eq!(twin, controls::replacement_created_past_window());
         assert_eq!(kept, (2, Phase::Open, false, false), "{breaks}");
-        assert!(
-            second.is_some(),
-            "{breaks}: the freed unit starts a receipt"
+        let (freed, started) = second;
+        let freed = freed.expect("the run withdraws the attempt");
+        assert_eq!(
+            started,
+            Some((freed + 1, false)),
+            "{breaks}: the survey behind the freed unit starts shard 2's receipt, unheld"
         );
     }
     assert!(stage + needed + 1 < window, "{stage} + {needed} + 1");
