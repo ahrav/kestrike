@@ -78,5 +78,11 @@ writes); both are lines on another file than the configuration file, and
 this change leaves them as they are.
 So the opening words of a line do not show that
 the rest of it holds nothing of the file. A line that an earlier build
-wrote into a journal holds the numbers as before, and the runbooks' rule
-for such a line is no part of this change.
+wrote into a journal holds the numbers as before. One of those lines,
+an earlier build's `format N, expected M` with the file's own number N,
+stood in a list of
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service):
+the fixed texts that go as they stand. That list no longer names the
+line, because it holds a number of the file, and the step names it as a
+line that holds the file's number. The step states no capture rule for
+such a line.
