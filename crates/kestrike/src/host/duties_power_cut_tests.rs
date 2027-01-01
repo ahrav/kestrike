@@ -4404,6 +4404,25 @@ fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_an
     });
 }
 
+/// The counts of cuts that the sweep case of a reach pins for seed 1, in the order in which the `invariant` of the
+/// catalog's record of the two cases states them: short of the ledger, over a durable floor, with payload bytes
+/// changed under a waiting two-unit write, behind an acknowledged cover, ahead of the first named checkpoint and
+/// behind it over a served object.
+const INSTANCE_COUNTS: [usize; 6] = [32, 55, 12, 76, 74, 59];
+const ATTACHED_COUNTS: [usize; 6] = [15, 38, 3, 48, 46, 42];
+
+/// The parts of a line of [`SingleReach::line`] that state these counts.
+fn stated([short, floored, double, covers, ahead, behind]: [usize; 6]) -> [String; 4] {
+    [
+        format!(" {short} short of the ledger and {floored} over a durable floor;"),
+        format!(" {double} that changed payload bytes under a waiting two-unit write;"),
+        format!(" {covers} behind an acknowledged cover;"),
+        format!(
+            " {ahead} ahead of the first named checkpoint and {behind} behind it over a served object;"
+        ),
+    ]
+}
+
 #[test]
 fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger()
  {
@@ -4415,16 +4434,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    for reached in [
-        " 32 short of the ledger and 55 over a durable floor;",
-        " 12 that changed payload bytes under a waiting two-unit write;",
-        " 76 behind an acknowledged cover;",
-        " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity 7cee8b740057d7c9",
-    ] {
+    let chain = " chain 8 cuts, 4 over a ledger; identity 7cee8b740057d7c9".to_owned();
+    for reached in stated(INSTANCE_COUNTS).into_iter().chain([chain]) {
         assert!(
-            line.contains(reached),
-            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 32 cuts short of the ledger and 55 over a durable floor, where 28 and 42 stood, and 76 behind an acknowledged cover, where 73 stood; the identity folds each line's round"
+            line.contains(&reached),
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands; the identity folds each line's round"
         );
     }
 }
@@ -4440,18 +4454,40 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    for reached in [
-        " 15 short of the ledger and 38 over a durable floor;",
-        " 3 that changed payload bytes under a waiting two-unit write;",
-        " 48 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity cd1e5827e7c09ccd",
-    ] {
+    let chain = " chain 8 cuts, 4 over a ledger; identity cd1e5827e7c09ccd".to_owned();
+    for reached in stated(ATTACHED_COUNTS).into_iter().chain([chain]) {
         assert!(
-            line.contains(reached),
-            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 15 cuts short of the ledger and 38 over a durable floor, where 14 and 31 stood, and 48 behind an acknowledged cover, where 47 stood; the identity folds each line's round"
+            line.contains(&reached),
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands; the identity folds each line's round"
         );
     }
+}
+
+/// The `invariant` of the catalog's record of the two sweep cases repeats their counts, Instance reach first. This
+/// holds the numbers and their order, and not the words around them.
+#[test]
+fn the_served_set_s_record_repeats_the_counts_that_the_sweep_case_of_each_reach_pins() {
+    use crate::net::terminal_tests::{OBLIGATIONS, record};
+    let record = record(
+        &OBLIGATIONS,
+        "single-reach-power-cuts-check-the-restart-s-served-set",
+    );
+    let invariant = record["invariant"]
+        .as_str()
+        .expect("the record's invariant");
+    let (instance, attached) = invariant
+        .split_once("the counts the case pins: on Instance reach")
+        .and_then(|(_, clause)| clause.split_once(" and on Attached reach"))
+        .and_then(|(instance, rest)| Some((instance, rest.split_once(" of the same,")?.0)))
+        .expect("the invariant states the counts of each reach");
+    let counts = |clause: &str| -> Vec<usize> {
+        clause
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|digits| digits.parse().ok())
+            .collect()
+    };
+    assert_eq!(counts(instance), INSTANCE_COUNTS, "Instance reach");
+    assert_eq!(counts(attached), ATTACHED_COUNTS, "Attached reach");
 }
 
 #[test]
