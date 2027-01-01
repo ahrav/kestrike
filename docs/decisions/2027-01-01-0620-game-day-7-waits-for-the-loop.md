@@ -28,10 +28,11 @@ control-plane calls are denied. They promise one behind that:
   serve again on its own host while the shard's record names it and its attach
   has not ended, which is right and is no takeover.
 - The run records two times for each of those shards and bounds neither: from
-  its host's stop to the standby's first hit on it, and from the deny's
-  end or the reconciler's return to its takeover. The first is unobserved where
-  the run recorded no such hit. An activation stands ahead of the device's
-  readiness and of the warm load, so it does not show service.
+  its host's stop to the standby's first hit on it at the attempt of its
+  takeover, and from the deny's end or the reconciler's return to its takeover.
+  The first is unobserved where the run recorded no such hit. An activation
+  stands ahead of the device's readiness and of the warm load, so it does not
+  show service.
 - A takeover whose marks stood complete ahead of the deny or of the reconciler's
   stop, or whose last mark the loop had sent by its stop, or had every provider
   answer for by the deny, is no part of the claim. The mark's write follows its
