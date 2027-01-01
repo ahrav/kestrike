@@ -3038,7 +3038,7 @@ endif
 /// The DPDK commit whose `config/meson.build` [`HOST_LOOKUPS`] was read from.
 const HOST_LOOKUPS_AT: &str = "cf36799c473a686fa14fde9af97f917a2125d3d5";
 
-/// The five libraries no part of the install uses: the variable that holds the configuration's
+/// The five libraries the install does not require: the variable that holds the configuration's
 /// lookup of each, and that lookup as the pinned text holds it.
 const UNUSED_LOOKUPS: [(&str, &str); 5] = [
     ("fdt_dep", "cc.find_library('fdt', required: false)"),

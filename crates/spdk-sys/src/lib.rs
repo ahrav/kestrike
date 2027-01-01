@@ -115,12 +115,23 @@
 //!
 //! The build makes no check for the thirteenth patch.
 //! `0013-config-find-no-optional-library-of-the-build-host.patch` changes
-//! what DPDK's configuration is given and no archive. The configuration
+//! what DPDK's configuration is given. The configuration
 //! looks for libfdt, libarchive, libbsd, jansson and libpcap on the build
 //! host, and for each one it finds it writes a line into
 //! `rte_build_config.h`, a header the digest below covers. Under the patch
 //! it finds none of the five on any host, so an install built from the
-//! patch set holds none of those lines. The header check refuses an
+//! patch set holds none of those lines. The install does not require the
+//! five, and the patch leaves the archives of a build host that holds none
+//! of them as they were. On a host that holds one of two it changes what
+//! is compiled: with libarchive the member `eal_unix_eal_firmware.c.o` of
+//! `librte_eal.a`, which defines `rte_firmware_read`, reads a compressed
+//! firmware file through that library, and under the patch it reads a
+//! plain file alone; with libbsd each member that copies a string by
+//! `strlcpy` calls that library's, and under the patch the header's own.
+//! The five DPDK drivers that call `rte_firmware_read` (`ml/cnxk`,
+//! `net/bnx2x`, `net/intel/ice`, `net/nfp`, `net/qede`) are none of the
+//! controlled build's, whose install holds the definition and no
+//! reference to it. The header check refuses an
 //! install that holds one against a record taken from an install with
 //! none of the five lines, as each shipped record is. It is no check of
 //! the patch itself: an install built without the patch on a host with
